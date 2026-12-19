@@ -24,6 +24,7 @@ const MAX_ERROR_BYTES = 128 * 1024;
 const COORDINATOR_CONFIG_MAX_BYTES = 256 * 1024;
 const MAX_DURATION_SECONDS = 86400 * 365;
 const YAML_REJECTED_SCALAR_PREFIX = /^[|>*&!]/u;
+const SAFE_SSH_USER_RE = /^[a-z_][a-z0-9._-]{0,31}$/u;
 
 export type CoordinatorAuth = {
   url: string;
@@ -121,6 +122,7 @@ export function parseCrabboxYamlBroker(content: string): {
   mode?: string;
   brokerProvider?: string;
   defaultProvider?: string;
+  hasAccess?: boolean;
 } {
   const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
   let inBroker = false;
@@ -131,6 +133,7 @@ export function parseCrabboxYamlBroker(content: string): {
     mode?: string;
     brokerProvider?: string;
     defaultProvider?: string;
+    hasAccess?: boolean;
   } = {};
   for (const rawLine of normalized.split(/\r?\n/u)) {
     const trimmed = rawLine.trim();
@@ -168,6 +171,10 @@ export function parseCrabboxYamlBroker(content: string): {
       continue;
     }
     const key = entry[1];
+    if (key === "access") {
+      out.hasAccess = true;
+      continue;
+    }
     const value = unquoteYaml(entry[2] ?? "");
     if (!value) {
       continue;
@@ -183,6 +190,15 @@ export function parseCrabboxYamlBroker(content: string): {
     }
   }
   return out;
+}
+
+function hasCloudflareAccessEnv(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(
+    env.CF_ACCESS_CLIENT_ID?.trim() ||
+    env.CF_ACCESS_CLIENT_SECRET?.trim() ||
+    env.CRABBOX_COORDINATOR_ACCESS_CLIENT_ID?.trim() ||
+    env.CRABBOX_COORDINATOR_ACCESS_CLIENT_SECRET?.trim(),
+  );
 }
 
 function cliConfigCandidates(
@@ -218,7 +234,18 @@ export function resolveCoordinatorAuth(
       defaultProvider: config.provider,
     };
   }
-  for (const filePath of cliConfigCandidates(config.workspace, env, platform)) {
+  if (hasCloudflareAccessEnv(env)) {
+    return undefined;
+  }
+  const merged: {
+    url?: string;
+    token?: string;
+    mode?: string;
+    brokerProvider?: string;
+    defaultProvider?: string;
+    hasAccess?: boolean;
+  } = {};
+  for (const filePath of cliConfigCandidates(config.workspace, env, platform).toReversed()) {
     let stat: fs.Stats;
     try {
       stat = fs.statSync(filePath);
@@ -235,28 +262,54 @@ export function resolveCoordinatorAuth(
       continue;
     }
     const parsed = parseCrabboxYamlBroker(content);
-    if (!parsed.url || !parsed.token) {
-      continue;
+    if (parsed.defaultProvider !== undefined) {
+      merged.defaultProvider = parsed.defaultProvider;
     }
-    let url: string;
-    let token: string;
-    try {
-      url = normalizeCoordinatorUrl(parsed.url);
-      token = validateCoordinatorToken(parsed.token);
-    } catch {
-      continue;
+    if (parsed.brokerProvider !== undefined) {
+      merged.brokerProvider = parsed.brokerProvider;
     }
-    const mode = parsed.mode === "registered" ? "registered" : "managed";
-    return {
-      url,
-      token,
-      source: "cli-config",
-      mode,
-      brokerProvider: parsed.brokerProvider,
-      defaultProvider: parsed.defaultProvider,
-    };
+    if (parsed.mode !== undefined) {
+      merged.mode = parsed.mode;
+    }
+    if (parsed.hasAccess) {
+      merged.hasAccess = true;
+    }
+    if (parsed.url !== undefined) {
+      if (parsed.token !== undefined) {
+        if (parsed.url !== merged.url) {
+          merged.hasAccess = Boolean(parsed.hasAccess);
+        }
+        merged.url = parsed.url;
+        merged.token = parsed.token;
+      } else if (parsed.url !== merged.url) {
+        merged.hasAccess = Boolean(parsed.hasAccess);
+        merged.url = parsed.url;
+        merged.token = undefined;
+      }
+    } else if (parsed.token !== undefined) {
+      merged.token = parsed.token;
+    }
   }
-  return undefined;
+  if (merged.hasAccess || !merged.url || !merged.token) {
+    return undefined;
+  }
+  let url: string;
+  let token: string;
+  try {
+    url = normalizeCoordinatorUrl(merged.url);
+    token = validateCoordinatorToken(merged.token);
+  } catch {
+    return undefined;
+  }
+  const mode = merged.mode === "registered" ? "registered" : "managed";
+  return {
+    url,
+    token,
+    source: "cli-config",
+    mode,
+    brokerProvider: merged.brokerProvider,
+    defaultProvider: merged.defaultProvider,
+  };
 }
 
 function parseDurationSeconds(value: string): number | undefined {
@@ -378,7 +431,7 @@ export function planCoordinatorRequest(
   if (spec.cleanup) {
     return undefined;
   }
-  const effectiveProvider = spec.provider || auth.brokerProvider || auth.defaultProvider;
+  const effectiveProvider = spec.provider || auth.defaultProvider || auth.brokerProvider;
   if (effectiveProvider && !BROKERED_PROVIDERS.has(effectiveProvider)) {
     return undefined;
   }
@@ -405,19 +458,6 @@ export function planCoordinatorRequest(
       return undefined;
     }
     return { method: "GET", path: "/v1/capacity" };
-  }
-  if (spec.action === "list") {
-    if (positionals.length > 0 || !onlyAllowedFlags(flags, ["json", "provider", "state", "view"])) {
-      return undefined;
-    }
-    return {
-      method: "GET",
-      path: withQuery("/v1/leases", {
-        provider: stringFlag(flags, "provider"),
-        state: stringFlag(flags, "state"),
-        view: stringFlag(flags, "view"),
-      }),
-    };
   }
   if (spec.action === "status" || spec.action === "inspect") {
     if (
@@ -600,6 +640,67 @@ function scrubToken(text: string, token: string): string {
   return redact(scrubbed);
 }
 
+function redactLeaseCredentials(
+  value: unknown,
+  token: string,
+  inheritedProvider?: string,
+  parentKey?: string,
+): unknown {
+  if (typeof value === "string") {
+    return scrubToken(value, token);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactLeaseCredentials(item, token, inheritedProvider));
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  const source = value as Record<string, unknown>;
+  const provider =
+    typeof source.provider === "string" ? source.provider.trim().toLowerCase() : inheritedProvider;
+  const secretBacked =
+    provider === "daytona" ||
+    source.authSecret === true ||
+    source.sshAuthSecret === true ||
+    source.ssh_auth_secret === true;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(source)) {
+    if (
+      (key === "sshUser" || key === "ssh_user") &&
+      typeof entry === "string" &&
+      entry.length > 0
+    ) {
+      out[key] =
+        secretBacked || !SAFE_SSH_USER_RE.test(entry) ? "<token>" : scrubToken(entry, token);
+      continue;
+    }
+    if (
+      key === "user" &&
+      parentKey === "ssh" &&
+      typeof entry === "string" &&
+      entry.length > 0 &&
+      (secretBacked || !SAFE_SSH_USER_RE.test(entry))
+    ) {
+      out[key] = "<token>";
+      continue;
+    }
+    out[key] = redactLeaseCredentials(entry, token, provider, key);
+  }
+  return out;
+}
+
+function sanitizeCoordinatorPayload(raw: string, token: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return JSON.stringify(redactLeaseCredentials(parsed, token));
+  } catch {
+    return scrubToken(raw, token).replace(
+      /"(sshUser|ssh_user)"\s*:\s*"(?:\\.|[^"\\])*"/gu,
+      '"$1":"<token>"',
+    );
+  }
+}
+
 async function readBoundedBody(
   response: Response,
   limitBytes: number,
@@ -683,8 +784,8 @@ export async function runCoordinator(
     }
     const maxBytes = response.ok ? config.maxOutputKiB * 1024 : MAX_ERROR_BYTES;
     const { text: rawBody, droppedBytes } = await readBoundedBody(response, maxBytes);
-    const cleaned = scrubToken(rawBody, auth.token);
     if (!response.ok) {
+      const cleaned = scrubToken(rawBody, auth.token);
       return {
         ok: false,
         state: "failed",
@@ -695,12 +796,13 @@ export async function runCoordinator(
         droppedBytes,
       };
     }
+    const sanitized = sanitizeCoordinatorPayload(rawBody, auth.token);
     if (spec.action === "doctor" && req.path === "/v1/health") {
-      const parsed = parseData(cleaned);
+      const parsed = parseData(sanitized);
       const okPayload =
         parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? { ok: true, coordinator: parsed }
-          : { ok: true, coordinator: cleaned };
+          : { ok: true, coordinator: sanitized };
       return {
         ok: true,
         state: "succeeded",
@@ -715,7 +817,7 @@ export async function runCoordinator(
       ok: true,
       state: "succeeded",
       code: 0,
-      stdout: cleaned,
+      stdout: sanitized,
       stderr: "",
       durationMs: Date.now() - started,
       droppedBytes,
@@ -840,6 +942,17 @@ export function createConsoleRunner(
           onProgress,
           fetchImpl,
         );
+      }
+      if (config.transport === "coordinator") {
+        return {
+          ok: false,
+          state: "failed",
+          code: null,
+          stdout: "",
+          stderr: `Crabbox action "${spec.action}" with the given flags cannot run over coordinator HTTPS.`,
+          durationMs: 0,
+          droppedBytes: 0,
+        };
       }
       const currentCoord = resolveCoordinatorPlan(config, spec, getAuth);
       if (currentCoord) {

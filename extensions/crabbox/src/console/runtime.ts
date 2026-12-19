@@ -259,6 +259,11 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         },
       };
     }
+    if (!coord && !deps.run && config.transport === "coordinator") {
+      throw new Error(
+        `Crabbox action "${spec.action}" with the given flags cannot run over coordinator HTTPS.`,
+      );
+    }
     const binary = binaryFor(config, spec);
     const pinned: PinnedTransport = { kind: "cli", binary, argv: [...argv] };
     return {

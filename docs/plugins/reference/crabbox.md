@@ -93,18 +93,19 @@ Control UI calls do not carry the agent's execution grant. Use the agent chat
 for these commands and the CLI for background jobs, cleanup and terminal actions.
 
 In the other modes, when `transport` is `auto` (default), supported brokered control-plane commands
-(`list`, `status` with a lease ID, `inspect`, `whoami`, `capacity` without
+(`status` with a lease ID, `inspect`, `whoami`, `capacity` without
 `--provider`, `usage`, `heartbeat`, `share` read, `unshare`, `history`, `logs`,
 `events`, and `checkpoint` list/inspect/delete) talk directly to the Crabbox
 coordinator over HTTPS. Credentials are resolved in order: explicit
-`console.coordinator`, `<workspace>/.crabbox.yaml`, `<workspace>/crabbox.yaml`,
-`$XDG_CONFIG_HOME/crabbox/config.yaml` (default `~/.config/crabbox/config.yaml`),
+`console.coordinator`, layered `<workspace>/.crabbox.yaml`/`<workspace>/crabbox.yaml`
+over `$XDG_CONFIG_HOME/crabbox/config.yaml` (default `~/.config/crabbox/config.yaml`),
 and on macOS `~/Library/Application Support/crabbox/config.yaml`. Commands that
-require local workspace state, SSH, sync, `stop`/`release` cleanup, or direct
-local providers fall back transparently to the Crabbox CLI binary (preferring
-the installed managed `0.85.1` binary, then `crabbox` on `PATH`). Setting
-`transport: "coordinator"` routes `release`, `stop`, and `doctor` (`/v1/health`)
-over HTTPS as well without spawning the CLI.
+require local workspace state, complete paginated lease listing (`list`),
+Cloudflare Access service-token authentication, SSH, sync, `stop`/`release`
+cleanup, or direct local providers fall back transparently to the Crabbox CLI
+binary (preferring the installed managed `0.85.1` binary, then `crabbox` on
+`PATH`). Setting `transport: "coordinator"` routes `release`, `stop`, and
+`doctor` (`/v1/health`) over HTTPS as well without spawning the CLI.
 
 ```json5 validate=false
 {

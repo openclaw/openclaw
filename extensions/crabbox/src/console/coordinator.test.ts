@@ -71,18 +71,14 @@ describe("Crabbox coordinator HTTPS client", () => {
     ).toEqual({ url: "https://coord.example.com" });
   });
 
-  it("reuses existing CLI config creds, skips malformed file tokens, and prefers explicit coordinator config", () => {
+  it("reuses layered CLI config creds, enforces source-binding and Cloudflare Access fallback, and prefers explicit coordinator config", () => {
     const home = makeTempDir("cbx-home-");
     const workspace = makeTempDir("cbx-ws-");
     const cfgDir = path.join(home, ".config", "crabbox");
     fs.mkdirSync(cfgDir, { recursive: true });
     fs.writeFileSync(
-      path.join(workspace, ".crabbox.yaml"),
-      'broker:\n  url: https://bad.example.com\n  token: "bad\\ntoken"\n',
-    );
-    fs.writeFileSync(
       path.join(cfgDir, "config.yaml"),
-      "provider: aws\nbroker:\n  url: https://cli.example.com\n  token: cli_tok\n  mode: managed\n",
+      "provider: aws\nbroker:\n  url: https://cli.example.com\n  token: cli_tok\n  mode: managed\n  provider: aws\n",
     );
     const fromCli = resolveCoordinatorAuth(
       consoleSettings({ mode: "observe", workspace }),
@@ -94,9 +90,79 @@ describe("Crabbox coordinator HTTPS client", () => {
       token: "cli_tok",
       source: "cli-config",
       mode: "managed",
-      brokerProvider: undefined,
+      brokerProvider: "aws",
       defaultProvider: "aws",
     });
+
+    fs.writeFileSync(
+      path.join(workspace, ".crabbox.yaml"),
+      "provider: proxmox\nbroker:\n  mode: registered\n",
+    );
+    const layered = resolveCoordinatorAuth(
+      consoleSettings({ mode: "observe", workspace }),
+      { HOME: home },
+      "linux",
+    );
+    expect(layered).toEqual({
+      url: "https://cli.example.com",
+      token: "cli_tok",
+      source: "cli-config",
+      mode: "registered",
+      brokerProvider: "aws",
+      defaultProvider: "proxmox",
+    });
+    expect(
+      planCoordinatorRequest(planCommand({ action: "status", id: "lease-1" }), layered!),
+    ).toBeUndefined();
+
+    fs.writeFileSync(
+      path.join(workspace, ".crabbox.yaml"),
+      "broker:\n  url: https://other.example.com\n",
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
+    ).toBeUndefined();
+
+    fs.writeFileSync(
+      path.join(workspace, ".crabbox.yaml"),
+      'broker:\n  url: https://bad.example.com\n  token: "bad\\ntoken"\n',
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
+    ).toBeUndefined();
+
+    fs.rmSync(path.join(workspace, ".crabbox.yaml"));
+    fs.writeFileSync(
+      path.join(cfgDir, "config.yaml"),
+      "provider: aws\nbroker:\n  url: https://cli.example.com\n  token: cli_tok\n  access:\n    clientId: id-1\n    clientSecret: sec-1\n",
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
+    ).toBeUndefined();
+
+    fs.writeFileSync(
+      path.join(cfgDir, "config.yaml"),
+      "provider: aws\nbroker:\n  url: https://cli.example.com\n  token: cli_tok\n",
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home, CF_ACCESS_CLIENT_ID: "id-1" },
+        "linux",
+      ),
+    ).toBeUndefined();
 
     const explicit = resolveCoordinatorAuth(
       consoleSettings({
@@ -119,7 +185,7 @@ describe("Crabbox coordinator HTTPS client", () => {
     });
   });
 
-  it("maps brokered control-plane commands and falls back for direct providers, status without id, extend, and path traversal", () => {
+  it("maps brokered control-plane commands and leaves list, direct providers, status without id, extend, and path traversal on CLI", () => {
     const auth: CoordinatorAuth = {
       url: "https://coord.example.com",
       token: "tok",
@@ -129,13 +195,13 @@ describe("Crabbox coordinator HTTPS client", () => {
       defaultProvider: "aws",
     };
 
-    expect(planCoordinatorRequest(planCommand({ action: "list" }), auth)).toEqual({
+    expect(planCoordinatorRequest(planCommand({ action: "list" }), auth)).toBeUndefined();
+    expect(
+      planCoordinatorRequest(planCommand({ action: "list", provider: "aws" }), auth),
+    ).toBeUndefined();
+    expect(planCoordinatorRequest(planCommand({ action: "whoami" }), auth)).toEqual({
       method: "GET",
-      path: "/v1/leases",
-    });
-    expect(planCoordinatorRequest(planCommand({ action: "list", provider: "aws" }), auth)).toEqual({
-      method: "GET",
-      path: "/v1/leases?provider=aws",
+      path: "/v1/whoami",
     });
     expect(planCoordinatorRequest(planCommand({ action: "history", limit: 10 }), auth)).toEqual({
       method: "GET",
@@ -206,15 +272,21 @@ describe("Crabbox coordinator HTTPS client", () => {
       body: { org: true },
     });
     expect(
-      planCoordinatorRequest(planCommand({ action: "list", provider: "proxmox" }), auth),
+      planCoordinatorRequest(
+        planCommand({ action: "status", id: "lease-1", provider: "proxmox" }),
+        auth,
+      ),
     ).toBeUndefined();
     expect(
-      planCoordinatorRequest(planCommand({ action: "list", provider: "machine0" }), auth),
+      planCoordinatorRequest(
+        planCommand({ action: "status", id: "lease-1", provider: "machine0" }),
+        auth,
+      ),
     ).toBeUndefined();
     expect(
-      planCoordinatorRequest(planCommand({ action: "list" }), {
+      planCoordinatorRequest(planCommand({ action: "status", id: "lease-1" }), {
         ...auth,
-        brokerProvider: undefined,
+        brokerProvider: "aws",
         defaultProvider: "proxmox",
       }),
     ).toBeUndefined();
@@ -242,7 +314,7 @@ describe("Crabbox coordinator HTTPS client", () => {
     ).toEqual({ method: "GET", path: "/v1/health" });
   });
 
-  it("refuses 3xx redirects with null exit code, cancels oversized streams, and scrubs the exact token", async () => {
+  it("refuses 3xx redirects with null exit code, cancels oversized streams, scrubs tokens, and redacts Daytona and secret-backed sshUser", async () => {
     const workspace = makeTempDir("cbx-ws-");
     const cfg = consoleSettings({
       mode: "observe",
@@ -251,7 +323,7 @@ describe("Crabbox coordinator HTTPS client", () => {
       coordinator: { url: "https://coord.example.com", token: "secret-bearer-token" },
     });
     const auth = resolveCoordinatorAuth(cfg)!;
-    const spec = planCommand({ action: "list" });
+    const spec = planCommand({ action: "status", id: "lease-1" });
     const req = planCoordinatorRequest(spec, auth)!;
 
     const redirectFetch = vi.fn(
@@ -298,7 +370,19 @@ describe("Crabbox coordinator HTTPS client", () => {
       capturedInit = init;
       return new Response(
         JSON.stringify({
-          leases: [{ id: "lease-1", state: "active", provider: "aws" }],
+          lease: {
+            id: "lease-1",
+            state: "active",
+            provider: "daytona",
+            sshUser: "dtn_live_secret_user_token",
+          },
+          other: { id: "lease-2", state: "active", provider: "aws", sshUser: "ubuntu" },
+          secretTarget: {
+            id: "lease-3",
+            provider: "aws",
+            authSecret: true,
+            sshUser: "ephemeral-user",
+          },
           leaked: "secret-bearer-token",
         }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -314,14 +398,44 @@ describe("Crabbox coordinator HTTPS client", () => {
       okFetch as typeof fetch,
     );
     expect(ok.ok).toBe(true);
+    expect(ok.state).toBe("succeeded");
     expect(capturedInit?.redirect).toBe("manual");
     const headers = capturedInit?.headers as Record<string, string> | undefined;
     expect(headers?.Authorization).toBe("Bearer secret-bearer-token");
     expect(ok.stdout).not.toContain("secret-bearer-token");
+    expect(ok.stdout).not.toContain("dtn_live_secret_user_token");
+    expect(ok.stdout).not.toContain("ephemeral-user");
     expect(ok.stdout).toContain("[redacted]");
+    const body = JSON.parse(ok.stdout) as {
+      lease: { sshUser: string };
+      other: { sshUser: string };
+      secretTarget: { sshUser: string };
+    };
+    expect(body.lease.sshUser).toBe("<token>");
+    expect(body.other.sshUser).toBe("ubuntu");
+    expect(body.secretTarget.sshUser).toBe("<token>");
+
+    const truncatedFetch = vi.fn(
+      async () =>
+        new Response('{"provider":"daytona","sshUser":"truncated-daytona-secret","tail":', {
+          status: 200,
+        }),
+    );
+    const truncated = await runCoordinator(
+      cfg,
+      spec,
+      auth,
+      req,
+      new AbortController().signal,
+      undefined,
+      truncatedFetch as typeof fetch,
+    );
+    expect(truncated.ok).toBe(true);
+    expect(truncated.stdout).not.toContain("truncated-daytona-secret");
+    expect(truncated.stdout).toContain('"sshUser":"<token>"');
   });
 
-  it("refuses execution when transport or URL changes after approval and never throws in coordinator mode", async () => {
+  it("refuses execution when transport or URL changes after approval and never spawns CLI in coordinator mode", async () => {
     const workspace = makeTempDir("cbx-ws-");
     const cfg = consoleSettings({
       mode: "review",
@@ -331,7 +445,9 @@ describe("Crabbox coordinator HTTPS client", () => {
     });
     const spec = planCommand({ action: "heartbeat", id: "lease-1", idleTimeout: "30m" });
     let activeUrl = "https://coord.example.com";
+    const cli = vi.fn();
     const runner = createConsoleRunner({
+      cli: cli as unknown as Parameters<typeof createConsoleRunner>[0]["cli"],
       resolveAuth: () => ({
         url: activeUrl,
         token: "tok",
@@ -359,14 +475,42 @@ describe("Crabbox coordinator HTTPS client", () => {
     expect(mismatch.ok).toBe(false);
     expect(mismatch.stderr).toMatch(/no longer matches/i);
 
-    const unsupported = await runner(
+    const execSpec = planCommand({ action: "exec", id: "lease-1", command: ["ls"] });
+    const pinnedCli: PinnedTransport = {
+      kind: "cli",
+      binary: "crabbox",
+      argv: execSpec.argv,
+    };
+    const blockedPinnedCli = await runner(
       cfg,
-      planCommand({ action: "exec", id: "lease-1", command: ["ls"] }),
+      execSpec,
       new AbortController().signal,
+      undefined,
+      pinnedCli,
     );
+    expect(blockedPinnedCli.ok).toBe(false);
+    expect(blockedPinnedCli.stderr).toMatch(/cannot run over coordinator HTTPS/i);
+    expect(cli).not.toHaveBeenCalled();
+
+    const unsupported = await runner(cfg, execSpec, new AbortController().signal);
     expect(unsupported.ok).toBe(false);
     expect(unsupported.code).toBeNull();
     expect(unsupported.stderr).toMatch(/cannot run over coordinator HTTPS/i);
+    expect(cli).not.toHaveBeenCalled();
+
+    const consoleRuntime = makeConsole(cfg);
+    await expect(
+      consoleRuntime.approval(
+        {
+          toolName: "crabbox_run",
+          toolCallId: "call-exec",
+          sessionKey: "agent:main:dashboard:one",
+          sessionId: "one",
+        },
+        { action: "exec", id: "lease-1", command: ["ls"] },
+      ),
+    ).rejects.toThrow(/cannot run over coordinator HTTPS/i);
+    consoleRuntime.close();
   });
 
   it("includes request body and omits coordinator tokens in preview and approval descriptions", async () => {
