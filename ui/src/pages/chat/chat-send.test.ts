@@ -106,6 +106,7 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -1114,11 +1115,11 @@ describe("handleSendChat", () => {
 
   it("removes only a reducer-owned optimistic turn after a terminal error ACK", async () => {
     const status = "error";
-    const persistedPeer = {
-      role: "user",
-      content: [{ type: "text", text: "same visible message" }],
-      __openclaw: { id: "peer-user", seq: 1, idempotencyKey: "peer-run:user" },
-    };
+    const persistedPeer = untimedMessage("user", [{ type: "text", text: "same visible message" }], {
+      id: "peer-user",
+      seq: 1,
+      idempotencyKey: "peer-run:user",
+    });
     let rejectedRunId = "";
     const host = makeChatHost({
       requestHandlers: {
@@ -1129,11 +1130,9 @@ describe("handleSendChat", () => {
           const projection = reduceSessionProjection(getChatSessionProjection(host, scope), {
             type: "sendPending",
             runId: rejectedRunId,
-            message: {
-              role: "user",
-              content: [{ type: "text", text: "same visible message" }],
-              __openclaw: { idempotencyKey: `${rejectedRunId}:user` },
-            },
+            message: untimedMessage("user", [{ type: "text", text: "same visible message" }], {
+              idempotencyKey: `${rejectedRunId}:user`,
+            }),
             scope,
           });
           publishChatSessionProjection(host, projection);
@@ -2236,15 +2235,11 @@ describe("handleSendChat", () => {
       sessionKey,
       sessionId,
     });
-    const aggregate = {
-      role: "user",
-      content: "Collected inputs",
-      __openclaw: {
-        id: "aggregate",
-        seq: 1,
-        idempotencyKey: "followup-collect:session:batch",
-      },
-    };
+    const aggregate = untimedMessage("user", "Collected inputs", {
+      id: "aggregate",
+      seq: 1,
+      idempotencyKey: "followup-collect:session:batch",
+    });
     const host = makeChatHost({
       sessionKey,
       currentSessionId: sessionId,
