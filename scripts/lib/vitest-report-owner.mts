@@ -28,6 +28,15 @@ const consoleReporters = new Set([
   "hanging-process",
 ]);
 
+function canonicalReportPath(file: string): string {
+  let existing = file;
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) {
+    existing = path.dirname(existing);
+  }
+  const resolved = path.resolve(fs.realpathSync.native(existing), path.relative(existing, file));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 export async function writeEmptyVitestListing(args: string[], cwd: string): Promise<number | null> {
   if (getVitestSubcommand(args) !== "list") {
     return null;
@@ -120,24 +129,38 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
       }
     });
     let jsonStdout = false;
+    const listDestinations: string[] = [];
+    const coverageDirectories: string[] = [];
     const destinations = parsedListings.flatMap((entry, index) => {
       if (!entry) {
         return [];
       }
       const { options } = entry;
+      const listing = getVitestSubcommand(invocations[index]!.args) === "list";
       jsonStdout ||=
         ("json" in options && typeof options.json === "boolean") || options.listTags === "json";
-      const outputs =
-        getVitestSubcommand(invocations[index]!.args) === "list"
-          ? "json" in options && typeof options.json === "string" && options.json
-            ? [options.json]
-            : []
-          : typeof options.outputFile === "string"
-            ? [options.outputFile]
-            : Object.values(options.outputFile ?? {}).filter(
-                (value): value is string => typeof value === "string",
-              );
-      return outputs.map((output) => path.resolve(cwd, options.root ?? ".", output));
+      const outputs = listing
+        ? "json" in options && typeof options.json === "string" && options.json
+          ? [options.json]
+          : []
+        : typeof options.outputFile === "string"
+          ? [options.outputFile]
+          : Object.values(options.outputFile ?? {}).filter(
+              (value): value is string => typeof value === "string",
+            );
+      const paths = outputs.map((output) =>
+        canonicalReportPath(path.resolve(cwd, options.root ?? ".", output)),
+      );
+      if (listing) {
+        listDestinations.push(...paths);
+      } else if (options.coverage?.enabled !== false && options.coverage?.reportsDirectory) {
+        coverageDirectories.push(
+          canonicalReportPath(
+            path.resolve(cwd, options.root ?? ".", options.coverage.reportsDirectory),
+          ),
+        );
+      }
+      return paths;
     });
     assert(
       !jsonStdout,
@@ -147,6 +170,20 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
       new Set(destinations).size,
       destinations.length,
       "Native lists across multiple projects require distinct report destinations. Run each project separately.",
+    );
+    assert(
+      !listDestinations.some((file) =>
+        coverageDirectories.some((directory) => {
+          const relative = path.relative(directory, file);
+          return (
+            relative === "" ||
+            (!relative.startsWith(`..${path.sep}`) &&
+              relative !== ".." &&
+              !path.isAbsolute(relative))
+          );
+        }),
+      ),
+      "Native list JSON requires a destination outside sibling coverage report directories.",
     );
     if (argumentError) {
       throw argumentError;

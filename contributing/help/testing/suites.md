@@ -28,6 +28,8 @@ separator after the selected targets; a further `--` is preserved as Vitest's
 end-of-options marker.
 These positional `list` commands do not update the execution durations used for shard scheduling.
 An empty changed selection produces `[]` for a JSON file or test inventory.
+Use the project wrapper for discovery. The CI shard executor rejects `list` so
+inventory requests cannot change a test job into a partial or non-executing run.
 
 Plain-text `list --filesOnly` supports multiple projects. For JSON output, run
 one command per project with distinct filenames: the wrapper forwards the same
@@ -38,6 +40,7 @@ configs set different roots. JSON stdout, including `list --listTags=json`,
 requires one project invocation so the output remains one JSON value. These
 listing guarantees apply to the positional `list` command, not standalone
 `--listTags` discovery.
+Keep inventory files outside explicit coverage report directories.
 
 After updating Vitest, run `pnpm test:cli-options:gen`; use
 `pnpm test:cli-options:check` to verify the metadata without writing files. The

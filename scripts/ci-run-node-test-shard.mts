@@ -32,10 +32,11 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isConstrainedCiCheckHost, isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { parsePositiveInt, readPositiveEnvInt } from "./lib/numeric-options.mjs";
-import { appendVitestFileFilters, getVitestSubcommand } from "./lib/vitest-cli-mode.mts";
+import { getVitestSubcommand } from "./lib/vitest-cli-mode.mts";
 import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
+  VitestUsageError,
   mergeVitestExitCodes,
   vitestInfrastructureExitCode,
 } from "./lib/vitest-outcome.mts";
@@ -609,6 +610,11 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       return isStringArray(value) ? value : [];
     });
   const runtimePolicy = baseEnv.OPENCLAW_CI_TEST_RUNTIME_POLICY?.trim() || "node";
+  if (plans.some((entry) => getVitestSubcommand(extraArgs(entry)) === "list")) {
+    throw new VitestUsageError(
+      "The CI shard executor runs tests. Use pnpm test <config> -- list for a native test inventory.",
+    );
+  }
   const runtimeOwner =
     runtimePolicy === "node" && !baseEnv.OPENCLAW_CI_TEST_RUNTIME
       ? undefined
@@ -629,36 +635,31 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
   if (
     fileURLToPath(import.meta.url) === join(process.cwd(), "scripts/ci-run-node-test-shard.mts")
   ) {
-    const {
-      prepareE2eVitestRuntime,
-      preparePrebuiltAiPackage,
-      prepareVitestControlUi,
-      resolveVitestCliEntry,
-    } = await import("./lib/vitest-build-prerequisites.mts");
-    const { buildVitestRunPlans, createVitestArgs, parseTestProjectsArgs } =
-      await import("./test-projects.test-support.mts");
+    const { prepareE2eVitestRuntime, preparePrebuiltAiPackage, prepareVitestControlUi } =
+      await import("./lib/vitest-build-prerequisites.mts");
+    const { buildVitestRunPlans } = await import("./test-projects.test-support.mts");
     for (const entry of plans) {
       const env = prepareChildEnv(entry, baseEnv);
       const args = entry.kind === "target" ? [entry.target] : entry.plan.configs;
       const forwarded = extraArgs(entry);
-      const projectArgs = forwarded.length ? [...args, "--", ...forwarded] : args;
-      const { nativeCommand } = parseTestProjectsArgs(projectArgs);
-      const selected = buildVitestRunPlans(projectArgs, process.cwd(), undefined, { env }).filter(
-        (plan) => plan.config === "test/vitest/vitest.e2e.config.ts",
-      );
+      const selected = buildVitestRunPlans(
+        forwarded.length ? [...args, "--", ...forwarded] : args,
+        process.cwd(),
+        undefined,
+        { env },
+      ).filter((plan) => plan.config === "test/vitest/vitest.e2e.config.ts");
       if (selected.length === 0) {
         continue;
       }
       const { parseCLI } = await import("vitest/node");
       const { parseVitestExecutionArgs } = await import("./lib/vitest-cli.mts");
       if (
-        selected.some((plan) => {
-          const invocation = createVitestArgs({ ...plan, env, nativeCommand });
-          return parseVitestExecutionArgs(
-            invocation.slice(invocation.indexOf(resolveVitestCliEntry()) + 1),
+        selected.some((plan) =>
+          parseVitestExecutionArgs(
+            [...(plan.watchMode ? [] : ["run"]), ...plan.forwardedArgs],
             parseCLI,
-          );
-        })
+          ),
+        )
       ) {
         Object.assign(
           preparedBuildEnv,
@@ -671,9 +672,6 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       const { matchesVitestCliSelection } = await import("../test/vitest/vitest.pattern-file.ts");
       const uiSelections = [];
       for (const entry of plans) {
-        if (getVitestSubcommand(extraArgs(entry)) === "list") {
-          continue;
-        }
         const selection =
           entry.kind === "target" ? { includePatterns: [entry.target] } : entry.plan;
         const childEnv = { ...prepareChildEnv(entry, baseEnv), ...preparedBuildEnv };
@@ -837,39 +835,6 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       return prepared;
     });
   }
-  const runtimeSelectionsFor = (entry: ShardPlan, vitestExtraArgs: string[]) =>
-    preparedRuntimeSelections.get(entry) ??
-    runtimeOwner?.resolveCiTestRuntimeSelections(
-      {
-        ...(entry.kind === "target" ? { targets: [entry.target] } : entry.plan),
-        env: prepareChildEnv(entry, baseEnv),
-        vitestArgs: vitestExtraArgs,
-      },
-      policy,
-    ) ?? [{ runtime: "node" as const }];
-  const runtimeVitestArgs = (selection: CiTestRuntimeSelection, vitestExtraArgs: string[]) =>
-    getVitestSubcommand(vitestExtraArgs) === "list"
-      ? appendVitestFileFilters(vitestExtraArgs, selection.vitestArgs ?? [])
-      : [...(selection.vitestArgs ?? []), ...vitestExtraArgs];
-  if (admittedPlans.some((entry) => getVitestSubcommand(extraArgs(entry)) === "list")) {
-    const reportInvocations: { config: string; args: string[] }[] = [];
-    for (const entry of admittedPlans) {
-      const vitestExtraArgs = extraArgs(entry);
-      const selections = runtimeSelectionsFor(entry, vitestExtraArgs);
-      preparedRuntimeSelections.set(entry, selections);
-      for (const selection of selectRuntime(selections)) {
-        const args = runtimeVitestArgs(selection, vitestExtraArgs);
-        reportInvocations.push({
-          config: entry.name,
-          args: getVitestSubcommand(args) === "list" ? args : ["run", ...args],
-        });
-      }
-    }
-    if (reportInvocations.length > 1) {
-      const { createVitestReportOwner } = await import("./lib/vitest-report-owner.mts");
-      await createVitestReportOwner(reportInvocations, process.cwd());
-    }
-  }
   const scratchDir = options.scratchDir ?? mkdtempSync(join(tmpdir(), "openclaw-node-shard-"));
   const persistentCacheRoot =
     baseEnv[FS_MODULE_CACHE_ROOT_ENV_KEY]?.trim() || baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim();
@@ -933,7 +898,15 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
           return;
         }
         const vitestExtraArgs = extraArgs(entry);
-        const selections = runtimeSelectionsFor(entry, vitestExtraArgs);
+        const selections = preparedRuntimeSelections.get(entry) ??
+          runtimeOwner?.resolveCiTestRuntimeSelections(
+            {
+              ...(entry.kind === "target" ? { targets: [entry.target] } : entry.plan),
+              env: prepareChildEnv(entry, baseEnv),
+              vitestArgs: vitestExtraArgs,
+            },
+            policy,
+          ) ?? [{ runtime: "node" as const }];
         for (const selection of selectRuntime(selections)) {
           if (interrupted || (exitCode !== 0 && exitCode !== 1)) {
             return;
@@ -954,7 +927,7 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
           const selectedArgs =
             selection.targets ??
             (selectedEntry.kind === "target" ? [selectedEntry.target] : selectedEntry.plan.configs);
-          const selectedVitestArgs = runtimeVitestArgs(selection, vitestExtraArgs);
+          const selectedVitestArgs = [...(selection.vitestArgs ?? []), ...vitestExtraArgs];
           let args = nativeBun
             ? ["--native-bun", ...selection.files.map((file) => `./${file}`)]
             : selectedVitestArgs.length > 0

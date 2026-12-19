@@ -42,10 +42,7 @@ import {
   shouldUseToolingOnlyVitestWorkers,
 } from "../../scripts/lib/vitest-runtime-selection.mts";
 import * as workerOwner from "../../scripts/lib/vitest-worker-run.mts";
-import {
-  createVitestRunSpecs,
-  parseTestProjectsArgs,
-} from "../../scripts/test-projects.test-support.mts";
+import { createVitestRunSpecs } from "../../scripts/test-projects.test-support.mts";
 import * as groupOwner from "../../scripts/vitest-process-group.mts";
 import { createDeferred, withTestTimeout } from "../helpers/promise.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
@@ -298,6 +295,21 @@ afterEach(() => {
 });
 
 describe("scripts/ci-run-node-test-shard.mts", () => {
+  it.each([["list"], ["--r", ".", "list", "--filesOnly"]])(
+    "rejects native discovery before CI preparation: %j",
+    async (args) => {
+      const prepare = vi.spyOn(buildPrerequisites, "prepareE2eVitestRuntime");
+      const runChild = vi.fn().mockResolvedValue(0);
+      await expect(
+        runPlans(targetPlans([gatewayE2e]), {
+          env: { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(args) },
+          runChild,
+        }),
+      ).rejects.toThrow("Use pnpm test <config> -- list");
+      expect(prepare).not.toHaveBeenCalled();
+      expect(runChild).not.toHaveBeenCalled();
+    },
+  );
   it.each([
     ["target", undefined],
     ["group", undefined],
@@ -366,7 +378,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(runChild).not.toHaveBeenCalled();
   });
 
-  it.each(["--help", "--invalid-fixture-option", "list"])(
+  it.each(["--help", "--invalid-fixture-option"])(
     "keeps %s E2E invocations out of shared build preparation",
     async (arg) => {
       vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
@@ -382,100 +394,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       expect(prepare).not.toHaveBeenCalled();
     },
   );
-
-  it("preserves list when runtime selection supplies file targets", async () => {
-    vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
-    const result = await recordPlans(groupPlans([mixedRuntimeGroup("listing")]), {
-      env: {
-        OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
-        OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: '["list"]',
-      },
-    });
-    expect(result.code).toBe(0);
-    expect(result.calls.length).toBeGreaterThan(0);
-    for (const [args] of result.calls) {
-      const parsed = parseTestProjectsArgs(args);
-      expect(parsed.nativeCommand).toBe("list");
-      expect(parsed.targetArgs).toEqual([bunConfig]);
-    }
-  });
-
-  it.each([false, true])("rejects shared shard JSON before launching (dual=%s)", async (dual) => {
-    vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
-    const output = path.join(makeScratchDir(), "inventory.json");
-    writeFileSync(output, "retained inventory");
-    const runChild = vi.fn().mockResolvedValue(0);
-    await expect(
-      runPlans(
-        groupPlans([
-          { configs: ["test/vitest/vitest.unit-fast.config.ts"] },
-          ...(dual ? [] : [{ configs: ["test/vitest/vitest.tooling.config.ts"] }]),
-        ]),
-        {
-          env: {
-            OPENCLAW_CI_TEST_RUNTIME_POLICY: dual ? "dual-all" : "node",
-            OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify([
-              "list",
-              "--filesOnly",
-              `--json=${output}`,
-            ]),
-          },
-          runChild,
-        },
-      ),
-    ).rejects.toThrow("distinct report destinations");
-    expect(runChild).not.toHaveBeenCalled();
-    expect(readFileSync(output, "utf8")).toBe("retained inventory");
-  });
-
-  it("skips prebuilt package preparation for list-only shards", async () => {
-    vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
-    const prepare = vi
-      .spyOn(buildPrerequisites, "preparePrebuiltAiPackage")
-      .mockRejectedValue(new Error("unexpected build"));
-    vi.spyOn(buildPrerequisites, "prepareVitestControlUi").mockResolvedValue(0);
-    await expect(
-      runPlans(targetPlans([gatewayE2e]), {
-        env: {
-          OPENCLAW_E2E_USE_PREBUILT_DIST: "1",
-          OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: '["list", "--filesOnly"]',
-        },
-        runChild: vi.fn().mockResolvedValue(0),
-      }),
-    ).resolves.toBe(0);
-    expect(prepare).not.toHaveBeenCalled();
-  });
-
-  it("rejects a list destination shared with a test report", async () => {
-    vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
-    const output = path.join(makeScratchDir(), "shared-report.json");
-    writeFileSync(output, "retained inventory");
-    const runChild = vi.fn().mockResolvedValue(0);
-    await expect(
-      runPlans(
-        groupPlans([
-          {
-            configs: ["test/vitest/vitest.unit-fast.config.ts"],
-            env: {
-              OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(["list", `--json=${output}`]),
-            },
-          },
-          {
-            configs: ["test/vitest/vitest.tooling.config.ts"],
-            env: {
-              OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify([
-                "--reporter=json",
-                `--outputFile=${output}`,
-              ]),
-            },
-          },
-        ]),
-        { runChild },
-      ),
-    ).rejects.toThrow("distinct report destinations");
-    expect(runChild).not.toHaveBeenCalled();
-    expect(readFileSync(output, "utf8")).toBe("retained inventory");
-  });
 
   function workerGroup(
     preset: "runtime" | "tooling" | "full",

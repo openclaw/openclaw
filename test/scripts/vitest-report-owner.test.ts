@@ -147,6 +147,57 @@ it("checks native list destinations before writing", async ({ expect, onTestFini
   });
 });
 
+it("rejects report paths through the same directory alias", async ({ expect, onTestFinished }) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    const root = lifetime.createTempDir("list-path-alias-");
+    const directory = path.join(root, "reports");
+    const alias = path.join(root, "current");
+    fs.mkdirSync(directory);
+    fs.symlinkSync(directory, alias, "junction");
+    const output = path.join(directory, "result.json");
+    fs.writeFileSync(output, "retained inventory");
+    await expect(
+      createVitestReportOwner(
+        [
+          { config: "first", args: ["list", `--json=${output}`] },
+          { config: "second", args: ["list", `--json=${path.join(alias, "result.json")}`] },
+        ],
+        root,
+      ),
+    ).rejects.toThrow("distinct report destinations");
+    expect(text(output)).toBe("retained inventory");
+  });
+});
+
+it("reserves explicit sibling coverage directories", async ({ expect, onTestFinished }) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    const root = lifetime.createTempDir("list-coverage-output-");
+    const output = path.join(root, "coverage", "coverage-final.json");
+    await expect(
+      createVitestReportOwner(
+        [
+          { config: "first", args: ["list", `--json=${output}`] },
+          {
+            config: "second",
+            args: [
+              "run",
+              "--coverage",
+              "--coverage.reporter=json",
+              "--coverage.reportsDirectory=coverage",
+            ],
+          },
+        ],
+        root,
+      ),
+    ).rejects.toThrow("outside sibling coverage report directories");
+    expect(fs.existsSync(output)).toBe(false);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("native multi-invocation report ownership", () => {
   const cacheLifetime = createFixtureLifetime();
   let cacheRoot: string;
