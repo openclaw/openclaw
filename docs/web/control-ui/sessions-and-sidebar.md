@@ -552,6 +552,8 @@ If the first send is rejected, the message shows **Not sent** with **Retry**.
 Reconnects show **Reconnecting** and resend automatically. If a reload is blocked by
 unsaved starts, choose **Discard unsaved starts and reload**.
 
+<a id="saved-draft-files" />
+
 Unsent drafts stay in the same browser profile and Gateway credential scope: the
 20 most recently edited drafts, seven days, and 25 MiB of attachments per draft.
 Goal edits count held originals too. If adding a file is refused, finish or cancel
