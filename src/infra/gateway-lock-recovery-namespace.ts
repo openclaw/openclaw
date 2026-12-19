@@ -11,6 +11,7 @@ export function classifyGatewayLockProcessNamespace(
     | {
         processNamespace?: unknown;
         machineIdentity?: unknown;
+        processInstance?: unknown;
         pid?: unknown;
         startTime?: unknown;
       }
@@ -36,6 +37,7 @@ export function classifyGatewayLockProcessNamespace(
   }
   return classifyGatewayOwnerProcessNamespace(holder?.processNamespace, {
     machineIdentity: holder?.machineIdentity,
+    processInstance: holder?.processInstance,
     readGatewayHeartbeat: lockPath ? () => readLockHeartbeat(lockPath) : undefined,
   });
 }
