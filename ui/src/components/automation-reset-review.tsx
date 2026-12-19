@@ -23,7 +23,7 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
   const canRestore = () => state().jobs.some(canRestoreAutomation);
   const restoreLabel = () =>
     t(
-      state().jobs.some((job) => job.adminRequired)
+      state().jobs.some((job) => job.blocked)
         ? "openclawId.automationsRestoreEligible"
         : "openclawId.automationsRestore",
     );
@@ -107,27 +107,47 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
                     {t(
                       job().recreate
                         ? "openclawId.automationRecreate"
-                        : job().adminRequired
-                          ? "openclawId.automationAdminRequired"
-                          : job().wasEnabled
-                            ? "openclawId.automationWasOn"
-                            : "openclawId.automationWasOff",
+                        : job().blocked === "unknown"
+                          ? "openclawId.automationUnverified"
+                          : job().blocked === "admin"
+                            ? "openclawId.automationAdminRequired"
+                            : job().wasEnabled
+                              ? "openclawId.automationWasOn"
+                              : "openclawId.automationWasOff",
                     )}
                   </li>
                 )}
               </For>
             </ul>
-            <Show when={canRestore()}>
-              <button
-                type="button"
-                class="btn primary"
-                data-test-id="automation-reset-restore"
-                disabled={state().busy || state().error === "load"}
-                onClick={() => void restore()}
+            <div class="row">
+              <Show
+                when={
+                  state().error !== "load" && state().jobs.some((job) => job.blocked === "unknown")
+                }
               >
-                {restoreLabel()}
-              </button>
-            </Show>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  data-test-id="automation-reset-retry"
+                  aria-label={t("openclawId.automationsRetryVerification")}
+                  disabled={state().busy}
+                  onClick={() => void owner().refresh()}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+              <Show when={canRestore()}>
+                <button
+                  type="button"
+                  class="btn primary"
+                  data-test-id="automation-reset-restore"
+                  disabled={state().busy || state().error === "load"}
+                  onClick={() => void restore()}
+                >
+                  {restoreLabel()}
+                </button>
+              </Show>
+            </div>
           </InlineAlert>
         </Show>
       </section>

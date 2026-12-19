@@ -30,7 +30,7 @@ import {
   normalizeCronFormState,
   validateCronForm,
 } from "./form.ts";
-import { canExecuteCronJob } from "./human-owner.ts";
+import { canExecuteCronJob, retireSharedTransferAccess } from "./human-owner.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
 import { loadCronJobsPage } from "./jobs-full.ts";
 import { retireCronJobsRequest } from "./jobs.ts";
@@ -226,12 +226,12 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
     }
     if (state.cronEditingJob === job && saved.id === job.id) {
       if (state.cronForm === form && !state.cronFormEdited) {
-        startCronEdit(state, saved);
+        startCronEdit(state, retireSharedTransferAccess(saved));
       } else if (state.cronFormEdited) {
         state.cronEditingJob = {
           ...job,
           pendingOwnerProfileId: saved.pendingOwnerProfileId,
-          canAcceptTransfer: undefined,
+          canAcceptTransfer: false,
         };
         if (
           saved.ownerProfileId !== job.ownerProfileId ||
@@ -488,7 +488,8 @@ async function updateCronJobDefinition(
   const selectedJob = state.cronEditingJob;
   const ownsEditor = () => state.cronEditingJob === job && state.cronForm === form;
   try {
-    const { warning, ...updatedJob } = await patchCronJobDefinition(client, job, patch);
+    const { warning, ...saved } = await patchCronJobDefinition(client, job, patch);
+    const updatedJob = retireSharedTransferAccess(saved);
     if (!isCurrent()) {
       return false;
     }

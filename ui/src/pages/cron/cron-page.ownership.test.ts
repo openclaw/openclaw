@@ -214,7 +214,7 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked", "v2", "d
   "offers the correct pending Shared owner action to the %s viewer",
   async (kind) => {
     const job = scheduledJob("weekly", {
-      ownerProfileId: "alex",
+      ownerProfileId: kind === "v2" ? undefined : "alex",
       pendingOwnerProfileId: "gateway-owner",
       configRevision: "offered",
       ...(kind === "v2" || kind === "denied"
@@ -274,6 +274,51 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked", "v2", "d
     }
   },
 );
+
+it("waits for a full read of the saved Shared offer before allowing acceptance", async () => {
+  const job = scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "before" });
+  const saved = { ...job, pendingOwnerProfileId: "gateway-owner", configRevision: "saved" };
+  let current = job;
+  let failed = false;
+  const request = cronRpc({
+    "cron.list": () => {
+      if (failed) {
+        throw new Error("List unavailable");
+      }
+      return cronListResponse([current]);
+    },
+    "cron.get": () => {
+      if (failed) {
+        throw new Error("Job unavailable");
+      }
+      return current;
+    },
+    "cron.update": () => {
+      failed = true;
+      return saved;
+    },
+    "openclawId.status": () => ({ channel: "tunnel", owner: true, connection: { kind: "owner" } }),
+  });
+  const { page, gateway } = mountOwner(request, "gateway-owner", ["operator.admin"]);
+  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  page.selectJob(job, undefined, true);
+  await page.settle();
+  page.patchForm({ ownerProfileId: "gateway-owner" });
+  page.submitForm();
+  await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("saved"));
+  const accept = () => page.querySelector('[data-test-id="cron-accept-transfer"]');
+  await page.settle();
+  expect(accept()).toBeNull();
+  expect(request.mock.calls.some(([method]) => method === "openclawId.status")).toBe(false);
+  failed = false;
+  current = { ...saved, canAcceptTransfer: true };
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(accept()).not.toBeNull());
+  failed = true;
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(accept()).toBeNull());
+  expect(request.mock.calls.filter(([method]) => method === "cron.update")).toHaveLength(1);
+});
 
 it("refreshes Shared eligibility at the same revision and retires it on reconnect", async () => {
   const offer = scheduledJob("weekly", {

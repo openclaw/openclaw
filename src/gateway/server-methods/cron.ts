@@ -75,6 +75,7 @@ import {
   assertHumanCronTargetAccess,
   captureHumanCronAccess,
   cronViewerAccess,
+  humanCronUpdatePatch,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -186,7 +187,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondMissingCronJobId(respond, "cron.update");
       return;
     }
-    const patch: CronJobPatch = normalizedPatch;
     const cfg = context.getRuntimeConfig();
     const currentJob = await context.cron.readJob(jobId);
     const personalEdit =
@@ -204,7 +204,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    const singleField = Object.keys(patch).length === 1;
+    const patch = humanCronUpdatePatch(human, currentJob, normalizedPatch);
+    const singleField = Object.keys(normalizedPatch).length === 1;
     const acceptingOwner =
       candidate.expectedConfigRevision &&
       singleField &&
@@ -378,7 +379,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           assigningSharedOwner && singleField ? candidate.expectedConfigRevision : undefined,
         );
       }
-      assertHumanCronExecutionAccess(human, jobToUpdate, takingOwnership ? undefined : patch);
+      assertHumanCronExecutionAccess(
+        human,
+        jobToUpdate,
+        takingOwnership ? undefined : normalizedPatch,
+        definitionPatch,
+      );
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
       const nextJob = await assertValidCronUpdatePatch({
@@ -686,7 +692,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
-        modelJobPolicy: { config: cfg, jobId, patch },
+        modelJobPolicy: { config: cfg, jobId, patch: normalizedPatch, applied: definitionPatch },
       },
     );
     const operatorSource = keepExecutionSource

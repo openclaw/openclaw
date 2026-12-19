@@ -144,7 +144,7 @@ it("keeps sandbox streams out of bulk restore and asks the owner to recreate the
 });
 
 it("keeps host jobs out of a writer's restore and refreshes for the original profile's admin access", async () => {
-  const eligible = ["ordinary", "stale", "unavailable"].map((id) => ({
+  const candidates = ["ordinary", "stale", "unavailable", "incomplete"].map((id) => ({
     id,
     name: id,
     revision: "reviewed",
@@ -174,10 +174,13 @@ it("keeps host jobs out of a writer's restore and refreshes for the original pro
       schedule: { kind: "on-exit", command: "fixture" },
     }),
   ];
-  let remaining = [...jobs, ...eligible];
+  let remaining = [...jobs, ...candidates];
   const request = cronRpc({
     "cron.listSuspended": () => ({ jobs: remaining }),
     "cron.get": (params) => {
+      if (isRecord(params) && params.id === "incomplete") {
+        return { id: "incomplete", configRevision: "reviewed", schedule: {}, payload: {} };
+      }
       const definition = definitions.find((job) => isRecord(params) && params.id === job.id);
       if (!definition) {
         throw new Error("Unavailable");
@@ -185,14 +188,8 @@ it("keeps host jobs out of a writer's restore and refreshes for the original pro
       return definition;
     },
     "cron.reauthorize": () => {
-      remaining = jobs;
-      return {
-        restored: [{ id: "ordinary", enabled: true }],
-        skipped: [
-          { id: "stale", reason: "changed" },
-          { id: "unavailable", reason: "unavailable" },
-        ],
-      };
+      remaining = remaining.filter(({ id }) => id !== "ordinary");
+      return { restored: [{ id: "ordinary", enabled: true }], skipped: [] };
     },
   });
   const { gateway, page } = mountCronPage(request);
@@ -203,17 +200,26 @@ it("keeps host jobs out of a writer's restore and refreshes for the original pro
       `${name} — Sign in with the original profile and administrator access`,
     );
   }
+  for (const { name } of candidates.slice(1)) {
+    expect(page.querySelector(review)?.textContent).toContain(
+      `${name} — Couldn’t verify this automation`,
+    );
+  }
   expect(page.querySelector(restore)?.textContent).toContain("Restore eligible automations");
   click(restore);
   await shown(confirm);
   click(confirm);
   await waitForSolid(() => expect(page.querySelector(restore)).toBeNull());
   expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toEqual([
-    ["cron.reauthorize", { jobs: eligible.map(({ id, revision }) => ({ id, revision })) }],
+    ["cron.reauthorize", { jobs: [{ id: "ordinary", revision: "reviewed" }] }],
   ]);
-  await automationRecovery(gateway).refresh();
-  expect(page.querySelector(restore)).toBeNull();
   expect(page.querySelector(review)?.textContent).toContain("administrator access");
+  definitions.push(
+    createCronViewJob("unavailable", { enabled: false, configRevision: "reviewed" }),
+  );
+  click('[data-test-id="automation-reset-retry"]');
+  await shown(restore);
+  expect(page.querySelector(review)?.textContent).not.toContain("unavailable — Couldn’t verify");
   gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
   await shown(restore);
   expect(page.querySelector(review)?.textContent).not.toContain("administrator access");
@@ -221,7 +227,10 @@ it("keeps host jobs out of a writer's restore and refreshes for the original pro
 });
 
 it("retires the review and its pending confirmation on access loss", async () => {
-  const request = cronRpc({ "cron.listSuspended": () => ({ jobs }) });
+  const request = cronRpc({
+    "cron.listSuspended": () => ({ jobs }),
+    "cron.get": () => createCronViewJob("one", { enabled: false, configRevision: "rev1" }),
+  });
   const { gateway, page } = mountCronPage(request);
   gateway.emitSnapshot({ hello: operatorHello(["operator.write"]) });
   await shown(review);

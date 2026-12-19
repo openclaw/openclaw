@@ -6,6 +6,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { retireSharedTransferAccess } from "./human-owner.ts";
 import { readCronStatus } from "./state.ts";
 import type { CronState } from "./types.ts";
 
@@ -72,15 +73,19 @@ export async function loadCronStatus(
   const selectedJobRead = selectedJob
     ? client.request<CronJob>("cron.get", { id: selectedJob.id }).then(
         (fresh) => {
-          if (ownsSelectedJob() && fresh.id === selectedJob.id) {
+          if (ownsSelectedJob()) {
+            if (fresh?.id !== selectedJob.id) {
+              state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+              return;
+            }
             selectedJob.state = fresh.state;
             if (
               fresh.configRevision !== selectedJob.configRevision ||
               fresh.ownerProfileId !== selectedJob.ownerProfileId
             ) {
               opts?.onDefinitionChanged?.(fresh);
-              if (ownsSelectedJob() && selectedJob.canAcceptTransfer) {
-                state.cronEditingJob = { ...selectedJob, canAcceptTransfer: false };
+              if (ownsSelectedJob()) {
+                state.cronEditingJob = retireSharedTransferAccess(selectedJob);
               }
             } else if (
               fresh.configRevision &&
@@ -98,8 +103,11 @@ export async function loadCronStatus(
           }
         },
         (error: unknown) => {
-          if (ownsSelectedJob() && request.reportErrors && (!opts?.coalesce || !request.queued)) {
-            state.cronError = formatUiError(error);
+          if (ownsSelectedJob()) {
+            state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+            if (request.reportErrors && (!opts?.coalesce || !request.queued)) {
+              state.cronError = formatUiError(error);
+            }
           }
         },
       )

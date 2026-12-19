@@ -144,7 +144,12 @@ export function resolveCronMutationCommitGuard(
   },
   options?: {
     assertCurrent?: () => void;
-    modelJobPolicy?: { config: OpenClawConfig; jobId: string; patch?: CronJobPatch };
+    modelJobPolicy?: {
+      config: OpenClawConfig;
+      jobId: string;
+      patch?: CronJobPatch;
+      applied?: CronJobPatch;
+    };
   },
 ): () => void {
   const { client, context } = request;
@@ -171,7 +176,12 @@ export function resolveCronMutationCommitGuard(
       }
       assertHumanCronJobAccess(jobScope.human, job, jobScope.acceptingOwner);
       if (options?.modelJobPolicy) {
-        assertHumanCronExecutionAccess(jobScope.human, job, options.modelJobPolicy.patch);
+        assertHumanCronExecutionAccess(
+          jobScope.human,
+          job,
+          options.modelJobPolicy.patch,
+          options.modelJobPolicy.applied,
+        );
       }
     }
     if (identity && options?.modelJobPolicy) {

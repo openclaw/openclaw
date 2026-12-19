@@ -136,7 +136,8 @@ export function cronViewerAccess(
   return {
     canManage,
     canAcceptTransfer: Boolean(
-      current?.ownerProfileId &&
+      current &&
+      !current.openClawIdSuspension &&
       human.transferRecipient(current) === view.pendingOwnerProfileId &&
       resolveCronJobConfigRevision(current) === view.configRevision,
     ),
@@ -241,21 +242,43 @@ export async function prepareCronOwnerChange(
   };
 }
 
-export function assertHumanCronExecutionAccess(
-  human: HumanCronAccess,
-  job: CronStoredJob,
-  patch?: CronJobPatch,
-): void {
-  if (human.canManageAny) {
-    return;
-  }
-  const hostCommand =
+function isHostCommand(job: CronStoredJob, patch?: CronJobPatch) {
+  return (
     job.payload.kind === "command" ||
     job.schedule.kind === "on-exit" ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox);
-  if (!hostCommand) {
+    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
+  );
+}
+
+function isPassiveControl([key, value]: [string, unknown]) {
+  return (
+    key === "name" ||
+    key === "ownerProfileId" ||
+    key === "displayName" ||
+    key === "description" ||
+    (key === "enabled" && value === false)
+  );
+}
+
+export function humanCronUpdatePatch(
+  human: HumanCronAccess,
+  job: CronStoredJob,
+  submitted: CronJobPatch,
+): CronJobPatch {
+  return !human.canManageAny && isHostCommand(job, submitted)
+    ? Object.fromEntries(Object.entries(submitted).filter(isPassiveControl))
+    : submitted;
+}
+
+export function assertHumanCronExecutionAccess(
+  human: HumanCronAccess,
+  job: CronStoredJob,
+  patch?: CronJobPatch,
+  applied?: CronJobPatch,
+): void {
+  if (human.canManageAny || !isHostCommand(job, patch)) {
     return;
   }
   const currentFields = new Map(Object.entries(job));
@@ -269,6 +292,7 @@ export function assertHumanCronExecutionAccess(
   const passivePatch =
     patch &&
     !replacesToolAuthority &&
+    (!applied || Object.entries(applied).every(isPassiveControl)) &&
     patch.enabled !== true &&
     !cronUpdateRequiresStreamExecAuthority(patch, job) &&
     Object.entries(patch).every(
@@ -278,11 +302,7 @@ export function assertHumanCronExecutionAccess(
           job.schedule.kind === "on-exit" &&
           job.deleteAfterRun === undefined &&
           value === false) ||
-        key === "name" ||
-        key === "ownerProfileId" ||
-        key === "displayName" ||
-        key === "description" ||
-        (key === "enabled" && patch.enabled === false),
+        isPassiveControl([key, value]),
     );
   if (!passivePatch) {
     throw new CronPermissionRefusal("automation-host-command-admin-only", {

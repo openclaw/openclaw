@@ -30,6 +30,7 @@ import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronAddOptions } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronJobCreate, CronJobPatch } from "../../cron/types.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -1092,7 +1093,7 @@ it("checks the Shared owner generation and host approval on each reset review it
     authority: { ...previous, generation: "current", grantId: "active" },
   };
   await withSharedOwner(
-    async ({ cron, writer, admin, source, invoke, readJobs, stateDir, context }) => {
+    async ({ cron, writer, admin, source, invoke, readJobs, stateDir, context, rpc }) => {
       const actor = (id: string) => ({ type: "human", source: "profile", id }) as const;
       const call = (client: GatewayClient, method: string, params: Record<string, unknown>) =>
         invoke(method, params, undefined, undefined, client);
@@ -1112,6 +1113,7 @@ it("checks the Shared owner generation and host approval on each reset review it
         });
       const old = await addPrevious("gateway-owner", jobInput);
       const ordinary = await addPrevious(profileId, jobInput);
+      await cron.update(ordinary.id, {}, { offerOwnerProfileId: "gateway-owner" });
       const host = await addPrevious(profileId, commandJob);
       const active = await cron.add(jobInput, {
         createdActor: actor("gateway-owner"),
@@ -1134,6 +1136,8 @@ it("checks the Shared owner generation and host approval on each reset review it
       });
       expect((await call(writer, "cron.listSuspended", {}))[1]).toEqual({ jobs: [] });
       expectDenied(await call(admin, "cron.update", edit), "Reauthorize");
+      const blocked = await expectSharedOfferAccess(context, admin, ordinary.id, false);
+      await expect(rpc(admin, blocked)).rejects.toThrow("Reauthorize");
       expect(await readJobs()).toEqual(before);
       const { client } = await recoveryFixture(stateDir, profileId, {
         context,
@@ -1186,6 +1190,13 @@ it("checks the Shared owner generation and host approval on each reset review it
         scopes: ["operator.write"],
       });
       expect(restored.operatorSource?.source.snapshot.openclawIdPrincipal).toBeUndefined();
+      const accept = await expectSharedOfferAccess(context, admin, ordinary.id, true);
+      await expect(rpc(admin, blocked)).rejects.toThrow();
+      await rpc(admin, accept);
+      expect(cron.getJob(ordinary.id)).toMatchObject({
+        ownerProfileId: "gateway-owner",
+        enabled: false,
+      });
     },
     0,
     current,
@@ -1240,6 +1251,55 @@ it.each(["stream", "on-exit"] as const)(
         description: "Edit",
         enabled: false,
       });
+    });
+  },
+);
+
+it.each(["on-exit", "stream"] as const)(
+  "preserves legacy tools and the pinned account on passive %s saves",
+  async (kind) => {
+    await withSharedOwner(async ({ context, invoke, readJobs }) => {
+      const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+      const job = {
+        ...createCronJob({
+          ...jobInput,
+          ownerProfileId: expectDefined(owner.authenticatedUserProfile, "owner").profileId,
+          schedule:
+            kind === "stream" ? { kind, command: ["fixture"] } : { kind, command: "fixture" },
+          payload: {
+            kind: "agentTurn",
+            message: "Read notes",
+            model: "openai/gpt-5",
+            toolsAllow: ["read"],
+            toolsAllowIsDefault: true,
+          },
+        }),
+        inferenceBinding: {
+          version: 1,
+          source: "user",
+          provider: "openai",
+          profileId: "openai:work",
+        },
+      };
+      await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+      await context.cron.status();
+      const read = async () => expectDefined((await readJobs()).jobs[0], "legacy job");
+      const before = await read();
+      const update = (patch: CronJobPatch) =>
+        invoke("cron.update", { id: job.id, patch }, undefined, undefined, owner);
+      expectDenied(await update({ agentId: "changed", enabled: false }), "operator.admin");
+      expect(await read()).toEqual(before);
+      for (const echo of [{ agentId: job.agentId }, { payload: job.payload }]) {
+        const response = await update({ ...echo, enabled: false, description: "Paused" });
+        expect(response[0], response[2]?.message).toBe(true);
+        const saved = await read();
+        expect(saved.description).toBe("Paused");
+        expect.soft(saved.payload).toEqual(before.payload);
+        expect.soft(saved.scheduledToolPolicy).toBeUndefined();
+        expect.soft(resolveCronRunToolsAllow(saved)).toEqual(["read"]);
+        expect.soft(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe("openai:work");
+        expect.soft(saved.operatorSource).toEqual(before.operatorSource);
+      }
     });
   },
 );
@@ -1703,6 +1763,60 @@ async function sharedCronList(
   );
   return respond.mock.calls[0]?.[1];
 }
+
+async function expectSharedOfferAccess(
+  context: ReturnType<typeof createPolicyFixture>["context"],
+  client: GatewayClient,
+  id: string,
+  canAcceptTransfer: boolean,
+) {
+  const job = expectDefined(context.cron.getJob(id), "pending offer");
+  const configRevision = resolveCronJobConfigRevision(job);
+  const expected = {
+    id,
+    configRevision,
+    pendingOwnerProfileId: "gateway-owner",
+    canAcceptTransfer,
+  };
+  const page = await sharedCronList(context, client, false);
+  expect(page).toMatchObject({ jobs: expect.arrayContaining([expect.objectContaining(expected)]) });
+  const read = await dispatchGatewayRequestInProcess(
+    "cron.get",
+    { id },
+    {
+      client,
+      context,
+      hasCurrentClientAuthority: () => true,
+    },
+  );
+  expect(read).toMatchObject(expected);
+  return { id, expectedConfigRevision: configRevision, patch: { ownerProfileId: "gateway-owner" } };
+}
+
+it("offers an ownerless automation to the verified Shared recipient", async () => {
+  await withSharedOwner(async ({ cron, admin, tokenAdmin, rpc, context }) => {
+    const job = await cron.add({ ...jobInput, enabled: true });
+    expect(job.ownerProfileId).toBeUndefined();
+    await rpc(admin, {
+      id: job.id,
+      expectedConfigRevision: resolveCronJobConfigRevision(job),
+      patch: { ownerProfileId: "gateway-owner", name: job.name, payload: job.payload },
+    });
+    expect(cron.getJob(job.id)?.ownerProfileId).toBeUndefined();
+    const accept = await expectSharedOfferAccess(context, admin, job.id, true);
+    await expectSharedOfferAccess(context, tokenAdmin, job.id, false);
+    await expect(rpc(tokenAdmin, accept)).rejects.toThrow();
+    await rpc(admin, accept);
+    const saved = cron.getJob(job.id);
+    expect(saved?.pendingOwnerProfileId).toBeUndefined();
+    expect(saved).toMatchObject({
+      ownerProfileId: "gateway-owner",
+      enabled: true,
+      state: job.state,
+    });
+    expect(saved?.operatorSource?.source.snapshot.profileId).toBe("gateway-owner");
+  });
+});
 
 it("projects a pending Shared offer for the current browser after each cached read", async () => {
   const browser: OpenClawIdTunnelPrincipal = {

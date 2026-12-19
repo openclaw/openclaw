@@ -16,6 +16,7 @@ import {
   canManageCronJob,
   canAcceptCronTransfer,
   isSharedCronOwnerConnection,
+  retireSharedTransferAccess,
   canExecuteCronJob,
 } from "../../lib/cron/human-owner.ts";
 import {
@@ -110,6 +111,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       !scope ||
       sharedOwner !== undefined ||
       job?.pendingOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
+      !job.configRevision ||
       job.canAcceptTransfer !== undefined ||
       !canCreateCron() ||
       context().gateway.snapshot.selfUser?.identity?.id !== GATEWAY_OWNER_PROFILE_ID
@@ -209,9 +211,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         invalidateCronMutation(cron);
         sharedOwner = undefined;
         const retireViewer = (job: CronJob) => ({
-          ...job,
+          ...retireSharedTransferAccess(job),
           canManage: undefined,
-          canAcceptTransfer: job.canAcceptTransfer === undefined ? undefined : false,
         });
         cron.cronJobs = cron.cronJobs.map(retireViewer);
         if (cron.cronEditingJob) {

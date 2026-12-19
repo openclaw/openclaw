@@ -253,6 +253,17 @@ describe("cron ownership access matrix", () => {
       });
     });
 
+    it("rejects an unfiltered agent selection when an ordinary job becomes a host job", async () => {
+      await expectHostRefusal((ownerProfileId) => {
+        const job = createCronJob({ ownerProfileId, agentId: "main", enabled: false });
+        return {
+          job,
+          changed: { ...job, schedule: { kind: "on-exit", command: "fixture" } },
+          patch: { agentId: job.agentId, enabled: false },
+        };
+      });
+    });
+
     it("rechecks captured host tool provenance", async () => {
       await expectHostRefusal((ownerProfileId) => {
         const job = createCronJob({

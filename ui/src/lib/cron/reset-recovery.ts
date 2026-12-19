@@ -17,11 +17,11 @@ type SuspendedAutomation = {
   name: string;
   wasEnabled: boolean;
   recreate?: true;
-  adminRequired?: true;
+  blocked?: "admin" | "unknown";
 };
 
 export function canRestoreAutomation(job: SuspendedAutomation) {
-  return !job.recreate && !job.adminRequired;
+  return !job.recreate && !job.blocked;
 }
 
 type Reauthorization = {
@@ -109,18 +109,28 @@ function createRecovery(gateway: ApplicationGateway) {
         if (!current(request)) {
           return;
         }
-        const definition =
-          checkHost && !job.recreate
-            ? await connection.request<CronJob>("cron.get", { id: job.id }).catch(() => undefined)
-            : undefined;
-        const adminRequired =
-          definition?.id === job.id &&
-          definition.configRevision === job.revision &&
-          definition.payload &&
-          definition.schedule &&
-          (definition.schedule.kind !== "stream" || definition.streamExecutionHost === "gateway") &&
-          !canExecuteCronJob(gateway, definition);
-        reviewed.push(adminRequired ? { ...job, adminRequired: true } : job);
+        if (!checkHost || job.recreate) {
+          reviewed.push(job);
+          continue;
+        }
+        const definition = await connection
+          .request<CronJob>("cron.get", { id: job.id })
+          .catch(() => undefined);
+        if (
+          !definition ||
+          definition.id !== job.id ||
+          !job.revision ||
+          definition.configRevision !== job.revision ||
+          !definition.payload?.kind ||
+          !definition.schedule?.kind ||
+          (definition.schedule.kind === "stream" && definition.streamExecutionHost !== "gateway")
+        ) {
+          reviewed.push({ ...job, blocked: "unknown" });
+        } else {
+          reviewed.push(
+            canExecuteCronJob(gateway, definition) ? job : { ...job, blocked: "admin" },
+          );
+        }
       }
       if (current(request)) {
         publish({
