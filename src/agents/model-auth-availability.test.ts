@@ -698,3 +698,36 @@ describe("credential readiness and retry reasons", () => {
     },
   );
 });
+
+it("does not advertise public model availability from a private audio profile or its prepared material", () => {
+  const profileId = "openai:audio";
+  const cfg: OpenClawConfig = {
+    auth: { profiles: { [profileId]: { provider: "openai", mode: "api_key" } } },
+    tools: {
+      media: {
+        audio: { baseUrl: "https://transcription.example.test/v1" },
+        models: [{ provider: "openai", profile: profileId, capabilities: ["audio"] }],
+      },
+    },
+  };
+  const store = authStore({ [profileId]: keyProfile("private-key") });
+  const ref = { modelId: "gpt-5.5", ...platformRoute };
+  expectAuth({ cfg, store, ref }).toMatchObject({ availability: false });
+  expectAuth({
+    cfg,
+    store,
+    ref,
+    preparedRuntimeAuthMaterializations: [materialization("gpt-5.5", "api-key", profileId)],
+  }).toMatchObject({ availability: false });
+  store.profiles["openai:chat"] = keyProfile("chat-key");
+  expectAuth({ cfg, store, ref }).toMatchObject({
+    availability: true,
+    selectedProfileId: "openai:chat",
+  });
+  store.order = { openai: [profileId] };
+  expectAuth({ cfg, store, ref }).toMatchObject({ availability: false });
+  expectAuth({ cfg, store, ref: { ...ref, pinnedProfileId: profileId } }).toMatchObject({
+    availability: true,
+    selectedProfileId: profileId,
+  });
+});

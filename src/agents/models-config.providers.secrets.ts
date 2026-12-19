@@ -15,6 +15,7 @@ import {
   isNonSecretApiKeyMarker,
   resolveOAuthApiKeyMarker,
 } from "./model-auth-markers.js";
+import { createMediaEndpointProfileFilter } from "./model-auth-media-endpoint.js";
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
@@ -115,6 +116,7 @@ function resolveCatalogAuthProfileOrder(params: {
   env: NodeJS.ProcessEnv;
   provider: string;
   store: AuthProfileStore;
+  acceptsProfile: ReturnType<typeof createMediaEndpointProfileFilter>;
 }): string[] {
   return resolveAuthProfileOrder({
     cfg: params.config,
@@ -124,6 +126,12 @@ function resolveCatalogAuthProfileOrder(params: {
       config: params.config,
       env: params.env,
     },
+    candidateFilter: (profileId) =>
+      params.acceptsProfile({
+        provider: params.provider,
+        profileId,
+        profile: params.store.profiles[profileId],
+      }),
     cooldownScope: "all-models",
     readinessMode: "read-only",
   });
@@ -147,6 +155,7 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
   config?: OpenClawConfig,
   workspaceDir?: string,
   selectedProfileIds?: ReadonlyMap<string, string>,
+  agentId?: string,
 ): ProviderApiKeyResolver {
   const resolveConfiguredOrEnvironment = createProviderApiKeyResolver(
     env,
@@ -154,13 +163,29 @@ export function createProviderApiKeyResolverFromPreparedCredentials(
     config,
     undefined,
     workspaceDir,
+    env,
+    agentId,
   );
+  const acceptsProfile = createMediaEndpointProfileFilter({ config, env, workspaceDir, agentId });
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider: string) => {
     const authProvider = resolveProviderIdForAuthFromCaches(provider, getLookupCaches());
     const credential = credentials[authProvider];
     const profileId = selectedProfileIds?.get(authProvider);
-    if (!credential) {
+    const configured = resolveProviderConfigSecretInput(config, provider);
+    if (
+      !credential ||
+      (profileId &&
+        !acceptsProfile({
+          provider,
+          profileId,
+          profile: credential,
+          boundProfileId:
+            !configured.ref && configured.providerConfig?.apiKey === profileId
+              ? profileId
+              : undefined,
+        }))
+    ) {
       return resolveConfiguredOrEnvironment(provider);
     }
     if (credential.type === "oauth") {
@@ -218,7 +243,9 @@ export function createProviderApiKeyResolver(
   sourceConfigForSecrets?: OpenClawConfig,
   workspaceDir?: string,
   syntheticAuthEnv = env,
+  agentId?: string,
 ): ProviderApiKeyResolver {
+  const acceptsProfile = createMediaEndpointProfileFilter({ config, env, workspaceDir, agentId });
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider: string) => {
     const lookupCaches = getLookupCaches();
@@ -250,6 +277,7 @@ export function createProviderApiKeyResolver(
         env,
         provider,
         store: authStore,
+        acceptsProfile,
       }),
     });
     return fromProfiles?.apiKey
@@ -270,7 +298,9 @@ export function createProviderAuthResolver(
   sourceConfigForSecrets?: OpenClawConfig,
   workspaceDir?: string,
   syntheticAuthEnv = env,
+  agentId?: string,
 ): ProviderAuthResolver {
+  const acceptsProfile = createMediaEndpointProfileFilter({ config, env, workspaceDir, agentId });
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider, options) => {
     const lookupCaches = getLookupCaches();
@@ -317,6 +347,7 @@ export function createProviderAuthResolver(
       env,
       provider,
       store: authStore,
+      acceptsProfile,
     });
     for (const id of ids) {
       if (excludedProfileIds.has(id)) {

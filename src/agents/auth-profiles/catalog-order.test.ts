@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { modelDefinition } from "../model-auth.fixtures.test-support.js";
 import {
   createProviderApiKeyResolver,
+  createProviderApiKeyResolverFromPreparedCredentials,
   createProviderAuthResolver,
 } from "../models-config.providers.secrets.js";
 import {
@@ -162,5 +164,139 @@ describe("provider catalog auth order", () => {
       mode: "api_key",
       profileId: profileB,
     });
+  });
+});
+
+const audioEndpoint = "https://transcription.example.test/v1";
+function audioConfig(inherited = false): OpenClawConfig {
+  return {
+    auth: { profiles: { [first]: { provider: "openai", mode: "api_key" } } },
+    tools: {
+      media: {
+        ...(inherited ? { audio: { baseUrl: audioEndpoint } } : {}),
+        models: [
+          {
+            provider: "openai",
+            profile: first,
+            capabilities: ["audio"],
+            ...(!inherited ? { baseUrl: audioEndpoint } : {}),
+          },
+        ],
+      },
+    },
+  };
+}
+const audioStore = () =>
+  createAuthProfileStoreFixture({
+    [first]: createApiKeyCredential("openai", "audio-key"),
+    [second]: createApiKeyCredential("openai", "chat-key"),
+  });
+
+describe("catalog credentials for audio endpoints", () => {
+  it.each([false, true])(
+    "skips a saved audio declaration before preferring declared profiles (inherited=%s)",
+    (inherited) => {
+      const cfg = audioConfig(inherited);
+      for (const resolve of resolvers) {
+        expect(resolve({}, audioStore(), cfg)("openai")).toMatchObject({
+          profileId: second,
+          discoveryApiKey: "chat-key",
+        });
+        expect(
+          resolve(
+            {},
+            createAuthProfileStoreFixture({
+              [first]: createApiKeyCredential("openai", "audio-key"),
+            }),
+            cfg,
+          )("openai").apiKey,
+        ).toBeUndefined();
+      }
+      expect(
+        createProviderApiKeyResolverFromPreparedCredentials(
+          {},
+          { openai: { type: "api_key", key: "audio-key" } },
+          cfg,
+          undefined,
+          new Map([["openai", first]]),
+        )("openai").apiKey,
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([{ order: [] }, { order: [first] }])(
+    "does not widen an explicit order after filtering ($order)",
+    ({ order }) => {
+      const cfg = audioConfig();
+      const store = audioStore();
+      store.order = { openai: order };
+      for (const resolve of resolvers) {
+        expect(resolve({}, store, cfg)("openai").apiKey).toBeUndefined();
+      }
+    },
+  );
+
+  it("uses the catalog destination, not a model override, and preserves shared and direct auth", () => {
+    const cfg = audioConfig();
+    cfg.models = {
+      providers: {
+        openai: {
+          baseUrl: "https://api.openai.com/v1",
+          models: [
+            modelDefinition("private-chat", { baseUrl: audioEndpoint, api: "openai-completions" }),
+          ],
+        },
+      },
+    };
+    for (const resolve of resolvers) {
+      expect(resolve({}, audioStore(), cfg)("openai").profileId).toBe(second);
+      const shared = structuredClone(cfg);
+      shared.models!.providers!.openai!.baseUrl = audioEndpoint;
+      delete shared.tools!.media!.models![0]!.baseUrl;
+      expect(resolve({}, audioStore(), shared)("openai").profileId).toBe(first);
+      shared.models!.providers!.openai!.baseUrl = "https://api.openai.com/v1";
+      shared.tools!.media!.models![0]!.baseUrl = audioEndpoint;
+      shared.models!.providers!.openai!.apiKey = first;
+      expect(resolve({}, audioStore(), shared)("openai").profileId).toBe(first);
+      shared.models!.providers!.openai!.apiKey = "direct-key";
+      expect(resolve({}, audioStore(), shared)("openai").discoveryApiKey).toBe("direct-key");
+      expect(
+        resolve({ OPENAI_API_KEY: "env-key" }, { version: 1, profiles: {} }, cfg)("openai")
+          .discoveryApiKey,
+      ).toBe("env-key");
+    }
+  });
+
+  it("honors only an agent's pin on the catalog route", () => {
+    const cfg = audioConfig();
+    cfg.agents = {
+      entries: {
+        main: { model: `openai/gpt-5.5@${first}` },
+        other: {},
+      },
+    };
+    for (const resolve of resolvers) {
+      expect(
+        resolve({}, audioStore(), cfg, undefined, undefined, {}, "main")("openai").profileId,
+      ).toBe(first);
+      expect(
+        resolve({}, audioStore(), cfg, undefined, undefined, {}, "other")("openai").profileId,
+      ).toBe(second);
+    }
+    cfg.models = {
+      providers: {
+        openai: {
+          baseUrl: "https://api.openai.com/v1",
+          models: [
+            modelDefinition("gpt-5.5", { baseUrl: audioEndpoint, api: "openai-completions" }),
+          ],
+        },
+      },
+    };
+    for (const resolve of resolvers) {
+      expect(
+        resolve({}, audioStore(), cfg, undefined, undefined, {}, "main")("openai").profileId,
+      ).toBe(second);
+    }
   });
 });

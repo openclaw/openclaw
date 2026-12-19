@@ -37,7 +37,7 @@ usage or connection results, not sign-out instructions.
 
 ## Stable check reason codes
 
-Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
+Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`, `skipped`) plus a stable `reasonCode` when the check never reached a model call:
 
 | `reasonCode`             | Meaning                                                                             |
 | ------------------------ | ----------------------------------------------------------------------------------- |
@@ -49,6 +49,7 @@ Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `t
 | `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
 | `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
 | `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
+| `media_endpoint`         | Check skipped: this audio-only profile is used on a different server.               |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 

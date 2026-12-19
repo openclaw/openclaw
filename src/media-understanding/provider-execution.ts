@@ -1,4 +1,3 @@
-import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
   collectProviderApiKeysForExecution,
@@ -14,10 +13,7 @@ import {
 import type { OpenClawConfig } from "../config/types.js";
 import type { ConfiguredProviderRequest } from "../config/types.provider-request.js";
 import { parseSecretRef, type SecretInput } from "../config/types.secrets.js";
-import type {
-  MediaUnderstandingConfig,
-  MediaUnderstandingModelConfig,
-} from "../config/types.tools.js";
+import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
   providerOperationRetryConfig,
@@ -28,6 +24,10 @@ import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtim
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { resolveOpenAiAudioAuthModelApi } from "./openai-audio-api.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
+import {
+  resolveProviderRequestEndpoint,
+  type ProviderRequestContextParams,
+} from "./provider-request-endpoint.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveCliModelEntry } from "./resolve.js";
 import type { AudioTranscriptionRequest, MediaUnderstandingCapability } from "./types.js";
@@ -72,22 +72,6 @@ export function resolveMediaRequestHeaders(
   return Object.fromEntries(
     Object.entries(headers ?? {}).filter(([name]) => !authHeaders.has(name.toLowerCase())),
   );
-}
-
-type ProviderRequestContextParams = {
-  cfg: OpenClawConfig;
-  entry: MediaUnderstandingModelConfig;
-  config?: MediaUnderstandingConfig;
-  providerId: string;
-};
-
-export function resolveProviderRequestEndpoint(params: ProviderRequestContextParams) {
-  const providerConfig = findNormalizedProviderValue(
-    params.cfg.models?.providers,
-    params.providerId,
-  );
-  const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
-  return { providerConfig, baseUrl };
 }
 
 export function resolveProviderRequestContext(params: ProviderRequestContextParams) {

@@ -291,7 +291,15 @@ export async function loadSelectedProviderAccountCatalog(params: {
     },
   };
   const preparedAuth = await withCurrentReadAuthority(authority, () =>
-    createProviderAuthResolver(process.env, selectedStore, selectedConfig)(providerId),
+    createProviderAuthResolver(
+      process.env,
+      selectedStore,
+      selectedConfig,
+      undefined,
+      params.workspaceDir,
+      process.env,
+      resolveRegisteredAgentIdForDir(params.agentDir),
+    )(providerId),
   );
   const lockedAuth: ReturnType<typeof createProviderAuthResolver> = (requested, options) => {
     assertCurrent();

@@ -60,6 +60,7 @@ import {
 } from "./model-auth-env-vars.js";
 import { resolveProviderEnvAuthEvidence } from "./model-auth-env.js";
 import { isSecretRefHeaderValueMarker } from "./model-auth-markers.js";
+import { createMediaEndpointProfileFilter } from "./model-auth-media-endpoint.js";
 import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -155,6 +156,12 @@ export function createModelAuthAvailabilityResolver(
       pluginMetadataSnapshot: params.metadataSnapshot,
     }) === "plugin";
   const env = params.env ?? process.env;
+  const acceptsProfile = createMediaEndpointProfileFilter({
+    config: params.cfg,
+    env,
+    agentId: params.agentId,
+    workspaceDir: params.workspaceDir,
+  });
   const now = Date.now();
   const isExternalCliProvider = (provider: string) =>
     EXTERNAL_CLI_REFRESH_PROVIDER_IDS.has(normalizeProviderIdForAuth(provider));
@@ -267,7 +274,7 @@ export function createModelAuthAvailabilityResolver(
   const profileOrder = (provider: string, ref: ModelAuthAvailabilityRef) => {
     const { modelId: forModel, preferredProfileId, pinnedProfileId } = ref;
     const normalized = normalizeProvider(provider);
-    const cacheKey = `${normalized}\u0000${forModel ?? ""}\u0000${preferredProfileId ?? ""}\u0000${pinnedProfileId ?? ""}`;
+    const cacheKey = `${normalized}\u0000${forModel ?? ""}\u0000${preferredProfileId ?? ""}\u0000${pinnedProfileId ?? ""}\u0000${ref.api ?? ""}\u0000${ref.baseUrl ?? ""}`;
     const cached = orderCache.get(cacheKey);
     if (cached) {
       return cached;
@@ -280,6 +287,15 @@ export function createModelAuthAvailabilityResolver(
         preferredProfile: preferredProfileId,
         forModel,
         readinessMode: "read-only",
+        candidateFilter: (profileId) =>
+          profileId === pinnedProfileId ||
+          acceptsProfile({
+            provider: normalized,
+            profileId,
+            profile: store.profiles[profileId],
+            model: ref.modelId,
+            route: ref,
+          }),
       }),
       pinnedProfileId,
     );
@@ -339,6 +355,24 @@ export function createModelAuthAvailabilityResolver(
     }
     const storedCredential = store.profiles[profileId];
     if (!storedCredential) {
+      return false;
+    }
+    const binding = resolveProviderEntryApiKeyProfileReference({
+      cfg: params.cfg,
+      provider,
+      store,
+    });
+    if (
+      target.pinnedProfileId !== profileId &&
+      !acceptsProfile({
+        provider,
+        profileId,
+        profile: storedCredential,
+        model: target.modelId,
+        route: target,
+        boundProfileId: binding.kind === "profile" ? binding.profileId : undefined,
+      })
+    ) {
       return false;
     }
     const credential = runtimeCredentials.overlay(profileId, storedCredential);
@@ -1012,7 +1046,17 @@ export function createModelAuthAvailabilityResolver(
       const selectedRoute = routeResolution.routes.find((route) =>
         materializationMatchesRoute(materialized, route),
       );
-      if (selectedRoute) {
+      if (
+        selectedRoute &&
+        (!materialized.authProfileId ||
+          acceptsProfile({
+            provider,
+            profileId: materialized.authProfileId,
+            profile: store.profiles[materialized.authProfileId],
+            model: ref.modelId,
+            route: selectedRoute,
+          }))
+      ) {
         return {
           availability: true,
           routeResolution,

@@ -13,6 +13,7 @@ import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner
 import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { augmentModelCatalogWithProviderPlugins } from "../plugins/provider-runtime.runtime.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
+import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { resolveEligibleManifestCatalogPlugins } from "./model-catalog-manifest.js";
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
@@ -427,6 +428,7 @@ export async function buildPreparedModelCatalogSnapshot(
       cfg,
       workspaceDir,
       params.selectedProfileIds,
+      resolveRegisteredAgentIdForDir(params.agentDir, env),
     );
     const resolveProviderApiKey = (providerId?: string) =>
       providerId?.trim()

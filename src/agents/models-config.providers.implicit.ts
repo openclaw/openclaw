@@ -35,6 +35,7 @@ import { getPluginRuntimeLoadContextState } from "../plugins/runtime/load-contex
 import { resolveManifestSyntheticAuthProviderRefState } from "../plugins/synthetic-auth.runtime.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
+import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
@@ -679,6 +680,7 @@ export async function resolveImplicitProviders(
     sourceConfigForSecrets,
     params.workspaceDir,
     discoveryAuthEnv,
+    resolveRegisteredAgentIdForDir(params.agentDir, env),
   ] as const;
   const metadata = params.pluginMetadataSnapshot;
   const context: ImplicitProviderContext = {

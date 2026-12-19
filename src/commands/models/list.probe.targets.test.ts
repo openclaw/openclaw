@@ -10,7 +10,6 @@ import { withEnvAsync } from "../../test-utils/env.js";
 
 let mockStore: AuthProfileStore;
 let mockAgentStore: AuthProfileStore | undefined;
-let mockProbeCatalog: ModelCatalogEntry[] | undefined;
 let mockPublishedCatalog: ModelCatalogSnapshot | undefined;
 const loadModelCatalogMock = vi.fn<() => Promise<ModelCatalogEntry[]>>(async () => []);
 
@@ -24,19 +23,12 @@ const resolveSecretRefStringMock = vi.fn(async () => "resolved-secret");
 type ProviderAuthInput = { cfg: OpenClawConfig; provider: string };
 
 vi.mock("../../agents/prepared-model-catalog.js", () => ({
-  readPreparedModelCatalog: loadModelCatalogMock,
+  loadPreparedModelCatalogSnapshot: async () => ({
+    entries: await loadModelCatalogMock(),
+    routeVariants: [],
+  }),
   getPreparedModelCatalogSnapshot: () => mockPublishedCatalog,
 }));
-vi.mock("./list.probe.models.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./list.probe.models.js")>();
-  return {
-    ...actual,
-    loadProbeModelCatalog: (...params: Parameters<typeof actual.loadProbeModelCatalog>) =>
-      mockProbeCatalog === undefined
-        ? actual.loadProbeModelCatalog(...params)
-        : Promise.resolve(mockProbeCatalog),
-  };
-});
 vi.mock("../../agents/model-auth.js", () => ({
   hasSyntheticLocalProviderAuthConfig: ({ cfg, provider }: ProviderAuthInput) => {
     const configured = cfg.models?.providers?.[provider];
@@ -253,7 +245,6 @@ describe("buildProbeTargets", () => {
       order: { anthropic: ["anthropic:default"] },
     };
     mockAgentStore = undefined;
-    mockProbeCatalog = undefined;
     mockPublishedCatalog = undefined;
     loadModelCatalogMock.mockReset().mockResolvedValue([]);
     resolveAuthProfileEligibilityMock.mockClear();
@@ -282,7 +273,7 @@ describe("buildProbeTargets", () => {
         },
         order: { groq: ["groq:chat", "groq:transcription"] },
       };
-      mockProbeCatalog = [row];
+      loadModelCatalogMock.mockResolvedValue([row]);
       mockPublishedCatalog = { entries: [row], routeVariants: [row] };
       const cfg: OpenClawConfig = {
         tools: {

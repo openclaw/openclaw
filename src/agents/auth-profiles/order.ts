@@ -149,6 +149,7 @@ type ResolveAuthProfileOrderParams = {
   cooldownScope?: "all-models";
   readinessMode?: "execution" | "read-only";
   includePendingOAuthRefresh?: boolean;
+  candidateFilter?: (profileId: string) => boolean;
 };
 
 export type AuthProfileOrderResolution = {
@@ -172,7 +173,7 @@ export function prependAuthProfilePin(
 function resolveAuthProfileCandidateOrder(
   params: Pick<
     ResolveAuthProfileOrderParams,
-    "cfg" | "store" | "provider" | "authAliasLookupParams"
+    "cfg" | "store" | "provider" | "authAliasLookupParams" | "candidateFilter"
   >,
 ) {
   const { cfg, store, provider } = params;
@@ -187,7 +188,10 @@ function resolveAuthProfileCandidateOrder(
     });
   const compatibleProfileIds = (profiles: Record<string, { provider: string }>) =>
     Object.entries(profiles)
-      .filter(([, profile]) => matchesStoredProvider(profile.provider))
+      .filter(
+        ([profileId, profile]) =>
+          matchesStoredProvider(profile.provider) && (params.candidateFilter?.(profileId) ?? true),
+      )
       .map(([profileId]) => profileId);
   const explicitProfiles = compatibleProfileIds(cfg?.auth?.profiles ?? {});
   const storeProfiles = compatibleProfileIds(store.profiles);
@@ -201,7 +205,9 @@ function resolveAuthProfileCandidateOrder(
       isConfiguredAwsSdkAuthProfileForProvider({ ...params, profileId }),
     );
   return {
-    baseOrder: repairedFallbackToStoreProfiles ? storeProfiles : baseOrder,
+    baseOrder: (repairedFallbackToStoreProfiles ? storeProfiles : baseOrder).filter(
+      (profileId) => params.candidateFilter?.(profileId) ?? true,
+    ),
     explicitOrder,
     repairedFallbackToStoreProfiles,
   };

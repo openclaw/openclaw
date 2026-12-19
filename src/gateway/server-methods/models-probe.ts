@@ -5,8 +5,17 @@ import {
   type ModelsProbeResult,
   validateModelsProbeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { modelKey } from "../../agents/model-ref-shared.js";
+import {
+  buildModelAliasIndex,
+  resolveConfiguredModelFallbacks,
+  resolveConfiguredModelRef,
+  resolveModelRefFromString,
+} from "../../agents/model-selection-resolve.js";
+import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
 import {
   type AuthProbeResult,
   type AuthProbeReasonCode,
@@ -14,7 +23,7 @@ import {
   redactAuthProbeError,
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
-import { configuredProbeModelRefs } from "../../commands/models/list.probe.models.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -88,6 +97,29 @@ function safeProbeTargetError(result: AuthProbeResult): string | undefined {
   );
 }
 
+function modelCandidatesFromConfig(cfg: OpenClawConfig, agentId: string): string[] {
+  const selection = {
+    cfg,
+    agentId,
+    defaultProvider: DEFAULT_PROVIDER,
+    allowPluginNormalization: false,
+  };
+  const aliasIndex = buildModelAliasIndex(selection);
+  const primary = resolveNativeModelPrimary(cfg, agentId)
+    ? resolveConfiguredModelRef(selection)
+    : undefined;
+  const utility = readUtilityModelSetting(cfg, agentId);
+  const candidates = [
+    ...resolveConfiguredModelFallbacks(selection),
+    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
+    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
+  ].flatMap((raw) => {
+    const resolved = resolveModelRefFromString({ ...selection, raw, aliasIndex });
+    return resolved ? [modelKey(resolved.ref.provider, resolved.ref.model)] : [];
+  });
+  return primary ? [modelKey(primary.provider, primary.model), ...candidates] : candidates;
+}
+
 function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
   if (results.some((result) => result.status === "ok")) {
     return "ok";
@@ -157,9 +189,7 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         agentDir: scope.agentDir,
         workspaceDir,
         providers: [provider],
-        modelCandidates: configuredProbeModelRefs(cfg, scope.agentId).map(
-          (raw) => splitTrailingAuthProfile(raw).model,
-        ),
+        modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
         options: {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),
