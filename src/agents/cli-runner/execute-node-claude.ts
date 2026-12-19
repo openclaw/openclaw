@@ -25,6 +25,9 @@ const NODE_CLI_OMIT_VALUE_ARGS = new Set([
   "--permission-mode",
   "--plugin-dir",
   "--plugin-dir-no-mcp",
+  // Gateway-local version evidence enables this; the paired node's Claude binary may be older.
+  // Omit it and its value so the node keeps working and simply returns no summaries.
+  "--thinking-display",
 ]);
 const NODE_CLI_OMIT_VARIADIC_ARGS = new Set(["--mcp-config", "--allowedTools", "--allowed-tools"]);
 
