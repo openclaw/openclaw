@@ -6,6 +6,7 @@ const DEFAULT_RELAY_URL = "https://mcp.openclaw.ai";
 export type McpRelayConfig = {
   relayUrl: string;
   agentId?: string;
+  systemPrompt?: string;
 };
 
 export function parseMcpRelayConfig(raw: unknown): McpRelayConfig {
@@ -13,8 +14,12 @@ export function parseMcpRelayConfig(raw: unknown): McpRelayConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("MCP relay config must be an object.");
   }
-  if (Object.keys(value).some((key) => key !== "relayUrl" && key !== "agentId")) {
-    throw new Error("MCP relay config supports only relayUrl and agentId.");
+  if (
+    Object.keys(value).some(
+      (key) => key !== "relayUrl" && key !== "agentId" && key !== "systemPrompt",
+    )
+  ) {
+    throw new Error("MCP relay config supports only relayUrl, agentId, and systemPrompt.");
   }
   const relayUrl = "relayUrl" in value ? value.relayUrl : DEFAULT_RELAY_URL;
   if (
@@ -38,7 +43,20 @@ export function parseMcpRelayConfig(raw: unknown): McpRelayConfig {
   if (agentId !== undefined && (typeof agentId !== "string" || !agentId.trim())) {
     throw new Error("agentId must be a nonempty agent ID. Omit it to use the Gateway default.");
   }
-  return { relayUrl: url.origin, ...(agentId === undefined ? {} : { agentId }) };
+  const systemPrompt = "systemPrompt" in value ? value.systemPrompt : undefined;
+  if (
+    systemPrompt !== undefined &&
+    (typeof systemPrompt !== "string" || systemPrompt.length > 8_000)
+  ) {
+    throw new Error(
+      "systemPrompt must be a string of at most 8000 characters. Omit or leave it blank to disable Relay-specific guidance.",
+    );
+  }
+  return {
+    relayUrl: url.origin,
+    ...(agentId === undefined ? {} : { agentId }),
+    ...(systemPrompt?.trim() ? { systemPrompt: systemPrompt.trim() } : {}),
+  };
 }
 
 export const mcpRelayConfigSchema: OpenClawPluginConfigSchema = {

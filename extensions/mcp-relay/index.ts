@@ -6,6 +6,15 @@ import {
 } from "./src/gateway-methods.js";
 import type { RelayService } from "./src/service.js";
 
+export function resolveMcpRelaySystemPrompt(
+  instructions: string | undefined,
+  sourceTool: string | undefined,
+) {
+  return instructions && sourceTool === "plugin:mcp-relay:message.send"
+    ? { appendSystemContext: instructions }
+    : undefined;
+}
+
 export default definePluginEntry({
   id: "mcp-relay",
   name: "MCP Relay",
@@ -13,6 +22,12 @@ export default definePluginEntry({
   configSchema: mcpRelayConfigSchema,
   register(api) {
     let service: RelayService | undefined;
+    const configured = parseMcpRelayConfig(api.pluginConfig);
+    if (configured.systemPrompt) {
+      api.on("before_prompt_build", (_event, context) =>
+        resolveMcpRelaySystemPrompt(configured.systemPrompt, context.inputProvenance?.sourceTool),
+      );
+    }
     api.registerCli(
       async (context) => {
         const { registerMcpRelayCli } = await import("./src/cli.js");
@@ -29,7 +44,7 @@ export default definePluginEntry({
       },
     );
     registerMcpRelayGatewayMethods(api, () => service);
-    registerMcpRelayConnectRoute(api, parseMcpRelayConfig(api.pluginConfig).relayUrl);
+    registerMcpRelayConnectRoute(api, configured.relayUrl);
     api.session.controls.registerControlUiDescriptor({
       surface: "tab",
       id: "connected-apps",

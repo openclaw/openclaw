@@ -38,7 +38,10 @@ export type GatewayControlUiIngressPresentationOptionsV1 = {
 export type GatewayControlUiIngressOpenOptionsV2 = GatewayIngressPrincipalOptionsV1 &
   GatewayControlUiIngressPresentationOptionsV1;
 
-export type GatewayIngressRequestOptionsV1 = { signal?: AbortSignal };
+export type GatewayIngressRequestOptionsV1 = {
+  signal?: AbortSignal;
+  sourceOperation?: string;
+};
 
 export interface GatewayIngressPrincipalBindingV1 {
   request<T = unknown>(

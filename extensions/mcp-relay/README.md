@@ -9,8 +9,12 @@ reload instruction printed by the command, then run `openclaw mcp-relay pair`.
 
 This version supports status, conversation listing, paginated conversation
 reading, sending messages, and bounded reply polling. Messages use ordinary
-operator input without a distinct `mcp-relay` transcript source label. A run
-blocked on approval remains `running`; answer approval prompts in OpenClaw.
+operator input without a visible `mcp-relay` transcript source label. Optional
+`systemPrompt` adds system guidance for Relay `message.send` using host-bound
+operation provenance, including the opening message of a new conversation.
+Existing instructions and app permissions are preserved; earlier context may
+remain in runtime history. A run blocked on approval remains `running`;
+answer approval prompts in OpenClaw.
 
 ChatGPT can also show the Gateway's full Control UI through the same outbound
 connection. The tokenless browser and every MCP operation use the grant's owner

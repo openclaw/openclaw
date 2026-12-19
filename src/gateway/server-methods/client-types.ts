@@ -78,6 +78,7 @@ export type GatewayClient = Pick<
     approvalRuntime?: boolean;
     pluginApprovalRequestOwnerId?: string;
     pluginRuntimeOwnerId?: string;
+    pluginRuntimeInputSourceTool?: string;
     nodeInvokeApprovalSessionKey?: string;
     nodeInvokeStream?: GatewayNodeInvokeStream;
     agentRunTracking?: GatewayAgentRunTaskOwner;
