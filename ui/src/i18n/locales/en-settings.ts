@@ -2521,8 +2521,7 @@ const enSettings = {
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
       privateChats: "Past private chats aren’t searched automatically.",
-      pending:
-        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      changed: "Memory settings changed while switching. Your newer settings were left unchanged.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
       paths:
@@ -2535,6 +2534,8 @@ const enSettings = {
       incomplete: "The import couldn’t finish. Try again when your agents are available.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",
       restorePending: "{reason} Your original memories are safe.",
+      restoreUnconfirmed:
+        "The import couldn’t finish. To restore your previous memory engine, open the Settings tab and choose OpenClaw Memory.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:

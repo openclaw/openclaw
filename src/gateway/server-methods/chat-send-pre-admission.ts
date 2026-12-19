@@ -30,6 +30,7 @@ import {
   chatSendRequestConflictError,
   compareChatSendSubmittedInput,
   matchesChatSendRetryComparison,
+  readChatSendInputCompletion,
   readChatSendRetryComparison,
   respondRecordedChatSend,
   type ChatSendRetryComparison,
@@ -266,7 +267,19 @@ export function respondChatSendRetry(
             },
           }
         : cached.error;
-    respond(cached.ok, cached.payload, error, { cached: true });
+    const inputCompletion = readChatSendInputCompletion(comparison);
+    const payload = asOptionalRecord(cached.payload);
+    respond(
+      cached.ok,
+      inputCompletion && payload ? { ...payload, inputCompletion } : cached.payload,
+      inputCompletion && error
+        ? {
+            ...error,
+            details: { ...asOptionalRecord(error.details), inputCompletion },
+          }
+        : error,
+      { cached: true },
+    );
     return true;
   }
   if (abortMarker !== undefined && comparison?.state !== "queued") {

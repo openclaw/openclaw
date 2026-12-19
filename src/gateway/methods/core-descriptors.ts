@@ -435,6 +435,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
     CONTROL_PLANE_WRITE,
   ],
   ["memory.search", "memory-search", "operator.read", "2026.7"],
+  ["memory.knowledgeImport.state", "memory-search", "operator.admin", "2026.12", PROFILE_DEPENDENT],
   ["skills.proposals.events.list", "skills", "operator.read", "2026.7"],
   ["skills.proposals.evaluate", "skills", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
   ["hooks.status", "hooks-status", "operator.read", "2026.7"],

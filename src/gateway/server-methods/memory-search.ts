@@ -256,6 +256,10 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
 }
 
 export const memorySearchHandlers: GatewayRequestHandlers = {
+  "memory.knowledgeImport.state": async (options) => {
+    const { memoryKnowledgeImportHandler } = await import("./memory-knowledge-import.js");
+    await memoryKnowledgeImportHandler(options);
+  },
   "memory.get": async (options) => {
     const { memoryProviderHandlers } = await import("./memory-provider.js");
     await memoryProviderHandlers["memory.get"](options);

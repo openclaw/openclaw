@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { settingsViews as memorySettingsViews } from "../../../../extensions/memory-core/browser/index.tsx";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
@@ -66,6 +68,15 @@ function pressTab(element: HTMLElement, tab: string, key = "Enter") {
 it("restores Memory Core at the switched revision if any import fails", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
+  let intent: {
+    id: string;
+    agentId: string;
+    baseHash: string;
+    restore: null;
+    hash?: string;
+    rollback?: string;
+  } | null = null;
+  let persistedSnapshot: ReturnType<typeof configSnapshot> | undefined;
   let blocked: "paths" | null = null;
   const deferredWrite = configServerTransport(
     async () => ({
@@ -96,20 +107,65 @@ it("restores Memory Core at the switched revision if any import fails", async ()
       { ...addon("active-memory", false), origin: "bundled" },
     ],
     settingsRequest: async (method, params) => {
+      if (method === "memory.knowledgeImport.state") {
+        const p = params as {
+          operation: string;
+          baseHash: string;
+          agentId: string;
+          hash: string;
+          reason: string;
+          rollback?: boolean;
+        };
+        if (p.operation === "prepare") {
+          intent ??= {
+            id: "switch-attempt",
+            baseHash: p.baseHash,
+            agentId: p.agentId,
+            restore: null,
+          };
+        } else if (p.operation === "saved" && intent) {
+          intent = { ...intent, hash: intent.hash ?? p.hash };
+        } else if (p.operation === "rollback" && intent?.hash) {
+          intent = { ...intent, rollback: intent.rollback ?? p.reason };
+        } else if (p.operation === "finish") {
+          expect(p.rollback === true).toBe(Boolean(intent?.rollback));
+          intent = null;
+        }
+        return { intent };
+      }
       if (method === "memory.knowledgeImport.check") {
         return { blocked };
       }
       if (method === "config.patch") {
         patches.push(params);
         if (patches.length === 1 && !(await save.promise)) {
-          throw new Error("Write failed");
+          throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "Write failed" });
         }
+        const config = JSON.parse(context.runtimeConfig.state.configSnapshot?.raw ?? "{}");
+        config.plugins ??= {};
+        config.plugins.slots ??= {};
+        const memory = JSON.parse((params as { raw: string }).raw).plugins.slots.memory;
+        if (memory === null) {
+          delete config.plugins.slots.memory;
+        } else {
+          config.plugins.slots.memory = memory;
+        }
+        persistedSnapshot = configSnapshot(
+          config,
+          patches.length === 2 || patches.length === 5 ? "deferred" : "switched",
+        );
         if (patches.length === 2 || patches.length === 5) {
           return deferredWrite.request(method, params);
         }
         return { hash: "switched" };
       }
       return {};
+    },
+    refresh: async () => {
+      if (persistedSnapshot) {
+        context.runtimeConfig.state.configSnapshot = persistedSnapshot;
+        persistedSnapshot = undefined;
+      }
     },
   });
   const run = vi
@@ -196,6 +252,128 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   expect(context.navigate).not.toHaveBeenCalled();
   await waitText(element, "Switch to Knowledge", false);
 });
+
+it.each(["completed", "failed"] as const)(
+  "resumes a switch after reopening when the save acknowledgment was lost (%s)",
+  async (outcome) => {
+    const saved = deferred<void>();
+    const finished = Promise.withResolvers<void>();
+    onTestFinished(() => finished.resolve());
+    const prepared = { id: "switch-resume", agentId: "ember", baseHash: "before", restore: null };
+    let intent: (typeof prepared & { rollback?: string }) | null = null;
+    let switched = false;
+    let completed = false;
+    const patches: unknown[] = [];
+    const run = vi.fn(() => finished.promise);
+    const settingsRequest: PageOptions["settingsRequest"] = async (method, params) => {
+      if (method === "memory.knowledgeImport.check") {
+        return { blocked: null };
+      }
+      if (method === "memory.knowledgeImport.state") {
+        if (!params || typeof params !== "object" || !("operation" in params)) {
+          throw new Error("Missing switch operation");
+        }
+        if (params.operation === "prepare") {
+          intent = prepared;
+        } else if (params.operation === "rollback" && intent) {
+          intent = { ...intent, rollback: "Birch can’t read its notes." };
+        } else if (params.operation === "finish") {
+          intent = null;
+          completed = true;
+        }
+        return { intent };
+      }
+      if (method === "config.patch") {
+        patches.push(params);
+        await saved.promise;
+        switched = true;
+        return { hash: "switched" };
+      }
+      if (method === "doctor.memory.status") {
+        return {
+          agentId: "ember",
+          provider: "knowledge",
+          embedding: { ok: false, checked: false },
+          health: {
+            status: "ready",
+            message: completed ? "Your saved memories are ready to search." : "Waiting for import.",
+          },
+        };
+      }
+      throw new Error(method);
+    };
+    const open = () => {
+      const config = switched ? { plugins: { slots: { memory: "knowledge" } } } : {};
+      const page = buildPage({
+        configObject: config,
+        routeData: memoryTabRoute("overview"),
+        agents: [{ id: "ember" }],
+        selectedAgentId: "ember",
+        catalog: [
+          engine("memory-core", !switched),
+          { ...engine("knowledge", switched), origin: "bundled" },
+        ],
+        settingsRequest,
+      });
+      Object.assign(page.context.runtimeConfig, { canPatch: true });
+      page.context.runtimeConfig.state.configSnapshot = configSnapshot(
+        config,
+        switched ? "switched" : "before",
+      );
+      const signal = new AbortController().signal;
+      Object.assign(page.context.plugins, {
+        refresh: async () => {},
+        registrations: () => [
+          {
+            key: "knowledge/import-memory",
+            signal,
+            host: createInertViewHost(signal),
+            value: { placement: "memory", run },
+          },
+        ],
+        async loadSettingsView(placement: { panel: string }, viewSignal: AbortSignal) {
+          return {
+            signal: viewSignal,
+            view: memorySettingsViews.find((view) => view.placement.panel === placement.panel)!,
+            dispose() {},
+          };
+        },
+      });
+      onTestFinished(() => page.element.remove());
+      mountMemoryPage(page.element);
+      return page;
+    };
+    const first = open();
+    await waitText(first.element, "Switch to Knowledge");
+    first.element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
+    await waitForSolid(() => expect(patches).toHaveLength(1));
+    first.element.remove();
+    saved.resolve();
+    await first.runExternalMutation.mock.results[0]!.value;
+    expect(run).not.toHaveBeenCalled();
+    const reopened = open();
+    await waitForSolid(() =>
+      expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" })),
+    );
+    await waitText(reopened.element, "Waiting for import.");
+    if (outcome === "failed") {
+      finished.reject(
+        Object.assign(new Error("Birch can’t read its notes."), { name: "MemoryImportError" }),
+      );
+      await waitText(reopened.element, "open the Settings tab and choose OpenClaw Memory");
+      expect(intent).not.toBeNull();
+      expect(completed).toBe(false);
+    } else {
+      finished.resolve();
+      await waitText(reopened.element, "Your saved memories are ready to search.");
+      await waitText(reopened.element, "Switching to Knowledge", false);
+      expect(reopened.element.textContent).not.toContain("Waiting for import.");
+      expect(intent).toBeNull();
+    }
+    expect(patches).toHaveLength(1);
+    expect(reopened.context.navigate).not.toHaveBeenCalled();
+  },
+);
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));

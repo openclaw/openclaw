@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { classifyAgentRunTerminalOutcome } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.js";
 import { compareSessionActiveSteerInput } from "../../config/sessions/session-active-steer.js";
@@ -68,6 +69,13 @@ export function readChatSendRetryComparison(session: ComparisonSession) {
   });
 }
 
+export function readChatSendInputCompletion(comparison: ChatSendRetryComparison | undefined) {
+  const completion = comparison?.completion;
+  return comparison?.state !== "queued" && completion && !completion.activeSteer
+    ? classifyAgentRunTerminalOutcome(completion)
+    : undefined;
+}
+
 export function respondRecordedChatSend(
   respond: RespondFn,
   runId: string,
@@ -75,6 +83,7 @@ export function respondRecordedChatSend(
 ) {
   const meta = { cached: true, runId };
   const queued = comparison?.state === "queued";
+  const inputCompletion = readChatSendInputCompletion(comparison);
   if (!queued && comparison?.completion?.status === "error") {
     const summary = "This message failed. Check the conversation before sending it again.";
     respond(
@@ -90,6 +99,7 @@ export function respondRecordedChatSend(
   const payload = {
     runId,
     status: queued ? "in_flight" : "ok",
+    ...(inputCompletion ? { inputCompletion } : {}),
     ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
   };
   respond(true, payload, undefined, meta);

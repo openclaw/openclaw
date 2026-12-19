@@ -20,6 +20,7 @@ import {
 import {
   hasScribeSetup,
   jobConversationKey,
+  memoryReport,
   statusFromText,
   type ScribeJob,
   type ScribeSnapshot,
@@ -167,7 +168,28 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
   );
 }
 
+function isFailedInputCompletion(value: unknown) {
+  return value === "failure" || value === "timeout" || value === "cancellation";
+}
+
+type MemoryImportIntent = {
+  id: string;
+  agents: string[];
+  rollback?: string;
+  sessions?: Record<string, string>;
+};
+
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
+  const { intent } = await host.request<{ intent?: MemoryImportIntent | null }>(
+    "memory.knowledgeImport.state",
+    { operation: "read" },
+  );
+  if (intent === null) {
+    return;
+  }
+  if (!intent || intent.rollback) {
+    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+  }
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
   const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
     const row = host.agents.rows.find((entry) => entry.id === id);
@@ -178,9 +200,9 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
       t(`knowledge.scribes.${reason}${agent ? "" : "Unnamed"}`, { agent: agent ?? "" }),
     );
   };
-  const unsupported = agents.find((agent) => !agent.binding);
+  const unsupported = intent.agents.find((id) => !agents.find((agent) => agent.id === id)?.binding);
   if (unsupported) {
-    throw failure(unsupported.id, "importStore");
+    throw failure(unsupported, "importStore");
   }
   if (!agents.length) {
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
@@ -188,20 +210,57 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
   const scribe = scribeById("memory")!;
   const setup = scribeSetup("memory", "once", defaultOptions("memory"));
   const text = setupPrompt(setup);
-  for (const { id } of agents) {
+  for (const id of intent.agents) {
     const incomplete = () => failure(id, "importIncomplete");
     try {
-      const run = await startScribe(
-        host,
-        base,
-        { scribe, jobs: [], status: "available" },
-        id,
-        setup,
-        text,
-        crypto.randomUUID(),
-      );
-      if (!run?.runId) {
+      const key = `agent:${id}:dashboard:knowledge-memory-switch-${intent.id}`;
+      let sessionId =
+        intent.sessions && Object.hasOwn(intent.sessions, id) ? intent.sessions[id] : undefined;
+      if (sessionId !== undefined && (typeof sessionId !== "string" || !sessionId)) {
+        throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+      }
+      if (!sessionId) {
+        const created = await host.request<{ key: string; sessionId: string }>("sessions.create", {
+          key,
+          agentId: id,
+          displayName: scribeLabel(scribe),
+          surface: "plugin-dock",
+          idempotencyKey: `knowledge:memory-switch:${intent.id}:${id}`,
+        });
+        const bound = await host.request<{ intent?: MemoryImportIntent | null }>(
+          "memory.knowledgeImport.state",
+          { operation: "session", id: intent.id, agentId: id, sessionId: created.sessionId },
+        );
+        if (
+          bound.intent?.id !== intent.id ||
+          bound.intent.rollback ||
+          !bound.intent.sessions ||
+          !Object.hasOwn(bound.intent.sessions, id) ||
+          bound.intent.sessions[id] !== created.sessionId
+        ) {
+          throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+        }
+        sessionId = created.sessionId;
+      }
+      const session = { key, sessionId };
+      const snapshot: ScribeSnapshot = { scribe, jobs: [], status: "available", session };
+      const runId = setupIdempotencyKey("memory", session.key, intent.id);
+      const receiptHistory = await host.request<{
+        sessionId?: string;
+        inputReceipts: { runId: string; cancelled?: boolean }[];
+      }>("chat.history", { sessionKey: session.key, agentId: id, limit: 1, inputRunIds: [runId] });
+      if (!Array.isArray(receiptHistory.inputReceipts)) {
+        throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+      }
+      if (receiptHistory.sessionId !== session.sessionId) {
         throw incomplete();
+      }
+      const accepted = receiptHistory.inputReceipts.find((receipt) => receipt.runId === runId);
+      if (accepted?.cancelled) {
+        throw incomplete();
+      }
+      if (!accepted) {
+        await startScribe(host, base, snapshot, id, setup, text, intent.id);
       }
       while (true) {
         const result = await host.request<{
@@ -209,28 +268,105 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
           endedAt?: number;
           pendingError?: boolean;
           terminalReply?: { text?: string };
-        }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
+        }>("agent.wait", { runId, timeoutMs: 15000 });
         if (result.status === "pending" || result.pendingError) {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 1000);
           });
           continue;
         }
-        if (result.status === "timeout" && result.endedAt === undefined) {
-          continue;
+        const replayed = result.status === "timeout" && result.endedAt === undefined;
+        if (replayed) {
+          const replay = await sendScribeOnce(
+            host,
+            snapshot,
+            session.key,
+            id,
+            setup,
+            text,
+            intent.id,
+          );
+          if (replay.status !== "ok") {
+            continue;
+          }
+          if (isFailedInputCompletion(replay.inputCompletion)) {
+            throw incomplete();
+          }
+          if (replay.inputCompletion !== "success") {
+            continue;
+          }
+        } else if (result.status !== "ok") {
+          throw incomplete();
         }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
+        let report = statusFromText(result.terminalReply?.text ?? "");
+        if (replayed || !result.terminalReply) {
+          const history = await host.request<Parameters<typeof memoryReport>[3]>("chat.history", {
+            sessionKey: session.key,
+            agentId: id,
+            limit: 100,
+          });
+          if (replayed && history.sessionId !== session.sessionId) {
+            continue;
+          }
+          const recovered = await memoryReport(host, session, id, history, true, runId);
+          report = recovered.result;
+          if (!report && recovered.needsOlder) {
+            throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+          }
+        }
+        if (report?.state !== "done") {
           throw incomplete();
         }
         break;
       }
     } catch (error) {
-      throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
+      if (error instanceof MissingScribeTools) {
+        throw failure(id, "importTools");
+      }
+      if (
+        isRecord(error) &&
+        (error.gatewayCode === "INVALID_REQUEST" ||
+          error.gatewayCode === "FORBIDDEN" ||
+          (isRecord(error.details) &&
+            (error.details.reason === "chat-input-failed" ||
+              isFailedInputCompletion(error.details.inputCompletion))))
+      ) {
+        throw incomplete();
+      }
+      throw error;
     }
   }
+}
+
+function sendScribeOnce(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  sessionKey: string,
+  agentId: string,
+  setup: ScribeSetup,
+  text: string,
+  attempt: string,
+) {
+  const scope =
+    setup.scribe === "memory" && "sources" in setup.options
+      ? { kind: "memory", sources: setup.options.sources }
+      : setup.scribe;
+  return host.request<{
+    runId: string;
+    status?: string;
+    inputCompletion?: "success" | "failure" | "timeout" | "cancellation";
+  }>("chat.send", {
+    sessionKey,
+    agentId,
+    ...(setup.scribe === "memory" && snapshot.session?.sessionId
+      ? { expectedSessionId: snapshot.session.sessionId }
+      : {}),
+    message: text,
+    ...(setup.scribe === "conversations" || setup.scribe === "memory"
+      ? { toolBindings: { knowledge_scribe: scope } }
+      : {}),
+    idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+  });
 }
 
 export async function startScribe(
@@ -255,19 +391,7 @@ export async function startScribe(
   }
   if (setup.mode === "once") {
     const sessionKey = await conversation(host, snapshot, agentId);
-    const scope =
-      setup.scribe === "memory" && "sources" in setup.options
-        ? { kind: "memory", sources: setup.options.sources }
-        : setup.scribe;
-    return host.request<{ runId: string }>("chat.send", {
-      sessionKey,
-      agentId,
-      message: text,
-      ...(setup.scribe === "conversations" || setup.scribe === "memory"
-        ? { toolBindings: { knowledge_scribe: scope } }
-        : {}),
-      idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
-    });
+    return sendScribeOnce(host, snapshot, sessionKey, agentId, setup, text, attempt);
   }
   const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
   if (!expr) {

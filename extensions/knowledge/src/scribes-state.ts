@@ -223,6 +223,8 @@ const isUser = (message: unknown) => isRecord(message) && message.role === "user
 const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
 
 type ScribeHistory = {
+  sessionId?: string;
+  windowReset?: boolean;
   olderCursor?: string;
   messages?: unknown[];
   pendingInputs?: {
@@ -432,20 +434,45 @@ function readHistory(host: ScribeReader, session: ScribeSession, agentId: string
 
 const verifiesSaves = (result?: ScribeResult) => result?.state === "done" || result?.state === "on";
 
-async function memoryReport(
+export async function memoryReport(
   host: ScribeReader,
   session: ScribeSession,
   agentId: string,
   history: ScribeHistory,
   visible: boolean,
+  runId?: string,
 ) {
-  const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor));
+  const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor), runId);
+  if (runId) {
+    let page: ScribeHistory | undefined = history;
+    let cursor: string | undefined;
+    while (page) {
+      if (
+        !session.sessionId ||
+        page.sessionId !== session.sessionId ||
+        page.windowReset ||
+        !Array.isArray(page.messages)
+      ) {
+        break;
+      }
+      const selected = selectMemoryReport(session, page, visible, Boolean(page.olderCursor), runId);
+      if (selected.result || !selected.needsOlder || !page.olderCursor) {
+        return { ...selected, needsOlder: false };
+      }
+      if (page.olderCursor === cursor) {
+        break;
+      }
+      cursor = page.olderCursor;
+      page = await readHistory(host, session, agentId, cursor);
+    }
+    return { ...first, result: undefined, needsOlder: true };
+  }
   if (!first.needsOlder || !history.olderCursor) {
     return first;
   }
   const older = await readHistory(host, session, agentId, history.olderCursor);
   if (!older) {
-    return selectMemoryReport(session, history, visible, false);
+    return selectMemoryReport(session, history, visible, false, runId);
   }
   return selectMemoryReport(
     session,
@@ -456,6 +483,7 @@ async function memoryReport(
     },
     visible,
     false,
+    runId,
   );
 }
 
@@ -464,9 +492,9 @@ function selectMemoryReport(
   history: ScribeHistory,
   visible: boolean,
   canReadOlder: boolean,
+  runId?: string,
 ) {
   const key = setupIdempotencyKey("memory", session.key, "");
-  const messages = history.messages ?? [];
   const turnKey = (message: unknown) => {
     if (!isRecord(message)) {
       return undefined;
@@ -477,6 +505,22 @@ function selectMemoryReport(
       : message.idempotencyKey;
     return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
   };
+  const messages = runId
+    ? (history.messages ?? []).filter((message) => turnKey(message) === runId)
+    : (history.messages ?? []);
+  const terminal = runId
+    ? messages.findLast(
+        (message) =>
+          isRecord(message) &&
+          message.role === "assistant" &&
+          !message.openclawAutomation &&
+          !message.openclawStreamFallback &&
+          message.phase !== "commentary" &&
+          (!isRecord(message.openclawDeliveryMirror) ||
+            message.openclawDeliveryMirror.kind !== "message-tool-source-reply" ||
+            message.openclawDeliveryMirror.final === true),
+      )
+    : undefined;
   const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
   const lastPrompt = messages[lastSent(messages)];
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
@@ -522,14 +566,15 @@ function selectMemoryReport(
     memorySources: previousMemorySources(
       isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
     ),
-    ...parseScribeResult(messages, { answers }),
+    ...parseScribeResult(runId ? [terminal] : messages, { answers }),
   };
-  const { index, result } = answer;
+  const { result } = answer;
+  const index = runId ? messages.indexOf(terminal) : answer.index;
   if (!result) {
     return {
       ...answer,
       state: memoryImportState(session, history),
-      needsOlder: canReadOlder && (visible || !unconfirmed),
+      needsOlder: canReadOlder && (!runId || terminal === undefined) && (visible || !unconfirmed),
     };
   }
   const at = messageTime(messages[index]);

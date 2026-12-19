@@ -210,25 +210,55 @@ it.each([
   },
 );
 
-it.each([
-  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
-  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
-  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("describes partial import failures ($name)", async (scenario) => {
-  const { name, identityName, snapshotName, label } = scenario;
+function memoryImportFixture(
+  names: { name?: string; identityName?: string; snapshotName?: string } = {},
+) {
+  const { name, identityName, snapshotName } = names;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
-  const sends: unknown[] = [];
-  let queued = true;
+  const sessions: Record<string, string> = {};
+  const intent = { id: "switch-attempt", agents: ["ember", "birch"], sessions };
+  const receipt: {
+    sessionId: string;
+    inputReceipts: { runId: unknown; cancelled?: boolean }[];
+  } = { sessionId: "session-ember", inputReceipts: [] };
+  const accepted = new Map<string, { runId: unknown }[]>();
+  const create = vi.fn(async (params: Record<string, unknown>) => ({
+    key: params.key ?? `agent:${String(params.agentId)}:dock:new`,
+    sessionId: `session-${String(params.agentId)}`,
+  }));
+  const send = vi.fn<(params: Record<string, unknown>) => Promise<unknown>>(async (params) => ({
+    runId: params.idempotencyKey,
+  }));
+  const wait = vi.fn<(params: Record<string, unknown>) => Promise<unknown>>(async (params) => ({
+    status: "ok",
+    terminalReply: {
+      text: String(params.runId).includes("agent:ember:")
+        ? "Scribe status: done — Files checked."
+        : "Scribe status: needs attention — Files checked.",
+    },
+  }));
+  const history = vi
+    .fn<(params: Record<string, unknown>) => Promise<unknown>>()
+    .mockRejectedValue(new Error("Unexpected report-history read"));
+  const preflight = vi.fn();
   const request = async (method: string, params: Record<string, unknown>) => {
+    if (method === "memory.knowledgeImport.state") {
+      if (params.operation === "session") {
+        sessions[String(params.agentId)] = String(params.sessionId);
+      }
+      return { intent };
+    }
     if (method === "plugins.sessionAction") {
+      if (params.actionId === "scribe_preflight") {
+        preflight();
+      }
       return {
         ok: true,
         result:
           params.actionId === "stores_snapshot"
             ? {
-                agents: ["ember", "birch"].map((id) => ({
+                agents: intent.agents.map((id) => ({
                   id,
                   name: id === "birch" ? snapshotName : id,
                   binding: `agent:${id}`,
@@ -237,52 +267,313 @@ it.each([
             : { missing: [] },
       };
     }
-    if (method === "sessions.list") {
-      return {
-        sessions: [
-          {
-            key: "agent:ember:dock:old",
-            displayName: "Scribe · Learn from Memory",
-            model: "old-model",
-          },
-        ],
-      };
+    if (method === "sessions.create") {
+      return create(params);
+    }
+    if (method === "chat.history") {
+      return params.inputRunIds
+        ? params.agentId === "ember"
+          ? receipt
+          : { sessionId: "session-birch", inputReceipts: accepted.get("birch") ?? [] }
+        : history(params);
     }
     if (method === "chat.send") {
-      sends.push(params);
-      return { runId: params.agentId };
+      return send(params);
     }
     if (method === "agent.wait") {
-      if (queued) {
-        queued = false;
-        return { status: "pending" };
-      }
-      const state = params.runId === "ember" ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+      return wait(params);
     }
     throw new Error(method);
   };
-  const target = Object.assign({}, host, {
+  const target = Object.assign(Object.create(host), {
     request,
     connection: { ...host.connection, canWrite: true },
     agents: {
       ...host.agents,
       rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
     },
-    sessions: { ...host.sessions, create },
+    sessions: {
+      ...host.sessions,
+      create: async ({ agentId }: { agentId: string }) => (await create({ agentId })).key,
+    },
   });
-  await expect(
-    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
-  expect(sends).toMatchObject(
+  const invoke = () =>
+    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal });
+  const interrupt = async () => {
+    wait.mockRejectedValueOnce(new Error("Connection closed"));
+    await expect(invoke()).rejects.toThrow();
+    const original = send.mock.calls[0]![0];
+    receipt.inputReceipts = [{ runId: original.idempotencyKey }];
+    return original;
+  };
+  return { invoke, interrupt, receipt, accepted, create, send, wait, history, preflight };
+}
+
+it.each([
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("describes partial import failures ($name)", async (scenario) => {
+  const { invoke, send, wait } = memoryImportFixture(scenario);
+  wait.mockResolvedValueOnce({ status: "pending" });
+  await expect(invoke()).rejects.toThrow(`${scenario.label} couldn’t finish copying memories`);
+  expect(send.mock.calls.map(([params]) => params)).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,
-      sessionKey: `agent:${agentId}:dock:new`,
+      sessionKey: `agent:${agentId}:dashboard:knowledge-memory-switch-switch-attempt`,
+      expectedSessionId: `session-${agentId}`,
       toolBindings: {
         knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
       },
     })),
   );
+});
+
+const importReport = (runId: unknown, status = "done") => ({
+  role: "assistant",
+  __openclaw: { runId },
+  content: [{ type: "text", text: `Scribe status: ${status} — Files checked.` }],
+});
+
+it("resumes original imports and recovers completion while unrelated later work is active", async () => {
+  const { invoke, interrupt, receipt, accepted, create, send, wait, history, preflight } =
+    memoryImportFixture();
+  const original = await interrupt();
+  const held = Promise.withResolvers<unknown>();
+  wait
+    .mockImplementation(async ({ runId }) =>
+      runId === original.idempotencyKey
+        ? held.promise
+        : { status: "ok", terminalReply: { text: "Scribe status: done" } },
+    )
+    .mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({ runId: original.idempotencyKey, status: "ok" });
+  let settled = false;
+  const pending = Promise.resolve(invoke())
+    .catch((error: unknown) => error)
+    .finally(() => {
+      settled = true;
+    });
+  try {
+    await vi.waitFor(() => expect(settled || wait.mock.calls.length === 3).toBe(true));
+    expect(settled).toBe(false);
+    expect(history).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[1]?.[0]).toEqual(original);
+  } finally {
+    held.resolve({ status: "ok", terminalReply: { text: "Scribe status: done" } });
+    await pending;
+  }
+  expect(await pending).toBeUndefined();
+  accepted.set("birch", [{ runId: send.mock.calls[2]![0].idempotencyKey }]);
+
+  wait
+    .mockImplementation(async ({ runId }) => {
+      if (runId === original.idempotencyKey) {
+        throw new Error("Completed original import waited again");
+      }
+      return { status: "ok", terminalReply: { text: "Scribe status: done" } };
+    })
+    .mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history.mockResolvedValueOnce({
+    sessionId: receipt.sessionId,
+    sessionInfo: {
+      sessionId: receipt.sessionId,
+      lastRunId: "unrelated-run",
+      status: "running",
+      hasActiveRun: true,
+      activeRunIds: ["unrelated-run"],
+    },
+    inFlightRun: { runId: "unrelated-run" },
+    messages: [
+      importReport(original.idempotencyKey),
+      importReport("unrelated-run", "needs attention"),
+    ],
+  });
+  await expect(invoke()).resolves.toBeUndefined();
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(preflight).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledTimes(4);
+  expect(send.mock.calls[3]?.[0]).toEqual(original);
+  expect(original.expectedSessionId).toBe(receipt.sessionId);
+  expect(send.mock.calls.every(([params]) => params.model === undefined)).toBe(true);
+  expect(send.mock.calls.every(([params]) => params.requireIdle === undefined)).toBe(true);
+  expect(send.mock.calls.every(([params]) => params.retryAbortedAttempt === undefined)).toBe(true);
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "timeout",
+  });
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+  expect(history).toHaveBeenCalledTimes(1);
+  const sends = send.mock.calls.length;
+  receipt.inputReceipts[0]!.cancelled = true;
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+  receipt.inputReceipts[0]!.cancelled = false;
+  receipt.sessionId = "replacement-session";
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledTimes(sends);
+});
+
+it("recovers an exact original report beyond the display history budget", async () => {
+  const { invoke, interrupt, receipt, send, wait, history, create, preflight } =
+    memoryImportFixture();
+  const original = await interrupt();
+  const sessionId = receipt.sessionId;
+  const sourceReply = (final: boolean) => ({
+    ...importReport(original.idempotencyKey),
+    api: "openclaw-transcript",
+    provider: "openclaw",
+    model: "delivery-mirror",
+    stopReason: "stop",
+    timestamp: 1,
+    openclawDeliveryMirror: {
+      kind: "message-tool-source-reply",
+      final,
+      toolCallId: "source-reply",
+      sourceTurnId: "original-source-turn",
+    },
+  });
+  const cursor = (messageId: string) =>
+    `history-page:${Buffer.from(
+      JSON.stringify({ sessionId, source: "transcript", messageId, direction: "older" }),
+    ).toString("base64url")}`;
+  const sessionInfo = {
+    sessionId,
+    lastRunId: original.idempotencyKey,
+    status: "done",
+    hasActiveRun: false,
+    activeRunIds: [],
+  };
+  const newest = {
+    sessionId,
+    sessionInfo,
+    olderCursor: cursor("newest"),
+    messages: [importReport("unrelated-newest")],
+  };
+  const middle = {
+    sessionId,
+    sessionInfo,
+    olderCursor: cursor("middle"),
+    messages: [importReport("unrelated-middle")],
+  };
+  wait.mockImplementation(async ({ runId }) => {
+    if (runId === original.idempotencyKey) {
+      throw new Error("Completed original import waited again");
+    }
+    return { status: "ok", terminalReply: { text: "Scribe status: done" } };
+  });
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history
+    .mockResolvedValueOnce(newest)
+    .mockResolvedValueOnce(middle)
+    .mockResolvedValueOnce({
+      sessionId,
+      sessionInfo,
+      olderCursor: cursor("original"),
+      messages: [sourceReply(true)],
+    });
+  await expect(invoke()).resolves.toBeUndefined();
+  expect(history.mock.calls.map(([params]) => params)).toEqual(
+    [undefined, cursor("newest"), cursor("middle")].map((value) =>
+      Object.assign(
+        { sessionKey: original.sessionKey, agentId: "ember", limit: 100 },
+        value ? { cursor: value } : {},
+      ),
+    ),
+  );
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(preflight).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(send.mock.calls[1]?.[0]).toEqual(original);
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history
+    .mockResolvedValueOnce(newest)
+    .mockResolvedValueOnce(middle)
+    .mockResolvedValueOnce({
+      sessionId,
+      sessionInfo,
+      olderCursor: cursor("original"),
+      messages: [
+        {
+          ...importReport(original.idempotencyKey),
+          openclawStreamFallback: {
+            source: "segment",
+            itemId: "progress",
+            replacementText: "Scribe status: done — Files checked.",
+          },
+        },
+        { ...importReport(original.idempotencyKey, "complete"), phase: "final_answer" },
+      ],
+    });
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history.mockResolvedValueOnce({
+    sessionId,
+    sessionInfo,
+    messages: [sourceReply(false)],
+  });
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history
+    .mockResolvedValueOnce(newest)
+    .mockResolvedValueOnce(middle)
+    .mockResolvedValueOnce({
+      sessionId,
+      sessionInfo,
+      messages: [importReport("unrelated-oldest")],
+    });
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history.mockResolvedValueOnce(newest).mockResolvedValueOnce({
+    sessionId,
+    sessionInfo,
+    messages: [],
+    windowReset: true,
+  });
+  await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
+  expect(history).toHaveBeenCalledTimes(12);
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(preflight).toHaveBeenCalledTimes(2);
 });
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
