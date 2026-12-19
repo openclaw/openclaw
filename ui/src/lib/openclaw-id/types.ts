@@ -12,10 +12,17 @@ export type OpenClawIdPublication =
 
 export type OpenClawIdStatusResult = {
   status: {
-    state: "off" | "unconfigured" | "on" | "keys_refused" | "failed";
+    state: "off" | "unconfigured" | "on" | "keys_refused" | "failed" | "standby";
     tunnel?: { state: string; relayOnline?: boolean };
     key?: "endpoint" | "gateway";
-    reason?: "keys_missing" | "key_mismatch";
+    hostname?: string;
+    reason?:
+      | "keys_missing"
+      | "key_mismatch"
+      | "held_elsewhere"
+      | "stale"
+      | "unreachable"
+      | "checking";
   };
   link: {
     linked: boolean;
