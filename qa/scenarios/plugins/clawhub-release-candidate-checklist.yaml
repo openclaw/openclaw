@@ -15,7 +15,7 @@ scenario:
     - Primary evidence is pass only when at least one selected platform passes fresh target install and at least one selected platform passes update.
     - Missing candidate tarball or Parallels prerequisites are reported as blocked evidence, not false passing evidence.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - test/e2e/qa-lab/plugins/clawhub-release-candidate-install.ts

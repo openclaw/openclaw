@@ -123,7 +123,7 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
   };
   const database = await openExistingOpenClawStateDatabaseReadOnly({
     env: params.env,
-    integrityCheck: params.integrityCheck ?? "quick",
+    integrityCheck: params.integrityCheck,
   });
   let rows: AcpSessionRow[] = [];
   if (database) {
@@ -506,7 +506,7 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
           assertEmbeddedSourceCurrent();
           embeddedReport.repaired += rewriteDoctorSessionEntries({
             scope,
-            integrityCheck: embeddedInput.integrityCheck ?? "quick",
+            integrityCheck: embeddedInput.integrityCheck,
             sessionKeys: [sessionKey],
             updateDeliveryProjection: false,
             transform(current) {

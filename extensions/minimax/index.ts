@@ -60,7 +60,7 @@ import {
   isMinimaxM31ModelId,
   isMinimaxLegacyThinkingModel,
   MINIMAX_M31_MODEL_ID,
-  MINIMAX_M31_THINKING_LEVELS,
+  resolveMinimaxM31Effort,
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
 
@@ -102,7 +102,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
       requested === "high" && (ctx.thinkingLevel === "xhigh" || ctx.thinkingLevel === "max")
         ? ctx.thinkingLevel
         : requested;
-    const effort = MINIMAX_M31_THINKING_LEVELS.find((level) => level === thinkingLevel) ?? "max";
+    const effort = resolveMinimaxM31Effort(thinkingLevel);
     const resolvedModel =
       model.maxTokens < M31_MAX_TOKENS ? { ...model, maxTokens: M31_MAX_TOKENS } : model;
     return streamWithPayloadPatch(

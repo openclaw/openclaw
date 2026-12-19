@@ -30,7 +30,10 @@ import {
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
-import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
+import {
+  createOpenClawOnlyToolConstructionPlan,
+  createPluginOnlyToolConstructionPlan,
+} from "./test-helpers/tool-construction-plan.js";
 import { resolveCoreToolFactoryFamily } from "./tool-catalog.js";
 import {
   getGatewayToolCallerIdentity,
@@ -543,7 +546,7 @@ describe("gateway client capability tool filtering", () => {
       {
         type: "text",
         text: expect.stringContaining(
-          "I did not run session_project. It needs the Gateway owner's authority",
+          "OpenClaw did not run session_project. It needs the Gateway owner's authority",
         ),
       },
     ]);
@@ -654,28 +657,43 @@ describe("gateway client capability tool filtering", () => {
     });
   });
 
-  it("negotiates GitHub reconnect guidance with the requesting Control UI", () => {
+  it("keeps client-dependent tool definitions stable when the requesting client changes", () => {
+    const controlUiCaps = [
+      "tool-events",
+      "inline-widgets",
+      "ui-agent-github-settings",
+      "ui-commands",
+    ];
+    const tuiCaps = ["tool-events", "chat-only-assistant-text"];
+    const assemble = (caps: string[]) =>
+      createTestOpenClawTools({
+        githubPublicationAvailable: false,
+        listingClientCaps: caps,
+        clientCaps: caps,
+        agentSessionKey: "agent:main:switch-client",
+      });
+    const controlUi = assemble(controlUiCaps);
+    const tui = assemble(tuiCaps);
+
+    for (const name of ["show_widget", "screen", "github_identity_status"]) {
+      const fromControlUi = expectToolNamed(controlUi, name);
+      const fromTui = expectToolNamed(tui, name);
+      expect(fromTui.description).toBe(fromControlUi.description);
+      expect(fromTui.parameters).toEqual(fromControlUi.parameters);
+    }
+  });
+
+  it("refuses GitHub reconnect from a Control UI without the settings capability", async () => {
     const olderTools = createOpenClawTools({
       githubPublicationAvailable: false,
       clientCaps: ["ui-commands"],
     });
-    const capableTools = createOpenClawTools({
-      githubPublicationAvailable: false,
-      clientCaps: ["ui-commands", "ui-agent-github-settings"],
-    });
 
-    expect(JSON.stringify(expectToolNamed(olderTools, "screen").parameters)).not.toContain(
-      "github_identity_settings",
-    );
-    expect(JSON.stringify(expectToolNamed(capableTools, "screen").parameters)).toContain(
-      "github_identity_settings",
-    );
-    expect(expectToolNamed(olderTools, "github_identity_status").description).not.toContain(
-      "github_identity_settings",
-    );
-    expect(expectToolNamed(capableTools, "github_identity_status").description).toContain(
-      "github_identity_settings",
-    );
+    await expect(
+      expectToolNamed(olderTools, "screen").execute("older", {
+        action: "github_identity_settings",
+      }),
+    ).rejects.toThrow("github_identity_settings is unavailable in this Control UI");
   });
 
   it("keeps reconnect definitions stable when an internal wake has no requesting client", async () => {
@@ -1023,13 +1041,7 @@ describe("gateway client capability tool filtering", () => {
   });
 
   it("does not add the core widget tool to plugin-only construction plans", () => {
-    const plan = {
-      includeBaseCodingTools: false,
-      includeShellTools: false,
-      includeChannelTools: false,
-      includeOpenClawTools: false,
-      includePluginTools: true,
-    };
+    const plan = createPluginOnlyToolConstructionPlan();
 
     expect(
       hasTool(

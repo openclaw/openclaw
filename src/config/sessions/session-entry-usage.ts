@@ -3,6 +3,7 @@ import {
   hasBillableUsage,
   hasNonzeroUsage,
   type NormalizedUsage,
+  unmeasuredCacheInput,
 } from "../../agents/usage.js";
 import { accountSessionGoalUsage } from "./goals-transitions.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
@@ -28,7 +29,7 @@ export type SessionEntryUsageUpdate = {
   preserveFreshTotalTokensOnStaleUsage?: boolean;
 };
 
-export function projectSessionUsageSnapshot(
+export function projectSessionBillingSnapshot(
   usage: NormalizedUsage | undefined,
   estimatedCostUsd: number | undefined,
 ): Partial<SessionEntry> {
@@ -39,10 +40,8 @@ export function projectSessionUsageSnapshot(
       outputTokens: undefined,
       cacheRead: undefined,
       cacheWrite: undefined,
+      cacheUnmeasuredInput: undefined,
       estimatedCostUsd: undefined,
-      totalTokens: undefined,
-      totalTokensFresh: false,
-      totalTokensVersion: undefined,
     };
   }
   if (!hasBillableUsage(usage)) {
@@ -56,10 +55,27 @@ export function projectSessionUsageSnapshot(
           outputTokens: usage.output ?? 0,
           cacheRead: usage.cacheRead ?? 0,
           cacheWrite: usage.cacheWrite ?? 0,
+          // Compute before missing reads are projected as zeroes for session accounting.
+          cacheUnmeasuredInput: unmeasuredCacheInput(usage) || undefined,
         }
       : {}),
     estimatedCostUsd,
   };
+}
+
+export function projectSessionUsageSnapshot(
+  usage: NormalizedUsage | undefined,
+  estimatedCostUsd: number | undefined,
+): Partial<SessionEntry> {
+  const snapshot = projectSessionBillingSnapshot(usage, estimatedCostUsd);
+  return snapshot.usageReport?.state === "unavailable"
+    ? {
+        ...snapshot,
+        totalTokens: undefined,
+        totalTokensFresh: false,
+        totalTokensVersion: undefined,
+      }
+    : snapshot;
 }
 
 export function projectSessionEntryUsageUpdate(

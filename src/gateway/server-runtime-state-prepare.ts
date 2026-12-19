@@ -14,12 +14,15 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { isGatewayDraining } from "../process/command-queue.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getGatewayRestartDrainSignal,
+} from "../process/gateway-work-admission.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
-  canIsolateAgentDatabase,
+  failsAgentDatabaseReadiness,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
@@ -468,7 +471,8 @@ export async function prepareGatewayKernelState(params: {
     ...(opts.tryRecoverChannelAutostartSuppression
       ? { tryRecoverAutostartSuppression: opts.tryRecoverChannelAutostartSuppression }
       : {}),
-    isClosing: () => lifecycle.closePreludeStarted,
+    // Active-work drain precedes closePrelude; no channel may recreate its daemon then.
+    isClosing: () => lifecycle.closePreludeStarted || getGatewayRestartDrainSignal().aborted,
   });
   channelManager.setAutostartSuppression(opts.channelAutostartSuppression ?? null);
   const sidecarStartup = opts.sidecarStartup ?? "start";
@@ -495,9 +499,8 @@ export async function prepareGatewayKernelState(params: {
       openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(resolveDatabasePath()),
     getAgentDatabaseAdmissionRefusals: () => {
       const cfg = getRuntimeConfig();
-      return listAgentDatabaseAdmissionRefusals().filter(
-        (refusal) =>
-          refusal.code === "agent-deletion" || !canIsolateAgentDatabase(cfg, refusal.agentId),
+      return listAgentDatabaseAdmissionRefusals().filter((refusal) =>
+        failsAgentDatabaseReadiness(cfg, refusal),
       );
     },
     getPluginReloadStatus: params.getPluginReloadStatus,

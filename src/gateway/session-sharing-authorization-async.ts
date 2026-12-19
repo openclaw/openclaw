@@ -313,11 +313,14 @@ export async function prepareSessionPrincipalRunAuthority(
   }
 }
 
-export async function resolveSessionMutationAuthorizationAsync(
-  request: Parameters<typeof resolveSessionMutationAuthorization>[0] & {
-    assertInvocationCurrent?: () => void;
-  },
-): Promise<ReturnType<typeof resolveSessionMutationAuthorization>> {
+export async function resolveSessionMutationAuthorizationAsync({
+  preparationSignal,
+  ...request
+}: Parameters<typeof resolveSessionMutationAuthorization>[0] & {
+  assertInvocationCurrent?: () => void;
+  preparationSignal?: AbortSignal;
+}): Promise<ReturnType<typeof resolveSessionMutationAuthorization>> {
+  preparationSignal?.throwIfAborted();
   request.assertInvocationCurrent?.();
   const requestPreparation = prepareSessionMutationAuthorizationRequest(request);
   if (!requestPreparation.ok) {
@@ -461,6 +464,7 @@ export async function resolveSessionMutationAuthorizationAsync(
     isAbortRequestText(chatMessage.message);
   using phases = observeDiagnosticsTimelinePhases("sessionAuthority.profiles");
   const preparedProfiles = await prepareSessionSharingProfiles(params.client);
+  preparationSignal?.throwIfAborted();
   phases.mark("sessionAuthority.targets");
   const reads: Array<{ release: () => void }> = [];
   const creationReleases: Array<() => void> = [];
@@ -525,9 +529,12 @@ export async function resolveSessionMutationAuthorizationAsync(
           cfg,
           sessionKey: target.sessionKey,
           owner: params.context.agentDatabaseStartup,
+          signal: preparationSignal,
         });
+        preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();
       }
+      preparationSignal?.throwIfAborted();
       const retained = await prepareSessionMutationFacts({
         cfg,
         sessionKey: target.sessionKey,
@@ -538,6 +545,7 @@ export async function resolveSessionMutationAuthorizationAsync(
         sessionAccessOnly,
       });
       reads.push(retained);
+      preparationSignal?.throwIfAborted();
       const initialFacts = retained.readCurrent(cfg);
       if (
         params.method === "chat.send" &&
@@ -633,6 +641,7 @@ export async function resolveSessionMutationAuthorizationAsync(
       });
     }
     phases.mark("sessionAuthority.policy");
+    preparationSignal?.throwIfAborted();
     params.assertInvocationCurrent?.();
     const result = resolveSessionMutationAuthorization({
       ...params,

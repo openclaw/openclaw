@@ -7,6 +7,7 @@ import type {
   SourceDeliveryVisibleDelivery,
 } from "../../infra/outbound/source-delivery-plan.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
@@ -20,7 +21,6 @@ import type {
   CronDeliveryTrace,
   CronDeliveryTraceMessageTarget,
   CronDeliveryTraceTarget,
-  CronJob,
   CronRunDiagnostics,
   CronStoredJob,
 } from "../types.js";
@@ -182,7 +182,7 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   agentId?: string;
   agentDir?: string;
   sessionKey?: string;
-  agentPayload: Extract<CronJob["payload"], { kind: "agentTurn" }> | null;
+  agentPayload: { toolsAllow?: ToolGrant; toolsAllowIsDefault?: boolean } | null;
 }): Promise<CronRunDiagnostics | undefined> {
   const toolsAllow = params.agentPayload?.toolsAllow;
   if (
@@ -204,7 +204,7 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         agentDir: params.agentDir,
-        runtimeToolAllowlist: toolsAllow,
+        runtimeToolAllowlist: toolGrantNames(toolsAllow),
       }).kind === "native"
     ) {
       return undefined;

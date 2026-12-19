@@ -2,7 +2,7 @@ import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js"
 
 type CreatorUsage = NonNullable<ActivityUsageResult["aggregates"]["byCreator"]>[number];
 
-export type PersonUsageDay = {
+type PersonUsageDay = {
   date: string;
   tokens: number;
   sessions: number;
@@ -99,7 +99,7 @@ export function projectPersonUsage(
   };
 }
 
-export type UsageCurve = {
+type UsageCurve = {
   line: string;
   area: string;
   /** Per day: x as a fraction of the width, y as a fraction of the height. */

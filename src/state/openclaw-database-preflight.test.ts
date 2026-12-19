@@ -12,6 +12,7 @@ import { SqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-e
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { readAgentDatabaseCorruption } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import {
   compatible,
@@ -353,6 +354,25 @@ it("checks every registered owner before permitting Gateway restart", async () =
     /Gateway refused restart.*belongs to agent main; requested agent ops/s,
   );
 });
+
+it("skips a corrupt agent store only for callers that opt in, never for reset or setup", async () => {
+  const fixture = createState();
+  const agentPath = fixture.agent("beta").path;
+  closeDatabases();
+  revokeSqliteDatabaseAdmissionsForPath(agentPath);
+  fs.writeFileSync(agentPath, "not a sqlite database".repeat(256));
+  const resetShape = { preserveSourceArtifacts: true, configuredAgentDatabaseCandidatePaths: [] };
+
+  const strict = await fixture.inspect(resetShape, "runtime");
+  expect(strict.agentRefusals ?? []).toEqual([]);
+  expect(strict.indeterminate).toEqual([failureRow("agent", agentPath, expect.anything())]);
+  expect(readAgentDatabaseCorruption(agentPath)).toBeUndefined();
+
+  const gateway = await fixture.inspect({ ...resetShape, skipCorruptAgentStores: true }, "runtime");
+  expect(gateway.indeterminate).toEqual([]);
+  expect(gateway.agentRefusals).toEqual([expect.objectContaining({ agentId: "beta" })]);
+});
+
 it("reports a failed agent registry query as indeterminate", async () => {
   const { statePath, inspect } = createState();
   execSql(statePath, "DROP TABLE agent_databases; CREATE TABLE agent_databases (bad TEXT) STRICT;");

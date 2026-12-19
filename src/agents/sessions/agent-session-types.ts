@@ -15,6 +15,11 @@ import type { ResourceLoader } from "./resource-loader.js";
 import type { SessionManager } from "./session-manager.js";
 import type { SettingsManager } from "./settings-manager.js";
 
+// Cold checkpoints read the deferred tool catalog the active transport will declare.
+export const agentSessionDeferredToolNames: unique symbol = Symbol(
+  "openclaw.agent-session.deferred-tool-names",
+);
+
 export const agentSessionRunWarmCompaction: unique symbol = Symbol(
   "openclaw.agent-session.run-warm-compaction",
 );
@@ -31,6 +36,7 @@ type AgentSessionCompactionOutcome =
       willRetry: boolean;
       qualityDegraded?: true;
       summaryRefused?: true;
+      historyDropped?: true;
     }
   | { status: "skipped"; reason: string }
   | { status: "failed"; reason: string }
@@ -40,7 +46,7 @@ type AgentSessionCompactionEndEvent = {
   type: "compaction_end";
   hooksHandled?: boolean;
   itemId?: string;
-  reason: "manual" | "threshold" | "overflow";
+  reason: "manual" | "threshold" | "overflow" | "history_guard";
   outcome: AgentSessionCompactionOutcome;
 };
 
@@ -57,7 +63,7 @@ export type AgentSessionEvent =
   | { type: "agent_handoff" }
   | {
       type: "compaction_start";
-      reason: "manual" | "threshold" | "overflow";
+      reason: "manual" | "threshold" | "overflow" | "history_guard";
       itemId?: string;
       hooksHandled?: boolean;
     }

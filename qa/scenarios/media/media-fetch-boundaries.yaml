@@ -18,7 +18,7 @@ scenario:
   docsRefs:
     - docs/tools/media-overview.md
     - docs/gateway/security/secure-file-operations.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/infra/net/fetch-guard.ts
     - src/media/fetch.ts

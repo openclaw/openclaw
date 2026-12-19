@@ -4,6 +4,7 @@ import type { ColdLoadRpcRecord } from "../../ui/src/test-helpers/control-ui-col
 import { createColdLoadProbeInitScript } from "../../ui/src/test-helpers/control-ui-cold-load-probes.ts";
 import type { MockGatewayControls } from "../../ui/src/test-helpers/control-ui-e2e.ts";
 import { controlUiSessionPath } from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { ControlUiEngine } from "./control-ui-engine-metrics.ts";
 import { frames } from "./control-ui-interaction-navigation.ts";
 import type {
   InteractionEvidence,
@@ -16,6 +17,7 @@ const activePane = ".chat-pane-cache__pane--active";
 const composerSelector = `${activePane} .agent-chat__composer-combobox textarea`;
 
 export type EngineScenario = Omit<InteractionScenario, "run"> & {
+  engines?: readonly ControlUiEngine[];
   viewports?: readonly ("desktop" | "mobile")[];
   navigation?: "measured" | "reload";
   standaloneDocument?: boolean;

@@ -1,9 +1,15 @@
 import fsSync from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { createNpmFreshnessBypassArgs, createNpmProjectInstallEnv } from "./npm-install-env.js";
+import {
+  applyNpmFreshnessBypassEnv,
+  createNpmFreshnessBypassArgs,
+  createNpmProjectInstallEnv,
+} from "./npm-install-env.js";
+import { mergeProcessEnv } from "./process-env.js";
 
 const FROZEN_NOW = new Date("2026-05-18T19:55:00.000Z");
 const BEFORE_ARGS = [`--before=${FROZEN_NOW.toISOString()}`];
@@ -47,10 +53,7 @@ function expectBefore(env: NodeJS.ProcessEnv, dir: string, npmConfigPrefix?: str
 }
 
 describe("npm project install env", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
   it("preserves explicit network config without a competing default", () => {
     const key = "NPM_CONFIG_FETCH_RETRIES";
     const env = createNpmProjectInstallEnv({ [key]: "0" });
@@ -71,6 +74,31 @@ describe("npm project install env", () => {
         });
       });
     },
+  );
+
+  it.each([
+    ["before", "before=2026-01-01T00:00:00.000Z", FROZEN_NOW.toISOString(), ""],
+    ["min-release-age", "min-release-age=7", "", "0"],
+  ])(
+    "keeps one Windows %s override through case-insensitive env merging",
+    (_mode, policy, before, minReleaseAge) =>
+      withNpmConfig((dir, env) => {
+        writePolicy(path.join(dir, "home", ".npmrc"), policy);
+        withMockedPlatform("win32", () => {
+          const parent = { ...env, npm_config_before: "2026-01-01T00:00:00.000Z" };
+          const expected = {
+            ...env,
+            NPM_CONFIG_BEFORE: before,
+            NPM_CONFIG_MIN_RELEASE_AGE: minReleaseAge,
+          };
+          const full = { ...parent };
+          applyNpmFreshnessBypassEnv(full, FROZEN_NOW, { npmConfigCwd: dir });
+          expect(mergeProcessEnv([full], "win32")).toEqual(expected);
+          const overlay: NodeJS.ProcessEnv = { ...env };
+          applyNpmFreshnessBypassEnv(overlay, FROZEN_NOW, { npmConfigCwd: dir });
+          expect(mergeProcessEnv([parent, overlay], "win32")).toEqual(expected);
+        });
+      }),
   );
 
   it("uses release-age args by default", () => {

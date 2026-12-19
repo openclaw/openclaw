@@ -9,6 +9,7 @@ import {
   completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
+  hasCompletedPendingFinalDeliveryForRun,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -36,13 +37,18 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
-export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+export type PreparedRestartSession = {
+  ready: Deferred;
+  requested: boolean;
+  predecessors?: ReadonlySet<PreparedRestartSession>;
+};
 
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
+  queuedInputDiscoveryComplete: boolean;
   outOfScope: Set<string>;
   sessions: Map<string, PreparedRestartSession>;
 };
@@ -54,17 +60,18 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
 export async function discoverRestartSessionStores(
   params: RestartResumeParams,
   env?: NodeJS.ProcessEnv,
+  physicalAgentId?: string,
 ): Promise<RestartStoreTarget[]> {
   const { context, signal } = params;
   signal.throwIfAborted();
   const cfg = context.getRuntimeConfig();
+  const configured = listConfiguredSessionStoreAgentIds(cfg);
+  const agentIds =
+    physicalAgentId && !cfg.session?.store
+      ? configured.filter((id) => id === physicalAgentId)
+      : configured;
   const inventory = prepareSessionStoreTargetInventoryRead(
-    prepareSessionStoreTargetInventory(
-      cfg,
-      listConfiguredSessionStoreAgentIds(cfg),
-      env,
-      "configured",
-    ),
+    prepareSessionStoreTargetInventory(cfg, agentIds, env, "configured"),
   );
   return inventory.withRead(
     async (snapshot) =>
@@ -87,9 +94,11 @@ async function prepareRestartStore(
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
   let orphaned: PreparedRestartStore["orphaned"] = [];
+  let queuedInputDiscoveryComplete = false;
   try {
     orphaned = await listOrphanedSessionPendingInputTargets(target);
     signal.throwIfAborted();
+    queuedInputDiscoveryComplete = true;
   } catch (error) {
     signal.throwIfAborted();
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
@@ -161,10 +170,11 @@ async function prepareRestartStore(
     target,
     ...selected,
     orphaned,
+    queuedInputDiscoveryComplete,
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        { ready: createDeferredCore(), requested: createDeferredCore() },
+        { ready: createDeferredCore(), requested: false },
       ]),
     ),
     windows:
@@ -235,6 +245,14 @@ export function resolveStartupRestartMarker(
     restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lastRunId)
   ) {
     return { orphanedRun, marker: undefined, reason: "marker-run-completed" };
+  }
+  if (
+    sameRunAsSnapshot &&
+    !parked &&
+    !skip &&
+    hasCompletedPendingFinalDeliveryForRun(selected, savedMarker?.sourceRunId ?? orphanedRun)
+  ) {
+    return { orphanedRun, marker: undefined, reason: "reply-completed" };
   }
   const inCrashWindow = windows?.some(
     (window) =>

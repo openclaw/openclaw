@@ -364,9 +364,6 @@ describe("custodian page", () => {
       sessionId: expect.stringMatching(/^control-ui-onboarding-/),
     });
     expect(replacementRequest.mock.calls[1]?.[1]).not.toHaveProperty("message");
-    expect(replacementRequest.mock.calls[1]?.[1]).not.toMatchObject({
-      sessionId: "engine-session-before-rotation",
-    });
     expect(page.textContent).not.toContain("Old gateway transcript");
     expect(page.textContent).not.toContain("Enter the token.");
     expect(page.textContent).not.toContain("Sensitive reply sent");
@@ -380,7 +377,7 @@ describe("custodian page", () => {
     });
     await page.updateComplete;
     expect(page.querySelector(".custodian__nudge")?.textContent).toContain(
-      "Configuration reload stopped",
+      "Automatic configuration reload is off. Ask what happened.",
     );
   });
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
@@ -150,7 +150,6 @@ describe("Gateway allowlist command", () => {
       }
       envSnapshot.restore();
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       clearSessionStoreCacheForTest();
     }
   });

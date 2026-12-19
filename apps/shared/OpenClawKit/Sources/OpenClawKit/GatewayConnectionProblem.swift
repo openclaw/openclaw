@@ -474,17 +474,30 @@ extension GatewayConnectionProblemMapper {
         return nil
     }
 
+    /// System trust only vouches for the dialed host. A Bonjour pin (`_type._tcp|domain|name`) is dialed at
+    /// whatever host the SRV answer names, so that trust counts for the pinned gateway only when the host is
+    /// inside the discovery domain. Manual and setup-code pins name their host and port in the key.
+    private static func hostIsInPinnedIdentity(_ host: String, storeKey: String?) -> Bool {
+        let parts = storeKey?.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false) ?? []
+        guard parts.count == 3, parts[0].hasPrefix("_") else { return true }
+        let dots = CharacterSet(charactersIn: ".")
+        let domain = parts[1].lowercased().trimmingCharacters(in: dots)
+        return !domain.isEmpty && host.lowercased().trimmingCharacters(in: dots).hasSuffix("." + domain)
+    }
+
     private static func map(_ tlsError: GatewayTLSValidationError) -> GatewayConnectionProblem {
         let failure = tlsError.failure
         switch failure.kind {
         case .pinMismatch:
-            let trustedSuffix = failure.systemTrustOk
+            let systemTrustOk = failure.systemTrustOk
+                && Self.hostIsInPinnedIdentity(failure.host, storeKey: failure.storeKey)
+            let trustedSuffix = systemTrustOk
                 ? " The new certificate is trusted by this device; this is commonly caused by certificate rotation."
                 : " This device could not verify the new certificate."
             let message = "The saved TLS certificate pin for \(failure.host) "
                 + "no longer matches the gateway certificate.\(trustedSuffix)"
             // swiftlint:disable line_length
-            let messagePresentation: GatewayConnectionProblem.PresentationText = failure.systemTrustOk
+            let messagePresentation: GatewayConnectionProblem.PresentationText = systemTrustOk
                 ? .localizedFormat(
                     "The saved TLS certificate pin for %@ no longer matches the gateway certificate. The new certificate is trusted by this device; this is commonly caused by certificate rotation.",
                     [failure.host])
@@ -494,7 +507,7 @@ extension GatewayConnectionProblemMapper {
             // swiftlint:enable line_length
             return GatewayConnectionProblem(
                 kind: .tlsPinMismatch,
-                owner: failure.systemTrustOk ? .network : .unknown,
+                owner: systemTrustOk ? .network : .unknown,
                 title: "Gateway certificate changed",
                 message: message,
                 actionLabel: "Review certificate",
@@ -507,7 +520,7 @@ extension GatewayConnectionProblemMapper {
                 tlsStoreKey: failure.storeKey,
                 tlsExpectedFingerprint: failure.expectedFingerprint,
                 tlsObservedFingerprint: failure.observedFingerprint,
-                tlsSystemTrustOk: failure.systemTrustOk)
+                tlsSystemTrustOk: systemTrustOk)
         case .certificateUnavailable:
             return GatewayConnectionProblem(
                 kind: .tlsCertificateUnavailable,

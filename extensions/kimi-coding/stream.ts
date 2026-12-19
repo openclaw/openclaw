@@ -21,7 +21,9 @@ import {
 import {
   isKimiCodeEnabledOnlyModelId,
   isKimiK3ModelId,
+  KIMI_CODING_ON,
   KIMI_K3_THINKING_EFFORTS,
+  resolveKimiK3AnthropicDefault,
 } from "./provider-policy-api.js";
 
 const TOOL_CALLS_SECTION_BEGIN = "<|tool_calls_section_begin|>";
@@ -220,14 +222,17 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     const anthropic = api === "anthropic-messages";
     const k3 = anthropic && isKimiK3ModelId(model.id);
     const openaiK3 = api === "openai-completions" && isKimiK3ModelId(model.id);
-    const requestedLevel = options?.reasoning ?? ctx.thinkingLevel ?? (k3 ? "high" : undefined);
+    const requestedLevel =
+      options?.reasoning ??
+      ctx.thinkingLevel ??
+      (k3 ? resolveKimiK3AnthropicDefault(model.id) : undefined);
     const thinkingLevel =
       anthropic &&
       isKimiCodeEnabledOnlyModelId(model.id) &&
       (!requestedLevel || requestedLevel === "off")
         ? k3
           ? "high"
-          : "low"
+          : KIMI_CODING_ON
         : requestedLevel;
     const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
     const enabledLevel =

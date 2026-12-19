@@ -22,18 +22,17 @@ export function worktreeTemplateMutationKey(cacheKey: string): string {
     : cacheKey;
 }
 
-export type WorktreeWarmPoolRequest = {
+export type ManagedTemplateRequest = {
   template: WorktreeTemplateRecord;
   sourceOnly: boolean;
-  cloneBytes?: number;
   targetCommit?: string;
   backgroundUsedAt?: number;
 };
 
 export type RecentWorktreeTemplate = {
-  request: WorktreeWarmPoolRequest;
+  request: ManagedTemplateRequest;
   usedAt: number;
-  nextFetchAt: number;
+  discovery: { nextFetchAt: number };
   targetCommit: string;
   preparedCommit: string;
 };

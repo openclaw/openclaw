@@ -146,6 +146,7 @@ export function memoizedSidebarSections(
   rosterLimits: ReadonlyMap<string, number>,
 ): SidebarVisibleSections {
   const context = host.sessionDataContext;
+  const scopeAgentId = host.sidebarAgentsMode === "roster" ? "*" : host.expandedAgentId();
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const catalogRows = host.catalogSessionRows();
   const dragged = host.sessionOrganizer.draggingSession;
@@ -161,6 +162,7 @@ export function memoizedSidebarSections(
       isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
       catalogs,
       catalogRows,
+      scopeAgentId,
       roster,
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
@@ -248,7 +250,7 @@ export function memoizedSidebarSections(
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,
-        agentId: roster ? "*" : host.expandedAgentId(),
+        agentId: scopeAgentId,
         connectionIdentity:
           context?.gateway.snapshot.phase === "connected"
             ? (context.gateway.snapshot.client ?? null)

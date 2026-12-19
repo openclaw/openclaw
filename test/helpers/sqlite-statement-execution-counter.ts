@@ -97,19 +97,21 @@ export function trackSqliteStatementExecutions<Key extends string>(
           return rows;
         },
       });
-      const originalIterate = statement.iterate.bind(statement) as (
-        ...args: unknown[]
-      ) => ReturnType<StatementSync["iterate"]>;
-      statement.iterate = ((...args: unknown[]) => {
-        counts[key] += 1;
-        const rows = originalIterate(...args);
-        return (function* () {
-          for (const row of rows) {
-            observeRow(key, row);
-            yield row;
-          }
-        })();
-      }) as StatementSync["iterate"];
+      statement.iterate = new Proxy(statement.iterate.bind(statement), {
+        apply(iterate, _receiver, args) {
+          counts[key] += 1;
+          const rows = iterate(...args);
+          const next = rows.next.bind(rows);
+          rows.next = (...params) => {
+            const result = next(...params);
+            if (!result.done) {
+              observeRow(key, result.value);
+            }
+            return result;
+          };
+          return rows;
+        },
+      });
     }
     return statement;
   });

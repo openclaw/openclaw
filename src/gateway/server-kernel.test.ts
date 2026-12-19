@@ -14,7 +14,12 @@ import {
   stageActivePluginRegistry,
   waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -110,9 +115,10 @@ describe("createGatewayKernel", () => {
     }
   });
 
-  it.each([false, true])(
-    "starts recovered channels only before close (closing=%s)",
-    async (closing) => {
+  it.for(["accepting", "closing", "draining", "restart-signal"] as const)(
+    "starts recovered channels only before close or committed drain (%s)",
+    async (phase, { onTestFinished, signal }) => {
+      const closing = phase === "closing" || phase === "draining";
       const fixture = await createKernelFixture("gateway-kernel-breaker-recovery-close", {
         env: {
           OPENCLAW_SKIP_CHANNELS: undefined,
@@ -165,11 +171,20 @@ describe("createGatewayKernel", () => {
         await expect(kernel.channelManager.recoverAutostartSuppression()).resolves.toBeUndefined();
         expect(startAccount).not.toHaveBeenCalled();
 
-        if (closing) {
+        if (phase === "draining") {
+          onTestFinished(resetGatewayWorkAdmission);
+          markGatewayRestartDraining("restart");
+        } else if (phase === "restart-signal") {
+          const admission = beginGatewayRestartSignalAdmission();
+          assert(admission);
+          onTestFinished(() => {
+            admission.rollback();
+          });
+        } else if (closing) {
           await kernel.prepareClose();
         }
         kernel.releaseStartupAccountStarts();
-        await (closing ? nextTurn() : started.promise);
+        await (closing ? nextTurn() : withinTest(started.promise, signal));
 
         expect(startAccount).toHaveBeenCalledTimes(closing ? 0 : 1);
         expect(kernel.channelManager.isAutoRestartScheduled("telegram", "default")).toBe(false);

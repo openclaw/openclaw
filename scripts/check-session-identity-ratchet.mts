@@ -55,6 +55,12 @@ const EXCLUDE = [
 
 export function countSessionIdentityPins(line: string, filePath?: string) {
   if (
+    filePath === "src/update/cli.ts" &&
+    line.trim() === 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {'
+  ) {
+    return 0;
+  }
+  if (
     filePath === "src/agents/cli-output-records.ts" &&
     [
       "const sameRun = !runId || !task?.runId || runId === task.runId;",

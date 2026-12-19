@@ -278,7 +278,6 @@ it("does not apply log redaction patterns to recalled session text", async () =>
   const serialized = JSON.stringify(result.details);
 
   expect(serialized).toContain("internal-ticket-AbC12345");
-  expect(serialized).toContain("intern");
   expect((result.details as { contentRedacted?: unknown }).contentRedacted).toBe(false);
 });
 

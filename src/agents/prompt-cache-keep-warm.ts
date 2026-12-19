@@ -65,13 +65,13 @@ import {
   getHistoryLimitFromSessionKey,
   limitHistoryTurns,
 } from "./embedded-agent-runner/history.js";
-import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { resolvePromptCacheInputs } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
 import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { resolveHandoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -256,8 +256,7 @@ async function readPlan(
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
-    cfg.agents?.defaults?.compaction?.idle !== false &&
-    cfg.agents?.defaults?.compaction?.enabled !== false &&
+    !isIdleSummaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
     !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
@@ -349,7 +348,7 @@ async function readPlan(
     modelId: route.model,
     agentId: candidate.agentId,
   });
-  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const { retention, promptCacheTtl } = resolvePromptCacheInputs(extraParams);
   const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
     ...extraParams,
     cacheRetention: retention,
@@ -363,7 +362,7 @@ async function readPlan(
     route,
     readBranch: () => branch,
     retention,
-    promptCacheTtl: extraParams?.promptCacheTtl,
+    promptCacheTtl,
   });
   if (ttlMs === undefined || ttlMs < MIN_WARM_TTL_MS || ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
@@ -475,7 +474,11 @@ async function readPlan(
     replaysWholeHistory({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      maxBytes: resolveHandoffMaxBytes({
+        contextTokens: contextWindow,
+        config: cfg,
+        maxActiveTranscriptBytes,
+      }),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
@@ -483,8 +486,8 @@ async function readPlan(
           model: replayModel,
           route,
           history,
-          retention: parseCacheRetention(extraParams?.cacheRetention),
-          promptCacheTtl: extraParams?.promptCacheTtl,
+          retention,
+          promptCacheTtl,
         }),
     });
   const contextMessages = manager.buildSessionContext().messages;
@@ -710,6 +713,12 @@ async function summarizeIdleSession(params: {
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  const limits = resolveEmbeddedSessionContextLimits({
+    contextTokenBudget: compaction.contextWindow,
+  });
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    return { ok: false, error: "history guard requires compaction", cancelled: true };
+  }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
   // requests a switch view, which a whole-history summary request would not reuse, and older
   // turns before it can fall outside the window the summary request reads.
@@ -769,7 +778,9 @@ async function summarizeIdleSession(params: {
         manager.startsAfterOmittedHistory() &&
         !pathEntries.some((entry) => entry.type === "compaction"),
     },
-    toolNames: new Set(pin.tools.map((tool) => tool.name)),
+    // Pinned schemas preserve the cache prefix. Only the turn that uses this
+    // checkpoint knows which tools are callable, including deferred tools.
+    toolNames: new Set(),
     additionalInstructions: buildCoreCompactionInstructions(
       undefined,
       preparation.latestUnresolvedUserRequest,

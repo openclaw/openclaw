@@ -15,8 +15,10 @@ export type ProfileDefaultSource = Readonly<{
   profileId: string;
   pluginId: string;
   providerCatalogEntry?: string;
+  packagedProviderCatalogEntry?: string;
   provider: string;
   model: string;
+  scope?: "catalog";
   defaultThinkingLevel: string;
 }>;
 

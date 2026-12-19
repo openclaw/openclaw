@@ -18,6 +18,7 @@ type ModelAccountsSnapshot = {
   gateway: ApplicationGatewaySnapshot;
   identityId: string | null;
   profileId: string | null;
+  reconnect?: string | null;
 };
 
 export type ModelAccountsTargetSource = {
@@ -248,6 +249,7 @@ export class ModelAccountsState {
     } finally {
       if (this.isCurrent(target, generation)) {
         this.action = null;
+        this.syncReconnect();
         this.schedulePoll(this.connectFlow?.step ? 2000 : 0);
         this.publish();
       }
@@ -281,7 +283,19 @@ export class ModelAccountsState {
     );
   }
 
-  openSignIn() {
+  syncReconnect(provider = this.props.target.read().reconnect) {
+    if (!provider || !this.connected || !this.target || this.action || this.connectFlow) {
+      return;
+    }
+    if (this.signIn) {
+      this.selectProvider(provider);
+    } else {
+      this.openSignIn(provider);
+    }
+    this.context.replace("profile", { hash: "#settings-profile-model-accounts" });
+  }
+
+  openSignIn(providerId?: string) {
     this.signIn = { providers: [], provider: "", method: "" };
     const pending = this.runAction(
       "request",
@@ -290,7 +304,9 @@ export class ModelAccountsState {
           profileId: target.profileId,
         }),
       ({ providers }) => {
-        const provider = onlyOption(providers);
+        const provider = providerId
+          ? providers.find((entry) => entry.id === providerId)
+          : onlyOption(providers);
         this.signIn = {
           providers,
           provider: provider?.methods.length ? provider.id : "",
@@ -470,6 +486,7 @@ export class ModelAccountsState {
         return;
       }
       this.applyConnectStatus(result);
+      this.syncReconnect();
       this.publish();
       if (this.connectFlow) {
         if (Date.now() >= flow.expiresAtMs) {
