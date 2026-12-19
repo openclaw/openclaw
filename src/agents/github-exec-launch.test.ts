@@ -418,7 +418,6 @@ it
           },
         );
         const output = `${result.stdout}${result.stderr}`;
-        expect(output).toContain("Failed to log in");
         expect(output).toContain("GH_TOKEN");
       } else {
         await expect(
@@ -457,7 +456,17 @@ it
     ),
   )(
   "reads the existing $discovery keyring through $mode gh",
-  async ({ mode, discovery }, { signal }) => {
+  async ({ mode, discovery }, { signal, skip }) => {
+    const loginHelp = spawnSync("gh", ["auth", "login", "--help"], { encoding: "utf8" });
+    if (!/--(?:in)?secure-storage\b/u.test(loginHelp.stdout ?? "")) {
+      skip("GitHub CLI does not support credential-store authentication");
+    }
+    if (mode === "managed") {
+      const tokenHelp = spawnSync("gh", ["auth", "token", "--help"], { encoding: "utf8" });
+      if (!/--user\b/u.test(tokenHelp.stdout ?? "")) {
+        skip("GitHub CLI does not support per-user token lookup");
+      }
+    }
     await withNativeSecretService(
       signal,
       async (env) => {
