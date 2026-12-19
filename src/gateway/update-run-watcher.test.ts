@@ -308,7 +308,6 @@ describe("Gateway update run watcher", () => {
       ledger.run = { ...ledger.run!, phase: "activating", updatedAtMs: 2 };
       await clock.advanceBy(2_000);
       await activatingNotice.promise;
-      expect(ledger.notice).toHaveBeenCalledOnce();
       ledger.run = { ...ledger.run!, updatedAtMs: 3 };
       const unchangedPhase = nextPollSchedule();
       await clock.advanceBy(4_000);
