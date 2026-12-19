@@ -100,9 +100,12 @@ it.each([
         firstKeptEntryId: questionId,
       });
       const context = (await SessionManager.openModelContextAsync(scope)).buildSessionContext();
-      expect(context.messages.map((entry) => entry.content)).toEqual([
-        question,
-        [{ type: "text", text: "nothing scheduled" }],
+      expect(context.messages).toEqual([
+        expect.objectContaining({ role: "user", content: question }),
+        expect.objectContaining({
+          role: "assistant",
+          content: [{ type: "text", text: "nothing scheduled" }],
+        }),
       ]);
       expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ id: askId })]));
     }),
