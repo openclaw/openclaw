@@ -370,7 +370,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         }
       });
     },
-    async start() {
+    async start(assertCurrent: () => void) {
       const clawId = host.clawId();
       const holder = host.holder();
       if (!clawId || !holder) {
@@ -387,6 +387,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       if (!origin) {
         throw new Error("Reset approval needs the OpenClaw ID loader address");
       }
+      assertCurrent();
       run?.abort();
       const controller = new AbortController();
       run = controller;
@@ -397,15 +398,25 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       localStart = true;
       starting = true;
       try {
-        staged = await host.stage();
-        const impact = await host.impact();
-        const expiresAtMs = Date.now() + APPROVAL_WINDOW_MS;
-        const { requestId, code } = await relay.createReset(
-          clawId,
-          holder,
-          { gatewayKeyId: staged.gatewayKeyId, impact, expiresAtMs },
-          controller.signal,
-        );
+        const successor = await host.stage();
+        staged = successor;
+        const created = await (async () => {
+          const impact = await host.impact();
+          assertCurrent();
+          const expiresAtMs = Date.now() + APPROVAL_WINDOW_MS;
+          const reset = await relay.createReset(
+            clawId,
+            holder,
+            { gatewayKeyId: successor.gatewayKeyId, impact, expiresAtMs },
+            controller.signal,
+          );
+          return { ...reset, expiresAtMs };
+        })().catch(async (error: unknown) => {
+          controller.abort();
+          await host.discard(successor).catch(() => undefined);
+          throw error;
+        });
+        const { requestId, code, expiresAtMs } = created;
         set({
           state: "waiting_keys",
           requestId,

@@ -763,11 +763,11 @@ export async function createLiveAuthority(
     }),
     reset: {
       available: () => Boolean(resetRelay),
-      start: () => {
+      start: (assertCurrent: () => void) => {
         if (!resetRelay) {
           throw new Error("Full reset needs the Discovery ceremony relay");
         }
-        return resetRelay.start();
+        return resetRelay.start(assertCurrent);
       },
       status: () => resetRelay?.status() ?? { state: "idle" as const },
       cancel: () => resetRelay?.cancel() ?? false,

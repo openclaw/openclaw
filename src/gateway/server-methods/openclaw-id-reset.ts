@@ -3,6 +3,7 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import type { ResetImpact } from "../../shared/openclaw-id-reset.js";
 import { resolveOpenClawIdClientChannel } from "../openclaw-id/channel.js";
 import { resetSchedulePreview } from "../openclaw-id/reset-schedule-preview.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 function refuse(opts: GatewayRequestHandlerOptions, code: string, detail: string) {
@@ -24,6 +25,7 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
     refuse(opts, "not_local", "Reset remote access only works on the computer running this claw");
     return;
   }
+  const authority = readGatewayRequestMutationAuthority(opts);
   const live = await service.liveAuthority();
   if (!live?.reset.available()) {
     refuse(opts, "not_available", "Reset remote access needs OpenClaw ID v2 with Discovery");
@@ -50,12 +52,14 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
         return;
       }
       case "start":
-        opts.respond(true, await live.reset.start());
+        authority.assertCurrent();
+        opts.respond(true, await live.reset.start(() => authority.assertCurrent()));
         return;
       case "status":
         opts.respond(true, live.reset.status());
         return;
       case "cancel":
+        authority.assertCurrent();
         opts.respond(true, { cancelled: live.reset.cancel() });
         return;
       default:

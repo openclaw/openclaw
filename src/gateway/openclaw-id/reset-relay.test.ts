@@ -37,6 +37,7 @@ const target: NonNullable<ReturnType<Host["pending"]>>["target"] = {
   serverKey: "iroh:00",
 };
 const bytes = (text: string) => new TextEncoder().encode(text);
+const current = () => {};
 
 function setup(overrides: Partial<Host> = {}) {
   const reads: Array<Awaited<ReturnType<Relay["readReset"]>>> = [];
@@ -105,7 +106,7 @@ describe("full reset coordinator", () => {
 
   it("relays keys, plan and approval, then commits, publishes and promotes the new key", async () => {
     const { relay, host, reads, reset } = setup();
-    const started = await reset.start();
+    const started = await reset.start(current);
     expect(started).toMatchObject({
       state: "waiting_keys",
       code: "ABCD2345",
@@ -145,7 +146,7 @@ describe("full reset coordinator", () => {
   it("exposes the relayed keys and acknowledgments only to the local reset", async () => {
     const { reads, reset } = setup();
     expect(reset.owner.inputsFor({ grantId: "g", scopeDigest: "s" }, "iroh:00", "aud")).toBeNull();
-    await reset.start();
+    await reset.start(current);
     reads.push({
       state: "keys",
       keys: { ...keys, acknowledged: { impact: true, savedKit: false } },
@@ -166,7 +167,7 @@ describe("full reset coordinator", () => {
         async () => ({ ...structuredClone(plan), expiresAtMs: Date.now() + 5_000 }) as never,
       ),
     });
-    await reset.start();
+    await reset.start(current);
     reads.push({ state: "keys", keys });
     await until(() => reset.status().state === "planned");
     reads.push({
@@ -185,7 +186,7 @@ describe("full reset coordinator", () => {
       gateway: bytes("g"),
       currentGateway: bytes("c"),
     });
-    await reset.start();
+    await reset.start(current);
     reads.push({ state: "keys", keys });
     reads.push({
       state: "approved",
@@ -198,13 +199,13 @@ describe("full reset coordinator", () => {
 
   it("refuses to start without a loader address for the approval link", async () => {
     const { relay, reset } = setup({ loaderOrigin: () => null });
-    await expect(reset.start()).rejects.toThrow(/loader address/);
+    await expect(reset.start(current)).rejects.toThrow(/loader address/);
     expect(relay.createReset).not.toHaveBeenCalled();
   });
 
   it("cancels before commit and discards the staged key", async () => {
     const { host, reset } = setup();
-    await reset.start();
+    await reset.start(current);
     expect(reset.cancel()).toBe(true);
     expect(reset.status().state).toBe("cancelled");
     expect(reset.owner.directLocalOwner()).toBe(false);
@@ -222,7 +223,7 @@ describe("full reset coordinator", () => {
         return { state: "published" as const };
       }),
     });
-    await reset.start();
+    await reset.start(current);
     reads.push({ state: "keys", keys });
     reads.push({
       state: "approved",
@@ -251,7 +252,7 @@ describe("full reset coordinator", () => {
         approval: { operationId: "op-1", resetDigest: "digest-1", owner: "owner-proof" },
       },
     );
-    await reset.start();
+    await reset.start(current);
     await until(() => reset.status().state === "failed");
     expect(host.discard).not.toHaveBeenCalled();
     expect(host.publish).not.toHaveBeenCalled();
@@ -278,7 +279,7 @@ describe("full reset coordinator", () => {
         approval: { operationId: "op-1", resetDigest: "digest-1", owner: "owner-proof" },
       },
     );
-    await reset.start();
+    await reset.start(current);
     await until(() => reset.status().state === "published");
     expect(host.adopt).toHaveBeenCalledOnce();
     expect(host.publish).toHaveBeenCalledTimes(2);
@@ -322,10 +323,10 @@ describe("full reset coordinator", () => {
   });
 
   it("stays cancelled when the owner cancels while the approved reset is being signed", async () => {
-    const signing = Promise.withResolvers<Uint8Array>();
+    const signing = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
     const { relay, host, reads, staged, reset } = setup();
     staged.sign.mockImplementationOnce(() => signing.promise);
-    await reset.start();
+    await reset.start(current);
     reads.push({ state: "keys", keys });
     await until(() => relay.postPlan.mock.calls.length === 1);
     reads.push({
@@ -345,7 +346,7 @@ describe("full reset coordinator", () => {
     const { relay, reset } = setup();
     const inFlight = Promise.withResolvers<Awaited<ReturnType<Relay["readReset"]>>>();
     relay.readReset.mockImplementationOnce(() => inFlight.promise);
-    await reset.start();
+    await reset.start(current);
     await vi.advanceTimersByTimeAsync(0);
     expect(relay.readReset).toHaveBeenCalledOnce();
     expect(reset.cancel()).toBe(true);

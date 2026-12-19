@@ -2390,7 +2390,26 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
         check();
       });
     using readOutcome = vi.spyOn(f.inputs.ceremony.relay, "readOutcome");
-    await api.reset.start();
+    const invalidated = new AbortController();
+    invalidated.abort();
+    const refused = vi.fn();
+    const params = { action: "start" };
+    await openclawIdHandlers["openclawId.reset"]!({
+      req: { id: "reset", type: "req", method: "openclawId.reset", params },
+      params,
+      client: { connect: gatewayConnect(["operator.admin"]), internal: { isLocalClient: true } },
+      isWebchatConnect: () => false,
+      respond: refused,
+      signal: invalidated.signal,
+      context: {
+        ...createContext([], () => ({ gateway: { openclawId: { enabled: true } } })),
+        openclawIdService: service,
+      },
+    });
+    expect(refused).toHaveBeenCalledWith(false, undefined, expect.anything());
+    expect(createReset).not.toHaveBeenCalled();
+    expect(api.reset.status().state).toBe("idle");
+    await api.reset.start(() => {});
     expect(createReset.mock.calls[0]?.[2].impact.scheduledWork).toEqual({
       suspended: 1,
       retained: 1,
@@ -2414,7 +2433,7 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     expect(f.pin()?.bindingDigest).toBe(pending.status()?.bindingDigest);
     expect(f.pin()?.bindingDigest).not.toBe(plan.bindingDigest);
     expect(pending.browserMembership()).toBeNull();
-    await expect(pending.reset.start()).rejects.toThrow(/in progress/);
+    await expect(pending.reset.start(() => {})).rejects.toThrow(/in progress/);
     await applied.promise;
     const recovering = await restart("third");
     await waitForState(recovering.reset, "published");
