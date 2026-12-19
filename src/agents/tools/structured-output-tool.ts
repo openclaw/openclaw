@@ -2,6 +2,7 @@ import { parseJsonPreservingUnsafeIntegers } from "@openclaw/ai/transports";
 import { Type } from "typebox";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
+import type { JsonSchemaValidationError } from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
 import type { AnyAgentTool } from "./common.js";
@@ -9,6 +10,12 @@ import { jsonResult, ToolInputError } from "./common.js";
 
 const states = new Map<string, SwarmStructuredOutputState>();
 const pendingExecutions = new KeyedAsyncQueue();
+
+const TYPE_MISMATCH = /^must be (object|array|string|number|integer|boolean|null)$/;
+
+function isRawTypeMismatch(error: JsonSchemaValidationError): boolean {
+  return TYPE_MISMATCH.test(error.message);
+}
 
 export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
   return states.get(runId);
@@ -84,7 +91,7 @@ export function createStructuredOutputTool(params: {
                 ...input,
                 value: parseJsonPreservingUnsafeIntegers(input.value),
               });
-              if (decoded.ok) {
+              if (decoded.ok || validation.errors.every(isRawTypeMismatch)) {
                 validation = decoded;
               }
             } catch {}

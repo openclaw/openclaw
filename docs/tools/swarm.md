@@ -369,9 +369,14 @@ report that denial in its result so the script can decide what to do next.
 
 For structured output, OpenClaw adds a synthetic `structured_output` tool to
 the child and validates its payload against the supplied JSON Schema. If a
-string-valued `result` fails validation, OpenClaw decodes it once as JSON and accepts
-the decoded value only if it matches the schema. Valid string results stay unchanged;
-integer literals outside JavaScript's safe range are preserved as strings.
+string-valued `result` fails validation, OpenClaw decodes it once as JSON. A result
+is accepted only when it matches the schema. When the raw failure is only that the
+value is a string — `must be <type>` rather than a constraint on the string's own
+content — the decoded validation supplies the reported error, so a JSON-encoded
+object names the field and limit to correct instead of only the root type. A string
+that breaks its own constraint, such as `"12"` under `minLength: 4`, keeps that
+length error. Valid string results stay unchanged; integer literals outside
+JavaScript's safe range are preserved as strings.
 An invalid payload gets one corrective nudge. If no payload is submitted, or the
 retry still does not validate, the collector completion keeps the child's raw
 text, leaves `structured` unset, and includes `schemaError`. Later `structured_output`

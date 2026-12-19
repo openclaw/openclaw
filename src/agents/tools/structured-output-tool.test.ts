@@ -81,6 +81,44 @@ describe("structured_output", () => {
     expect(peek(runId)).toEqual(frozen);
   });
 
+  it("reports the failing field for a JSON-encoded object instead of a root type error", async () => {
+    const { tool, submit } = makeTool({
+      schema: {
+        type: "object",
+        properties: { summary: { type: "string", maxLength: 10 } },
+        required: ["summary"],
+      },
+    });
+    const encoded = JSON.stringify({ summary: "longer than ten characters" });
+    expect(Value.Check(tool.parameters, { result: encoded })).toBe(true);
+    await expect(submit(encoded)).rejects.toThrow("summary: must not have more than 10 characters");
+    const retry = await submit(encoded);
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({
+      schemaError: "summary: must not have more than 10 characters",
+    });
+  });
+
+  it("keeps a string's own constraint error for a JSON-looking rejected value", async () => {
+    const { submit } = makeTool({ schema: { type: "string", minLength: 4 } });
+    await expect(submit("12")).rejects.toThrow("<root>: must not have fewer than 4 characters");
+    const retry = await submit("12");
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({
+      schemaError: "<root>: must not have fewer than 4 characters",
+    });
+  });
+
+  it("keeps the root type error for a string that is not JSON", async () => {
+    const { submit } = makeTool({
+      schema: { type: "object", properties: { summary: { type: "string" } } },
+    });
+    await expect(submit("not JSON")).rejects.toThrow("<root>: must be object");
+    const retry = await submit("not JSON");
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({ schemaError: "<root>: must be object" });
+  });
+
   it.each([{ result: ["one", "two"] }, { result: '["one","two"]' }])(
     "accepts arrays (%j)",
     async ({ result }) => {
