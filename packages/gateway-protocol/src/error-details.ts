@@ -11,6 +11,7 @@ export {
   readCronJobNotFoundError,
   readClawHubRiskAcknowledgementRequiredError,
   readTemplateReviewRequiredError,
+  readSessionWorktreeUnavailableError,
   readMissingScopeError,
   readMissingScopeErrorDetails,
 } from "./gateway-error-details.js";
@@ -28,6 +29,7 @@ export type {
   SessionWorkspaceRecoveryRequiredErrorDetails,
   ClawHubRiskAcknowledgementRequiredErrorDetails,
   TemplateReviewRequiredErrorDetails,
+  SessionWorktreeUnavailableErrorDetails,
 } from "./gateway-error-details.js";
 export {
   CronJobNotFoundErrorDetailsSchema,
@@ -41,6 +43,7 @@ export {
   SessionWorkspaceRecoveryRequiredErrorDetailsSchema,
   ClawHubRiskAcknowledgementRequiredErrorDetailsSchema,
   TemplateReviewRequiredErrorDetailsSchema,
+  SessionWorktreeUnavailableErrorDetailsSchema,
   buildMissingScopeErrorDetails,
   errorShape,
   missingScopeErrorShape,

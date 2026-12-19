@@ -12,13 +12,19 @@ import {
   readErrorDisplayOverride,
   reportProgrammingError,
 } from "./connection-error.ts";
-import { isArchivedSessionLabelInUseError } from "./gateway-errors.ts";
+import {
+  isArchivedSessionLabelInUseError,
+  isSessionWorktreeUnavailableError,
+} from "./gateway-errors.ts";
 
 export { UserFacingError } from "./connection-error.ts";
 
 export function formatUiError(error: unknown, fallback = ""): string {
   if (isArchivedSessionLabelInUseError(error)) {
     return t("sessionsView.archivedSessionNameInUse");
+  }
+  if (isSessionWorktreeUnavailableError(error)) {
+    return t("sessionsView.sessionWorktreeUnavailable");
   }
   const override = readErrorDisplayOverride(error, fallback);
   if (override !== undefined) {

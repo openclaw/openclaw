@@ -37,6 +37,19 @@ describe("formatUiError", () => {
     expect(formatUiErrorDetails(error)).toContain(error.message);
   });
 
+  it("gives a removed-worktree diff failure a non-retryable workspace message", () => {
+    const error = new GatewayProtocolRequestError({
+      code: "UNAVAILABLE",
+      message: "Session worktree unavailable",
+      retryable: false,
+      details: { code: "SESSION_WORKTREE_UNAVAILABLE", availability: "unavailable" },
+    });
+    expect(formatUiError(error)).toBe(
+      "The workspace for this session was removed. Restore it or start a new session.",
+    );
+    expect(formatUiErrorDetails(error)).toContain("Session worktree unavailable");
+  });
+
   it("keeps permission guidance when a denial only has the legacy message", () => {
     const error = new GatewayProtocolRequestError({
       code: "INVALID_REQUEST",

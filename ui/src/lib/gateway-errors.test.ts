@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import {
   isMissingOperatorReadScopeError,
+  isSessionWorktreeUnavailableError,
   isWizardNotFoundError,
   isSetupAdmissionBusyError,
 } from "./gateway-errors.ts";
@@ -20,6 +21,12 @@ function missingScope(scope: string, message = `missing scope: ${scope}`) {
 const classifiers = [
   [isWizardNotFoundError, "INVALID_REQUEST", "WIZARD_NOT_FOUND", "UNAVAILABLE"],
   [isSetupAdmissionBusyError, "UNAVAILABLE", "SETUP_ADMISSION_BUSY", "INVALID_REQUEST"],
+  [
+    isSessionWorktreeUnavailableError,
+    "UNAVAILABLE",
+    "SESSION_WORKTREE_UNAVAILABLE",
+    "INVALID_REQUEST",
+  ],
 ] as const;
 
 describe("gateway error helpers", () => {
@@ -63,4 +70,24 @@ describe("gateway error helpers", () => {
       expect(isMissingOperatorReadScopeError(error)).toBe(expected);
     },
   );
+
+  it("classifies structured removed-worktree details without parsing copy", () => {
+    const error = requestError("UNAVAILABLE", "Session worktree unavailable", {
+      code: "SESSION_WORKTREE_UNAVAILABLE",
+      availability: "unavailable",
+    });
+    expect(isSessionWorktreeUnavailableError(error)).toBe(true);
+    expect(
+      isSessionWorktreeUnavailableError({
+        gatewayCode: "UNAVAILABLE",
+        details: { code: "SESSION_WORKTREE_UNAVAILABLE" },
+      }),
+    ).toBe(true);
+    expect(
+      isSessionWorktreeUnavailableError({
+        gatewayCode: "UNAVAILABLE",
+        message: "worktree was removed",
+      }),
+    ).toBe(false);
+  });
 });

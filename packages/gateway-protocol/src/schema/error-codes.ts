@@ -30,8 +30,10 @@ export {
   type TaskWorktreeSourceRequiredErrorDetails,
   type ClawHubRiskAcknowledgementRequiredErrorDetails,
   type TemplateReviewRequiredErrorDetails,
+  type SessionWorktreeUnavailableErrorDetails,
   readClawHubRiskAcknowledgementRequiredError,
   readTemplateReviewRequiredError,
+  readSessionWorktreeUnavailableError,
   readGitHubPublicationSelectionRejectedError,
   readCronJobNotFoundError,
   isMcpAppViewExpiredError,
@@ -121,6 +123,11 @@ export const PendingInputNotRetiredErrorDetailsSchema = closedObject({
   inputIds: Type.Array(NonEmptyString, { minItems: 1, maxItems: 100 }),
 });
 
+export const SessionWorktreeUnavailableErrorDetailsSchema = closedObject({
+  code: Type.Literal(GatewayErrorDetailCodes.SESSION_WORKTREE_UNAVAILABLE),
+  availability: stringLiteralUnion(["removed-snapshot", "removed-fresh", "unavailable"]),
+});
+
 export const GatewayErrorDetailsSchema = Type.Union([
   CronJobNotFoundErrorDetailsSchema,
   MissingScopeErrorDetailsSchema,
@@ -137,6 +144,7 @@ export const GatewayErrorDetailsSchema = Type.Union([
   ClawHubRiskAcknowledgementRequiredErrorDetailsSchema,
   TemplateReviewRequiredErrorDetailsSchema,
   PendingInputNotRetiredErrorDetailsSchema,
+  SessionWorktreeUnavailableErrorDetailsSchema,
   closedObject({ code: Type.Literal(GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY) }),
   closedObject({ code: Type.Literal(GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY) }),
 ]);

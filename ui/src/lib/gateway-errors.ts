@@ -41,6 +41,14 @@ export function isArchivedSessionLabelInUseError(error: unknown): boolean {
   );
 }
 
+export function isSessionWorktreeUnavailableError(error: unknown): boolean {
+  return hasGatewayErrorDetail(
+    error,
+    ErrorCodes.UNAVAILABLE,
+    GatewayErrorDetailCodes.SESSION_WORKTREE_UNAVAILABLE,
+  );
+}
+
 export function isGatewayAccessDeniedError(error: unknown): boolean {
   return (
     Boolean(readMissingScopeError(error)) ||

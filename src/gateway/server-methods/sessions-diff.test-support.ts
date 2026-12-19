@@ -37,11 +37,12 @@ export function git(cwd: string, ...args: string[]): string {
 }
 
 export function initRepo(root: string, objectFormat?: "sha1" | "sha256"): void {
-  const args = ["init", "-q", "-b", "main"];
+  const args = ["init", "-q"];
   if (objectFormat) {
     args.push(`--object-format=${objectFormat}`);
   }
   git(root, ...args);
+  git(root, "symbolic-ref", "HEAD", "refs/heads/main");
   git(root, "config", "user.email", "test@openclaw.test");
   git(root, "config", "user.name", "Test");
   git(root, "config", "commit.gpgsign", "false");

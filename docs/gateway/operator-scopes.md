@@ -141,8 +141,9 @@ Limits for session-only callers:
   assistant media file reads, and the full `tools.effective` response need
   `operator.read` ([presence](/gateway/protocol/presence#broadcast-event-scoping)).
 - `sessions.diff` returns `not_git` for unmanaged private sandbox workspaces,
-  retryable `UNAVAILABLE` if the workspace changes mid-read (refresh Review), and
-  `FORBIDDEN` for authorization failures.
+  retryable `UNAVAILABLE` if the workspace changes mid-read (refresh Review),
+  non-retryable `SESSION_WORKTREE_UNAVAILABLE` when the selected session worktree
+  was removed, and `FORBIDDEN` for authorization failures.
 - A caller whose role requires a sandbox cannot read an unsandboxed host
   workspace through another person's session. Reads outside the session root
   also need Gateway-host file access and permission to start a turn there.
