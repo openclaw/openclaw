@@ -241,6 +241,31 @@ For managed chat, OpenClaw reads the total parameter count from the pinned
 recipe matching `params.modelPath`. A custom GGUF with the same display name
 doesn't inherit that count.
 
+#### Direct I/O on your own Linux CUDA build
+
+On Linux, OpenClaw adds `load-mode = dio # OpenClaw default` to chat, OCR and
+vision presets when your custom `llama-server` lists a CUDA device and supports
+`--load-mode` (b10105 or later). Managed builds and embeddings are unchanged.
+On a DGX Spark, a cold 16.5 GB model loaded in 4.2 seconds instead of 17.
+Direct I/O rereads disk on every load, so a warm cache can be faster with mmap.
+
+To keep mmap, set `load-mode = mmap` in `[*]`. OpenClaw removes only its marked
+line. It respects load-mode and legacy mmap, mlock and direct-I/O options in
+model sections, `[*]`, `localService.args`, `localService.env` and llama.cpp's
+system and user `config.ini` (global, `[default]` or `[*]`). A read-only preset
+stays usable if only the marked line would change.
+
+The Gateway probes `--list-devices` and `--help` in the background, retrying
+failures on the next preset update. The cache key includes binary path, size,
+modification time, service working directory and environment. CLI setup doesn't
+probe. A cold start drops an unverified default. To avoid interrupting requests,
+existing sections wait for the router to stop before gaining the default. New
+sections can use it immediately.
+
+A path alias or overlapping first requests can still cause a reload. Sections
+outside `provider.models` are rebuilt with load settings at the end. An argument
+value that looks like a load switch also suppresses the default.
+
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
 context, and a 2,048-token physical batch (`ubatch-size`). Memory indexing reserves
 four positions for tokenizer overhead and the server's context boundary. These defaults also apply to custom
