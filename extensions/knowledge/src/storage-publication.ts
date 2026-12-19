@@ -109,11 +109,15 @@ export class StoragePublication extends StorageJournal {
     let draft = input;
     if ("userExcerpt" in input) {
       if (
-        !Check(ClaimUserExcerpt, authoredExcerpt) ||
-        !input.previousExcerpt ||
-        input.previousExcerpt.includes("→") ||
-        authoredExcerpt.includes("→")
+        [input.previousExcerpt, input.userExcerpt].some(
+          (text) => text && /[→\r\n\u2028\u2029]/u.test(text),
+        )
       ) {
+        throw new Error(
+          "Nothing was corrected. Each statement must fit on one line without an arrow. Leave this claim unchanged and explain the limit. Do not retry or save a second claim.",
+        );
+      }
+      if (!Check(ClaimUserExcerpt, authoredExcerpt) || !input.previousExcerpt) {
         throw new Error(
           "Nothing was corrected. Ask for the old statement → new statement as the whole message. Copy both sides exactly from the current user's message, up to 500 characters each. Do not save a second claim.",
         );

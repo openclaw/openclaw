@@ -44,7 +44,9 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   `old statement → new statement` and ask the user to send that line alone.
   Copy the complete original body and new text into
   `replacement: {kind: "claim", previousExcerpt, userExcerpt}` (up to 500
-  characters each). If they cancel or the original is ambiguous, leave it
+  characters each). If either statement contains a line break or an arrow,
+  explain that you cannot use this format and stop. A valid reference can
+  still point to the wrong claim. If they cancel or the original is ambiguous, leave it
   unchanged. Never bypass confirmation with a separate save or full write.
   Knowledge keeps the claim kind and subject links. Use a complete replacement for a belief or when fields such
   as the owner, deadline or dependencies must change or carry forward.

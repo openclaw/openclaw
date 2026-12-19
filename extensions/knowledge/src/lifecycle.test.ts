@@ -335,6 +335,14 @@ it("corrects only the selected claim with the current user's verified statement 
   });
   const confirmation = `${previousExcerpt} → ${userExcerpt}`;
   const current = withUserMessage(f.owner, confirmation);
+  for (const text of [`${userExcerpt}\nCancel this change.`, "Use A → B."]) {
+    await expect(
+      f.service.correct(
+        { ...input, replacement: { ...input.replacement, userExcerpt: text } },
+        withUserMessage(f.owner, `${previousExcerpt} → ${text}`),
+      ),
+    ).rejects.toThrow(/one line without an arrow.*Do not retry/);
+  }
   await expect(f.service.correct({ ...input, ...target(sibling) }, current)).rejects.toThrow(
     /one active claim/,
   );
