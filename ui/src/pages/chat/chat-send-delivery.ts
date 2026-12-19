@@ -76,6 +76,7 @@ export async function sendQueuedChatMessage(
   if (!retryOwnerIsCurrent()) {
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
+  let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
   if (
     queued.sendAttempts &&
     queued.sendState === "waiting-reconnect" &&
@@ -88,9 +89,17 @@ export async function sendQueuedChatMessage(
       options?.routingSessionKey,
     )
   ) {
-    await chatHistoryRequests(host).subscriptionReady;
+    const requests = chatHistoryRequests(host);
+    let subscription: Promise<boolean> | undefined;
+    let ready: boolean | undefined;
+    do {
+      subscription = requests.subscriptionReady;
+      ready = await subscription;
+    } while (connectionIsCurrent() && subscription !== requests.subscriptionReady);
+    if (!ready) {
+      return "pending";
+    }
   }
-  let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
   const history =
     queued.sendAttempts ||
     (queued.offlineTarget &&

@@ -24,6 +24,7 @@ import {
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
+import { groupedToolOutputReader } from "./chat-live-tool-output-demand.ts";
 import {
   resumeStoredChatOutboxes as resumeStoredWithDependencies,
   scheduleStoredChatOutboxDrain,
@@ -977,6 +978,56 @@ it("waits for the visible reply subscription before replaying a send with a lost
     { ...requireRecord(sent, "original"), __controlUiReconnectResume: true },
   ]);
 });
+
+it.each(["failed", "superseded"] as const)(
+  "keeps a lost-ack replay queued for a new observer after a %s subscription",
+  async (outcome) => {
+    const { input } = await loseGuardedAck();
+    const initialReply = createDeferred<{ key: string }>();
+    const replacementReply = createDeferred<{ key: string }>();
+    const subscribe = vi
+      .fn(() => replacementReply.promise)
+      .mockImplementationOnce(() => initialReply.promise);
+    const host = makeChatHost({
+      currentSessionId: "original",
+      reconnectResumeSessionId: "original",
+      requestHandlers: { "sessions.messages.subscribe": subscribe, "chat.send": ack("in_flight") },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const initial = syncSelectedSessionMessageSubscription(host);
+    const replay = resumeStoredChatOutboxes(host);
+    await vi.dynamicImportSettled();
+    if (outcome === "failed") {
+      initialReply.reject(new Error("Subscription failed"));
+      expect(await initial).toBe(false);
+      await replay;
+    }
+    const release = groupedToolOutputReader(host, vi.fn())();
+    if (release) {
+      onTestFinished(release);
+    }
+    const replacement = syncSelectedSessionMessageSubscription(host, { force: true });
+    if (outcome === "superseded") {
+      initialReply.resolve({ key: host.sessionKey });
+    }
+    try {
+      await vi.dynamicImportSettled();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue[0]).toMatchObject({ sendRunId: input.sendRunId, sendAttempts: 1 });
+    } finally {
+      replacementReply.resolve({ key: host.sessionKey });
+      await Promise.all([replacement, replay]);
+    }
+    expect(await initial).toBe(false);
+    expect(await replacement).toBe(true);
+    if (outcome === "failed") {
+      await resumeStoredChatOutboxes(host);
+    }
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(host.chatRunId).toBe(input.sendRunId);
+  },
+);
 
 it("keeps a guarded send identical after losing the ACK and reconnecting without the capability", async () => {
   const { sent } = await loseGuardedAck();
