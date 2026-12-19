@@ -274,7 +274,8 @@ export function createModelAuthAvailabilityResolver(
   const profileOrder = (provider: string, ref: ModelAuthAvailabilityRef) => {
     const { modelId: forModel, preferredProfileId, pinnedProfileId } = ref;
     const normalized = normalizeProvider(provider);
-    const cacheKey = `${normalized}\u0000${forModel ?? ""}\u0000${preferredProfileId ?? ""}\u0000${pinnedProfileId ?? ""}\u0000${ref.api ?? ""}\u0000${ref.baseUrl ?? ""}`;
+    const baseUrl = typeof ref.baseUrl === "string" ? ref.baseUrl : "";
+    const cacheKey = `${normalized}\u0000${forModel ?? ""}\u0000${preferredProfileId ?? ""}\u0000${pinnedProfileId ?? ""}\u0000${ref.api ?? ""}\u0000${baseUrl}`;
     const cached = orderCache.get(cacheKey);
     if (cached) {
       return cached;

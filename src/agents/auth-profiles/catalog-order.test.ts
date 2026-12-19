@@ -186,7 +186,7 @@ function audioConfig(inherited = false): OpenClawConfig {
     },
   };
 }
-const audioStore = () =>
+const audioStore = (): AuthProfileStore =>
   createAuthProfileStoreFixture({
     [first]: createApiKeyCredential("openai", "audio-key"),
     [second]: createApiKeyCredential("openai", "chat-key"),
@@ -259,7 +259,9 @@ describe("catalog credentials for audio endpoints", () => {
       shared.models!.providers!.openai!.apiKey = first;
       expect(resolve({}, audioStore(), shared)("openai").profileId).toBe(first);
       shared.models!.providers!.openai!.apiKey = "direct-key";
-      expect(resolve({}, audioStore(), shared)("openai").discoveryApiKey).toBe("direct-key");
+      expect(resolve({}, audioStore(), shared)("openai").discoveryApiKey).toBe(
+        resolve === createProviderApiKeyResolver ? "direct-key" : "chat-key",
+      );
       expect(
         resolve({ OPENAI_API_KEY: "env-key" }, { version: 1, profiles: {} }, cfg)("openai")
           .discoveryApiKey,

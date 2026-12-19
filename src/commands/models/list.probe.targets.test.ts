@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import type { LoadPreparedModelCatalogParams } from "../../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveConfigForRead } from "../../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../../config/resolution-facts.js";
@@ -11,7 +12,9 @@ import { withEnvAsync } from "../../test-utils/env.js";
 let mockStore: AuthProfileStore;
 let mockAgentStore: AuthProfileStore | undefined;
 let mockPublishedCatalog: ModelCatalogSnapshot | undefined;
-const loadModelCatalogMock = vi.fn<() => Promise<ModelCatalogEntry[]>>(async () => []);
+const loadModelCatalogMock = vi.fn<
+  (params?: LoadPreparedModelCatalogParams) => Promise<ModelCatalogEntry[]>
+>(async () => []);
 
 const resolveAuthProfileEligibilityMock = vi.fn<
   () => { eligible: boolean; reasonCode: "invalid_expires" | "ok" }
@@ -23,8 +26,8 @@ const resolveSecretRefStringMock = vi.fn(async () => "resolved-secret");
 type ProviderAuthInput = { cfg: OpenClawConfig; provider: string };
 
 vi.mock("../../agents/prepared-model-catalog.js", () => ({
-  loadPreparedModelCatalogSnapshot: async () => ({
-    entries: await loadModelCatalogMock(),
+  loadPreparedModelCatalogSnapshot: async (params?: LoadPreparedModelCatalogParams) => ({
+    entries: await loadModelCatalogMock(params),
     routeVariants: [],
   }),
   getPreparedModelCatalogSnapshot: () => mockPublishedCatalog,
