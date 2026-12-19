@@ -536,7 +536,8 @@ describe("ModelProvidersPage agent scope", () => {
   it.each([
     ["format", "Model, request, or response issue"],
     ["unknown", "Access check failed"],
-  ] as const)("shows %s as an inconclusive saved-key check", async (status, label) => {
+    ["skipped", "Not checked"],
+  ] as const)("reports the %s saved-key check", async (status, label) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -554,7 +555,11 @@ describe("ModelProvidersPage agent scope", () => {
       return originalRequest(method);
     });
     await saveKey(page, "synthetic-replacement");
-    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
+    await waitForSolid(() =>
+      expect(page.view.props.messages.openai?.kind).toBe(
+        status === "skipped" ? "success" : "warning",
+      ),
+    );
 
     const row = await expandProvider(page, "openai");
     expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
@@ -562,7 +567,11 @@ describe("ModelProvidersPage agent scope", () => {
     expect(row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent).toBe(
       label,
     );
-    expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
+    if (status === "skipped") {
+      expect(page.view.props.messages.openai?.text).toBe("API key saved.");
+    } else {
+      expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
+    }
   });
 
   it.each([

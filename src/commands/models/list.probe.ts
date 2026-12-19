@@ -62,7 +62,9 @@ import { redactStatusSecrets as redactAuthProbeError } from "../status-all/forma
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
 import {
   buildProbeCandidateMap,
+  isAudioOnlyProbeProfile,
   loadProbeModelCatalog,
+  configuredProbeModelRefs,
   selectProbeModel,
 } from "./list.probe.models.js";
 import { formatMs } from "./shared.js";
@@ -77,10 +79,12 @@ export type AuthProbeStatus =
   | "timeout"
   | "format"
   | "unknown"
-  | "no_model";
+  | "no_model"
+  | "skipped";
 
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
+  | "media_endpoint"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
@@ -247,9 +251,72 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
+  const profilesForProvider = (provider: string) => {
+    const authProvider = resolveProviderIdForAuth(provider, authAliasLookupParams);
+    return [
+      ...new Set([
+        ...listProfilesForProvider(store, authProvider),
+        ...(authProvider === provider ? [] : listProfilesForProvider(store, provider)),
+      ]),
+    ];
+  };
+  const audioOnlyProfiles = new Map<string, Set<string>>();
+  if (
+    cfg.tools?.media?.models?.some(
+      (entry) => entry.profile && entry.capabilities?.includes("audio"),
+    )
+  ) {
+    const sharingCandidates = configuredProbeModelRefs(
+      cfg,
+      params.agentId ?? resolveDefaultAgentId(cfg),
+    );
+    for (const provider of requestedProviders) {
+      const providerKey = normalizeProviderId(provider);
+      const binding = resolveProviderEntryApiKeyProfileReference({
+        cfg,
+        provider: providerKey,
+        store,
+      });
+      for (const profileId of profilesForProvider(providerKey)) {
+        if (
+          await isAudioOnlyProbeProfile({
+            cfg,
+            provider: providerKey,
+            profileId,
+            profile: store.profiles[profileId],
+            configBound: binding.kind === "profile" && binding.profileId === profileId,
+            model: candidates.get(providerKey),
+            modelCandidates: sharingCandidates,
+            workspaceDir,
+          })
+        ) {
+          const excluded = audioOnlyProfiles.get(providerKey) ?? new Set<string>();
+          excluded.add(profileId);
+          audioOnlyProfiles.set(providerKey, excluded);
+        }
+      }
+    }
+  }
+  const catalogProviders = requestedProviders.filter((provider) => {
+    const providerKey = normalizeProviderId(provider);
+    if (candidates.has(providerKey)) {
+      return false;
+    }
+    const excluded = audioOnlyProfiles.get(providerKey);
+    if (!excluded) {
+      return true;
+    }
+    if (profileFilter.size && [...profileFilter].every((id) => excluded.has(id))) {
+      return false;
+    }
+    const profiles = profilesForProvider(providerKey);
+    return Boolean(options.includeDirectKeys || profiles.some((id) => !excluded.has(id)));
+  });
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
-    requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
+    catalogProviders,
+    store,
+    audioOnlyProfiles,
   );
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
@@ -285,12 +352,7 @@ export async function buildProbeTargets(params: {
     const includeConfigKey =
       includeDirectKeys &&
       hasConfiguredSecretInput(configuredProvider?.apiKey, cfg.secrets?.defaults);
-    const profileIds = [
-      ...new Set([
-        ...listProfilesForProvider(store, authProviderKey),
-        ...(authProviderKey === providerKey ? [] : listProfilesForProvider(store, providerKey)),
-      ]),
-    ];
+    const profileIds = profilesForProvider(providerKey);
     const configuredReference = resolveProviderEntryApiKeyProfileReference({
       cfg,
       provider: providerKey,
@@ -382,6 +444,26 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      const mode = profile?.type;
+      const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
+      const target: AuthProbeTarget = {
+        provider: providerKey,
+        model: null,
+        profileId,
+        label,
+        source: "profile",
+        mode,
+      };
+      if (audioOnlyProfiles.get(providerKey)?.has(profileId)) {
+        results.push(
+          buildProbeResult(target, {
+            status: "skipped",
+            reasonCode: "media_endpoint",
+            error: "Used on another server.",
+          }),
+        );
+        continue;
+      }
       const profileModel = selectProbeModel({
         provider: providerKey,
         candidates,
@@ -389,16 +471,7 @@ export async function buildProbeTargets(params: {
         config: cfg,
         profile,
       });
-      const mode = profile?.type;
-      const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
-      const target: AuthProbeTarget = {
-        provider: providerKey,
-        model: profileModel,
-        profileId,
-        label,
-        source: "profile",
-        mode,
-      };
+      target.model = profileModel;
       const isConfigBoundProfile =
         configuredReference.kind === "profile" && profileId === configuredReference.profileId;
       const excludedFromOrder = allowedProfiles && !allowedProfiles.has(profileId);

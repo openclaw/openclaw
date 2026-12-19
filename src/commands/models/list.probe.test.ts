@@ -261,3 +261,189 @@ it("preserves the original fs.realpath error when temporary probe directory remo
   ]);
   expect(report.results[0]?.error).not.toContain("EPERM: secondary rm failure");
 });
+
+const audioProfileId = "openai:transcription";
+const audioBaseUrl = "https://transcription.example.test/v1";
+function privateAudioConfig(): OpenClawConfig {
+  return {
+    tools: {
+      media: {
+        models: [
+          {
+            provider: "openai",
+            profile: audioProfileId,
+            capabilities: ["audio"],
+            baseUrl: audioBaseUrl,
+          },
+        ],
+      },
+    },
+  };
+}
+
+it.each([
+  { name: "provider", mixed: false, named: false, candidate: true },
+  { name: "provider without candidate", mixed: false, named: false, candidate: false },
+  { name: "named without candidate", mixed: true, named: true, candidate: false },
+  { name: "mixed without candidate", mixed: true, named: false, candidate: false },
+])(
+  "does not use an audio-only credential for $name checks",
+  async ({ mixed, named, candidate }) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        [audioProfileId]: { type: "api_key", provider: "openai", key: "test-audio-only-key" },
+        ...(mixed
+          ? {
+              "openai:profile": {
+                type: "api_key",
+                provider: "openai",
+                key: "test-public-check-key",
+              },
+            }
+          : {}),
+      },
+      order: { openai: [audioProfileId, ...(mixed ? ["openai:profile"] : [])] },
+    });
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+      expect(url.startsWith("https://api.openai.com/v1/")).toBe(true);
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-public-check-key");
+      return Response.json({
+        data: [{ id: "gpt-5.5", object: "model", capabilities: { chat: true } }],
+      });
+    });
+    const input = probeInput(
+      privateAudioConfig(),
+      named ? { profileIds: [audioProfileId] } : { includeDirectKeys: true },
+    );
+    input.modelCandidates = candidate ? input.modelCandidates : [];
+    const report = await probe.runAuthProbes(input);
+    expect(report.results.find((result) => result.profileId === audioProfileId)).toMatchObject({
+      status: "skipped",
+      reasonCode: "media_endpoint",
+    });
+    expect(mocks.runner.mock.calls.map(([request]) => request.authProfileId)).toEqual(
+      mixed && !named ? ["openai:profile"] : [],
+    );
+    if (mixed && !named) {
+      expect(report.results.find((result) => result.profileId === "openai:profile")).toMatchObject({
+        status: "ok",
+        model: "openai/gpt-5.5",
+      });
+    }
+    if (mixed && !named && !candidate) {
+      expect(fetch).toHaveBeenCalled();
+    } else {
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("skips private audio SecretRefs before resolving them", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [audioProfileId]: {
+        type: "api_key",
+        provider: "openai",
+        keyRef: { source: "env", provider: "default", id: "MISSING_AUDIO_CHECK_KEY" },
+      },
+    },
+  });
+  vi.stubEnv("MISSING_AUDIO_CHECK_KEY", undefined);
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const input = probeInput(privateAudioConfig(), { profileIds: [audioProfileId] });
+  input.modelCandidates = [];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: audioProfileId, status: "skipped", reasonCode: "media_endpoint" },
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mocks.runner).not.toHaveBeenCalled();
+});
+
+it.each([
+  "public endpoint",
+  "shared private endpoint",
+  "primary pin",
+  "fallback pin",
+  "utility pin",
+] as const)("keeps an explicitly shared audio credential checkable: %s", async (sharing) => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [audioProfileId]: { type: "api_key", provider: "openai", key: "test-shared-key" } },
+  });
+  const cfg = privateAudioConfig();
+  const pinned = `openai/gpt-5.5@${audioProfileId}`;
+  if (sharing === "public endpoint") {
+    cfg.tools!.media!.models![0]!.baseUrl = "https://api.openai.com/v1/";
+  } else if (sharing === "shared private endpoint") {
+    cfg.models = { providers: { openai: providerConfig({ baseUrl: `${audioBaseUrl}/` }) } };
+  } else {
+    cfg.agents = {
+      defaults:
+        sharing === "primary pin"
+          ? { model: pinned }
+          : sharing === "fallback pin"
+            ? { model: { fallbacks: [pinned] } }
+            : { utilityModel: pinned },
+    };
+  }
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected discovery"));
+  const report = await probe.runAuthProbes(probeInput(cfg, { profileIds: [audioProfileId] }));
+  expect(report.results).toMatchObject([{ profileId: audioProfileId, status: "ok" }]);
+  expect(mocks.runner).toHaveBeenCalledWith(
+    expect.objectContaining({ authProfileId: audioProfileId }),
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not substitute a model when the remaining account's listing fails", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [audioProfileId]: { type: "api_key", provider: "openai", key: "test-audio-only-key" },
+      "openai:profile": { type: "api_key", provider: "openai", key: "test-failed-listing-key" },
+    },
+    order: { openai: [audioProfileId, "openai:profile"] },
+  });
+  const headers: Array<string | null> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+    headers.push(new Headers(init?.headers).get("authorization"));
+    return Response.json({ error: "unavailable" }, { status: 503 });
+  });
+  const input = probeInput(privateAudioConfig(), { profileIds: ["openai:profile"] });
+  input.modelCandidates = [];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([{ status: "no_model" }]);
+  expect(headers).toContain("Bearer test-failed-listing-key");
+  expect(headers).not.toContain("Bearer test-audio-only-key");
+  expect(mocks.runner).not.toHaveBeenCalled();
+});
+
+it("lists a config-bound profile even when stored order excludes it", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [audioProfileId]: { type: "api_key", provider: "openai", key: "test-config-bound-key" },
+    },
+    order: { openai: [] },
+  });
+  const cfg = privateAudioConfig();
+  cfg.models = { providers: { openai: providerConfig({ apiKey: audioProfileId }) } };
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-config-bound-key");
+    return Response.json({
+      data: [{ id: "gpt-5.5", object: "model", capabilities: { chat: true } }],
+    });
+  });
+  const input = probeInput(cfg, { profileIds: [audioProfileId] });
+  input.modelCandidates = [];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: audioProfileId, model: "openai/gpt-5.5", status: "ok" },
+  ]);
+  expect(fetch).toHaveBeenCalled();
+  expect(mocks.runner).toHaveBeenCalledWith(
+    expect.objectContaining({ authProfileId: audioProfileId }),
+  );
+});

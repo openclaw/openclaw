@@ -5,17 +5,8 @@ import {
   type ModelsProbeResult,
   validateModelsProbeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
-import {
-  buildModelAliasIndex,
-  resolveConfiguredModelFallbacks,
-  resolveConfiguredModelRef,
-  resolveModelRefFromString,
-} from "../../agents/model-selection-resolve.js";
-import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
   type AuthProbeResult,
   type AuthProbeReasonCode,
@@ -23,7 +14,7 @@ import {
   redactAuthProbeError,
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { configuredProbeModelRefs } from "../../commands/models/list.probe.models.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -44,7 +35,7 @@ const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
   "unknown",
 ];
 
-const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
+const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok" | "skipped">, string> = {
   auth: "Authentication failed.",
   rate_limit: "The provider rate limit was reached.",
   billing: "The provider reported a billing problem.",
@@ -55,10 +46,11 @@ const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
 };
 
 function safeProbeError(status: AuthProbeStatus): string | undefined {
-  return status === "ok" ? undefined : PROBE_ERROR_MESSAGES[status];
+  return status === "ok" || status === "skipped" ? undefined : PROBE_ERROR_MESSAGES[status];
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
+  media_endpoint: "Used on another server.",
   excluded_by_auth_order:
     "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.",
   missing_credential:
@@ -95,36 +87,13 @@ function safeProbeTargetError(result: AuthProbeResult): string | undefined {
   );
 }
 
-function modelCandidatesFromConfig(cfg: OpenClawConfig, agentId: string): string[] {
-  const selection = {
-    cfg,
-    agentId,
-    defaultProvider: DEFAULT_PROVIDER,
-    allowPluginNormalization: false,
-  };
-  const aliasIndex = buildModelAliasIndex(selection);
-  const primary = resolveNativeModelPrimary(cfg, agentId)
-    ? resolveConfiguredModelRef(selection)
-    : undefined;
-  const utility = readUtilityModelSetting(cfg, agentId);
-  const candidates = [
-    ...resolveConfiguredModelFallbacks(selection),
-    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
-    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
-  ].flatMap((raw) => {
-    const resolved = resolveModelRefFromString({ ...selection, raw, aliasIndex });
-    return resolved ? [modelKey(resolved.ref.provider, resolved.ref.model)] : [];
-  });
-  return primary ? [modelKey(primary.provider, primary.model), ...candidates] : candidates;
-}
-
 function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
   if (results.some((result) => result.status === "ok")) {
     return "ok";
   }
   return (
     FAILURE_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
-    "unknown"
+    (results.some((result) => result.status === "skipped") ? "skipped" : "unknown")
   );
 }
 
@@ -187,7 +156,9 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         agentDir: scope.agentDir,
         workspaceDir,
         providers: [provider],
-        modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
+        modelCandidates: configuredProbeModelRefs(cfg, scope.agentId).map(
+          (raw) => splitTrailingAuthProfile(raw).model,
+        ),
         options: {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),
