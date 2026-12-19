@@ -38,9 +38,11 @@ export function createThemeCatalog(
   onRead?: () => void,
 ) {
   let snapshot: ThemeCatalogSnapshot = { themes: [], error: null };
+  const currentProfile = () =>
+    gateway.snapshot.selfUser === undefined ? undefined : (gateway.snapshot.selfUser?.id ?? null);
   let ownerScope = gateway.connection.gatewayUrl;
   let ownerClient = gateway.snapshot.client;
-  let ownerProfile = gateway.snapshot.selfUser?.id;
+  let ownerProfile = currentProfile();
   let ownerConnected = gateway.snapshot.phase === "connected";
   let disposed = false;
   const definitions = new Map<string, CatalogTheme>();
@@ -72,11 +74,14 @@ export function createThemeCatalog(
     };
   };
 
-  const remainsCurrent = (client: ApplicationGateway["snapshot"]["client"], profile?: string) =>
+  const remainsCurrent = (
+    client: ApplicationGateway["snapshot"]["client"],
+    profile?: string | null,
+  ) =>
     !disposed &&
     gateway.snapshot.phase === "connected" &&
     gateway.snapshot.client === client &&
-    gateway.snapshot.selfUser?.id === profile;
+    currentProfile() === profile;
 
   const rememberDefinition = (result: ThemesGetResult) => {
     const definition = result.definition;
@@ -100,11 +105,16 @@ export function createThemeCatalog(
 
   const refresh = () => {
     const client = gateway.snapshot.client;
-    if (disposed || gateway.snapshot.phase !== "connected" || !client) {
+    if (
+      disposed ||
+      gateway.connection.gatewayUrl !== ownerScope ||
+      gateway.snapshot.phase !== "connected" ||
+      !client
+    ) {
       return undefined;
     }
     ownerClient = client;
-    ownerProfile = gateway.snapshot.selfUser?.id;
+    ownerProfile = currentProfile();
     const profile = ownerProfile;
     requested.clear();
     definitionErrors.clear();
@@ -159,7 +169,7 @@ export function createThemeCatalog(
       return;
     }
     requested.add(id);
-    const profile = gateway.snapshot.selfUser?.id;
+    const profile = currentProfile();
     const operation = client.request<ThemesGetResult>("themes.get", { id }).then(
       (result) => {
         if (!remainsCurrent(client, profile)) {
@@ -194,6 +204,7 @@ export function createThemeCatalog(
   const stopGateway = gateway.subscribe(() => {
     const connected = gateway.snapshot.phase === "connected";
     const scopeChanged = gateway.connection.gatewayUrl !== ownerScope;
+    const profile = currentProfile();
     if (!connected) {
       if (ownerConnected || scopeChanged) {
         retireReads();
@@ -211,16 +222,20 @@ export function createThemeCatalog(
       !ownerConnected ||
       scopeChanged ||
       gateway.snapshot.client !== ownerClient ||
-      gateway.snapshot.selfUser?.id !== ownerProfile
+      profile !== ownerProfile
     ) {
       retireReads();
-      const profileChanged = gateway.snapshot.selfUser?.id !== ownerProfile;
+      const profileChanged = profile !== ownerProfile && ownerProfile !== undefined;
+      const profileCompleted = profile !== undefined && ownerProfile === undefined;
+      const clientChanged = gateway.snapshot.client !== ownerClient;
       ownerConnected = true;
       ownerScope = gateway.connection.gatewayUrl;
       ownerClient = gateway.snapshot.client;
-      ownerProfile = gateway.snapshot.selfUser?.id;
-      if (scopeChanged || profileChanged) {
+      ownerProfile = profile;
+      if (scopeChanged || profileChanged || clientChanged) {
         clear();
+      } else if (profileCompleted) {
+        onChange();
       }
       void refresh();
     }

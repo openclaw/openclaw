@@ -389,11 +389,17 @@ it("keeps saved and live colors through failed reads and explicit retries", asyn
   let paletteReads = 0;
   gateway.start();
   current().request.mockImplementation(async (method) => {
-    if (method === "users.self") return profile.promise;
-    if (method === "themes.list") return response;
+    if (method === "users.self") {
+      return profile.promise;
+    }
+    if (method === "themes.list") {
+      return response;
+    }
     if (method === "themes.get") {
       paletteReads += 1;
-      if (paletteReads === 1) throw new Error("Theme palette temporarily unavailable");
+      if (paletteReads === 1) {
+        throw new Error("Theme palette temporarily unavailable");
+      }
       return catalog({ ...definition, dark: createThemePaletteFixture({ background: "#223344" }) });
     }
     throw new Error("Unexpected request " + method);

@@ -61,19 +61,6 @@ export function compileViteConfigConsumers(source, filePath) {
       imports.push(`import { ${names.join(", ")} } from ${JSON.stringify(relative)};`);
     }
   }
-  const documentThemePath = path.resolve("ui/config/control-ui-document-theme.ts");
-  const documentThemeSource = fs.readFileSync(documentThemePath, "utf8");
-  for (const [, specifier] of documentThemeSource.matchAll(
-    /\bentryPoints:\s*\[\s*fileURLToPath\(new URL\("([^"\r\n]+)", import\.meta\.url\)\)\s*\]/gu,
-  )) {
-    const relative = path
-      .relative(
-        path.dirname(path.resolve(filePath)),
-        path.resolve(path.dirname(documentThemePath), specifier),
-      )
-      .replaceAll("\\", "/");
-    imports.push(`import ${JSON.stringify(relative)};`);
-  }
   // Solid's named lazy export is selected by a string rather than a property
   // read. Derive the edges from every live production loader in the UI so
   // deleting a loader stays detectable and a new loader needs no registration.

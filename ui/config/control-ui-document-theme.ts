@@ -8,7 +8,7 @@ export async function inlineControlUiDocumentTheme(
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const result = await build({
     absWorkingDir: root,
-    entryPoints: [fileURLToPath(new URL("../src/app/theme-document.ts", import.meta.url))],
+    entryPoints: [fileURLToPath(new URL("../src/app/theme.ts", import.meta.url))],
     bundle: true,
     write: false,
     format: "iife",
@@ -16,6 +16,7 @@ export async function inlineControlUiDocumentTheme(
     platform: "browser",
     target: "es2022",
     minify: true,
+    pure: ["Intl.Segmenter"],
     define: { "import.meta.env.MODE": '"production"', ...define },
   });
   return html.replace(

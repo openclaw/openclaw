@@ -1,6 +1,4 @@
-const graphemeSegmenter = /* @__PURE__ */ new Intl.Segmenter(undefined, {
-  granularity: "grapheme",
-});
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function takeGraphemes(input: string, limit: number): string {
   if (input.length <= limit) {

@@ -2,9 +2,8 @@
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
 import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
-import { normalizeThemePalette } from "./theme-palette.ts";
+import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { parseThemeSelection, resolveTheme, type ThemeName } from "./theme.ts";
 
 let themeHtml: string;
@@ -134,19 +133,10 @@ it.each([
 
 const scope = "wss://gateway.example";
 const settingsKey = `openclaw.control.settings.v1:${scope}`;
-const tokens = normalizeThemePalette(
-  "light",
-  createThemePaletteFixture({ background: "#ffeecc" }),
-  undefined,
-);
-const localCustom = {
-  sourceUrl: "https://tweakcn.com/editor/theme/local-custom",
-  themeId: "local-custom",
-  label: "Local custom",
-  importedAt: "2026-12-01T00:00:00.000Z",
-  light: tokens,
-  dark: tokens,
-};
+const localCustom = createImportedCustomThemeFixture();
+const tokens = { ...localCustom.light, bg: "#ffeecc" };
+localCustom.light = tokens;
+localCustom.dark = tokens;
 
 it.each([
   "saved",
@@ -252,9 +242,14 @@ it.each(["page", "remembered", "native", "native-port", "remote", "approval", "n
               customTheme: { ...localCustom, light: { ...tokens, bg }, dark: { ...tokens, bg } },
             }),
           );
-        if (kind === "page") save(other, "#ddeeff");
+        Reflect.set(window, "matchMedia", () => ({ matches: true }));
+        if (kind === "page") {
+          save(other, "#ddeeff");
+        }
         save(scope, "#ffeecc");
-        if (kind !== "page" && kind !== "native-missing") save(other, "#ddeeff");
+        if (kind !== "page" && kind !== "native-missing") {
+          save(other, "#ddeeff");
+        }
         if (kind !== "page") {
           window.localStorage.setItem(
             "openclaw.control.currentGateway.v1:" + scope,

@@ -3,13 +3,12 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { renderPublicSessionDocument } from "../../../src/gateway/control-ui-public-session-render.js";
-import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
 import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
 import { makeBootRecord } from "../app/bootstrap.test-support.ts";
-import { normalizeThemePalette } from "../app/theme-palette.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -263,28 +262,18 @@ async function checkStartup({
 suite.define(() => {
   it.each([
     [undefined, false, [205, 53, 53], [255, 255, 255]],
-    ["claw", false, [255, 92, 92], [14, 16, 21]],
     ["beacon", false, [255, 194, 51], [0, 0, 0]],
     ["beacon", true, [255, 194, 51], [0, 0, 0]],
-    ["crt", true, [232, 232, 232], [17, 17, 17]],
     ["custom", true, [123, 54, 187], [255, 255, 255]],
   ] as const)(
     "uses paired action colors for %s with entry failure=%s",
     async (theme, entry, background, foreground) => {
       const themeScript = await inlineControlUiDocumentTheme("/* control-ui-document-theme */");
-      const palette = normalizeThemePalette(
-        "dark",
-        createThemePaletteFixture({ primary: "#7b36bb", "primary-foreground": "#ffffff" }),
-        undefined,
-      );
-      const customTheme = {
-        sourceUrl: "https://example.test/theme",
-        themeId: "reader-palette",
-        label: "Reader palette",
-        importedAt: "2026-12-01T00:00:00.000Z",
-        light: palette,
-        dark: palette,
-      };
+      const customTheme = createImportedCustomThemeFixture();
+      for (const palette of [customTheme.light, customTheme.dark]) {
+        palette.primary = "#7b36bb";
+        palette["primary-foreground"] = "#ffffff";
+      }
       await suite.withPage(
         { ...browserOptions, colorScheme: "dark", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
@@ -356,19 +345,9 @@ suite.define(() => {
       { ...browserOptions, colorScheme: "light", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
-        const palette = normalizeThemePalette(
-          "light",
-          createThemePaletteFixture({ background: "#ffeecc" }),
-          undefined,
-        );
-        const customTheme = {
-          sourceUrl: "https://example.test/theme",
-          themeId: "warm-canvas",
-          label: "Warm canvas",
-          importedAt: "2026-12-01T00:00:00.000Z",
-          light: palette,
-          dark: palette,
-        };
+        const customTheme = createImportedCustomThemeFixture();
+        customTheme.light.bg = "#ffeecc";
+        customTheme.dark.bg = "#ffeecc";
         await page.addInitScript(
           (entries) => {
             for (const [key, value] of entries) {

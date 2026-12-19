@@ -45,8 +45,10 @@ function writeStored(value: Record<string, unknown>, gatewayUrl = expectedGatewa
 }
 
 describe("resolveApplicationStartupSettings", () => {
+  installSettingsStorageLifecycle();
   beforeEach(() => {
     vi.stubGlobal("window", {});
+    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
   });
 
   afterEach(() => {
@@ -59,17 +61,22 @@ describe("resolveApplicationStartupSettings", () => {
     (transport) => {
       vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
       const gatewayUrl = "wss://gateway.example";
+      writeStored({ gatewayUrl, theme: "rose", themeMode: "dark" }, gatewayUrl);
       if (transport === "injected") {
         window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] = { gatewayUrl, token: "synthetic-token" };
       }
-      resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
-        pathname: "/chat",
-        search: "",
-        hash:
-          transport === "message-port"
-            ? `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`
-            : "",
-      });
+      const startup = resolveApplicationStartupSettings(
+        makeUiSettings("wss://previous.example.test", { theme: "knot", themeMode: "light" }),
+        {
+          pathname: "/chat",
+          search: "",
+          hash:
+            transport === "message-port"
+              ? `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`
+              : "",
+        },
+      );
+      expect(startup.settings).toMatchObject({ gatewayUrl, theme: "rose", themeMode: "dark" });
       expect(window["__OPENCLAW_NATIVE_CONTROL_AUTH__"]).toBeUndefined();
       expect(isNativeMobileHost()).toBe(true);
     },
