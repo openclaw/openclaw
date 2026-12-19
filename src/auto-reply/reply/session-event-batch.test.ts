@@ -260,6 +260,37 @@ test("does not repeat a refused admission while all wake slots are still occupie
   expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
+test.each([true, false])(
+  "keeps a fresh retry separate from a final attempt, exhaustedFirst=%s",
+  async (exhaustedFirst) => {
+    prepareBatch();
+    const spent = { ...item, id: "exec:spent", text: "final attempt" };
+    const pending = new Set([item.id, spent.id]);
+    using read = vi
+      .spyOn(owedStore, "readPendingOwed")
+      .mockImplementation(async (entry) => (pending.delete(entry.id) ? entry : undefined));
+    using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
+    using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
+    const refuse = () => {
+      throw new Error("refused before admission");
+    };
+    mocks.enqueue.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    const ordered = exhaustedFirst ? [spent, item] : [item, spent];
+    const wakes = ordered.map((entry) =>
+      wakeOwedExec(entry, { expectedTarget: target }, undefined, entry === spent ? 0 : 1),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await Promise.all(wakes);
+    expect(fold).not.toHaveBeenCalled();
+    expect(mocks.enqueue.mock.calls.map(([text]) => text)).toEqual([
+      ...ordered.map((entry) => entry.text),
+      item.text,
+    ]);
+    expect(withheld).toHaveBeenCalledExactlyOnceWith(spent, "failed");
+    expect(peekSystemEvents(sessionKey)).toEqual([]);
+  },
+);
+
 function storedCompletion(text: string) {
   return enqueueBatchedSessionEventForHost(text, {
     agentId: "main",

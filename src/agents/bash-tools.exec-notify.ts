@@ -439,16 +439,20 @@ export function wakeOwedExec(
       : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
-    receipt = enqueueSessionEvent(owed.text, {
-      ...options,
-      execResultStored: storedRetries !== undefined,
-      agentId: owed.to.agentId,
-      sessionKey: owed.to.sessionKey,
-      source: "exec",
-      sourceRunId: owed.originFacts?.sourceRunId,
-      contextKey: owed.id,
-      sourceTurnId: owed.id,
-    });
+    receipt = enqueueSessionEvent(
+      owed.text,
+      {
+        ...options,
+        execResultStored: storedRetries !== undefined,
+        agentId: owed.to.agentId,
+        sessionKey: owed.to.sessionKey,
+        source: "exec",
+        sourceRunId: owed.originFacts?.sourceRunId,
+        contextKey: owed.id,
+        sourceTurnId: owed.id,
+      },
+      storedRetries === 0 ? "retry" : "shared",
+    );
   } catch (error) {
     const failure: SessionEventOutcome = {
       status: "failed",

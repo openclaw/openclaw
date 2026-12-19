@@ -30,13 +30,15 @@ import {
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
 
+type BatchMode = "shared" | "individual" | "retry";
+
 type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   options: SessionEventOptions & {
     expectedTarget: NonNullable<SessionEventOptions["expectedTarget"]>;
   };
   queueKey: string;
   retired: boolean;
-  individual: boolean;
+  mode: BatchMode;
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
@@ -83,7 +85,7 @@ export function takeSessionEventBatchRetry(agentId: string, sessionKey: string) 
 export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
-  mode: "shared" | "individual" = "shared",
+  mode: BatchMode = "shared",
 ): BatchReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
@@ -115,7 +117,7 @@ export function enqueueBatchedSessionEventForHost(
     options: { ...options, expectedTarget: target },
     queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     retired: false,
-    individual: mode === "individual",
+    mode,
     settled: createDeferredCore(),
     accepted: createDeferredCore(),
   };
@@ -213,7 +215,8 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
 }
 
 function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
-  if (first.individual || member.individual) {
+  // Only the first stored row can retry after a fold.
+  if (first.mode === "individual" || first.mode !== member.mode) {
     return false;
   }
   const owners = new Set(readExecRequestOwners(first.options));
