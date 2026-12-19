@@ -90,6 +90,26 @@ describe.each(["agent", "global"] as const)("%s schema metadata", (role) => {
   );
 });
 
+it("reads a valid reader floor from a readBigInts image (backup restore path)", () => {
+  // Restore/port open the export with readBigInts and admit its schema before reading, so
+  // INTEGER columns arrive as bigint while table checks use admitted facts (not raw 1n probes).
+  using database = new DatabaseSync(":memory:", { readBigInts: true });
+  database.exec(
+    "CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT, schema_version INTEGER, agent_id TEXT, min_reader INTEGER)",
+  );
+  database
+    .prepare("INSERT INTO schema_meta VALUES ('primary', 'agent', 47, 'main', 45)")
+    .run();
+  trackSqliteSchema(database, { DatabaseSync, StatementSync });
+  admitSqliteSchema(database);
+  expect(readOperation(database, () => readAgentMeta(database))).toMatchObject({
+    agentId: "main",
+    role: "agent",
+    schemaVersion: 47,
+    minReader: 45,
+  });
+});
+
 it("keeps absent agent ownership separate from malformed metadata", () => {
   using database = new DatabaseSync(":memory:");
   expect(readAgentMeta(database)).toBeNull();
