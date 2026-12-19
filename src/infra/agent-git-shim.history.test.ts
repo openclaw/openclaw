@@ -352,6 +352,36 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
   }),
 );
 
+it.skipIf(skipHistoryLock)("paces absolute directory imports without registering the path", () =>
+  withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
+    const tip = git(origin, ["rev-parse", "main"]).trim();
+    for (const [index, args] of [
+      [origin, tip],
+      [origin, "main"],
+      ["--stdin", origin],
+    ].entries()) {
+      const { linked } = await reader();
+      const trace = path.join(root, `directory-fetch-${index}.json`);
+      const result = spawnSync(shim, ["-C", linked, "fetch", "--no-tags", ...args], {
+        input: args.includes("--stdin") ? `${tip}\n` : "",
+        env: {
+          ...env,
+          GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+          GIT_TRACE2_EVENT: trace,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const events = await fs.readFile(trace, "utf8");
+      expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(!args.includes("--stdin"));
+      expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(`${tip}\n`);
+      expect(git(linked, ["config", "--local", "--name-only", "--list"])).not.toContain(
+        `remote.${origin}.`,
+      );
+    }
+  }),
+);
+
 it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
   withHistoryFixture(async ({ root, reader, git, env, shim, origin }) => {
     const { linked } = await reader();

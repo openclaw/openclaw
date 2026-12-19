@@ -388,9 +388,17 @@ EOF
           fi
           continue
         fi
-        case $remote in -*)
-          echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
-          return 1 ;;
+        case $remote in
+          /*)
+            # Git rejects promisor names starting with / and can walk all refs for these imports.
+            if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ] &&
+                [ -d "$local_path" ]; then
+              ref_walk=1
+            fi
+            continue ;;
+          -*)
+            echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
+            return 1 ;;
         esac
         if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
           raw_url=$url
