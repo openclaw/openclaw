@@ -301,7 +301,7 @@ it.each([
       undefined,
       expect.objectContaining({
         code: "INVALID_REQUEST",
-        message: expect.stringMatching(/authenticated (source|requester authority)/i),
+        message: expect.stringContaining("original requester"),
       }),
     );
     const unchanged = expectDefined((await fixture.read())[0], "job after denied manager edit");

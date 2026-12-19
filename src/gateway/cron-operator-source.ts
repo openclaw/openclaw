@@ -298,6 +298,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     return params.capture;
   }
   if (
+    // Legacy sources are tied to the originating session. A control edit by
+    // the same person must not replace that binding with a standalone grant.
+    (!controlOnly || previous.source.kind === "gateway") &&
     previousGateway &&
     freshGateway &&
     sameRequester &&

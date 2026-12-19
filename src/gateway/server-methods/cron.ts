@@ -687,9 +687,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             capture: operatorCapture,
             context,
             allowControlBootstrap:
-              !sealed &&
-              patch.enabled === true &&
-              client?.internal?.authenticatedControlUi === true,
+              ownerSaving ||
+              (!sealed &&
+                patch.enabled === true &&
+                client?.internal?.authenticatedControlUi === true),
           });
         }
         if (

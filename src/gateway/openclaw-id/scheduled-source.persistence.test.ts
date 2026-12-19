@@ -1074,7 +1074,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
           capture: {},
           context,
         }),
-      ).toThrow("authenticated source authority");
+      ).toThrow("original requester");
       expect(() =>
         retainCronControlSource({
           job: cron.getJob(channelJob.id)!,
