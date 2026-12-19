@@ -4,7 +4,7 @@ import { indexContextGrowth } from "./chat-context-growth.ts";
 const call = (promptTokens: number, ids: string[]) => ({
   role: "assistant",
   content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: id } })),
-  usage: { contextUsage: { state: "available", promptTokens } },
+  usage: { contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 10 } },
 });
 
 describe("indexContextGrowth", () => {
@@ -26,6 +26,14 @@ describe("indexContextGrowth", () => {
       call(1600, ["shared-call"]),
     ]);
     expect([...growth]).toEqual([]);
+  });
+
+  it("does not measure growth from billing counters without a context snapshot", () => {
+    const billed = (input: number, ids: string[]) => ({
+      ...call(0, ids),
+      usage: { input, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect([...indexContextGrowth([billed(1000, ["read-call"]), billed(1500, [])])]).toEqual([]);
   });
 });
 
