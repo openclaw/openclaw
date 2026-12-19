@@ -6,6 +6,7 @@ import type { ApplicationPlacementStartupStatus } from "../../app/session-placem
 import type { UiSettings } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
+import type { CommandPaletteItem } from "../../components/command-palette-catalog-search.ts";
 import { COMMAND_PALETTE_OPEN_EVENT } from "../../components/command-palette-contract.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
 import { personActivityRouting } from "../../components/person-activity-link.ts";
@@ -13,6 +14,8 @@ import { EMPTY_SESSION_MENU_DATA } from "../../components/session-menu-data.ts";
 import { resolveWorkspaceIconSource } from "../../components/workspace-icon-source.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -46,6 +49,7 @@ import type {
 } from "./components/chat-pane-header.types.ts";
 import type { HeaderMenuQuickAction } from "./components/chat-quick-action.tsx";
 import { canManageChatSessionSharing } from "./components/chat-session-sharing-shared.tsx";
+import { userInput } from "./input-history.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import {
   isSidebarSlotVisible,
@@ -55,6 +59,7 @@ import {
 } from "./sidebar-layout.ts";
 
 registerChatSessionEnglish();
+registerChatToolLabelsEnglish();
 
 type PaneControls = Pick<
   ReturnType<typeof createChatPaneRails>,
@@ -131,6 +136,28 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     },
   };
   private readonly onHeaderBoardSelect = (value: string) => this.headerBoardMenu?.onSelect(value);
+
+  protected readCommandPaletteAction(): CommandPaletteItem | undefined {
+    const state = this.state;
+    if (!this.presented || !this.active || !state) {
+      return undefined;
+    }
+    const action = this.readBackgroundAction();
+    if (!action || action.kind === "new") {
+      return undefined;
+    }
+    const request = userInput(state.chatMessages.findLast(isRealUserInput));
+    return {
+      id: "chat-background",
+      category: "search",
+      label: t("chat.toolCards.runInBackground"),
+      description:
+        typeof request === "string" ? request : this.resolveHeaderSessionTitle(this.headerMenuRow),
+      icon: "workingClaw",
+      action: "chat:background",
+      onActivate: action.run,
+    };
+  }
 
   protected renderPaneHeader(
     sessionWorkspace: ReturnType<typeof createChatPaneRails>["sessionWorkspace"],
@@ -497,6 +524,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           onSettingsChange: this.onHeaderSettingsChange,
         }
       : undefined;
+    const background = catalog ? undefined : this.readBackgroundAction();
     const header: ChatPaneHeaderProps = {
       onHeaderRef: this.registerHeaderElement,
       paneId: this.paneId,
@@ -635,7 +663,22 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
                 this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
                   ? undefined
                   : boardWidgetMenu,
-              sessionActions: [],
+              sessionActions:
+                background && background.kind !== "new"
+                  ? [
+                      {
+                        id: "background",
+                        label: t("chat.toolCards.runInBackground"),
+                        description: t(
+                          background.kind === "command"
+                            ? "chat.toolCards.backgroundCommandHint"
+                            : "chat.toolCards.backgroundHint",
+                        ),
+                        icon: "workingClaw",
+                        onActivate: background.run,
+                      },
+                    ]
+                  : [],
               actionSource: {
                 readOwner: () => this,
                 readRow: () => this.headerMenuRow,
@@ -646,7 +689,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               groups: [],
               currentOwner: row.owner?.actor ?? null,
               actionDisabledReasons: {},
-              forkDisabled: this.state.sessionsLoading || row.modelSelectionLocked === true,
+              forkDisabled: !this.canForkHeaderSession(row),
               forkFromLastCompleted: row.hasActiveRun === true,
               archiveAllowed: false,
               archiveShortcut: this.active && this.presented && !this.onboarding,

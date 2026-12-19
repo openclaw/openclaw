@@ -1,6 +1,7 @@
 import { Value } from "typebox/value";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import {
+  SessionsProcessesBackgroundParamsSchema,
   SessionsProcessesListParamsSchema,
   SessionsProcessesStopParamsSchema,
   type SessionsProcessesListResult,
@@ -29,19 +30,22 @@ import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
-async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boolean) {
+const requestSchemas = {
+  list: SessionsProcessesListParamsSchema,
+  stop: SessionsProcessesStopParamsSchema,
+  background: SessionsProcessesBackgroundParamsSchema,
+};
+
+async function observeProcesses(
+  options: GatewayRequestHandlerOptions,
+  action: keyof typeof requestSchemas,
+) {
   const { params, context, client, respond } = options;
-  const input = stop
-    ? Value.Check(SessionsProcessesStopParamsSchema, params)
-      ? { ...params }
-      : undefined
-    : Value.Check(SessionsProcessesListParamsSchema, params)
-      ? { ...params }
-      : undefined;
-  if (!input) {
+  if (!Value.Check(requestSchemas[action], params)) {
     respondError(respond, ErrorCodes.INVALID_REQUEST, "Invalid session process request");
     return;
   }
+  const input = { ...params };
   const authority = readGatewayRequestMutationAuthority(options);
   const projection = requireSessionRowProjection(context);
   const queries = (cfg: ReturnType<typeof context.getRuntimeConfig>) => {
@@ -49,7 +53,7 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
       cfg,
       input.key,
       input.agentId,
-      stop ? "write" : "read",
+      action === "list" ? "read" : "write",
     );
     if (!agent.ok) {
       throw new SessionMutationAuthorizationChangedError(agent.error);
@@ -89,7 +93,7 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
     respondError(
       respond,
       ErrorCodes.INVALID_REQUEST,
-      "Session changed; refresh the process list before stopping a process.",
+      "The chat has changed. Refresh it and try again.",
     );
     return;
   }
@@ -145,6 +149,18 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         "This session's remote process owner is unavailable. Reconnect its worker and retry.",
       );
     }
+    if ("runId" in input) {
+      const { backgroundBashChatCommand } = await import("../../auto-reply/reply/bash-command.js");
+      assertCurrent();
+      const requested = backgroundBashChatCommand({
+        sessionKey: selected.key,
+        agentId: selected.agentId,
+        sessionId,
+        runId: input.runId,
+      });
+      respond(true, { requested });
+      return;
+    }
     let result: SessionsProcessesListResult | SessionsProcessesStopResult =
       operation.action === "list"
         ? { sessionId, ...readBackgroundProcesses(scope) }
@@ -171,7 +187,7 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
     await withReadySessionRows(projection, queries, () => {
       assertCurrent();
       if (
-        "processes" in result === stop ||
+        "processes" in result !== (action === "list") ||
         ("sessionId" in result && result.sessionId !== sessionId)
       ) {
         throw new Error("Worker returned an invalid process observation; reconnect and retry.");
@@ -192,24 +208,28 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
   }
 }
 
-const handler = (stop: boolean) => async (options: GatewayRequestHandlerOptions) => {
-  try {
-    await observeProcesses(options, stop);
-  } catch (error) {
-    if (error instanceof SessionMutationAuthorizationChangedError) {
-      throw error;
+const handler =
+  (action: keyof typeof requestSchemas) => async (options: GatewayRequestHandlerOptions) => {
+    try {
+      await observeProcesses(options, action);
+    } catch (error) {
+      if (error instanceof SessionMutationAuthorizationChangedError) {
+        throw error;
+      }
+      options.respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          error instanceof Error
+            ? error.message
+            : "Process observation unavailable; retry shortly.",
+        ),
+      );
     }
-    options.respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.UNAVAILABLE,
-        error instanceof Error ? error.message : "Process observation unavailable; retry shortly.",
-      ),
-    );
-  }
-};
+  };
 export const sessionProcessHandlers: GatewayRequestHandlers = {
-  "sessions.processes.list": handler(false),
-  "sessions.processes.stop": handler(true),
+  "sessions.processes.list": handler("list"),
+  "sessions.processes.stop": handler("stop"),
+  "sessions.processes.background": handler("background"),
 };

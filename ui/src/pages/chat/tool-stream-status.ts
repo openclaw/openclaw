@@ -348,7 +348,9 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
   }
   if (
     payload.stream === "run_status" &&
-    (payload.data.phase === "waiting_for_model" || payload.data.phase === "starting_model")
+    (payload.data.phase === "waiting_for_model" ||
+      payload.data.phase === "waiting_for_command" ||
+      payload.data.phase === "starting_model")
   ) {
     reconcileChatRunStartup(host, {
       state: "status",

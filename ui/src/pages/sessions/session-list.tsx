@@ -6,6 +6,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { workflowContinuationFor, workflowContinuations } from "../../lib/sessions/navigation.ts";
 import { resolveUiSessionNavigationParentKey } from "../../lib/sessions/session-key.ts";
 import {
   groupSessionRows,
@@ -81,6 +82,7 @@ function groupLabel(
 type SessionListProjection = {
   groups: SessionListGroup[];
   subagents: ReadonlyMap<string, GatewaySessionRow[]>;
+  runningBackground: ReadonlySet<string>;
   rootKeys: string[];
 };
 
@@ -90,23 +92,41 @@ export function projectSessionList(
 ): SessionListProjection {
   const roots: GatewaySessionRow[] = [];
   const subagentsByKey = new Map<string, GatewaySessionRow>();
+  const copies = workflowContinuations(rows);
+  const continued = new Map<string, string>();
   for (const row of rows) {
     if (isSubagentSessionRow(row.key, row)) {
       subagentsByKey.set(row.key, row);
-    } else {
-      roots.push(row);
+      continue;
+    }
+    const next = workflowContinuationFor(row, copies);
+    if (next && Boolean(next.archived) === Boolean(row.archived)) {
+      continued.set(row.key, next.key);
+      continue;
+    }
+    roots.push(row);
+  }
+  const rootsByKey = new Map(roots.map((row) => [row.key, row]));
+  const visibleRoot = (key: string) => {
+    let root: string | undefined = key;
+    const seen = new Set<string>();
+    while (root && !rootsByKey.has(root) && !seen.has(root)) {
+      seen.add(root);
+      root = continued.get(root) ?? resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
+    }
+    return root && rootsByKey.has(root) ? root : undefined;
+  };
+  const runningBackground = new Set<string>();
+  for (const row of copies.values()) {
+    const root = row.movedRunId && visibleRoot(row.key);
+    if (root) {
+      runningBackground.add(root);
     }
   }
-  const rootKeys = new Set(roots.map((row) => row.key));
   const subagents = new Map<string, GatewaySessionRow[]>();
   for (const row of subagentsByKey.values()) {
-    let root = resolveUiSessionNavigationParentKey(row);
-    const seen = new Set([row.key]);
-    while (root && subagentsByKey.has(root) && !seen.has(root)) {
-      seen.add(root);
-      root = resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
-    }
-    if (!root || !rootKeys.has(root)) {
+    const root = visibleRoot(row.key);
+    if (!root) {
       continue;
     }
     const children = subagents.get(root);
@@ -116,8 +136,17 @@ export function projectSessionList(
       subagents.set(root, [row]);
     }
   }
-  const pinned = roots.filter((row) => row.pinned === true);
-  const rest = roots.filter((row) => row.pinned !== true);
+  const pinned = new Map<string, GatewaySessionRow>();
+  for (const row of rows) {
+    if (row.pinned && !subagentsByKey.has(row.key)) {
+      const key = visibleRoot(row.key);
+      const current = key && rootsByKey.get(key);
+      if (current) {
+        pinned.set(current.key, current);
+      }
+    }
+  }
+  const rest = pinned.size ? roots.filter((row) => !pinned.has(row.key)) : roots;
   const mode = props.groupBy;
   const grouped: SessionListGroup[] =
     mode === "none"
@@ -131,9 +160,13 @@ export function projectSessionList(
         });
   const labeled = mode === "agent" ? labelAgentGroups(grouped, props) : grouped;
   return {
-    groups: [...(pinned.length ? [{ id: PINNED_GROUP_ID, rows: pinned }] : []), ...labeled],
+    groups: [
+      ...(pinned.size ? [{ id: PINNED_GROUP_ID, rows: [...pinned.values()] }] : []),
+      ...labeled,
+    ],
     subagents,
-    rootKeys: [...rootKeys],
+    runningBackground,
+    rootKeys: [...rootsByKey.keys()],
   };
 }
 
@@ -162,6 +195,7 @@ export function limitSessionList(
   return {
     groups,
     subagents: projection.subagents,
+    runningBackground: projection.runningBackground,
     rootKeys,
     hiddenCount: projection.rootKeys.length - rootKeys.length - collapsedCount,
   };
@@ -228,6 +262,7 @@ export function SessionList(
                     <SessionRow
                       {...props}
                       row={row()}
+                      runningBackground={props.projection.runningBackground.has(row().key)}
                       joinsPrevious={
                         props.selecting &&
                         props.selectedKeys.has(group().rows[index() - 1]?.key ?? "")

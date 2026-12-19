@@ -1380,3 +1380,53 @@
     padding-block: 2px;
   }
 }
+
+.chat-background-tasks {
+  border: 1px solid var(--chat-composer-hairline);
+  border-radius: var(--oc-radius-surface);
+  background: var(--chat-composer-surface);
+}
+
+.chat-background-task {
+  display: flex;
+  align-items: center;
+  gap: var(--oc-space-1);
+  padding: 2px var(--oc-space-1) 2px var(--oc-space-3);
+
+  & + & {
+    border-top: 1px solid var(--chat-composer-hairline);
+  }
+
+  & .btn {
+    min-height: 28px;
+    font-size: var(--oc-font-size-xs);
+  }
+
+  & .btn svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+.chat-background-task__open {
+  min-width: 0;
+  flex: 1;
+  padding: 0 var(--oc-space-2);
+  font-weight: 400;
+}
+
+.chat-background-task__request {
+  flex: 1;
+  color: var(--oc-text-primary);
+  font-size: var(--oc-font-size-sm);
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container chat-composer (max-width: 480px) {
+  .chat-background-task__action {
+    display: none;
+  }
+}

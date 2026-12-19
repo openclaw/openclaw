@@ -719,6 +719,7 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          execWaiterRunId: options.source === "exec" ? options.execWaiterRunId : undefined,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

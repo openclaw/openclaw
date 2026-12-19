@@ -1,5 +1,9 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
-import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunsForRequesterSession,
+  subagentRuns,
+} from "../agents/subagents/registry/subagent-registry-memory.js";
+import { isRequesterSettleWakeForRun } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import {
@@ -25,6 +29,7 @@ import {
 } from "../sessions/session-agent-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -64,6 +69,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     return async () => {};
   }
   const runId = params.event.runId;
+  const startContext = phase === "start" && runId ? getAgentRunContext(runId) : undefined;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
     !(
@@ -102,6 +108,8 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         config,
         resumeOnShutdown,
         restartOperatorSource,
+        startContext?.restartSourceRunId,
+        startContext?.execWaiterRunId ?? startContext?.execSourceRunId,
       );
     } catch (error) {
       if (
@@ -139,6 +147,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  restartSourceRunId?: string,
+  execSourceRunId?: string,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -150,8 +160,38 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     omitErrorMessage: true,
   };
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
+  const moved = previousEntry.$backgroundTurn;
+  let yieldSourceRunId = execSourceRunId;
   if (
     startedRunId &&
+    !yieldSourceRunId &&
+    moved &&
+    moved.status === undefined &&
+    moved.sourceId === previousEntry.sessionId
+  ) {
+    for (const child of getSubagentRunsForRequesterSession(sessionEntry.canonicalKey)) {
+      const wake = child.requesterSettleWake;
+      if (
+        wake?.requesterYieldBatch &&
+        !wake.pauseNotice &&
+        wake.requesterRunId === (moved.executionRunId ?? moved.runId) &&
+        isRequesterSettleWakeForRun({
+          entry: child,
+          runId: startedRunId,
+          requesterSessionKey: sessionEntry.canonicalKey,
+          requesterAgentId: sessionEntry.agentId,
+          runsById: subagentRuns,
+        })
+      ) {
+        yieldSourceRunId = wake.requesterRunId;
+        break;
+      }
+    }
+  }
+  if (
+    startedRunId &&
+    !yieldSourceRunId &&
+    !(restartSourceRunId && moved?.status === "interrupted") &&
     previousEntry.lifecycleRunId === startedRunId &&
     previousEntry.status === undefined &&
     previousEntry.endedAt === undefined &&
@@ -231,6 +271,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
+          restartSourceRunId,
+          yieldSourceRunId,
           visibleActivityAt,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview
@@ -278,6 +320,14 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
+  if (persisted && effects?.backgroundChatKey) {
+    emitSessionLifecycleEvent({
+      sessionKey: effects.backgroundChatKey,
+      agentId: sessionEntry.agentId,
+      reason: "updated",
+      scope: "runtime",
+    });
+  }
   const { failedRun } = effects ?? {};
   if (persisted && failedRun && params.recordFailureNotice !== false) {
     const {

@@ -2,6 +2,7 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/session-row-fields.js";
 import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -754,6 +755,74 @@ export function prepareProjectedSessionPresentation(
       }
     }
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
+    const fork = record.entry.forkSource;
+    const parent =
+      fork && !record.privateSource && !isIncognitoSessionKey(fork.sessionKey)
+        ? projection
+            .selectEntries({ key: fork.sessionKey })
+            .find(
+              (source) =>
+                source.agentId === record.agentId &&
+                source.storeTarget.storePath === record.storeTarget.storePath &&
+                isSameSessionOccurrence({ sessionId: source.entry.sessionId }, fork),
+            )
+        : undefined;
+    const route = parent?.entry.$backgroundTurn;
+    let backgroundRunId: string | undefined;
+    let backgroundChatKey: string | undefined;
+    if (record.entry.$backgroundTurn && !record.privateSource) {
+      const visited = new Set([record.key]);
+      let source: records.EntryRow = record;
+      while (source.entry.$backgroundTurn) {
+        const link = source.entry.$backgroundTurn;
+        if (
+          link.sourceId !== source.entry.sessionId ||
+          visited.has(link.key) ||
+          isIncognitoSessionKey(link.key)
+        ) {
+          break;
+        }
+        const copy = projection
+          .selectEntries({ key: link.key })
+          .find(
+            (candidate) =>
+              candidate.agentId === record.agentId &&
+              candidate.storeTarget.storePath === record.storeTarget.storePath &&
+              isSameSessionOccurrence(link, candidate.entry),
+          );
+        if (source === record && (copy || link.status === undefined)) {
+          backgroundRunId = link.runId;
+        }
+        if (
+          !copy ||
+          (copy.entry.archivedAt !== undefined) !== (record.entry.archivedAt !== undefined) ||
+          !canReadLinkedEntry(copy.key, copy.entry, copy.agentId, copy.storeTarget.storePath)
+        ) {
+          break;
+        }
+        backgroundChatKey = copy.key;
+        visited.add(copy.key);
+        source = copy;
+      }
+    }
+    const destination =
+      parent &&
+      route &&
+      isSameSessionOccurrence(
+        { sessionId: route.sourceId },
+        { sessionId: parent.entry.sessionId },
+      ) &&
+      route.key === record.key &&
+      isSameSessionOccurrence(route, record.entry)
+        ? route
+        : undefined;
+    const continuation =
+      destination &&
+      parent &&
+      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
+        ? destination
+        : undefined;
+    const movedRunId = continuation?.status === undefined ? continuation?.runId : undefined;
     const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
       ? undefined
@@ -770,7 +839,14 @@ export function prepareProjectedSessionPresentation(
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
     recipientFacts[12] = hideParent;
     recipientFacts[13] = moves && JSON.stringify(moves);
-    recipientFacts.length = 14;
+    recipientFacts[14] = movedRunId;
+    recipientFacts[15] = backgroundRunId;
+    recipientFacts[16] = continuation?.runId;
+    recipientFacts[17] = continuation?.afterEntryId;
+    recipientFacts[18] = continuation?.request;
+    recipientFacts[19] = continuation?.status;
+    recipientFacts[20] = backgroundChatKey;
+    recipientFacts.length = 21;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -794,6 +870,19 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (backgroundRunId) {
+      row.backgroundRunId = backgroundRunId;
+      row.backgroundChatKey = backgroundChatKey;
+    }
+    if (continuation) {
+      row.workflowContinuation = true;
+      row.backgroundAfterEntryId = continuation.afterEntryId;
+      row.backgroundRequest = continuation.request;
+      row.backgroundStatus = movedRunId ? "running" : continuation.status;
+      if (movedRunId) {
+        row.movedRunId = movedRunId;
+      }
+    }
     if (hideParent) {
       delete row.sidebarParentKey;
       row.sidebarParentHidden = true;

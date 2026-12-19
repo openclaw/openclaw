@@ -7,14 +7,18 @@ import {
   getFinishedSession,
   getSession,
 } from "../../agents/bash-process-registry.js";
+import { CHAT_BASH_SCOPE_KEY } from "../../agents/bash-process-scope.js";
 import { renderExecExitLabel } from "../../agents/bash-tools.exec-output.js";
 import { createExecTool } from "../../agents/bash-tools.js";
 import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
+import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { isCommandFlagEnabled } from "../../config/commands.flags.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
@@ -24,8 +28,11 @@ import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 import { stripMentions } from "./mentions.js";
 import type { resolveElevatedPermissions } from "./reply-elevated.js";
+import {
+  resolveReplyOperationRunState,
+  type ReplyOptionsWithOperationRunState,
+} from "./reply-operation-run-state.js";
 
-const CHAT_BASH_SCOPE_KEY = "chat:bash";
 const DEFAULT_FOREGROUND_MS = 2000;
 
 type BashRequest =
@@ -34,14 +41,38 @@ type BashRequest =
   | { action: "poll"; sessionId?: string }
   | { action: "stop"; sessionId?: string };
 
+type BashCommandTarget = {
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  runId: string;
+};
+
 type ActiveBashJob =
-  | { state: "starting" }
+  | { state: "starting"; wait?: BashCommandTarget & { background: () => boolean } }
   | {
       state: "running";
       sessionId: string;
     };
 
 const activeJobs = new Map<string, ActiveBashJob>();
+
+export function backgroundBashChatCommand(target: BashCommandTarget): boolean {
+  for (const key of [CHAT_BASH_SCOPE_KEY, `${CHAT_BASH_SCOPE_KEY}:${target.sessionKey}`]) {
+    const job = activeJobs.get(key);
+    const wait = job?.state === "starting" ? job.wait : undefined;
+    if (
+      wait &&
+      wait.sessionKey === target.sessionKey &&
+      wait.agentId === target.agentId &&
+      isSameSessionOccurrence(wait, target) &&
+      wait.runId === target.runId
+    ) {
+      return wait.background();
+    }
+  }
+  return false;
+}
 
 function formatSessionSnippet(sessionId: string) {
   const trimmed = sessionId.trim();
@@ -104,6 +135,7 @@ function getScopedSession(scopeKey: string, sessionId: string) {
 export async function handleBashChatCommand(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
+  opts?: ReplyOptionsWithOperationRunState;
   agentId?: string;
   sessionKey: string;
   sessionEntry?: SessionEntry;
@@ -246,7 +278,8 @@ export async function handleBashChatCommand(params: {
 
   const commandText = request.command;
 
-  activeJobs.set(scopeKey, { state: "starting" });
+  const job: ActiveBashJob = { state: "starting" };
+  activeJobs.set(scopeKey, job);
 
   try {
     const foregroundMs = params.cfg.commands?.bashForegroundMs ?? DEFAULT_FOREGROUND_MS;
@@ -290,10 +323,25 @@ export async function handleBashChatCommand(params: {
       },
     };
     void sandboxLifetime;
+    const runId = params.ctx.GatewayUiCommandTarget ? params.ctx.MessageSid : undefined;
     const execTool = createExecTool({
       scopeKey,
       agentId,
       allowBackground: true,
+      onForegroundWait:
+        runId && entrySessionId && foregroundMs > DEFAULT_FOREGROUND_MS
+          ? (background) => {
+              const sessionKey = params.sessionKey;
+              job.wait = { runId, sessionId: entrySessionId, sessionKey, agentId, background };
+              emitAgentEvent({
+                runId,
+                sessionKey,
+                agentId,
+                stream: "run_status",
+                data: { phase: "waiting_for_command" },
+              });
+            }
+          : undefined,
       timeoutSec,
       sessionKey: params.sessionKey,
       ...(runtime.sandboxRequired ? { sandboxRequired: true } : {}),
@@ -325,6 +373,16 @@ export async function handleBashChatCommand(params: {
         sessionId,
       });
       logVerbose(`Started bash session ${formatSessionSnippet(sessionId)}`);
+      if (params.ctx.GatewayUiCommandTarget) {
+        const state = resolveReplyOperationRunState(params.opts);
+        if (state && state.replyCompletion?.outcome !== "blocked") {
+          state.replyCompletion = resolveReplyCompletion(
+            state.replyCompletion?.expectation ?? "optional",
+            "silent",
+          );
+        }
+        return {};
+      }
       return {
         text: `⚙️ bash started (session ${sessionId}). Still running; use !poll / !stop (or /bash poll / /bash stop).`,
       };

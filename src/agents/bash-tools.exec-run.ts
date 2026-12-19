@@ -750,12 +750,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
 
       const onYieldNow = () => {
         if (yielded || toolAborted || run.session.finalizing || run.session.exited) {
-          return;
+          return false;
         }
         yielded = true;
         run.disableUpdates();
         markBackgrounded(run.session);
         backgrounded.resolve({ status: "backgrounded" });
+        return true;
       };
 
       const onAbortSignal = () => {
@@ -821,6 +822,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               onYieldNow,
               Math.min(yieldWindow, returnAfterMs ?? yieldWindow),
             );
+            defaults?.onForegroundWait?.(onYieldNow);
           }
         }
         const completed = await result;

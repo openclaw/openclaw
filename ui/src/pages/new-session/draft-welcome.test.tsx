@@ -108,7 +108,12 @@ it("lists recent sessions instead of suggestions when any exist", () => {
     row("current", "Current chat", 50),
     { ...row("older", "Older chat", 10), pinned: true, pinnedAt: 5 },
     { key: "agent:main:discord:group:g-1456", kind: "group", channel: "discord", updatedAt: 90 },
-    row("newer", "Newer chat", 40),
+    { ...row("original", "Newer chat", 60), sessionId: "original" },
+    {
+      ...row("newer", "Newer chat", 40),
+      workflowContinuation: true,
+      forkSource: { sessionKey: "agent:main:dashboard:original", sessionId: "original" },
+    },
   ]);
   const view = mountSolid(() => (
     <DraftWelcome

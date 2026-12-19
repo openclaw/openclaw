@@ -61,6 +61,7 @@ export function createPaletteResults() {
         s.custodianAvailable,
         s.primaryModelSearch,
         s.mode,
+        s.mode === "search" && s.searchQuery ? s.readChatAction?.() : undefined,
       ] as const,
     ([
       query,
@@ -70,12 +71,13 @@ export function createPaletteResults() {
       custodianAvailable,
       primaryModelSearch,
       mode,
+      chatAction,
     ]) =>
       mode === "compose"
         ? null
         : filterCommandPaletteItems({
             query,
-            catalogItems,
+            catalogItems: chatAction ? [chatAction, ...catalogItems] : catalogItems,
             includeSlashCommands,
             desktopAvailable,
             custodianAvailable,

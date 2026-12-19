@@ -25,6 +25,8 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  execWaiterRunId?: string;
+  restartSourceRunId?: string;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;

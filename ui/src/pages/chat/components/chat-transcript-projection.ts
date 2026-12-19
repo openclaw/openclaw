@@ -1,7 +1,7 @@
 import { merge } from "solid-js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n } from "../../../i18n/index.ts";
+import { i18n, t } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -274,6 +274,7 @@ export function projectChatTranscript(
   const hasTypingActors = (props.typingActors?.length ?? 0) > 0;
   const isEmpty =
     transcriptItems.length === 0 &&
+    !props.backgroundWorkflows?.length &&
     !props.loading &&
     !subagents.wait &&
     !yieldWaitReasons?.length &&
@@ -349,8 +350,17 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const moveWithActivity = props.showToolCalls && activityGroupKey !== null;
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
+    backgroundAction:
+      !moveWithActivity && (workingIndicator || subagents.wait)
+        ? actions.backgroundAction
+        : undefined,
+    streamingBackgroundAction:
+      !moveWithActivity && !workingIndicator && !subagents.wait
+        ? actions.backgroundAction
+        : undefined,
     branding: props.branding,
     bubbleActivityActive: bubbleActivityGroupKey !== undefined,
     assistant: assistantIdentity,
@@ -374,6 +384,7 @@ export function projectChatTranscript(
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
+      backgroundAction: moveWithActivity ? actions.backgroundAction : undefined,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
       messageReactions: props.messageReactions,
@@ -535,6 +546,57 @@ export function projectChatTranscript(
       content: new GuardedTranscriptItem([content], content),
       after,
     });
+  if (!searchFiltering && props.backgroundWorkflows?.length) {
+    for (const [index, task] of props.backgroundWorkflows.entries()) {
+      const key = `background:${task.sessionId}`;
+      const running = Boolean(task.runId);
+      const completed = task.status === "done";
+      const label = running
+        ? t(
+            task.status === "approval"
+              ? "chat.toolCards.taskApproval"
+              : "chat.toolCards.taskInProgress",
+          )
+        : completed
+          ? t("chat.toolCards.taskResultLabel")
+          : task.status === "killed"
+            ? t("chat.toolCards.taskStopped")
+            : task.status === "timeout"
+              ? t("chat.toolCards.taskTimedOut")
+              : task.status === "failed"
+                ? t("chat.toolCards.taskFailed")
+                : t("chat.toolCards.taskInterrupted");
+      const description =
+        task.request || t("chat.toolCards.backgroundTask", { number: String(index + 1) });
+      const after = task.afterEntryId ? (messageRowKeysById.get(task.afterEntryId) ?? null) : null;
+      appendContent(
+        key,
+        {
+          kind: "notice",
+          item: {
+            kind: "notice",
+            key,
+            label,
+            description,
+            text: "",
+            timestamp: 0,
+            sentenceCase: true,
+          },
+          taskLink: running
+            ? undefined
+            : {
+                action: t(completed ? "chat.toolCards.taskResult" : "chat.toolCards.taskDetails"),
+                open: () =>
+                  actions.onOpenSessionLink?.({
+                    sessionKey: task.sessionKey,
+                    agentId: task.agentId,
+                  }),
+              },
+        },
+        after,
+      );
+    }
+  }
   for (const { afterMessageId, content } of realtimeConversation.blocks()) {
     appendContent(
       afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,

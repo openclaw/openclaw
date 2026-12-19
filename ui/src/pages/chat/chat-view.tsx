@@ -7,6 +7,7 @@ import { createSkillFileHovercard } from "../../components/skill-file-hovercard.
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -59,9 +60,13 @@ import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
 import { TemplateSetupComposer } from "./template-setup-composer.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
+const ChatBackgroundTasks = lazy(() => import("./components/chat-background-tasks.tsx"), {
+  export: "ChatBackgroundTasks",
+});
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -103,6 +108,33 @@ function ChatFooterContent(
   });
   return (
     <>
+      <Show when={input.props.returnToChat}>
+        {(key) => (
+          <div>
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => input.props.onSessionSelect?.(key())}
+            >
+              <Icon name="arrowLeft" />
+              {t("chat.toolCards.backToChat")}
+            </button>
+          </div>
+        )}
+      </Show>
+      <Show
+        when={
+          input.props.selectedSession?.backgroundProcessCount ||
+          input.props.backgroundWorkflows?.some((task) => task.runId || task.backgroundProcessCount)
+        }
+      >
+        <ChatLazyBoundary>
+          <ChatBackgroundTasks
+            props={input.props}
+            presented={input.presented && parentPresented()}
+          />
+        </ChatLazyBoundary>
+      </Show>
       <Show when={pendingInputs()?.error}>
         <div class="chat-pending-inputs" role="status">
           <span>{pendingInputs()?.error}</span>

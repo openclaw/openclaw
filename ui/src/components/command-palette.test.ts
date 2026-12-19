@@ -642,6 +642,29 @@ describe("CommandPalette search", () => {
     expect(palette.isOpen).toBe(false);
   });
 
+  it("runs the active request from search without treating it as draft text", async () => {
+    const { palette } = await mountSearch();
+    const move = vi.fn();
+    palette.onSlashCommand = vi.fn();
+    palette.readChatAction = () => ({
+      id: "chat-background",
+      action: "chat:background",
+      category: "search",
+      label: "Run in background",
+      icon: "workingClaw",
+      description: "Check stock at the Harbor warehouse",
+      onActivate: move,
+    });
+    await searchPalette(palette, "Harbor");
+    expect(findPaletteOption(palette, "Run in background")).toBeUndefined();
+    await searchPalette(palette, "background");
+    expect(findPaletteOption(palette, "Run in background")?.textContent).toContain("Harbor");
+    pressKey(paletteInput(palette), "Enter");
+    expect(move).toHaveBeenCalledOnce();
+    expect(palette.onSlashCommand).not.toHaveBeenCalled();
+    expect(palette.isOpen).toBe(false);
+  });
+
   it.each([
     ["desktop", true, "Desktop", DESKTOP_PANEL_TOGGLE_EVENT],
     ["openclaw", false, "Ask OpenClaw", CUSTODIAN_PANEL_TOGGLE_EVENT],

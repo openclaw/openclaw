@@ -188,6 +188,19 @@ export function memoizedSidebarSections(
       const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
       const pinTime = host.gatewayPinTime ?? Date.now();
+      const personalPins = pinnedKeys.size
+        ? sidebarPinnedSessionRows(
+            host.reconciledSidebarZone(rows),
+            context?.sessions.archiveVisibility,
+            pinTime,
+          )
+        : [];
+      const pinnedChats = new Set(
+        personalPins.flatMap((pin) => (pin.backgroundChatKey ? [pin.backgroundChatKey] : [])),
+      );
+      const availableRows = pinnedChats.size
+        ? rows.filter((row) => !pinnedChats.has(row.key))
+        : rows;
       const sections = roster?.agentIds.map<SidebarSessionSection<SidebarRecentSession>>(
         (agentId) => ({
           id: `agent:${agentId}:recent`,
@@ -200,7 +213,7 @@ export function memoizedSidebarSections(
           id: "agent:multi",
           rows: [],
         };
-        for (const row of rows) {
+        for (const row of availableRows) {
           if (isListedInPinnedSection(row, pinnedKeys, pinTime)) {
             continue;
           }
@@ -215,15 +228,8 @@ export function memoizedSidebarSections(
           sections.push(multiAgent);
         }
       }
-      const personalPins = pinnedKeys.size
-        ? sidebarPinnedSessionRows(
-            host.reconciledSidebarZone(rows),
-            context?.sessions.archiveVisibility,
-            pinTime,
-          )
-        : [];
       return host.sessionProjection.project({
-        rows,
+        rows: availableRows,
         selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
         referencedRows: [...catalogRows.values(), ...personalPins],
         personalPins,

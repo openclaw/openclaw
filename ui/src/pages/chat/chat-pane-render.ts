@@ -370,6 +370,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state,
       currentAgentId,
       !catalogKey && !sessionParticipationBlocked,
+      !catalog && selectedSession?.workflowContinuation ? state.backgroundWorkflows : undefined,
     );
     const detailsProgressRefresh =
       canWriteProgressCard &&
@@ -426,6 +427,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       canAbort: !sessionParticipationBlocked && canAbortRun,
       onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
+      returnToChat: this.foregroundChatKey(selectedSession),
+      backgroundAction: this.readBackgroundAction(),
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:

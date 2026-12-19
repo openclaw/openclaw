@@ -49,6 +49,7 @@ export type MessageRenderOptions = {
   displayFacts?: import("../../../lib/chat/row-display-facts.ts").ChatDisplayFacts;
   agentId?: string;
   runActive?: boolean;
+  backgroundAction?: { kind: "move" | "new" | "command"; run: () => void; startedAt?: number };
   interruptedRunIds?: ReadonlySet<string>;
   asyncQuestions?: AsyncQuestionPresentation;
   mediaOwner?: object;

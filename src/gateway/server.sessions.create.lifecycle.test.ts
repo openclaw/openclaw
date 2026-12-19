@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import * as modelRuntime from "../auto-reply/reply/model-runtime-normalization.js";
@@ -12,6 +12,7 @@ import {
   withSqliteSessionDatabase,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   createGatewayActiveWorkSnapshot,
   waitForGatewayActiveWork,
@@ -29,12 +30,14 @@ import {
   removeSessionWorktree,
   chatSendOwner,
 } from "./server.sessions.create.test-support.js";
-import { gatewayConnect } from "./server/client-fixtures.test-support.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { readSessionGroupCatalog } from "./session-group-catalog.js";
 import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-helpers.js";
 import {
   sessionStoreEntry,
   directSessionReq,
+  loadSeededTranscriptEvents,
+  seedSessionTranscript,
   sessionHookMocks,
   sessionLifecycleHookMocks,
   beforeResetHookMocks,
@@ -568,6 +571,89 @@ test("sessions.create replays an identical creation once and rejects conflicting
   } finally {
     chatSend.mockRestore();
   }
+});
+
+test("a move removes a failed copy and keeps the successful copy on replay", async () => {
+  const client = {
+    connect: gatewayConnect(["operator.write", "operator.admin"]),
+    authenticatedUserProfile: gatewayProfile(ensureProfileForEmail("workflow@owner.test").id),
+  };
+  const parent = await createSession({}, { client });
+  expectOk(parent);
+  const parentSessionKey = parent.payload!.key;
+  const scope = { agentId: "main", storePath };
+  await seedSessionTranscript({
+    ...scope,
+    sessionKey: parentSessionKey,
+    sessionId: parent.payload!.sessionId,
+    messages: [
+      { role: "user", content: "How many boxes?" },
+      { role: "assistant", content: "Six.", stopReason: "stop" },
+      { role: "assistant", content: "NO_REPLY", stopReason: "stop" },
+      { role: "user", content: "Check the next shipment." },
+    ],
+  });
+  const workflow = await import("./session-background-turn.js");
+  const bindTurn = workflow.bindBackgroundTurn;
+  using bind = vi.spyOn(workflow, "bindBackgroundTurn").mockImplementationOnce((params) => {
+    clearAgentRunContext(params.turn.runId);
+    return bindTurn(params);
+  });
+  const start = (runId: string) => {
+    registerAgentRunContext(runId, {
+      sessionKey: parentSessionKey,
+      sessionId: parent.payload!.sessionId,
+      projectSessionActive: true,
+      isControlUiVisible: true,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+  };
+  const request = (backgroundRunId: string) =>
+    createSession(
+      {
+        parentSessionKey,
+        backgroundRunId,
+        fork: true,
+        forkFrom: "last-completed",
+        idempotencyKey: backgroundRunId,
+      },
+      { client, context: { dedupe: new Map() } },
+    );
+  start("finished-before-move");
+  expect(await request("finished-before-move")).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE", message: expect.stringContaining("original chat") },
+  });
+  const failedCopy = bind.mock.calls[0]![0].copy;
+  expect(readEntry(failedCopy.key)).toBeUndefined();
+  expect(readEntry(parentSessionKey)?.$backgroundTurn).toBeUndefined();
+  expect((await request("finished-before-move")).ok).toBe(false);
+  expect(bind).toHaveBeenCalledOnce();
+
+  start("running-workflow");
+  const first = await request("running-workflow");
+  expectOk(first);
+  expect(first.payload?.entry.initializationPending).toBeUndefined();
+  const copied = await loadSeededTranscriptEvents({
+    ...scope,
+    sessionKey: first.payload!.key,
+    sessionId: first.payload!.sessionId,
+  });
+  expect(copied.at(-2)).toMatchObject({
+    id: bind.mock.calls[1]?.[0].copy.backgroundAfterEntryId,
+    message: { role: "assistant", content: "Six." },
+  });
+  expect(await request("running-workflow")).toMatchObject({
+    ok: true,
+    payload: {
+      key: first.payload!.key,
+      sessionId: first.payload!.sessionId,
+      creationReplayed: true,
+      runStarted: false,
+      runError: { code: "UNAVAILABLE", message: expect.stringContaining("original chat") },
+    },
+  });
+  expect(bind).toHaveBeenCalledTimes(2);
 });
 
 test("durable creation replays before label claims and refuses a reset incarnation", async () => {

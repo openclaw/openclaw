@@ -55,11 +55,15 @@ export type PaneDetailsActions = Pick<
 >;
 
 export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRender {
-  protected readonly showDetailsProcess = (instanceId?: string) => {
+  protected readonly showDetailsProcess = (instanceId?: string, sourceSessionKey?: string) => {
     this.requestBackgroundPanel("processes", "open", {
       instanceId: instanceId ?? null,
-      fromDetails: instanceId !== undefined,
+      fromDetails: instanceId !== undefined && !sourceSessionKey,
+      sourceSessionKey,
     });
+    if (sourceSessionKey) {
+      return;
+    }
     this.navigateMobileHost({
       area: "panels",
       slot: "processes",

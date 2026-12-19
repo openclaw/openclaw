@@ -92,6 +92,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSessionLink"
       | "onOpenSubagent"
       | "onOpenSubagents"
+      | "backgroundAction"
       | "onRetryQueuedMessage"
       | "onDiscardQueuedMessage"
       | "onSteerNow"
@@ -165,6 +166,8 @@ export type ChatThreadProps = Omit<
     routeLoadingSkeleton?: boolean;
     historyPagination?: ChatHistoryBoundaryProps;
     messages: unknown[];
+    backgroundWorkflows?: import("../chat-state-host.ts").ChatPageHost["backgroundWorkflows"];
+    returnToChat?: string;
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];

@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { createRoot } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsProcessesListResult } from "../../../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
@@ -11,6 +12,7 @@ import { createApplicationContextProvider } from "../../../test-helpers/applicat
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createBackgroundProcessRows } from "./chat-processes-presentation.ts";
 import "./chat-details-session.tsx";
 import "./chat-processes-panel.tsx";
 
@@ -53,7 +55,8 @@ function mountProcesses(
   const connection = createGatewayHarness(createTestGatewayClient(request));
   connection.publish({ hello: gatewayHelloForMethods(methods) });
   const sessions = createTestSessionCapability(connection.gateway);
-  const provider = createApplicationContextProvider(createContext(connection.gateway, sessions));
+  const applicationContext = createContext(connection.gateway, sessions);
+  const provider = createApplicationContextProvider(applicationContext);
   onTestFinished(() => {
     provider.remove();
     sessions.dispose();
@@ -76,6 +79,7 @@ function mountProcesses(
     return details;
   }
   return {
+    applicationContext,
     connection,
     mount,
     mountDetails,
@@ -191,6 +195,74 @@ it.each([false, true])(
   },
 );
 
+it("keeps a direct command with its own output and Stop after moving a later request", async () => {
+  const previous = "agent:main:parent";
+  const request = vi.fn((method: string, params?: unknown) => {
+    if (method === "sessions.processes.stop") {
+      return { requested: true };
+    }
+    return asOptionalRecord(params)?.key === previous
+      ? {
+          ...completeList,
+          processes: [
+            process({ canStop: true, directCommand: true }),
+            process({ instanceId: "helper" }),
+          ],
+        }
+      : { sessionId: "current", processes: [], truncated: false };
+  });
+  const { applicationContext, mount } = mountProcesses(request);
+  const panel = document.createElement("openclaw-chat-processes-panel");
+  panel.sessionKey = "agent:main:current";
+  const rows = createRoot((dispose) => {
+    onTestFinished(dispose);
+    return createBackgroundProcessRows(
+      () => ({
+        applicationContext,
+        sessionKey: panel.sessionKey,
+        currentAgentId: "main",
+        selectedSession: undefined,
+        backgroundWorkflows: [
+          {
+            sessionKey: previous,
+            agentId: "main",
+            sessionId: "parent-session",
+            backgroundProcessCount: 2,
+          },
+        ],
+        onOpenProcesses: (instanceId, sourceSessionKey) => {
+          panel.showRequest = () => ({
+            instanceId: instanceId ?? null,
+            fromDetails: false,
+            sourceSessionKey,
+          });
+        },
+      }),
+      () => true,
+    );
+  });
+  await waitForSolid(() => expect(rows()).toHaveLength(1));
+  rows()[0]!.open();
+  mount(panel);
+  await settle(panel, 0);
+  expect(panel.querySelector("pre")?.textContent).toBe("Compiling");
+  expect(request.mock.calls).toEqual([mainRead]);
+  await rows()[0]!.stop?.();
+  expect(request).toHaveBeenCalledWith("sessions.processes.stop", {
+    key: previous,
+    agentId: "main",
+    sessionId: "parent-session",
+    processId: "build",
+    instanceId: "build-instance",
+  });
+  panel.querySelector<HTMLButtonElement>(".chat-processes__back")!.click();
+  await settle(panel, 0);
+  expect(request).toHaveBeenLastCalledWith("sessions.processes.list", {
+    key: panel.sessionKey,
+    agentId: "main",
+  });
+});
+
 it("keeps Stop separate from opening output and restores list focus after returning", async () => {
   const stopped = createDeferred<{ requested: boolean }>();
   let result: SessionsProcessesListResult = {
@@ -240,7 +312,15 @@ it("keeps Stop separate from opening output and restores list focus after return
   expect(detailStop.disabled).toBe(true);
   result = {
     ...result,
-    processes: [{ ...result.processes[0]!, status: "killed", endedAt: 5000, canStop: false }],
+    processes: [
+      {
+        ...result.processes[0]!,
+        status: "killed",
+        exitReason: "manual-cancel",
+        endedAt: 5000,
+        canStop: false,
+      },
+    ],
   };
   connection.publishEvent("sessions.processes.changed", {
     sessionKey: panel.sessionKey,
@@ -251,6 +331,9 @@ it("keeps Stop separate from opening output and restores list focus after return
   expect(
     panel.querySelector('.chat-processes__detail button[aria-label="Stop Build app"]'),
   ).toBeNull();
+  expect(panel.querySelector(".chat-processes__detail")?.textContent).not.toContain(
+    "manual-cancel",
+  );
   panel.querySelector<HTMLButtonElement>('button[aria-label="Back to processes"]')!.click();
   await panel.updateComplete;
   expect(list.hidden).toBe(false);
@@ -526,6 +609,27 @@ it("retires a held Stop before a same-session replacement connection renders", a
   expect(
     replacement.mock.calls.filter(([method]) => method === "sessions.processes.stop"),
   ).toHaveLength(1);
+});
+
+it("shows a nonzero command exit once without claiming success", async () => {
+  const { mount } = mountProcesses(() => ({
+    ...completeList,
+    processes: [process({ status: "completed", endedAt: 2, exitCode: 7, exitReason: "exit" })],
+  }));
+  const panel = document.createElement("openclaw-chat-processes-panel");
+  panel.mobile = true;
+  panel.sessionKey = "agent:main:parent";
+  mount(panel);
+  await settle(panel, 0);
+  panel.querySelector<HTMLButtonElement>(".chat-processes__finished-toggle")!.click();
+  await settle(panel, 0);
+  const row = panel.querySelector('[data-process-id="build"]')!;
+  expect(row.querySelector(".chat-processes__check")).toBeNull();
+  row.querySelector<HTMLButtonElement>(".chat-processes__open")!.click();
+  await panel.updateComplete;
+  const info = panel.querySelector(".chat-processes__output-info")!;
+  expect(info.querySelector(".chat-processes__status")?.textContent).toBe("Exit 7");
+  expect(info.textContent?.match(/exit/gi)).toHaveLength(1);
 });
 
 it("keeps history in the panel and recovers legacy Details after access denial", async () => {

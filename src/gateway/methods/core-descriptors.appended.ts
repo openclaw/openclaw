@@ -80,4 +80,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     { ...CONTROL_PLANE_WRITE, ...PROFILE_DEPENDENT },
   ],
+  ["sessions.processes.background", "session-processes", "operator.write", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

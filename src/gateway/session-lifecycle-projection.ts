@@ -68,6 +68,7 @@ export function deriveGatewaySessionLifecycleProjectionPatch(params: {
   event: LifecycleEventLike;
 }): ReturnType<typeof deriveGatewaySessionLifecycleSnapshot> {
   const {
+    $backgroundTurn: _backgroundTurn,
     lifecycleRunId: _lifecycleRunId,
     lifecycleRestartScope: _lifecycleRestartScope,
     ...patch

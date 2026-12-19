@@ -71,7 +71,11 @@ export async function ensureSessionRuntimeCleanup(params: {
       agentId: params.target.agentId,
       assertCurrent,
     });
-    await stopSessionResetProcesses({ scopeKeys: [...queueKeys, params.key], assertCurrent });
+    await stopSessionResetProcesses({
+      scopeKeys: [...queueKeys, params.key],
+      agentId: params.target.agentId,
+      assertCurrent,
+    });
   } catch (error) {
     if (error instanceof SessionResetCleanupError) {
       return errorShape(ErrorCodes.UNAVAILABLE, error.message);
@@ -79,7 +83,7 @@ export async function ensureSessionRuntimeCleanup(params: {
     throw error;
   }
   assertCurrent();
-  clearFinishedSessionsForScopes([...queueKeys, params.key]);
+  clearFinishedSessionsForScopes([...queueKeys, params.key], params.target.agentId);
   clearSessionResetRuntimeState(queueKeys, {
     cause: params.cause ?? "reset",
     controllerTarget: captureSessionTarget({

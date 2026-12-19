@@ -191,6 +191,20 @@ In completed dashboard turns answered by OpenAI models, commentary, reasoning, a
 
 Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Each row previews its latest output; expand it for details. For running Codex commands, **View captured beginning** opens output retained before the 10,000-character capture limit. The preference stays in this browser. If the trail cannot load, turn it off and on to retry.
 
+### Run in background
+
+To ask another question while OpenClaw works, choose **Run in background** next to the active command or reply. It appears after a short wait. You can also use the chat menu or search for **Run in background** with **Ctrl/Cmd+K**. If the palette opens in **Compose**, press **Tab** to switch to **Search**.
+
+The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you.
+
+- Select the running task to see its progress or **Review** to open an approval. Choose **Stop** beside one task to cancel it. Stopping cannot undo completed changes.
+- For a shell command you started directly, select the running command to see its output. Open **Processes** for recent results. Moving a command to the background doesn’t keep it running through a [restart](/gateway/background-process#lost-background-commands).
+- The task stays where you moved it in the conversation. Choose **View result** to read its answer or **View details** to see why it stopped. **Back to chat** returns you to your other messages.
+- To return later, search **Sessions** for the chat title. Search messages for words from the original request or answer to open that exchange directly.
+- If the chat only offers **Open new chat**, the task finishes in the original chat.
+
+Moving an assistant request requires permission to fork the chat. Your conversation continues from the last completed reply. The original request and its answer stay together behind the task link. Opening it requires access to the original chat. A restart can interrupt a running task.
+
 ### Subagents and handoffs
 
 - While subagents run, the working indicator shows their count, such as **3 subagents running**. Select it to open the **Subagents** panel. Under the reply, each unfinished subagent has a row with its current activity; select it to open the subagent.

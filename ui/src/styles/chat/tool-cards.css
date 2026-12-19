@@ -931,6 +931,27 @@
   }
 }
 
+.chat-activity-group--movable {
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  align-items: center;
+  column-gap: var(--space-2);
+
+  & > openclaw-tooltip > .chat-activity-group__background {
+    grid-area: 1 / 2;
+    justify-self: start;
+    white-space: normal;
+  }
+
+  & > .chat-activity-group__body {
+    min-width: 0;
+  }
+
+  & > .chat-activity-group__summary ~ .chat-activity-group__body {
+    grid-column: 1 / -1;
+  }
+}
+
 .chat-activity-group__label {
   flex: 0 1 auto;
   min-width: 0;

@@ -141,6 +141,8 @@ export function registerAgentRunContext(
   }
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
+  existing.execWaiterRunId ??= context.execWaiterRunId;
+  existing.restartSourceRunId ??= context.restartSourceRunId;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;

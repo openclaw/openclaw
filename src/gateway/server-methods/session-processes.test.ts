@@ -59,6 +59,12 @@ it.each([
         });
       };
       const listed = await dispatch("sessions.processes.list", { key });
+      const backgrounded = await dispatch("sessions.processes.background", {
+        key,
+        sessionId: "session-process-test",
+        runId: "stale",
+      });
+      expect(backgrounded.mock.calls[0]?.[0]).toBe(allowed);
       const stopped = await dispatch("sessions.processes.stop", {
         key,
         sessionId: "session-process-test",
@@ -67,6 +73,7 @@ it.each([
       });
       expect(stopped.mock.calls[0]?.[0]).toBe(allowed);
       if (allowed) {
+        expect(backgrounded).toHaveBeenCalledWith(true, { requested: false });
         expect(stopped).toHaveBeenCalledWith(true, { requested: false });
       }
       expect(record.cancellationRequested).toBeUndefined();

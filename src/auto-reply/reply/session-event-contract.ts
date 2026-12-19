@@ -123,6 +123,7 @@ export type SessionEventOptions = {
   internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
+  execWaiterRunId?: string;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */
@@ -211,6 +212,7 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   execSourceRunId?: string;
+  execWaiterRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;

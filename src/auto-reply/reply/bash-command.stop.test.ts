@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RunnerExecToolDefaults } from "../../agents/bash-tools.exec-types.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -11,6 +12,10 @@ import {
 } from "../../infra/system-events.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import type { MsgContext } from "../templating.js";
+import {
+  REPLY_OPERATION_RUN_STATE,
+  type ReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 
 const {
   cancelBackgroundExecSessionMock,
@@ -54,7 +59,7 @@ vi.mock("../../agents/session-placement-admission.js", async (importOriginal) =>
   return { ...actual, prepareSessionPlacementSandbox: prepareSessionPlacementSandboxMock };
 });
 
-const { handleBashChatCommand } = await import("./bash-command.js");
+const { backgroundBashChatCommand, handleBashChatCommand } = await import("./bash-command.js");
 
 function buildParams(commandBody: string) {
   const cfg = {
@@ -143,6 +148,44 @@ describe("handleBashChatCommand", () => {
     expect(result.text).toContain("Unrecognized bash request");
     expect(cancelBackgroundExecSessionMock).not.toHaveBeenCalled();
     expect(createExecToolMock).not.toHaveBeenCalled();
+  });
+
+  it("releases only the matching chat command while it is waiting", async () => {
+    const params = buildParams("! slow");
+    const target = {
+      agentId: "main",
+      sessionKey: params.sessionKey,
+      sessionId: "chat",
+      runId: "run",
+    };
+    params.ctx.MessageSid = target.runId;
+    params.ctx.GatewayUiCommandTarget = { connId: "caller" };
+    params.cfg.commands = { bash: true, bashForegroundMs: 30_000 };
+    const move = vi.fn(() => true);
+    const execute = vi.fn();
+    createExecToolMock.mockImplementation((options: RunnerExecToolDefaults) => ({
+      execute: execute.mockImplementation(() => {
+        options.onForegroundWait?.(move);
+        expect(backgroundBashChatCommand({ ...target, sessionKey: "other" })).toBe(false);
+        expect(backgroundBashChatCommand({ ...target, sessionId: "previous" })).toBe(false);
+        expect(backgroundBashChatCommand({ ...target, runId: " run " })).toBe(false);
+        expect(backgroundBashChatCommand(target)).toBe(true);
+        return backgroundExecResult("slow");
+      }),
+    }));
+    const state: ReplyOperationRunState = {};
+    const reply = await handleBashChatCommand({
+      ...params,
+      agentId: target.agentId,
+      sessionEntry: { sessionId: target.sessionId, updatedAt: 1 },
+      opts: { [REPLY_OPERATION_RUN_STATE]: state },
+    });
+    expect(reply.text).toBeUndefined();
+    expect(state.replyCompletion?.outcome).toBe("silent");
+    expect(backgroundBashChatCommand(target)).toBe(false);
+    expect(move).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(cancelBackgroundExecSessionMock).not.toHaveBeenCalled();
   });
 
   it("logs the background session without logging its command", async () => {

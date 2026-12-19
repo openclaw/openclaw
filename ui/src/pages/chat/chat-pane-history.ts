@@ -1,4 +1,5 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { CommandPaletteItem } from "../../components/command-palette-catalog-search.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
@@ -591,6 +592,8 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     state.handleChatDraftChange(command.endsWith(" ") ? command : `${command} `);
   };
 
+  protected abstract readCommandPaletteAction(): CommandPaletteItem | undefined;
+
   protected announceCommandPaletteTarget(
     onSlashCommand: CommandPaletteTargetDetail["onSlashCommand"],
   ) {
@@ -601,6 +604,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         detail: {
           owner: this.element,
           onSlashCommand,
+          readChatAction: () => this.readCommandPaletteAction(),
         },
       }),
     );

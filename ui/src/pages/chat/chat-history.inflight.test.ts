@@ -80,6 +80,7 @@ function activeSnapshot(
 
 it.each([
   ["waiting_for_model", "First result.", "slot"],
+  ["waiting_for_command", "", undefined],
   ["waiting_for_state", "", undefined],
 ] as const)("restores %s without a retry or a new run", async (phase, text, waitReason) => {
   const history = activeSnapshot("run-live", text);

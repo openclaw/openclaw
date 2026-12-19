@@ -2,6 +2,62 @@ import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { buildCommandPaletteSessionItems } from "./command-palette-session-search.ts";
 
+it("opens the current chat for a shared title and the original chat for its own message", () => {
+  const source: GatewaySessionRow = {
+    key: "agent:main:dashboard:source",
+    sessionId: "original",
+    displayName: "Birch Ledger",
+    kind: "direct",
+  };
+  const copy: GatewaySessionRow = {
+    ...source,
+    key: "agent:main:dashboard:current",
+    sessionId: "current",
+    workflowContinuation: true,
+    forkSource: { sessionKey: source.key, sessionId: "original" },
+  };
+  const fork = {
+    ...copy,
+    key: "agent:main:dashboard:fork",
+    sessionId: "fork",
+    workflowContinuation: undefined,
+  };
+  const visibleRows = [source, copy, fork];
+  const visibleKeys = new Set(visibleRows.map((row) => row.key));
+  const items = buildCommandPaletteSessionItems({
+    visibleRows,
+    visibleKeys,
+    search: "Birch Ledger",
+    transcriptResult: null,
+  });
+  expect(items.map((item) => item.session?.key)).toEqual([copy.key, fork.key]);
+  const match = {
+    sessionId: "original",
+    sessionKey: source.key,
+    messageId: "result",
+    role: "assistant" as const,
+    score: 1,
+    snippet: "Birch Ledger shows 214 boxes.",
+    timestamp: 1,
+  };
+  const hits = (results: (typeof match)[]) =>
+    buildCommandPaletteSessionItems({
+      visibleRows,
+      visibleKeys,
+      search: "Birch Ledger",
+      transcriptResult: { results, sessions: [source, copy] },
+    });
+  expect(hits([match])).toMatchObject([
+    { category: "chats", session: { key: copy.key } },
+    { category: "chats", session: { key: fork.key } },
+    { category: "messages", messageHit: match, session: { key: source.key } },
+  ]);
+  const inherited = { ...match, sessionId: "current", sessionKey: copy.key };
+  expect(hits([match, inherited]).map((item) => item.session?.key)).toEqual([copy.key, fork.key]);
+  const reply = { ...match, messageId: "reply", score: 0.5 };
+  expect(hits([match, inherited, reply]).at(-1)?.messageHit).toEqual(reply);
+});
+
 it("fills a missing title without replacing the listed session or borrowing an older title", () => {
   const row: GatewaySessionRow = {
     key: "agent:main:dashboard:distant",

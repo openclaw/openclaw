@@ -503,6 +503,38 @@ describe("sessions view", () => {
     expect(titles()).toEqual(["first", "second", "ordinary"]);
   });
 
+  it("keeps a moved chat's helpers with its current row and preserves unrelated copies", async () => {
+    const source = createRow("agent:main:dashboard:source", {
+      sessionId: "original",
+      label: "Birch Ledger",
+    });
+    const copy = createRow("agent:main:dashboard:current", {
+      label: "Birch Ledger",
+      sessionId: "middle",
+      workflowContinuation: true,
+      forkSource: { sessionKey: source.key, sessionId: "original" },
+    });
+    const other = createRow("agent:main:dashboard:other", { label: "Birch Ledger" });
+    const helper = createRow("agent:main:subagent:scan", { spawnedBy: source.key });
+    const keys = () =>
+      [...queryAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
+    const latest = createRow("agent:main:dashboard:latest", {
+      workflowContinuation: true,
+      forkSource: { sessionKey: copy.key, sessionId: "middle" },
+      backgroundStatus: "done",
+    });
+    await renderSettled([source, { ...copy, movedRunId: "inventory" }, latest, other, helper], {
+      personalSidebarEntries: [`session:${source.key}`],
+    });
+    expect(text(".session-list__heading")).toBe("Pinned");
+    expect(keys()).toEqual([latest.key, other.key]);
+    expect(text(".session-subagents-toggle")).toBe("1 subagent");
+    expect(query(".session-row__spinner", query(".session-row")!)).not.toBeNull();
+    await renderSettled([{ ...source, sessionId: "replacement" }, copy]);
+    expect(keys()).toEqual([source.key, copy.key]);
+    expect(query(".session-row__spinner")).toBeNull();
+  });
+
   it("keeps subagents off partial pages and follows their parent across updates", async () => {
     const parent = createRow("agent:main:dashboard:plan", { label: "Plan", spawnedBy: "main" });
     const child = createRow("agent:main:subagent:one", { label: "Scan", spawnedBy: parent.key });

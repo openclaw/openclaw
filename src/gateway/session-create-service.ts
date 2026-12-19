@@ -36,6 +36,7 @@ import {
   isIncognitoSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
+  parseSessionDeliveryRoute,
   resolveAgentIdFromSessionKey,
 } from "../routing/session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
@@ -51,6 +52,8 @@ import {
   createSessionAccessProgramValidation,
   refreshSessionPatchQueuedSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
+import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
+import { findBackgroundableTurn, hasBackgroundTurnOwner } from "./session-background-turn.js";
 import { resolveActiveParentSessionCreate } from "./session-create-active-parent.js";
 import {
   completeGatewaySessionCreation,
@@ -410,6 +413,7 @@ async function createGatewaySessionInScope(
   }
 
   let createdContext: CreatedGatewaySession | undefined;
+  let backgroundAfterEntryId: string | undefined;
   let atomicTarget:
     | { session: CreatedGatewaySession; expectedEntry: InternalSessionEntry }
     | undefined;
@@ -431,6 +435,7 @@ async function createGatewaySessionInScope(
     }
     onPhase?.("entry");
     let currentParentSessionEntry = parentSessionEntry;
+    let previousBackgroundKey: string | undefined;
     let emitParentResetHooks = params.emitCommandHooks === true;
     if (canonicalParentSessionKey && parentSessionTarget && holdParentLifecycle) {
       const currentParent = await loadGatewaySessionEntryReadOnlyInWorker({
@@ -450,6 +455,9 @@ async function createGatewaySessionInScope(
         );
       }
       currentParentSessionEntry = currentParentEntry;
+      if (params.backgroundTurn) {
+        previousBackgroundKey = currentParentEntry.$backgroundTurn?.key;
+      }
       const parentOwnershipError = resolvePluginSessionOwnershipError({
         action: params.fork === true ? "fork" : "link",
         entry: currentParentEntry,
@@ -464,6 +472,23 @@ async function createGatewaySessionInScope(
         isModelSelectionLocked(currentParentEntry)
       ) {
         return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
+      }
+      if (
+        params.backgroundTurn &&
+        (!findBackgroundableTurn(
+          params.cfg,
+          canonicalParentSessionKey,
+          params.backgroundTurn.runId,
+          currentParentEntry.sessionId,
+        ) ||
+          resolveProtectedSessionVisibilityError(params.cfg, canonicalParentSessionKey, "snooze") ||
+          incognito ||
+          currentParentEntry.createdVia === "channel" ||
+          currentParentEntry.delivery?.kind === "external" ||
+          parseSessionDeliveryRoute(canonicalParentSessionKey) ||
+          hasBackgroundTurnOwner(currentParentEntry, previousBackgroundKey))
+      ) {
+        return invalidSessionRequest("This chat can’t move a request to the background.");
       }
       const activeParent = resolveActiveParentSessionCreate(params, {
         storePath: parentSessionTarget.storePath,
@@ -664,6 +689,12 @@ async function createGatewaySessionInScope(
         );
         if (targetError) {
           return targetError;
+        }
+        if (
+          params.backgroundTurn &&
+          (existingEntry || target.agentId !== parentSessionTarget?.agentId)
+        ) {
+          return invalidSessionRequest("A background task needs a new chat with the same agent.");
         }
         const freshSessionError = validateFreshSessionConstraints({
           params,
@@ -980,6 +1011,15 @@ async function createGatewaySessionInScope(
         if (pendingForkSetup) {
           Object.assign(forkResult.entry, projectWorkspace(forkResult.entry));
         }
+        if (params.backgroundTurn) {
+          const { readTranscriptEventMessage, readTranscriptEventId } =
+            await import("../config/sessions/session-accessor.sqlite-read.js");
+          const { projectSessionDisplayMessage } = await import("./session-display-projection.js");
+          const lastVisible = forkResult.transcriptEvents.findLast(
+            (event) => projectSessionDisplayMessage(readTranscriptEventMessage(event)) !== null,
+          );
+          backgroundAfterEntryId = readTranscriptEventId(lastVisible);
+        }
         return { ...patched, ...forkResult };
       },
       {
@@ -1061,6 +1101,8 @@ async function createGatewaySessionInScope(
       entry: projectPublicSessionEntry(created.entry),
       storePath: target.storePath,
       isNew: createdNewEntry,
+      ...(backgroundAfterEntryId ? { backgroundAfterEntryId } : {}),
+      ...(previousBackgroundKey ? { previousBackgroundKey } : {}),
     };
     if (!createdNewEntry && (params.agentRuntime !== undefined || params.model !== undefined)) {
       refreshSessionPatchQueuedSelection({
@@ -1138,6 +1180,7 @@ async function createGatewaySessionInScope(
     holdParentLifecycle,
   });
   onPhase?.("lifecycleAdmission");
+  let completed: CreateGatewaySessionResult;
   try {
     const result = await runSessionMutation({
       diagnosticLabel: "create",
@@ -1157,7 +1200,7 @@ async function createGatewaySessionInScope(
       return result;
     }
     onPhase?.("initialTurn");
-    return await completeGatewaySessionCreation(
+    completed = await completeGatewaySessionCreation(
       params,
       result,
       createdContext,
@@ -1165,15 +1208,22 @@ async function createGatewaySessionInScope(
       atomicTarget?.expectedEntry,
     );
   } catch (error) {
-    if (atomicTarget) {
-      return rollbackAtomicGatewaySessionCreation(
-        atomicTarget.session,
-        atomicTarget.expectedEntry,
-        error,
-      );
+    if (!atomicTarget) {
+      throw error;
     }
-    throw error;
+    completed = await rollbackAtomicGatewaySessionCreation(
+      atomicTarget.session,
+      atomicTarget.expectedEntry,
+      error,
+    );
   } finally {
     releaseRuntimeSelection?.();
   }
+  if (params.backgroundTurn && !completed.ok && completed.initializationRolledBack) {
+    await rollbackGatewaySessionPreparation({
+      prepared: preparedLifecycle,
+      onError: params.onLifecycleCleanupError,
+    });
+  }
+  return completed;
 }

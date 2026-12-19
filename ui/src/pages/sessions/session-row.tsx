@@ -123,13 +123,14 @@ export function SessionStateSlot(props: {
   unread: boolean;
   idle: string;
   showQueued?: boolean;
+  runningBackground?: boolean;
 }) {
   const state = createMemo(() => {
     const row = props.row;
     if (row.status === "queued" && props.showQueued) {
       return "queued" as const;
     }
-    if (row.status === "queued" || isSessionWorking(row)) {
+    if (row.status === "queued" || props.runningBackground || isSessionWorking(row)) {
       return "running" as const;
     }
     if (row.status === "failed" || row.status === "timeout") {
@@ -183,6 +184,7 @@ function useSessionLink(props: SessionsProps, row: () => GatewaySessionRow) {
 
 type SessionRowProps = SessionsProps & {
   row: GatewaySessionRow;
+  runningBackground: boolean;
   subagents: readonly GatewaySessionRow[];
   selecting: boolean;
   joinsPrevious?: boolean;
@@ -338,6 +340,7 @@ export function SessionRow(props: SessionRowProps) {
         <span class="session-row__end">
           <SessionStateSlot
             row={row()}
+            runningBackground={props.runningBackground}
             unread={unread()}
             idle={
               row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : ""

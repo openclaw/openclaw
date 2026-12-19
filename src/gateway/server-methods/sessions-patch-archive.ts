@@ -390,6 +390,8 @@ async function prepareSessionPatchArchiveFromSource(
       await stopSessionExecProcesses(
         entry?.sessionId ? [...sessionKeys, entry.sessionId] : sessionKeys,
         assertCurrent,
+        undefined,
+        selected.agentId,
       );
       if (entry?.sessionId) {
         assertCurrent();

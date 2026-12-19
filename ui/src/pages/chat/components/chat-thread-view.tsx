@@ -447,7 +447,11 @@ function ChatThreadContent(
               <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
             )
           ) : undefined}
-          {isEmpty() && !collapsed() && !showLoadingSkeleton() && !noSearchMatches() ? (
+          {isEmpty() &&
+          !collapsed() &&
+          !input.props.selectedSession?.workflowContinuation &&
+          !showLoadingSkeleton() &&
+          !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
           ) : undefined}
         </div>

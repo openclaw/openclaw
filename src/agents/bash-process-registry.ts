@@ -23,6 +23,7 @@ import {
   ProcessOutput,
   renderPendingOutput,
 } from "./bash-process-output.js";
+import { isDirectChatCommand, processObservationKey } from "./bash-process-scope.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
@@ -270,7 +271,7 @@ export function onBackgroundProcessesChanged(listener: (target: ProcessChange) =
 }
 
 function queueProcessChange(session: ProcessSession) {
-  const sessionKey = session.scopeKey ?? session.sessionKey;
+  const sessionKey = processObservationKey(session) ?? session.sessionKey;
   if (!sessionKey || changeListeners.size === 0) {
     return;
   }
@@ -462,7 +463,10 @@ export function deleteSession(id: string) {
   scheduleSweeper();
 }
 
-export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): void {
+export function clearFinishedSessionsForScopes(
+  scopeKeys: Iterable<string>,
+  agentId?: string,
+): void {
   const retiredScopes = new Set<string>();
   for (const scopeKey of scopeKeys) {
     const normalizedScope = scopeKey.trim();
@@ -474,7 +478,7 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
     return;
   }
   for (const [id, session] of finishedSessions) {
-    if (session.scopeKey && retiredScopes.has(session.scopeKey)) {
+    if (matchesSessionProcessScope(session, retiredScopes, agentId)) {
       deleteFinishedSession(id);
     }
   }
@@ -725,6 +729,32 @@ function matchesProcessOwner(
     instance !== undefined &&
     session.agentId === reader?.agentId &&
     instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
+  );
+}
+
+export function matchesSessionProcessScope(
+  session: ProcessSession,
+  keys: ReadonlySet<string> | readonly string[],
+  agentId: string | undefined,
+): boolean {
+  if (isDirectChatCommand(session)) {
+    if (!agentId || session.agentId !== agentId) {
+      return false;
+    }
+    for (const sessionKey of keys) {
+      if (sessionKey && matchesProcessOwner(session, { agentId, sessionKey })) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const key = session.scopeKey;
+  return Boolean(
+    key &&
+    (agentId === undefined ||
+      session.agentId === agentId ||
+      (key !== "global" && session.agentId === undefined)) &&
+    ("has" in keys ? keys.has(key) : keys.includes(key)),
   );
 }
 

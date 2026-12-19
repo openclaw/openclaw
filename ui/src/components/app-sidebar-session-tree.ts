@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import { workflowContinuationFor, workflowContinuations } from "../lib/sessions/navigation.ts";
 import {
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
@@ -117,6 +118,7 @@ export function projectSessionTree(params: {
     row: GatewaySessionRow,
     isChild: boolean,
     ancestors: Set<string>,
+    background?: SidebarRecentSession,
   ): SidebarRecentSession => {
     const childSessionKeys =
       row.archived === true
@@ -134,30 +136,50 @@ export function projectSessionTree(params: {
     ancestors.add(row.key);
     const navigationChildKeys: string[] = [];
     const childLoadParentKeys = new Set<string>([row.key]);
-    const descendants = childSessionKeys.flatMap((key) => {
+    const next = !isChild && !row.archived ? workflowContinuationFor(row, rootCopies) : undefined;
+    let continuation = next && !ancestors.has(next.key) ? next : undefined;
+    const descendants: SidebarRecentSession[] = [];
+    if (background) {
+      descendants.push(background);
+      navigationChildKeys.push(...background.childSessionKeys);
+      for (const key of background.childLoadParentKeys ?? []) {
+        childLoadParentKeys.add(key);
+      }
+    }
+    for (const key of childSessionKeys) {
       const child = rowsByKey.get(key);
+      if (
+        child?.workflowContinuation &&
+        child.forkSource?.sessionKey === row.key &&
+        child.forkSource.sessionId === row.sessionId &&
+        !ancestors.has(key)
+      ) {
+        continuation = child;
+        continue;
+      }
       const projectedChild = child && !ancestors.has(key) ? build(child, true, ancestors) : null;
       navigationChildKeys.push(
-        ...(isSubagentSessionKey(key) ? (projectedChild?.childSessionKeys ?? []) : [key]),
+        ...(isSubagentSessionKey(key)
+          ? (projectedChild?.childSessionKeys ?? [])
+          : [projectedChild?.key ?? key]),
       );
       if (isSubagentSessionKey(key)) {
         for (const parentKey of projectedChild?.childLoadParentKeys ?? []) {
           childLoadParentKeys.add(parentKey);
         }
       }
-      return projectedChild ? [projectedChild] : [];
-    });
+      if (projectedChild) {
+        descendants.push(projectedChild);
+      }
+    }
     const foldedChildren = descendants.flatMap((child) =>
-      isSubagentSessionKey(child.key) ? child.children : [child],
+      child === background || isSubagentSessionKey(child.key) ? child.children : [child],
     );
     const children = compareSessions
       ? foldedChildren.toSorted((a, b) => compareSessions(sourceRows.get(a)!, sourceRows.get(b)!))
       : foldedChildren;
     children.forEach((child) => nestedKeys.add(child.key));
-    if (ownsAncestor) {
-      ancestors.delete(row.key);
-    }
-    const projected = toSidebarSession(row, isChild);
+    const projected = toSidebarSession(row, isChild || Boolean(continuation));
     const unloadedChildKeys = childSessionKeys.filter((key) => !rowsByKey.has(key));
     const unloadedAttention = unloadedChildKeys.map((key) => ({
       key,
@@ -191,12 +213,20 @@ export function projectSessionTree(params: {
     const session: SidebarRecentSession = {
       ...projected,
       ...summary,
+      ...(row.workflowContinuation
+        ? { backgroundTaskCount: (background?.backgroundTaskCount ?? 0) + (row.movedRunId ? 1 : 0) }
+        : {}),
+      active: projected.active || Boolean(background?.active),
+      visuallyActive: projected.visuallyActive || Boolean(background?.visuallyActive),
       ownAttention: projected.attention,
       ownWorkspaceConflictCount: projected.workspaceConflictCount,
       subagentSummary,
       attention: attention === projected.attention ? { ...attention } : attention,
       childSessionKeys: navigationChildKeys,
-      childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
+      childLoadParentKeys:
+        navigationChildKeys.length > 0 || childSessionKeys.length > 0
+          ? [...childLoadParentKeys]
+          : [],
       children,
       loadingChildren: [...childLoadParentKeys].some((key) => loadingChildKeys.has(key)),
       hasRunningDescendant: descendants.some(
@@ -211,27 +241,45 @@ export function projectSessionTree(params: {
       runningChildCount: Math.max(summary.runningChildCount, hasUnloadedDescendantRun ? 1 : 0),
     };
     sourceRows.set(session, row);
-    return session;
+    const foreground = continuation ? build(continuation, isChild, ancestors, session) : session;
+    if (continuation?.movedRunId) {
+      sourceRows.set(foreground, row);
+    }
+    if (ownsAncestor) {
+      ancestors.delete(row.key);
+    }
+    return foreground;
   };
 
   const rootKeys = new Set(roots.filter((row) => row.archived !== true).map((row) => row.key));
-  const projectedRoots = roots
-    .filter((row) => {
-      if (isSubagentSessionKey(row.key)) {
-        return false;
-      }
-      if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {
-        return true;
-      }
-      if (params.pendingLineage?.has(row.key)) {
-        return false;
-      }
-      const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
-      if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
-        return false;
-      }
+  const visibleRoots = roots.filter((row) => {
+    if (isSubagentSessionKey(row.key)) {
+      return false;
+    }
+    if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {
       return true;
-    })
+    }
+    if (params.pendingLineage?.has(row.key)) {
+      return false;
+    }
+    const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
+    if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
+      return false;
+    }
+    return true;
+  });
+  const rootCopies = workflowContinuations(visibleRoots.filter((row) => !row.archived));
+  const foldedKeys = new Set<string>();
+  if (rootCopies.size) {
+    for (const row of visibleRoots) {
+      const next = !row.archived && workflowContinuationFor(row, rootCopies);
+      if (next) {
+        foldedKeys.add(next.key);
+      }
+    }
+  }
+  const projectedRoots = visibleRoots
+    .filter((row) => !foldedKeys.has(row.key))
     .map((row) => build(row, false, new Set()));
   return projectedRoots.filter((row) => !nestedKeys.has(row.key));
 }

@@ -33,6 +33,8 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  restartSourceRunId?: string;
+  yieldSourceRunId?: string;
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
@@ -46,6 +48,7 @@ export type SessionLifecyclePatchInput = {
 };
 
 export type SessionLifecyclePatchEffects = {
+  backgroundChatKey?: string;
   failedRun?: {
     runId: string;
     error: unknown;
@@ -104,7 +107,11 @@ type LifecycleSessionShape = Pick<
 
 type PersistedLifecycleSessionShape = Pick<
   SessionEntry,
-  keyof LifecycleSessionShape | "status" | "lifecycleRunId" | "lifecycleRestartScope"
+  | keyof LifecycleSessionShape
+  | "status"
+  | "lifecycleRunId"
+  | "lifecycleRestartScope"
+  | "$backgroundTurn"
 >;
 
 type GatewaySessionLifecycleSnapshot = Partial<
@@ -279,15 +286,29 @@ export function derivePersistedSessionLifecyclePatch(params: {
     lastRunError: params.lastRunError,
   });
   const clientRunId = normalizeLifecycleRunId(params.event.clientRunId) ?? runId;
+  const moved = params.entry?.$backgroundTurn;
+  const settled = snapshot.status !== undefined;
   return {
     ...snapshot,
+    ...(settled &&
+    moved &&
+    moved.status === undefined &&
+    snapshot.endedAt !== undefined &&
+    ((moved.executionRunId ?? moved.runId) === runId || moved.runId === clientRunId)
+      ? {
+          $backgroundTurn: {
+            ...moved,
+            status: params.event.data?.stopReason === "restart" ? "interrupted" : snapshot.status,
+          },
+        }
+      : {}),
     ...(phase === "start"
       ? {
           lifecycleRunId: runId,
           lifecycleRestartScope: resolveRestartResumeScope(),
           lastRunId: undefined,
         }
-      : snapshot.status && resolveSettledLifecycleTerminalOutcome(params.event)
+      : settled
         ? { lifecycleRunId: undefined, lastRunId: clientRunId }
         : {}),
   };
@@ -424,6 +445,28 @@ export function projectSessionLifecyclePatch(
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
+  const moved = entry.$backgroundTurn;
+  if (
+    phase === "start" &&
+    eventRunId &&
+    moved?.sourceId === entry.sessionId &&
+    ((moved.status === "interrupted" &&
+      params.restartSourceRunId &&
+      (params.restartSourceRunId === moved.runId ||
+        params.restartSourceRunId === moved.executionRunId)) ||
+      (moved.status === undefined &&
+        params.yieldSourceRunId === (moved.executionRunId ?? moved.runId)))
+  ) {
+    patch.$backgroundTurn = {
+      ...moved,
+      runId: eventClientRunId ?? eventRunId,
+      executionRunId: eventRunId,
+      status: undefined,
+    };
+  }
+  if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
+    effects.backgroundChatKey = patch.$backgroundTurn.key;
+  }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }
@@ -499,6 +542,6 @@ export function projectSessionLifecyclePatch(
   }
   return {
     patch: Object.keys(patch).length > 0 ? patch : null,
-    effects: effects.failedRun ? effects : undefined,
+    effects: effects.failedRun || effects.backgroundChatKey ? effects : undefined,
   };
 }

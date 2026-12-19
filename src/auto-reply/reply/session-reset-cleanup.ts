@@ -1,5 +1,6 @@
 import { clearPreparedEmbeddedAgentSettings } from "../../agents/agent-project-settings.js";
 import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
+import { clearFinishedSessionsForScopes } from "../../agents/bash-process-registry.js";
 import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
@@ -124,6 +125,7 @@ export async function stopSessionResetSubagents(
 
 export async function stopSessionResetProcesses(params: {
   scopeKeys: Array<string | undefined>;
+  agentId: string;
   assertCurrent: () => void;
 }): Promise<void> {
   try {
@@ -131,6 +133,8 @@ export async function stopSessionResetProcesses(params: {
     await stopSessionExecProcesses(
       params.scopeKeys.filter((key): key is string => Boolean(key)),
       params.assertCurrent,
+      undefined,
+      params.agentId,
     );
   } catch (cause) {
     if (cause instanceof SessionResetCleanupError) {
@@ -149,6 +153,7 @@ export async function stopSessionResetWork(
   const stopped = await stopSessionResetSubagents(params);
   await stopSessionResetProcesses({
     scopeKeys: [params.sessionKey],
+    agentId: params.agentId,
     assertCurrent: params.assertCurrent,
   });
   return stopped;
@@ -166,6 +171,8 @@ export function clearCommittedSessionResetRuntimeState(params: {
     return;
   }
   try {
+    params.signal?.throwIfAborted();
+    clearFinishedSessionsForScopes([params.sessionKey], params.agentId);
     clearSessionResetRuntimeState([params.sessionKey, params.previousSessionEntry.sessionId], {
       cause: "reset",
       activeReplySessionId: params.previousSessionEntry.sessionId,

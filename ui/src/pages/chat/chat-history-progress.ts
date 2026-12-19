@@ -115,7 +115,9 @@ export async function prepareHistoryStream(
       );
       if (
         !replayFallback &&
-        (phase === "waiting_for_model" || !markObservedActivity(Boolean(startup)))
+        (phase === "waiting_for_model" ||
+          phase === "waiting_for_command" ||
+          !markObservedActivity(Boolean(startup)))
       ) {
         if (startup && isChatRunStartupPhase(phase)) {
           reconcileChatRunStartup(state, {

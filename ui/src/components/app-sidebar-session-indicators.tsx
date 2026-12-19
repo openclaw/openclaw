@@ -181,6 +181,14 @@ export function renderSidebarSessionIndicators(
         {sessionIcon("moon", 13, 2)}
         {formatSessionSnoozeWakeTime(readSession().snoozedUntil!, new Date(), true)}
       </span>
+    ) : readSession().backgroundTaskCount && !readSession().visuallyActive ? (
+      <span class="session-row-trail">
+        {readSession().attention.kind === "approval"
+          ? t("sessionsView.approvalNeeded")
+          : t("presence.sessions.runningCount", {
+              count: String(readSession().backgroundTaskCount),
+            })}
+      </span>
     ) : undefined,
   );
   return {
