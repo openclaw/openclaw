@@ -178,7 +178,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.nativeDraftCleanup?.();
     this.nativeDraftCleanup = null;
     if (!this.active || !this.presented) {
-      this.sessionCompanionFocusGeneration += 1;
       this.announceCommandPaletteTarget(null);
       return;
     }
@@ -195,12 +194,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   }
 
-  private readonly handlePaneInput = () => {
-    this.sessionCompanionFocusGeneration += 1;
-  };
-
   protected readonly handlePaneFocus = () => {
-    this.sessionCompanionFocusGeneration += 1;
     chatInputOwnerForContext(this.context).claim(this.inputRegion);
     this.onFocusPane?.(this.paneId);
   };
@@ -292,6 +286,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }));
     if (slot) {
       event.preventDefault();
+      if (slot === "companion") {
+        void this.openSessionCompanion(state, "");
+        return;
+      }
       const visible = this.isSlotShown(state.sidebarLayout, slot);
       if (visible) {
         releaseAttachmentWorkspaceOwner(state, slot);
@@ -343,7 +341,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(() => publishChatWorkContext(this.context, this));
     chatState.addCleanup(listen(this.element, "pointerdown", this.handlePaneFocus));
     chatState.addCleanup(listen(this.element, "focusin", this.handlePaneFocus));
-    chatState.addCleanup(listen(this.element, "input", this.handlePaneInput));
     chatState.addCleanup(listen(document, "keydown", this.handleDocumentKeydown, true));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedEscape));
     const pageState = createPageState(
@@ -397,8 +394,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       );
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
     pageState.openSessionCompanion = (question) => this.openSessionCompanion(pageState, question);
-    pageState.retireSessionCompanion = (key, agentId) =>
-      this.sessionCompanionThreads.retire(key, agentId);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);
@@ -726,7 +721,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.retireTranscriptReads();
     this.panelActions = undefined;
     this.activeSessionResources.sync(null);
-    this.syncSessionCompanionPresentation(false);
     this.composerPresentation?.dispose();
     this.composerPresentation = undefined;
     if (this.state) {

@@ -177,5 +177,4 @@ export type ChatPageHost = ChatHost &
     beginImageOpen: () => number;
     handleOpenImage: (item: ImageLightboxItem, requestVersion?: number) => void;
     handleCloseImage: () => void;
-    retireSessionCompanion?: (sessionKey: string, agentId?: string | null) => void;
   };

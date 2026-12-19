@@ -9,7 +9,8 @@ import {
   WORKER_BUNDLE_CHUNK_PATH_PATTERN,
   WORKER_BUNDLE_ENTRY_PATH,
 } from "../src/shared/worker-bundle-hash.js";
-import { checkWorkerImports } from "./check-worker-imports.mjs";
+import { checkWorkerModuleBudget } from "./check-worker-module-budget.mjs";
+import { reportLimitViolations, type LimitViolation } from "./lib/check-limits.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { readGatewayRunChunks } from "./lib/gateway-run-chunk-metadata.mts";
 import { visitJavaScriptStatements } from "./lib/javascript-statements.mjs";
@@ -17,6 +18,7 @@ import { isUnstagedWorkerDeployRuntimeArtifact } from "./lib/worker-deploy-build
 
 const DEFAULT_ENTRYPOINTS = ["dist/entry.js", "dist/cli/run-main.js"];
 const DEFAULT_NATIVE_HOOK_RELAY_ENTRYPOINT = "dist/native-hook-relay/entry.js";
+const DEFAULT_NATIVE_HOOK_RELAY_STATIC_MAX_BYTES = 512 * 1024;
 const NATIVE_HOOK_RELAY_FORBIDDEN_STATIC_MARKERS = [
   "MAX_NATIVE_HOOK_RELAY_INVOCATIONS",
   "getActivePluginSessionExtensionRegistry",
@@ -31,6 +33,7 @@ const NATIVE_HOOK_RELAY_ALLOWED_EXTERNAL_SUBPATHS = new Set([
 const WORKER_DEPLOY_ENTRYPOINTS = WORKER_BUNDLE_ARTIFACT_PATHS.map(
   (entry) => `dist/worker/${entry}`,
 );
+const DEFAULT_GATEWAY_RUN_CHUNK_MAX_BYTES = 70 * 1024;
 const GATEWAY_RUN_CHUNK_MARKER_SETS = [
   ["const GATEWAY_AUTH_MODES", "function addGatewayRunCommand"],
   ["const GATEWAY_RUN_VALUE_KEYS", "function addGatewayRunCommand"],
@@ -53,9 +56,11 @@ type CliBootstrapCheckParams = {
   entrypoints?: string[];
   workerDeployEntrypoints?: readonly string[];
   distDir?: string;
+  gatewayRunChunkMaxBytes?: number;
   legacyGatewayChunkDiscovery?: boolean;
   nativeHookRelayEntrypoint?: string;
   requireNativeHookRelay?: boolean;
+  nativeHookRelayStaticMaxBytes?: number;
   fs?: typeof fs;
   logger?: { error(message: string): void };
 };
@@ -266,7 +271,10 @@ export function collectNativeHookRelayBundleErrors(params: CliBootstrapCheckPara
     return [];
   }
   const bundleDir = path.resolve(rootDir, params.distDir ?? "dist");
-  const errors: string[] = walkStaticImportGraph(
+  const maxBytes =
+    params.nativeHookRelayStaticMaxBytes ?? DEFAULT_NATIVE_HOOK_RELAY_STATIC_MAX_BYTES;
+  let staticBytes = 0;
+  const errors: Array<string | LimitViolation> = walkStaticImportGraph(
     fsImpl,
     rootDir,
     [entrypoint],
@@ -287,6 +295,11 @@ export function collectNativeHookRelayBundleErrors(params: CliBootstrapCheckPara
           }.`;
     },
     (filePath, source) => {
+      try {
+        staticBytes += fsImpl.statSync(filePath).size;
+      } catch {
+        staticBytes += Buffer.byteLength(source, "utf8");
+      }
       return NATIVE_HOOK_RELAY_FORBIDDEN_STATIC_MARKERS.flatMap((marker) =>
         source.includes(marker)
           ? [
@@ -298,7 +311,18 @@ export function collectNativeHookRelayBundleErrors(params: CliBootstrapCheckPara
       );
     },
   ).filter(Boolean);
-  return errors.toSorted();
+  if (staticBytes > maxBytes) {
+    errors.push({
+      file: entrypoint,
+      title: "Native hook relay bundle budget",
+      message: `Native hook relay static graph is ${staticBytes} bytes, above budget ${maxBytes} bytes.`,
+    });
+  }
+  return errors.toSorted((left, right) =>
+    (typeof left === "string" ? left : left.message).localeCompare(
+      typeof right === "string" ? right : right.message,
+    ),
+  );
 }
 
 export function collectCliBootstrapExternalImportErrors(params: CliBootstrapCheckParams = {}) {
@@ -340,10 +364,11 @@ function listJsFiles(dirPath: string, fsImpl: typeof fs = fs): string[] {
   return files;
 }
 
-export function collectGatewayRunChunkErrors(params: CliBootstrapCheckParams = {}) {
+export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
   const distDir = path.resolve(rootDir, params.distDir ?? "dist");
+  const maxBytes = params.gatewayRunChunkMaxBytes ?? DEFAULT_GATEWAY_RUN_CHUNK_MAX_BYTES;
   let chunks: Array<{ filePath: string; source: string }> = [];
   if (params.legacyGatewayChunkDiscovery) {
     for (const filePath of listJsFiles(distDir, fsImpl)) {
@@ -377,9 +402,21 @@ export function collectGatewayRunChunkErrors(params: CliBootstrapCheckParams = {
     ];
   }
 
-  const errors: string[] = [];
-  for (const { filePath } of chunks) {
+  const errors: Array<string | LimitViolation> = [];
+  for (const { filePath, source } of chunks) {
     const relativePath = path.relative(rootDir, filePath) || filePath;
+    let size = Buffer.byteLength(source, "utf8");
+    try {
+      size = fsImpl.statSync(filePath).size;
+    } catch {}
+    if (size > maxBytes) {
+      errors.push({
+        file: relativePath,
+        title: "Gateway run chunk budget",
+        message: `Gateway run chunk ${relativePath} is ${size} bytes, above budget ${maxBytes} bytes.`,
+      });
+    }
+
     errors.push(
       ...walkStaticImportGraph(
         fsImpl,
@@ -401,7 +438,11 @@ export function collectGatewayRunChunkErrors(params: CliBootstrapCheckParams = {
     );
   }
 
-  return errors.toSorted();
+  return errors.toSorted((left, right) =>
+    (typeof left === "string" ? left : left.message).localeCompare(
+      typeof right === "string" ? right : right.message,
+    ),
+  );
 }
 
 export function collectWorkerDeployArtifactErrors(params: CliBootstrapCheckParams = {}) {
@@ -495,9 +536,9 @@ export function collectWorkerDeployArtifactErrors(params: CliBootstrapCheckParam
 }
 
 export function checkCliBootstrapExternalImports(params: CliBootstrapCheckParams = {}) {
-  const errors = [
+  const findings = [
     ...collectCliBootstrapExternalImportErrors(params),
-    ...collectGatewayRunChunkErrors(params),
+    ...collectGatewayRunChunkBudgetErrors(params),
     ...collectNativeHookRelayBundleErrors(params),
     ...(process.env.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE === "0" &&
     !fs.existsSync(
@@ -506,7 +547,11 @@ export function checkCliBootstrapExternalImports(params: CliBootstrapCheckParams
       ? []
       : collectWorkerDeployArtifactErrors(params)),
   ];
-  if (errors.length === 0) {
+  const errors = findings.filter((finding) => typeof finding === "string");
+  const limitsFailed = reportLimitViolations(
+    findings.filter((finding) => typeof finding !== "string"),
+  );
+  if (errors.length === 0 && !limitsFailed) {
     return;
   }
   const logger = params.logger ?? console;
@@ -520,7 +565,7 @@ export function checkCliBootstrapExternalImports(params: CliBootstrapCheckParams
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   try {
     checkCliBootstrapExternalImports({ requireNativeHookRelay: true });
-    await checkWorkerImports(process.cwd());
+    await checkWorkerModuleBudget(process.cwd());
     console.log("CLI bootstrap import guard passed.");
   } catch (error) {
     console.error(error);
