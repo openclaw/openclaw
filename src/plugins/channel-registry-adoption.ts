@@ -114,7 +114,12 @@ export function adoptRuntimeChannelRegistrations(
     }
     const scoped = local.wrap(runtime.wrap(registration));
     changed = true;
-    return { ...scoped, borrowedRuntimeRecord: donorRecord };
+    // Core-owned lookup metadata stays readable after the borrowed view retires.
+    return {
+      ...scoped,
+      channelAliases: registration.channelAliases,
+      borrowedRuntimeRecord: donorRecord,
+    };
   });
   return changed ? { ...target, channels } : target;
 }
