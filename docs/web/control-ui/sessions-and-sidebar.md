@@ -170,9 +170,12 @@ profile.
 **Start session** uses a ready prepared name; otherwise naming runs after
 submission. While the name is pending, the header and sidebar show a loading bar.
 If naming fails, they show a shortened first message, the worktree checkout, or
-"New session", and the next message tries again. Once a title or custom name is
-saved, it is not regenerated. Automatic titles follow the language of the first
-message and are capped at 60 characters.
+"New session", and the next message tries again. Automatic titles follow the
+language of the first message and are capped at 60 characters. After six follow-up
+task messages, the utility model checks once whether the current name still fits,
+including a manually chosen name. Reset keeps the name; the first ordinary message
+afterward compares it with the new task. Commands do not trigger or count toward
+naming. See [automatic session names](/concepts/session#automatic-session-names).
 
 New worktree branches use the session title, or a two-word crustacean-themed name
 if naming has not finished. They never use the first message. Explicit worktree

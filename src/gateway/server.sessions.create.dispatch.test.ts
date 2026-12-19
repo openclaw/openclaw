@@ -186,6 +186,8 @@ test("chat.send deletes a session before its pending dashboard title finishes", 
       storePath,
       sessionKey,
       sessionId: requireNonEmptyString(created.payload?.sessionId, "created session id"),
+      lifecycleRevision: loadSessionEntry({ agentId: "main", sessionKey, storePath })
+        ?.lifecycleRevision,
     });
     expect(titleCompletion).toBeDefined();
     dispatch.finish();
@@ -818,7 +820,7 @@ test.each<
         storePath: workStorePath,
         agentId: "work",
         entries: {
-          main: sessionStoreEntry(parent.sessionId, { sessionFile: parent.sessionFile }),
+          main: sessionStoreEntry(parent.sessionId),
         },
       });
       await seedSessionTranscript({

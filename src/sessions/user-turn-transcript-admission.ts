@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
@@ -12,6 +13,7 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import type {
   CreateUserTurnTranscriptRecorderParams,
+  UserTurnOriginalInputCommit,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
@@ -33,6 +35,13 @@ export type UserTurnPromptReactionSource = Readonly<{
 
 type AdmissionOwner = {
   markInputAccepted: () => void;
+  onCollectedInputPersisted?: (approved: PersistedUserTurnMessage, unchanged: boolean) => void;
+  onCollectedInputCommitted?: (
+    commit: UserTurnOriginalInputCommit,
+    unchanged: boolean,
+    sourceIndex: number,
+    sourceCount: number,
+  ) => boolean;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
@@ -57,6 +66,27 @@ type AdmissionOwner = {
     message: PersistedUserTurnMessage,
   ) => void;
 };
+
+export function notifyCollectedInputPersisted(
+  sources: readonly UserTurnTranscriptRecorder[] | undefined,
+  approved: PersistedUserTurnMessage,
+  original: PersistedUserTurnMessage | undefined,
+  lossless: boolean,
+) {
+  if (
+    !sources ||
+    approved["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
+    approved.display === false ||
+    approved.excludeFromContext === true ||
+    (approved.provenance && approved.provenance.kind !== "external_user")
+  ) {
+    return;
+  }
+  const unchanged = lossless && isDeepStrictEqual(approved.content, original?.content);
+  for (const source of sources) {
+    getUserTurnTranscriptAdmissionOwner(source)?.onCollectedInputPersisted?.(approved, unchanged);
+  }
+}
 
 const admissionOwners = new WeakMap<UserTurnTranscriptRecorder, AdmissionOwner>();
 

@@ -22,6 +22,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
       threadId,
       {
         name: creation.name,
+        isNameImplicit: creation.is_name_implicit,
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
@@ -34,7 +35,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
   const edited = msg.forum_topic_edited;
   const patch = edited?.name
-    ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
+    ? { name: edited.name, isNameExplicit: true, iconCustomEmojiId: edited.icon_custom_emoji_id }
     : msg.forum_topic_closed || msg.forum_topic_reopened
       ? { closed: Boolean(msg.forum_topic_closed) }
       : undefined;

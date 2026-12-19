@@ -216,6 +216,14 @@ export type GetReplyOptions = {
   imageOrder?: PromptImageOrderEntry[];
   media?: MediaFact[];
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
+  /** An approved, visible channel input after transcript persistence. */
+  onApprovedChannelInput?: (input: {
+    sessionKey: string;
+    sessionId: string;
+    text: string;
+    /** The committed text equals the exact input presented for approval. */
+    sourceTextUnchanged?: boolean;
+  }) => void;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.

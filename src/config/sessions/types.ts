@@ -523,6 +523,8 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   };
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
+  /** Naming state follows the logical conversation; sessionId detects a cleared context. */
+  conversationLabelRefinement?: import("../../auto-reply/reply/conversation-label-refinement.js").ConversationLabelRefinementState;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
   localWorkspaceHandoff?: {
     worktreeId: string;

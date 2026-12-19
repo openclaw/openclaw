@@ -29,6 +29,7 @@ import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { ChatAttachment } from "./chat-attachments.js";
+import { maybeReassessDashboardSessionTitle } from "./dashboard-session-title-refinement.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
@@ -82,7 +83,7 @@ export function buildDashboardSessionTitleSource(params: {
   attachments?: readonly ChatAttachment[];
 }): string {
   const visibleMessage = params.message.trim();
-  const slashCommand = visibleMessage.startsWith("/");
+  const slashCommand = visibleMessage.startsWith("/") && !resolveSessionTitleSource(visibleMessage);
   let source = slashCommand ? "" : visibleMessage;
   for (const attachment of params.attachments ?? []) {
     const separatorLength = source ? 1 : 0;
@@ -107,9 +108,14 @@ type SessionTitleParams = {
   agentId: string;
   entry?: SessionEntry;
   sessionId: string;
+  lifecycleRevision?: string;
   sessionKey: string;
   storePath: string;
   currentUserMessage?: string;
+  approvedOpeningText?: string;
+  messageId?: string;
+  allowReassessment?: boolean;
+  awaitingFirstMessage?: boolean;
   userMessage: string;
   commitGuard?: SessionSourceAssertion;
   withSource?: WorktreeSourceStage;
@@ -278,6 +284,8 @@ async function generateDashboardSessionTitle(params: {
   sourceText: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
+  prompt?: string;
+  currentName?: string;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -321,7 +329,7 @@ async function generateDashboardSessionTitle(params: {
       params.abortSignal?.throwIfAborted();
       return await generateConversationLabelWithFallback({
         userMessage: sourceText,
-        prompt: DASHBOARD_SESSION_TITLE_PROMPT,
+        prompt: params.prompt ?? DASHBOARD_SESSION_TITLE_PROMPT,
         cfg: params.cfg,
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
@@ -329,8 +337,11 @@ async function generateDashboardSessionTitle(params: {
         regularModelRef,
         ...(preferredProfile ? { preferredProfile } : {}),
         streamParamsMode: params.streamParamsMode,
-        normalizeLabel: normalizeDashboardSessionTitle,
-        maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
+        normalizeLabel: (raw) =>
+          params.currentName && raw.trim() === params.currentName
+            ? params.currentName
+            : normalizeDashboardSessionTitle(raw),
+        maxLength: Math.max(DASHBOARD_SESSION_TITLE_MAX_CHARS, params.currentName?.length ?? 0),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
         operatorAuthority: params.operatorAuthority,
@@ -448,6 +459,7 @@ export async function maybeGenerateDashboardSessionTitle(
   return await maybeGenerateSessionTitle({
     ...params,
     retryFailedJoin: true,
+    allowReassessment: true,
   });
 }
 
@@ -468,20 +480,76 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     memory?.binding?.actor.assertReadable();
     memory?.authority.assertCurrent();
   };
+  const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
+  if (
+    entry?.sessionId !== params.sessionId ||
+    (Object.hasOwn(params, "lifecycleRevision") &&
+      entry.lifecycleRevision !== params.lifecycleRevision)
+  ) {
+    return false;
+  }
+  if (hasExplicitSessionName(entry)) {
+    if (!params.allowReassessment) {
+      return false;
+    }
+    return maybeReassessDashboardSessionTitle({
+      ...scope,
+      sessionId: params.sessionId,
+      lifecycleRevision: entry.lifecycleRevision,
+      userMessage: params.currentUserMessage?.trim()
+        ? params.currentUserMessage
+        : params.userMessage,
+      messageId: params.messageId,
+      skillCommands: await prepareTitleSkillCommands({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry,
+        sessionKey,
+        assertCurrent: assertMemoryCurrent,
+      }),
+      basePrompt: DASHBOARD_SESSION_TITLE_PROMPT,
+      assertCurrent: assertMemoryCurrent,
+      commitGuard: params.commitGuard,
+      onTitleStateChanged: params.onTitleStateChanged,
+      generate: (sourceText, prompt, currentName) =>
+        generateDashboardSessionTitle({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          entry,
+          sourceText,
+          prompt,
+          currentName,
+          // This input is committed. Use the same fallback chain as the opening title.
+          operatorAuthority: params.operatorAuthority,
+          assertCurrent: assertMemoryCurrent,
+        }),
+    });
+  }
   const requestTarget = {
     ...scope,
     sessionId: params.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
   };
   const existing = sessionTitleRequests.get(requestTarget);
   if (existing) {
     const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
     assertMemoryCurrent();
-    return !persisted && params.retryFailedJoin
-      ? await maybeGenerateSessionTitle({ ...params, retryFailedJoin: false })
+    // A failed join can retry once with fresh session state and this caller's authority.
+    return (!persisted && params.retryFailedJoin) ||
+      (persisted && params.allowReassessment && params.messageId)
+      ? await maybeGenerateSessionTitle({
+          ...params,
+          lifecycleRevision: entry.lifecycleRevision,
+          retryFailedJoin: false,
+        })
       : false;
   }
 
-  const finish = async (generation: Promise<string | null>, fallbackReady: boolean) => {
+  const finish = async (
+    generation: Promise<string | null>,
+    fallbackReady: boolean,
+    approvedOpeningSource?: string,
+  ) => {
     const displayName =
       (await generation) ??
       (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
@@ -501,14 +569,34 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       await patchSessionEntryCore(
         scope,
         (current) => {
-          if (current.sessionId !== params.sessionId || hasExplicitSessionName(current)) {
+          if (
+            current.sessionId !== params.sessionId ||
+            current.lifecycleRevision !== entry.lifecycleRevision ||
+            hasExplicitSessionName(current)
+          ) {
             return null;
           }
           if (!displayName) {
             return current.titleFallbackReady ? null : { titleFallbackReady: true };
           }
           persisted = true;
-          return { displayName };
+          return {
+            displayName,
+            ...(params.allowReassessment
+              ? {
+                  conversationLabelRefinement: {
+                    sessionId: params.sessionId,
+                    ...(entry.lifecycleRevision
+                      ? { lifecycleRevision: entry.lifecycleRevision }
+                      : {}),
+                    remainingMessages: 6,
+                    ...(approvedOpeningSource ? { inputMessages: [approvedOpeningSource] } : {}),
+                    ...(params.awaitingFirstMessage ? { awaitingFirstMessage: true } : {}),
+                    ...(params.messageId ? { lastMessageId: params.messageId } : {}),
+                  },
+                }
+              : {}),
+          };
         },
         {
           preserveActivity: true,
@@ -524,21 +612,27 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   };
 
   const run = async (markStarted: () => void) => {
-    const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-    if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
+    // Own this session's eligibility read too. Otherwise a read of the unnamed
+    // row could return after the winning title is committed and its request evicted.
+    const runEntry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
+    if (
+      runEntry?.sessionId !== params.sessionId ||
+      runEntry.lifecycleRevision !== requestTarget.lifecycleRevision ||
+      hasExplicitSessionName(runEntry)
+    ) {
       return false;
     }
     markStarted();
     const skillCommands = await prepareTitleSkillCommands({
       cfg: params.cfg,
       agentId: params.agentId,
-      entry,
+      entry: runEntry,
       sessionKey,
       assertCurrent: assertMemoryCurrent,
     });
     const transcriptScope = {
       agentId: params.agentId,
-      sessionEntry: entry,
+      sessionEntry: runEntry,
       sessionId: params.sessionId,
       sessionKey,
       storePath: params.storePath,
@@ -550,19 +644,24 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     const transcriptText = transcriptSource ?? "";
     const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
     const sourceText =
-      resolveSessionTitleSource(entry.pendingWorktree?.titleSource ?? "", skillCommands) ??
+      resolveSessionTitleSource(runEntry.pendingWorktree?.titleSource ?? "", skillCommands) ??
       (!transcriptText || (currentText && currentText === transcriptText)
         ? resolveSessionTitleSource(params.userMessage, skillCommands)
         : transcriptText);
     if (!sourceText) {
       return false;
     }
+    const approvedOpeningSource = params.awaitingFirstMessage
+      ? undefined
+      : (resolveSessionTitleSource(params.approvedOpeningText ?? "", skillCommands) ?? undefined);
+    const capturedOpening =
+      approvedOpeningSource === sourceText ? approvedOpeningSource : undefined;
 
     const generate = (abortSignal?: AbortSignal) =>
       generateDashboardSessionTitle({
         cfg: params.cfg,
         agentId: params.agentId,
-        entry: params.entry ?? entry,
+        entry: params.entry ?? runEntry,
         sourceText,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
@@ -575,7 +674,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     const withSource = params.withSource;
     if (!withSource) {
       params.commitGuard?.();
-      return await finish(generate(), entry.titleFallbackReady === true);
+      return await finish(generate(), runEntry.titleFallbackReady === true, capturedOpening);
     }
     return await runWithAsyncWorkResources(
       async () => {
@@ -589,7 +688,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           void completion.catch(() => undefined);
           return { completion };
         });
-        return await finish(pending.completion, entry.titleFallbackReady === true);
+        return await finish(
+          pending.completion,
+          runEntry.titleFallbackReady === true,
+          capturedOpening,
+        );
       },
       { cancelOnError: true },
     );

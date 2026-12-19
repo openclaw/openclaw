@@ -78,6 +78,7 @@ export {
 export { SessionStoreAgentIdRequiredError } from "../config/sessions/paths.js";
 export { resolveMaintenanceConfigFromInput as resolveSessionMaintenanceConfig };
 export { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";
+export { prepareSessionEntryLabelClaim } from "./session-store-runtime-label-claim.js";
 
 export {
   deliveryContextFromSession,

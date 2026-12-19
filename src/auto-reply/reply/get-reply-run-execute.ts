@@ -27,6 +27,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -41,6 +42,7 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -94,6 +96,26 @@ import {
   setChannelSourceTurnId,
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
+
+// Never use source paths, file names, or uncommitted media to name a topic.
+function describeCommittedChannelMedia(message: object): string | undefined {
+  const fact = readPersistedMediaFacts(message)?.find(
+    (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
+  );
+  if (!fact) {
+    return undefined;
+  }
+  switch (fact.kind) {
+    case "image":
+    case "audio":
+    case "video":
+    case "document":
+    case "sticker":
+      return `<media:${fact.kind}>`;
+    default:
+      return "<media:attachment>";
+  }
+}
 
 export async function executePreparedReplyRun(
   state: PreparedReplyRunAdmission,
@@ -428,6 +450,38 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+          onApprovedMessagePersisted:
+            opts?.onApprovedChannelInput && !isRoomEvent && sessionKey
+              ? (message) => {
+                  if (
+                    message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
+                    message.display === false ||
+                    message.excludeFromContext === true ||
+                    (message.provenance && message.provenance.kind !== "external_user")
+                  ) {
+                    return;
+                  }
+                  const approvedText = extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: (value) => value,
+                  });
+                  const committedText = approvedText?.trim();
+                  const text =
+                    committedText ||
+                    (messageProvider === "telegram" && replyRoute.chatType === "direct"
+                      ? describeCommittedChannelMedia(message)
+                      : undefined);
+                  if (text) {
+                    opts.onApprovedChannelInput?.({
+                      sessionKey,
+                      sessionId: preparedSessionState.sessionId,
+                      text,
+                      sourceTextUnchanged:
+                        Boolean(committedText) && approvedText === userTurnTranscriptText,
+                    });
+                  }
+                }
+              : undefined,
           onMessagePersisted: isRoomEvent
             ? async () =>
                 await updateRoomEventAmbientTranscriptWatermark({

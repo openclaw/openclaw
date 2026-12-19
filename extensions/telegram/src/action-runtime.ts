@@ -740,7 +740,7 @@ export async function handleTelegramAction(
     });
     if (result.chatId) {
       const patch = {
-        ...(name ? { name } : {}),
+        ...(name ? { name, isNameExplicit: true } : {}),
         ...(iconCustomEmojiId ? { iconCustomEmojiId } : {}),
       };
       if (Object.keys(patch).length > 0) {

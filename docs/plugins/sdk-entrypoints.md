@@ -442,8 +442,10 @@ available for bounded reviewer presentation; its 16,384-character limit is uncha
 `agent-sessions` exposes awaited SessionManager mutations and versioned extension
 actions. `session-store-runtime` provides `prepareSessionEntryPatch` for host
 preparation followed by a conditional worker commit, and `applySessionEntryPatch`
-for already prepared data. For raw transcript reads, await `loadTranscriptEvents`
-from `session-store-runtime`. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
+for already prepared data. For a unique custom label, `prepareSessionEntryLabelClaim`
+checks the current owner and commits the guarded patch atomically. It returns `false`
+if the label is occupied or the patch is stale, and requires live host authority.
+For raw transcript reads, await `loadTranscriptEvents` from `session-store-runtime`. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
 
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.
