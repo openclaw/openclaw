@@ -136,7 +136,13 @@ it.each([
 ] as const)(
   "retains the cause of an ordinary %s child error (%s) without claiming service health",
   async (phase, failure) => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const state = path.join(root, "state");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    if (phase === "build" && failure === "syntax") {
+      const home = path.join(root, "home");
+      await fs.mkdir(home);
+      vi.stubEnv("OPENCLAW_HOME", home);
+    }
     const { checkout } = await repository(false, ">=1", true);
     const entry = phase === "build" ? "build.cjs" : "openclaw.mjs";
     const filename =
@@ -145,10 +151,11 @@ it.each([
         : phase === "build"
           ? "missing-compiler-input.json"
           : "missing-runtime-input.mjs";
+    const syntaxSource = phase === "build" ? "const broken = ; value:1" : "const broken = ;";
     await fs.writeFile(
       path.join(checkout, entry),
       failure === "syntax"
-        ? "const broken = ;\n"
+        ? `${syntaxSource}\n`
         : phase === "build"
           ? `require('node:fs').readFileSync(${JSON.stringify(filename)});`
           : `await import(${JSON.stringify("./" + filename)});`,
@@ -208,13 +215,22 @@ it.each([
       }
       if (failure === "syntax") {
         if (process.versions.bun) {
-          expect.soft(diagnostic?.detail).toContain("1 | const broken = ;");
+          expect.soft(diagnostic?.detail).toContain(`1 | ${syntaxSource}`);
         } else {
-          expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
+          expect.soft(diagnostic?.detail).toContain(`${filename}:1\n${syntaxSource}\n`);
         }
-        expect.soft(diagnostic?.detail).toMatch(/const broken = ;\n\s+\^/u);
+        expect.soft(diagnostic?.detail).toMatch(/const broken = ;(?: value:1)?\n\s+\^/u);
         if (!process.versions.bun) {
           expect.soft(summary).toContain(`${filename}:1`);
+          if (phase === "build") {
+            const location = diagnostic?.detail
+              ?.split("\n")
+              .find((line) => line.endsWith(`${filename}:1`));
+            expect(location).toMatch(/^\$OPENCLAW_STATE_DIR[\\/]/u);
+            expect.soft(summary).toContain(location);
+            expect.soft(summary).not.toContain(state);
+            expect.soft(diagnostic?.detail).not.toContain(state);
+          }
         }
         expect.soft(summary).not.toContain("const broken = ;");
         expect.soft(summary).not.toContain("^");
