@@ -8,7 +8,7 @@ import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.
 import { collectClawHubPublishablePluginPackages } from "./lib/plugin-clawhub-release.ts";
 import { collectPublishablePluginPackages } from "./lib/plugin-npm-release.ts";
 
-const DEFAULT_CLAWHUB_CLI_PACKAGE = "clawhub@0.27.0";
+const DEFAULT_CLAWHUB_CLI_PACKAGE = "clawhub@0.28.0";
 const PLUGIN_RELEASE_PRETAG_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 type PluginReleasePretagPackTarget = {
