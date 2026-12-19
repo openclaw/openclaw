@@ -223,7 +223,7 @@ suite.define(() => {
           await checkpoint("account menu");
 
           await settings.click();
-          const settingsView = await waitForControlUiSettingsTakeover(page);
+          const settingsView = await waitForControlUiSettingsTakeover(page, "profile");
           await settingsView.sidebar
             .getByRole("link", { name: "Appearance", exact: true })
             .waitFor();

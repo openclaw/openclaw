@@ -273,7 +273,7 @@ it.each([true, false])(
         ? `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(taskKey)}`
         : `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
     });
-    expect(onNavigate).not.toHaveBeenCalledWith("appearance");
+    expect(onNavigate).not.toHaveBeenCalledWith("profile");
   },
 );
 
