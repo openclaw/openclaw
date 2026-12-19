@@ -2,6 +2,8 @@ import type { OpenClawPluginCommandDefinition } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { AnyAgentTool, OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpeechVoiceOption } from "openclaw/plugin-sdk/speech";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, vi } from "vitest";
 import type { PluginRuntime } from "./api.js";
 import register from "./index.js";
@@ -182,6 +184,67 @@ it("lists metadata without admin authority and rejects partial limits", async ()
   );
   expect(mutate).not.toHaveBeenCalled();
 });
+
+it("lists and sets ElevenLabs voices with a saved API key", async () =>
+  withOpenClawTestState(
+    {
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      },
+    },
+    async (state) => {
+      const { listSpeechVoices } = await import("openclaw/plugin-sdk/tts-runtime");
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "elevenlabs:manual": {
+            type: "api_key",
+            provider: "elevenlabs",
+            key: "synthetic-saved-key",
+          },
+        },
+      });
+      const seenKeys: unknown[] = [];
+      await withServer(
+        (request, response) => {
+          seenKeys.push(request.headers["xi-api-key"]);
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              voices: [{ voice_id: "saved-voice", name: "Saved voice" }],
+              has_more: false,
+            }),
+          );
+        },
+        async (baseUrl) => {
+          const { run, runtime, listVoices } = createHarness(talkConfig("elevenlabs", { baseUrl }));
+          listVoices.mockImplementation(listSpeechVoices);
+          expect(await run("list")).toEqual({
+            text: "ElevenLabs voices: 1\n\n- Saved voice\n  id: saved-voice",
+          });
+          expect(await run("set Saved voice", { senderIsOwner: true })).toEqual({
+            text: "✅ ElevenLabs Talk voice set to Saved voice\nsaved-voice",
+          });
+          expect(runtime.config.current()).toStrictEqual(
+            talkConfig("elevenlabs", { baseUrl, voiceId: "saved-voice" }),
+          );
+
+          const configured = createHarness(
+            talkConfig("elevenlabs", { baseUrl, apiKey: "synthetic-config-key" }),
+          );
+          configured.listVoices.mockImplementation(listSpeechVoices);
+          expect((await configured.run("list")).text).toContain("id: saved-voice");
+          expect(seenKeys).toEqual([
+            "synthetic-saved-key",
+            "synthetic-saved-key",
+            "synthetic-config-key",
+          ]);
+        },
+      );
+    },
+  ));
 
 it("returns provider lookup errors cleanly", async () => {
   const message = "speech provider elevenlabs does not support voice listing";
