@@ -296,7 +296,10 @@ function mutationHooks(
 }
 
 export async function captureGatewayServiceDefinitionBackup(
-  input: Context & { inspect?: (env: GatewayServiceEnv) => Promise<void> },
+  input: Context & {
+    inspect?: (env: GatewayServiceEnv) => Promise<void>;
+    allowUnchangedReceipt?: boolean;
+  },
 ) {
   const params = selectedDefinition(input);
   params.assertCurrent();
@@ -341,26 +344,45 @@ export async function captureGatewayServiceDefinitionBackup(
   const hooks = mutationHooks(params, receipt);
   await params.inspect?.(params.env);
   await hooks.beforeWrite();
-  const backupPaths = await Promise.all(
-    originals.map(async ({ sourcePath, contents }) => {
+  const backupPaths: string[] = [];
+  let backupsReady = false;
+  const writeBackups = async () => {
+    for (const { sourcePath, contents } of originals) {
       const file = backupPath(sourcePath, receipt.id);
       hooks.assertCurrent();
       await fs.writeFile(file, contents, { flag: "wx", mode: 0o600, flush: true });
-      return file;
-    }),
-  );
-  await checkpointReceipt(params, receipt);
-  backupPaths.push(receiptPath(receipt));
-  await hooks.beforeWrite();
+      backupPaths.push(file);
+    }
+    await checkpointReceipt(params, receipt);
+    backupPaths.push(receiptPath(receipt));
+    await hooks.beforeWrite();
+    backupsReady = true;
+  };
+  const deferBackup = process.platform === "darwin" && params.allowUnchangedReceipt;
+  let backupWrite = deferBackup ? undefined : writeBackups();
+  await backupWrite;
   return {
     receipt,
     backupPaths,
-    hooks,
+    hooks: deferBackup
+      ? {
+          ...hooks,
+          filePrepared: async (sourcePath: string, temporaryPath: string | null) => {
+            backupWrite ??= writeBackups();
+            await backupWrite;
+            await hooks.filePrepared(sourcePath, temporaryPath);
+          },
+        }
+      : hooks,
     finish: async () => {
       await hooks.beforeWrite();
-      return receipt;
+      return backupWrite ? receipt : { ...receipt, unchanged: true as const };
     },
     compensate: async (): Promise<boolean> => {
+      if (!backupsReady) {
+        await hooks.beforeWrite();
+        return false;
+      }
       const prepared = await prepareGatewayServiceDefinitionRestore({ ...params, receipt });
       const changed =
         prepared.receipt.files.some((file) => !isDeepStrictEqual(file.before, file.after)) ||
@@ -381,6 +403,16 @@ async function prepareGatewayServiceDefinitionRestore(
 ) {
   const receipt = GatewayServiceDefinitionBackupReceiptSchema.parse(params.receipt);
   assertInventory(params, receipt);
+  if (
+    receipt.unchanged &&
+    (process.platform !== "darwin" ||
+      receipt.task ||
+      receipt.files.some(
+        (file) => file.prepared !== undefined || !isDeepStrictEqual(file.before, file.after),
+      ))
+  ) {
+    throw new Error("Invalid unchanged LaunchAgent definition receipt.");
+  }
   const hooks = mutationHooks(params, receipt);
   await hooks.beforeWrite();
   if (process.platform === "linux") {
@@ -388,6 +420,10 @@ async function prepareGatewayServiceDefinitionRestore(
   }
   if (process.platform === "darwin") {
     await assertNoSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(params.env));
+  }
+  if (receipt.unchanged) {
+    await hooks.beforeWrite();
+    return { receipt, hooks, contents: receipt.files.map(() => null), task: null };
   }
   const readBackup = async (file: string, hash: string) => {
     const target = backupPath(file, receipt.id);
