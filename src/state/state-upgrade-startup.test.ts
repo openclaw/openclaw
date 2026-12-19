@@ -355,8 +355,7 @@ it("does not report startup config receipts from a rolled-back update", async ()
         step:
           "doctor-config:gateway-startup:" +
           hashConfigRaw(JSON.stringify(configChange)).slice(0, 16),
-        status: "in_progress" as const,
-        startedAtMs: Date.now(),
+        status: "pending" as const,
         detail: "Doctor changed config key: session.",
         configChange,
         configValueHash: hashConfigRaw(
