@@ -466,6 +466,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 );
                 return pending;
               },
+              progressCardVisibleInChat: state.progressCardVisibleInChat,
               onPlanUpdate: async (payload) => {
                 if (isDispatchOperationAborted()) {
                   return;

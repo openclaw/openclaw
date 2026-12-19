@@ -15,6 +15,10 @@ import {
   createAutomationResultRecorder,
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  captureExecRequestOwners,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
@@ -295,6 +299,185 @@ describe("ordinary session event execution", () => {
       }
     },
   );
+
+  it.for(["embedded", "cli"] as const)(
+    "requires a visible reply on %s exec wakes after a silent user turn until answered",
+    async (runtime) => {
+      let capturedOwners: readonly ExecRequestOwner[] | undefined;
+      const userTurn = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "external_user" },
+      });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          capturedOwners = captureExecRequestOwners({
+            runId: params.runId,
+            sessionId: params.sessionId,
+          });
+          return { payloads: [], meta: { terminalReply: { disposition: "silent" } } };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: userTurn }),
+        commandBody: "Run the long build",
+      });
+      expect(capturedOwners?.length).toBeGreaterThan(0);
+
+      const seen: Array<{ prompt: string; terminalReplyExpectation?: string }> = [];
+      const runExecWake = async (reply: "silent" | "visible", jobId: string) => {
+        const wake = createFollowupRun({
+          sessionKey: "agent:main:main",
+          messageProvider: "telegram",
+          inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+          internalEventExecution: {
+            ...createEventExecution(),
+            execRequestOwners: capturedOwners,
+          },
+        });
+        if (runtime === "cli") {
+          useCliFallback(wake);
+        }
+        const inspect = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+          seen.push({
+            prompt: params.prompt,
+            terminalReplyExpectation: params.terminalReplyExpectation,
+          });
+          return reply === "visible"
+            ? {
+                payloads: [{ text: "Build finished." }],
+                meta: {
+                  terminalReply: { disposition: "visible" as const, text: "Build finished." },
+                },
+              }
+            : { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+        };
+        state.runEmbeddedAgentMock.mockImplementationOnce(inspect);
+        state.runCliAgentMock.mockImplementationOnce(inspect);
+        await executeAgentTurn({
+          ...createMinimalRunAgentTurnParams({ followupRun: wake }),
+          commandBody: `Exec completed (${jobId}, code 0) :: ok`,
+        });
+      };
+
+      await runExecWake("silent", "job-1");
+      await runExecWake("visible", "job-2");
+      await runExecWake("silent", "job-3");
+
+      expect(seen).toHaveLength(3);
+      expect(seen[0]?.terminalReplyExpectation).toBe("result-required");
+      expect(seen[0]?.prompt).not.toContain("NO_REPLY");
+      expect(seen[0]?.prompt).toContain("has not received a visible reply");
+      expect(seen[1]?.terminalReplyExpectation).toBe("result-required");
+      expect(seen[1]?.prompt).not.toContain("NO_REPLY");
+      expect(seen[2]?.terminalReplyExpectation).not.toBe("result-required");
+      expect(seen[2]?.prompt).toContain("reply NO_REPLY only");
+    },
+  );
+
+  it.each(["visible-user", "silent-scheduled"] as const)(
+    "keeps exec wakes optional after %s turns",
+    async (mode) => {
+      let capturedOwners: readonly ExecRequestOwner[] | undefined;
+      const initialTurn = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance:
+          mode === "visible-user"
+            ? { kind: "external_user" }
+            : { kind: "internal_system", sourceTool: "cron" },
+        ...(mode === "silent-scheduled"
+          ? {
+              scheduledAutomation: createScheduledAutomation(),
+              internalEventExecution: createEventExecution(),
+            }
+          : {}),
+      });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          capturedOwners = captureExecRequestOwners({
+            runId: params.runId,
+            sessionId: params.sessionId,
+          });
+          return mode === "visible-user"
+            ? {
+                payloads: [{ text: "Started the build." }],
+                meta: {
+                  terminalReply: { disposition: "visible" as const, text: "Started the build." },
+                },
+              }
+            : { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: initialTurn }),
+        commandBody: "Run the build",
+      });
+      expect(capturedOwners?.length).toBeGreaterThan(0);
+
+      let wakePrompt = "";
+      let wakeExpectation: string | undefined;
+      const wake = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          execRequestOwners: capturedOwners,
+        },
+      });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          wakePrompt = params.prompt;
+          wakeExpectation = params.terminalReplyExpectation;
+          return { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: wake }),
+        commandBody: "Exec completed (job-keep-optional, code 0) :: ok",
+      });
+
+      expect(wakeExpectation).not.toBe("result-required");
+      expect(wakePrompt).toContain("reply NO_REPLY only");
+    },
+  );
+
+  it("propagates progressCardVisibleInChat=false for Telegram streaming.mode off and external exec wakes", async () => {
+    const seenVisibility: Array<boolean | undefined> = [];
+    state.runEmbeddedAgentMock.mockImplementation(
+      async (params: RunEmbeddedAgentInternalParams) => {
+        seenVisibility.push(params.progressCardVisibleInChat);
+        return { payloads: [{ text: "ok" }], meta: {} };
+      },
+    );
+
+    const quietTelegramTurn = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      config: { channels: { telegram: { streaming: { mode: "off" } } } },
+    });
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun: quietTelegramTurn }),
+      commandBody: "Check build",
+    });
+
+    const telegramExecWake = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      config: { channels: { telegram: { streaming: { mode: "progress" } } } },
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    });
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun: telegramExecWake }),
+      commandBody: "Exec completed (job-vis, code 0) :: ok",
+    });
+
+    expect(seenVisibility).toEqual([false, false]);
+  });
 
   it("captures a structured result and binds the scheduled grant to the policy session", async () => {
     const runId = "automation-result-capture";

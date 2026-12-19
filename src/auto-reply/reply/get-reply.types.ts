@@ -98,6 +98,7 @@ type InternalReplySessionOptions = {
   expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
+  progressCardVisibleInChat?: boolean;
   resolveReplyDelivery?: ReplyDeliveryObserver;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   cleanupBundleMcpOnRunEnd?: boolean;

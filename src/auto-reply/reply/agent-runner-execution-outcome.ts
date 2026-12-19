@@ -1,7 +1,18 @@
-import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  hasCommittedSourceReplyDeliveryEvidence,
+  hasCompletedSourceReplyDeliveryEvidence,
+  hasVisibleAgentPayload,
+} from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  isRequiredReplyExpectation,
+  isSyntheticSourceReplyTurn,
+} from "../../agents/reply-completion.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  setCurrentExecRequestUnansweredUserReply,
+  withExecRequestTurn,
+} from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -14,6 +25,7 @@ import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
@@ -135,6 +147,70 @@ function shouldCaptureCompletedLateExecResult(outcome: AgentTurnExecutionResult[
   );
 }
 
+function isInteractiveVisibleUserTurn(params: AgentTurnParams): boolean {
+  const { followupRun } = params;
+  const { run } = followupRun;
+  if (
+    run.silentExpected === true ||
+    run.scheduledAutomation !== undefined ||
+    run.internalEventExecution !== undefined ||
+    followupRun.currentInboundEventKind === "room_event" ||
+    isSyntheticSourceReplyTurn({
+      inputProvenance: run.inputProvenance,
+      scheduledAutomation: false,
+    })
+  ) {
+    return false;
+  }
+  return isRequiredReplyExpectation(
+    resolveFollowupReplyExpectation({
+      queued: followupRun,
+      config: run.config,
+      operation: params.replyOperation,
+    }),
+  );
+}
+
+function hasVisibleUserReplyFromTurn(
+  params: AgentTurnParams,
+  result: AgentTurnExecutionResult,
+): boolean {
+  if (result.outcome.kind === "aborted") {
+    return false;
+  }
+  if (result.outcome.kind === "rejected") {
+    return hasVisibleAgentPayload({ payloads: [result.outcome.payload] });
+  }
+  const { result: runResult, hasDirectlySentBlockReply, terminalFailurePayload } = result.outcome;
+  if (
+    hasDirectlySentBlockReply === true ||
+    params.blockReplyPipeline?.didStream() === true ||
+    hasCompletedSourceReplyDeliveryEvidence(runResult) ||
+    hasCommittedSourceReplyDeliveryEvidence(runResult) ||
+    runResult.didSendDeterministicApprovalPrompt === true
+  ) {
+    return true;
+  }
+  if (terminalFailurePayload && hasVisibleAgentPayload({ payloads: [terminalFailurePayload] })) {
+    return true;
+  }
+  const sourceReplyDeliveryMode =
+    params.followupRun.run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode;
+  if (sourceReplyDeliveryMode === "message_tool_only") {
+    return false;
+  }
+  if (runResult.meta?.terminalReply?.disposition === "silent") {
+    return false;
+  }
+  return (
+    runResult.meta?.terminalReply?.disposition === "visible" ||
+    hasVisibleAgentPayload(runResult, {
+      includeReasoningPayloads: false,
+      requireTerminalContent: true,
+    })
+  );
+}
+
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -200,14 +276,21 @@ export async function runAgentTurnWithOutcome(
         continues: Boolean(eventExecution?.execRequestOwners?.length),
         abortSignal: params.replyOperation?.abortSignal ?? params.opts?.abortSignal,
       },
-      () =>
-        withVisibleWorkSessionReporter(
+      async () => {
+        const turnResult = await withVisibleWorkSessionReporter(
           {
             requesterSessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
             report: params.opts?.onVisibleWorkSessions,
           },
           run,
-        ),
+        );
+        if (hasVisibleUserReplyFromTurn(params, turnResult)) {
+          setCurrentExecRequestUnansweredUserReply(false);
+        } else if (turnResult.outcome.kind !== "aborted" && isInteractiveVisibleUserTurn(params)) {
+          setCurrentExecRequestUnansweredUserReply(true);
+        }
+        return turnResult;
+      },
     );
     if (completeLateExec && shouldCaptureCompletedLateExecResult(result.outcome)) {
       await completeLateExec();
