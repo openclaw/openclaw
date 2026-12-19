@@ -84,7 +84,7 @@ export function createComposerAudioRecorder(
       return;
     }
     let samples = 0;
-    pump.start(stream, context, (frame) => {
+    const captureFrame = (frame: Float32Array) => {
       if (signal.aborted || !frame.length) {
         return;
       }
@@ -98,7 +98,8 @@ export function createComposerAudioRecorder(
       if (samples === capacity) {
         callbacks.limit();
       }
-    });
+    };
+    pump.start(stream, context, captureFrame, 256);
   };
   const finish = async (atLimit: boolean) => {
     const rate = context?.sampleRate;
