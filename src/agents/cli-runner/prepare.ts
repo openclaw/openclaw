@@ -1202,7 +1202,7 @@ async function prepareCliRunContextWithinReadFence(
             : undefined,
           warn: (message) => cliBackendLog.warn(message),
           nativeMcpPolicy:
-            !isNativeSearch && !systemAgentMcpConfig && !exclusiveMcp
+            !systemAgentMcpConfig && !exclusiveMcp
               ? {
                   storeAdmission,
                   sessionId: params.sessionId,

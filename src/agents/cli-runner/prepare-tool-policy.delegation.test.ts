@@ -80,6 +80,27 @@ it.each([base, ordinary])("mediates delegated and ordinary Claude turns: %j", as
   await expectPolicy(request, emptyTools, ["*"]);
 });
 
+it("honors a normalized native search provider pin", async () => {
+  await expectPolicy(
+    makeInput(
+      {
+        params: {
+          controlOperation: "web-search",
+          nativeSearch: {
+            hookContext: { agentId: "coder", sessionKey: ordinary.params.sessionKey },
+            observeRecord: () => {},
+          },
+          config: { tools: { web: { search: { provider: " CLAUDE-CLI " } } } },
+        },
+        resolveManagedNativeTools: () => ["WebSearch"],
+        projectNativeToolAuthority: () => ["web_search"],
+      },
+      ordinary,
+    ),
+    { native: ["WebSearch"], openClaw: [], discovery: [] },
+  );
+});
+
 it("refuses a backend that cannot enforce live delegated authority", async () => {
   await expect(
     resolveCliRuntimeToolPolicy(makeInput({ canEnforceExactToolAvailability: false })),

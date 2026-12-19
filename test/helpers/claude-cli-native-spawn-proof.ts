@@ -335,30 +335,32 @@ const finish = text => {
   send({ type: "result", subtype: "success", is_error: false, result: text,
     session_id: session, duration_ms: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } });
 };
-createInterface({ input: process.stdin }).on("line", line => {
-  const message = JSON.parse(line);
+const respondToPrompt = prompt => {
+  const kind = prompt.includes("Use WebSearch to search") ? "search"
+    : prompt.includes("Plan research for the request below") ? "plan"
+    : prompt.includes("Extract atomic findings") ? "extract"
+    : prompt.includes("verdict") ? "audit" : "surface";
+  log({ kind, tools, model, pid: process.pid, auth });
+  send({ type: "system", subtype: "init", session_id: session, model, tools, cwd: process.cwd() });
+  if (kind === "search") {
+    send({ type: "control_request", request_id: "unrelated", request: {
+      subtype: "can_use_tool", tool_name: "Bash", input: { command: "unrelated" }, tool_use_id: "unrelated-use" } });
+  } else {
+    finish(kind === "plan" ? JSON.stringify({ questions: ["When was the river restoration completed?"] })
+      : kind === "extract" ? JSON.stringify({ findings: [{ statement: fixture.sourceText,
+        evidence: [{ sourceId: "S1", quote: fixture.sourceText }] }], gaps: [], queries: [] })
+      : kind === "audit" ? JSON.stringify({ verdicts: [{ index: 0, verdict: "supported",
+        reason: "The fetched passage supplies the completion date." }], unanswered: [] }) : "READY");
+  }
+};
+const handleControlMessage = message => {
   if (message.type === "control_request") {
     send({ type: "control_response", response: { subtype: "success", request_id: message.request_id,
       response: message.request.subtype === "initialize" ? { commands: [], models: [] } : {} } });
   } else if (message.type === "user") {
     const content = message.message.content;
     const prompt = typeof content === "string" ? content : content.map(part => part.text || "").join("\n");
-    const kind = prompt.includes("Use WebSearch to search") ? "search"
-      : prompt.includes("Plan research for the request below") ? "plan"
-      : prompt.includes("Extract atomic findings") ? "extract"
-      : prompt.includes("verdict") ? "audit" : "surface";
-    log({ kind, tools, model, pid: process.pid, auth });
-    send({ type: "system", subtype: "init", session_id: session, model, tools, cwd: process.cwd() });
-    if (kind === "search") {
-      send({ type: "control_request", request_id: "unrelated", request: {
-        subtype: "can_use_tool", tool_name: "Bash", input: { command: "unrelated" }, tool_use_id: "unrelated-use" } });
-    } else {
-      finish(kind === "plan" ? JSON.stringify({ questions: ["When was the river restoration completed?"] })
-        : kind === "extract" ? JSON.stringify({ findings: [{ statement: fixture.sourceText,
-          evidence: [{ sourceId: "S1", quote: fixture.sourceText }] }], gaps: [], queries: [] })
-        : kind === "audit" ? JSON.stringify({ verdicts: [{ index: 0, verdict: "supported",
-          reason: "The fetched passage supplies the completion date." }], unanswered: [] }) : "READY");
-    }
+    respondToPrompt(prompt);
   } else if (message.type === "control_response") {
     const id = message.response.request_id;
     const behavior = message.response.response?.behavior;
@@ -395,7 +397,20 @@ createInterface({ input: process.stdin }).on("line", line => {
       finish("Search narration is not fetched evidence.");
     }
   }
-});
+};
+const inputFormat = argv.includes("--input-format")
+  ? value("--input-format")
+  : argv.find(arg => arg.startsWith("--input-format="))?.slice("--input-format=".length);
+if (inputFormat === "stream-json") {
+  createInterface({ input: process.stdin }).on("line", line => {
+    handleControlMessage(JSON.parse(line));
+  });
+} else {
+  let plainInput = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", chunk => { plainInput += chunk; });
+  process.stdin.on("end", () => respondToPrompt(plainInput));
+}
 `
   );
 }

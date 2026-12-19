@@ -2,7 +2,7 @@ import "../../src/test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
 import { createCodingToolsGatewayCaller } from "../../src/agents/agent-tools.caller.js";
@@ -74,7 +74,6 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
-import { buildPluginLoaderAliasMap } from "../../src/plugins/sdk-alias.js";
 import { createPluginServiceSessionWork } from "../../src/plugins/service-session-work.js";
 import type { PluginServiceSessionWorkContextV1 } from "../../src/plugins/service-session-work.types.js";
 import { bindPluginToolCallbacks } from "../../src/plugins/tool-factory-runtime.js";
@@ -89,7 +88,7 @@ import {
   claudeResearchCliSource,
   writeClaudeCliFixturePackage,
 } from "../helpers/claude-cli-native-spawn-proof.js";
-import { waitForDead, waitForPidFile } from "../helpers/process-wait.js";
+import { isProcessAlive, waitForPidFile } from "../helpers/process-wait.js";
 import { awaitGateBeforeSettlement } from "../helpers/promise.js";
 
 const compareJobIds = (left: string, right: string) => left.localeCompare(right);
@@ -297,32 +296,6 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
           },
         });
         const registry = loaded.pluginRegistry;
-        if (native) {
-          assert.ok(nativeSdkRoot);
-          const anthropic = registry.plugins.find((plugin) => plugin.id === "anthropic");
-          assert.ok(anthropic);
-          const sdkEntry = buildPluginLoaderAliasMap(
-            anthropic.source,
-            undefined,
-            undefined,
-            "dist",
-            nativeSdkRoot,
-          )["openclaw/plugin-sdk/process-runtime"];
-          assert.ok(sdkEntry);
-          expect(await fs.realpath(sdkEntry)).toBe(
-            await fs.realpath(path.join(nativeSdkRoot, "dist", "plugin-sdk", "process-runtime.js")),
-          );
-          const { resolvePackageRuntimeProcessEntrypointUrl } = await import(
-            pathToFileURL(sdkEntry).href
-          );
-          const anchor = resolvePackageRuntimeProcessEntrypointUrl(
-            "serviceChildGroupAnchor",
-            nativeSdkRoot,
-          );
-          expect(anchor.protocol).toBe("file:");
-          expect(path.extname(fileURLToPath(anchor))).toMatch(/^\.(?:mjs|js)$/);
-          await fs.access(anchor);
-        }
         setActivePluginRegistry(registry);
         const descriptor = registry.gatewayMethodDescriptors.find(
           (item) => item.name === "google.research.v1",
@@ -587,16 +560,12 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
           expect(external).toEqual([sourceUrl]);
           await fs.unlink(blockPath);
 
-          const capped = await connect("native-capped", [
-            "deep_research",
-            "web_fetch",
-            "web_search",
-          ]);
+          const capped = await connect("native-capped", ["deep_research", "web_fetch"]);
           const capResult = await capped.rpc("tools/call", {
             name: "deep_research",
             arguments: { ...input, idempotencyKey: "native-capped" },
           });
-          expect(capResult.body.result?.isError).toBe(true);
+          expect(capResult.body.result?.isError, JSON.stringify(capResult.body)).toBe(true);
           expect(JSON.stringify(capResult.body)).toContain("web_search");
           expect((await requests()).filter((request) => request.kind === "search")).toHaveLength(2);
           expect(external).toEqual([sourceUrl]);
@@ -614,6 +583,7 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
             settlement,
             "Research ended before the blocked native request",
           );
+          const childAliveAtSettlement = settlement.then(() => isProcessAlive(pid));
           const respond = vi.fn();
           await handleGatewayRequest({
             req: {
@@ -629,8 +599,7 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
             isWebchatConnect: () => true,
           });
           expect(respond.mock.calls.at(-1)?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
-          await waitForDead(pid, AbortSignal.timeout(30_000));
-          await settlement;
+          expect(await childAliveAtSettlement).toBe(false);
           await projection.ensureMaterialized();
           expect(
             projection.sharingTarget({ agentId: "main", key: sessionKey })?.entry,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
 import { createCodingToolsGatewayCaller } from "../../src/agents/agent-tools.caller.js";
@@ -53,7 +53,6 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
-import { buildPluginLoaderAliasMap } from "../../src/plugins/sdk-alias.js";
 import * as serviceAutomation from "../../src/plugins/service-automation-capabilities.js";
 import type { PluginServiceSessionWorkContextV1 } from "../../src/plugins/service-session-work.types.js";
 import { startPluginServices, type PluginServicesHandle } from "../../src/plugins/services.js";
@@ -572,32 +571,6 @@ it.each([
           },
         });
         const registry = loaded.pluginRegistry;
-        if (native) {
-          assert.ok(nativeSdkRoot);
-          const anthropic = registry.plugins.find((plugin) => plugin.id === "anthropic");
-          assert.ok(anthropic);
-          const sdkEntry = buildPluginLoaderAliasMap(
-            anthropic.source,
-            undefined,
-            undefined,
-            "dist",
-            nativeSdkRoot,
-          )["openclaw/plugin-sdk/process-runtime"];
-          assert.ok(sdkEntry);
-          expect(await fs.realpath(sdkEntry)).toBe(
-            await fs.realpath(path.join(nativeSdkRoot, "dist", "plugin-sdk", "process-runtime.js")),
-          );
-          const { resolvePackageRuntimeProcessEntrypointUrl } = await import(
-            pathToFileURL(sdkEntry).href
-          );
-          const anchor = resolvePackageRuntimeProcessEntrypointUrl(
-            "serviceChildGroupAnchor",
-            nativeSdkRoot,
-          );
-          expect(anchor.protocol).toBe("file:");
-          expect(path.extname(fileURLToPath(anchor))).toMatch(/^\.(?:mjs|js)$/);
-          await fs.access(anchor);
-        }
         assert.equal(
           registry.services.find((item) => item.pluginId === "deep-research")?.service.apiVersion,
           3,

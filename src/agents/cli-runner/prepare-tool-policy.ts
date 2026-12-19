@@ -157,7 +157,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
       params.sessionEntry.permissionMode === "full");
   if (isNativeSearch) {
     const caller = getGatewayToolCallerIdentity();
-    const pinnedProvider = params.config?.tools?.web?.search?.provider?.trim();
+    const pinnedProvider = params.config?.tools?.web?.search?.provider?.trim().toLowerCase();
     const enabled =
       resolveCliNativeWebSearchEnabled(params, { bundleMcp: input.bundleMcp }) ||
       (pinnedProvider === input.backendId &&

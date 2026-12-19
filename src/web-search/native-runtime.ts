@@ -110,7 +110,6 @@ export function resolveNativeWebSearchSelection(params: {
     entry: sessionEntry,
     model,
     backend,
-    nativeTools,
     authProfileId: profile?.source === "user" ? profile.profileId : undefined,
   };
 }

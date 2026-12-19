@@ -1,6 +1,6 @@
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export function readClaudeWebSearchOutput(
+function readClaudeWebSearchOutput(
   value: unknown,
 ): { query: string; citations: Array<{ url: string; title?: string }> } | undefined {
   if (
