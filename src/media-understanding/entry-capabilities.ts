@@ -1,9 +1,10 @@
-import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   normalizeMediaExecutionProviderId,
   normalizeMediaProviderId,
 } from "../../packages/media-understanding-common/src/provider-id.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import { stripRedundantProviderPrefix } from "../shared/model-key.js";
 import type {
   MediaUnderstandingCapability,
   MediaUnderstandingCapabilityRegistry,
@@ -56,29 +57,49 @@ export function matchesImageEntryCapability(params: {
   return capabilities?.includes("image") ?? false;
 }
 
+export function mediaModelMatchRank(
+  provider: string,
+  configuredModel: string | undefined,
+  requestedModel: string,
+): 0 | 1 | 2 {
+  const model = configuredModel?.trim();
+  const requested = requestedModel.trim();
+  if (!model || !requested) {
+    return 0;
+  }
+  if (model === requested) {
+    return 2;
+  }
+  return normalizeConfiguredProviderCatalogModelId(
+    provider,
+    stripRedundantProviderPrefix(provider, model),
+  ) ===
+    normalizeConfiguredProviderCatalogModelId(
+      provider,
+      stripRedundantProviderPrefix(provider, requested),
+    )
+    ? 1
+    : 0;
+}
+
 export function preferredMediaModelRank(
   entry: MediaUnderstandingModelConfig,
   preferred: string,
 ): number {
   if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 2 : 0;
+    return preferred === `cli:${entry.command ?? ""}` ? 4 : 0;
   }
   const model = entry.model?.trim();
   if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 4 : 0;
   }
   const provider = normalizeMediaExecutionProviderId(entry.provider ?? "");
-  const normalizedModel = normalizeStaticProviderModelIdWithPolicies(provider, model);
   const slash = preferred.indexOf("/");
-  if (
-    slash !== -1 &&
-    normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider &&
-    normalizeStaticProviderModelIdWithPolicies(provider, preferred.slice(slash + 1).trim()) ===
-      normalizedModel
-  ) {
-    return 2;
+  if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
+    const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
+    if (match) {
+      return match + 2;
+    }
   }
-  return normalizeStaticProviderModelIdWithPolicies(provider, preferred) === normalizedModel
-    ? 1
-    : 0;
+  return mediaModelMatchRank(provider, model, preferred);
 }

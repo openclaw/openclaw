@@ -1,3 +1,5 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
@@ -14,9 +16,16 @@ function resolve(
   models: MediaUnderstandingModelConfig[],
   capability: MediaUnderstandingCapability,
   preferredModel?: string,
+  modelOverride?: ProviderModelRef,
 ) {
   const cfg: OpenClawConfig = { tools: { media: { models } } };
-  return resolveModelEntries({ cfg, capability, config: { preferredModel }, providerRegistry });
+  return resolveModelEntries({
+    cfg,
+    capability,
+    config: { preferredModel },
+    providerRegistry,
+    modelOverride,
+  });
 }
 
 describe("media timeout resolution", () => {
@@ -67,6 +76,44 @@ describe("resolveModelEntries", () => {
     expect(endpoint("default")).toBe(implicit.baseUrl);
     expect(endpoint("different")).toBeUndefined();
     expect(endpoint("default", [implicit, exact])).toBe(exact.baseUrl);
+  });
+
+  it.each(["pin", "qualified preference", "bare preference"] as const)(
+    "keeps the configured account for a literal %s ahead of equivalent aliases",
+    (mode) => {
+      const model = "gemini-3-flash-preview";
+      const alias: MediaUnderstandingModelConfig = {
+        provider: "google",
+        model: "gemini-3-flash",
+        profile: "google:alias",
+        capabilities: ["audio"],
+      };
+      const models = [alias, { ...alias, model, profile: "google:canonical" }];
+      const pin = mode === "pin" ? { provider: "google", model } : undefined;
+      const preferred =
+        mode === "pin" ? undefined : mode === "bare preference" ? model : `google/${model}`;
+      expect(resolve(models, "audio", preferred, pin)[0]?.entry.profile).toBe("google:canonical");
+    },
+  );
+
+  it("matches aliases declared by the active provider manifest", () => {
+    const entry: MediaUnderstandingModelConfig = {
+      provider: "acme",
+      model: "vision-v2",
+      profile: "acme:work",
+      capabilities: ["image"],
+    };
+    setCurrentManifestModelIdNormalizationPolicies(
+      new Map([["acme", { aliases: { quick: "vision-v2" } }]]),
+    );
+    try {
+      expect(
+        resolve([entry], "image", undefined, { provider: "acme", model: "quick" })[0]?.entry
+          .profile,
+      ).toBe("acme:work");
+    } finally {
+      setCurrentManifestModelIdNormalizationPolicies(undefined);
+    }
   });
 
   it("uses provider capabilities for shared entries without explicit caps", () => {

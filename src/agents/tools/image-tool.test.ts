@@ -714,61 +714,79 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("keeps configured profiles and request settings for a model alias", async () => {
-    await withTempAgentDir(async (agentDir) => {
-      const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
-        text: `ok ${params.provider}/${params.model}`,
-        model: params.model,
-      }));
-      installFastLocalImageProviderStubs({
-        id: "google",
-        capabilities: ["image"],
-        describeImage,
-      });
-      const profiles = { profile: "google:vision", preferredProfile: "google:backup" };
-      const cfg: OpenClawConfig = {
-        agents: { defaults: { model: { primary: "google/gemini-3.1-pro-preview" } } },
-        tools: {
-          media: {
-            models: [
-              {
-                provider: "google",
-                profile: "google:chat",
-                baseUrl: "https://vision.example",
-              },
-              {
-                provider: "google",
-                model: "gemini-3-flash",
-                baseUrl: "https://model.example",
-                headers: { "x-media-route": "work" },
-                timeoutSeconds: 45,
-                ...profiles,
-              },
-            ],
+  it.each([false, true])(
+    "keeps alias settings together with a competing prefixed entry: %s",
+    async (competing) => {
+      await withTempAgentDir(async (agentDir) => {
+        const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
+          text: `ok ${params.provider}/${params.model}`,
+          model: params.model,
+        }));
+        installFastLocalImageProviderStubs({
+          id: "google",
+          capabilities: ["image"],
+          describeImage,
+        });
+        const profiles = { profile: "google:vision", preferredProfile: "google:backup" };
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { model: { primary: "google/gemini-3.1-pro-preview" } } },
+          tools: {
+            media: {
+              models: [
+                {
+                  provider: "google",
+                  profile: "google:chat",
+                  baseUrl: "https://vision.example",
+                },
+                ...(competing
+                  ? [
+                      {
+                        provider: "google",
+                        model: "google/gemini-3-flash",
+                        profile: "google:other",
+                        baseUrl: "https://other.example",
+                        headers: { "x-media-route": "other" },
+                        timeoutSeconds: 90,
+                      },
+                    ]
+                  : []),
+                {
+                  provider: "google",
+                  model: competing ? "gemini-3-flash-preview" : "gemini-3-flash",
+                  baseUrl: "https://model.example",
+                  headers: { "x-media-route": "work" },
+                  timeoutSeconds: 45,
+                  ...profiles,
+                },
+              ],
+            },
           },
-        },
-      };
-      const tool = createRequiredImageTool({
-        config: cfg,
-        agentDir,
-      });
+        };
+        const tool = createRequiredImageTool({
+          config: cfg,
+          agentDir,
+        });
 
-      const result = await tool.execute("t1", {
-        prompt: "Describe this image.",
-        path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
-        model: "google/gemini-3-flash-preview",
-      });
+        const result = await tool.execute("t1", {
+          prompt: "Describe this image.",
+          path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
+          model: "google/gemini-3-flash-preview",
+        });
 
-      expect(firstImageRequest(describeImage)).toMatchObject({
-        provider: "google",
-        model: "gemini-3-flash-preview",
-        requestEndpoint: { baseUrl: "https://model.example", headers: { "x-media-route": "work" } },
-        timeoutMs: 45_000,
-        ...profiles,
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          provider: "google",
+          model: "gemini-3-flash-preview",
+          requestEndpoint: {
+            baseUrl: "https://model.example",
+            headers: { "x-media-route": "work" },
+          },
+          timeoutMs: 45_000,
+          ...profiles,
+        });
+        expectToolText(result, "ok google/gemini-3-flash-preview");
       });
-      expectToolText(result, "ok google/gemini-3-flash-preview");
-    });
-  });
+    },
+  );
 
   it("carries the scoped auth store into image provider execution", async () => {
     await withTempAgentDir(async (agentDir) => {

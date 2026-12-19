@@ -1,5 +1,4 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
@@ -30,6 +29,7 @@ import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 import {
+  mediaModelMatchRank,
   preferredMediaModelRank,
   resolveEffectiveMediaEntryCapabilities,
 } from "./entry-capabilities.js";
@@ -307,32 +307,21 @@ export function resolveModelEntries(params: {
   if (params.modelOverride) {
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
-    const normalizedModel = normalizeStaticProviderModelIdWithPolicies(provider, model);
     const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
         normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    const exact = candidates.find(
-      ({ entry }) =>
-        entry.model?.trim() &&
-        normalizeStaticProviderModelIdWithPolicies(provider, entry.model.trim()) ===
-          normalizedModel,
-    );
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
     if (exact) {
       return [exact];
     }
-    if (
-      params.defaultModel &&
-      normalizeStaticProviderModelIdWithPolicies(provider, params.defaultModel.trim()) ===
-        normalizedModel
-    ) {
-      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
-      if (implicit) {
-        return [{ ...implicit, entry: { ...implicit.entry, model } }];
-      }
-    }
-    return [{ entry: { provider, model } }];
+    const inherited =
+      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) > 0) ??
+      (mediaModelMatchRank(provider, params.defaultModel, model) > 0
+        ? candidates.find(({ entry }) => !entry.model?.trim())
+        : undefined);
+    return [{ ...inherited, entry: { provider, ...inherited?.entry, model } }];
   }
   return entries;
 }
