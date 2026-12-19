@@ -10,6 +10,7 @@ import {
   type SessionLifecyclePatchEffects,
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { withSessionControlRead } from "../config/sessions/session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -80,15 +81,19 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     : undefined;
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
   const config = getRuntimeConfig();
+  const loadEntry = () =>
+    loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: config,
+      key: params.sessionKey,
+      excludeInternalEffects: true,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+    });
   const prepared = measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.read",
     () =>
-      loadGatewaySessionEntryReadOnlyInWorker({
-        cfg: config,
-        key: params.sessionKey,
-        excludeInternalEffects: true,
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-      }),
+      phase === "end" && params.event.data?.aborted === true
+        ? withSessionControlRead(loadEntry)
+        : loadEntry(),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
   void prepared.catch(() => undefined);

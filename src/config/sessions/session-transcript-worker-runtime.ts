@@ -31,6 +31,7 @@ import {
 } from "./session-transcript-worker-readers.js";
 import {
   acquireHistoryDatabaseResource,
+  resolveSessionReadLane,
   armDatabaseWorkerIdleRetirement,
   clearDatabaseWorkerIdleRetirement,
   historyLane,
@@ -141,8 +142,9 @@ export async function prewarmSessionHistoryWorker(
 
 export function retainSessionHistoryWorkerDatabase(
   options: SessionHistoryDatabaseTarget,
-  lane: SessionHistoryWorkerLane = historyLane,
+  preferredLane: SessionHistoryWorkerLane = historyLane,
 ) {
+  const lane = resolveSessionReadLane(preferredLane);
   const owned = acquireHistoryDatabaseResource(options);
   const { database } = owned;
   const assertAgentAdmitted = captureAgentDatabaseAdmission(database.agentId, {
@@ -222,7 +224,7 @@ export function retainSessionHistoryWorkerDatabase(
           !(options.readIdentity
             ? hasSqliteDatabaseSchemaAdmissionForIdentity(options.readIdentity)
             : hasSqliteDatabaseSchemaAdmissionForPath(readOptions.path));
-        const requestLane = cold ? sessionStoreLane : requestedLane;
+        const requestLane = cold ? resolveSessionReadLane(sessionStoreLane) : requestedLane;
         if (requestLane !== requestedLane) {
           clearDatabaseWorkerIdleRetirement(requestLane);
           requestLane.pending++;
