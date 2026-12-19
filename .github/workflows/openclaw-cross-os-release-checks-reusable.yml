@@ -3,6 +3,10 @@ name: OpenClaw Cross-OS Release Checks (Reusable)
 on:
   workflow_dispatch:
     inputs:
+      diagnose_resident:
+        description: Non-qualifying 11.34 native resident replay only
+        type: boolean
+        default: false
       ref:
         description: Public OpenClaw ref to validate (tag, branch, or full commit SHA)
         required: true
@@ -237,7 +241,7 @@ on:
 permissions: read-all
 
 concurrency:
-  group: openclaw-cross-os-release-checks-${{ inputs.ref }}-${{ inputs.provider }}-${{ inputs.mode }}
+  group: diagnostic-1134-resident-${{ inputs.ref }}-${{ inputs.provider }}-${{ inputs.mode }}
   cancel-in-progress: ${{ inputs.ref == 'main' }}
 
 env:
@@ -272,6 +276,29 @@ jobs:
       source_sha: ${{ steps.candidate_metadata.outputs.source_sha }}
       workflow_ref: ${{ steps.workflow_ref.outputs.value }}
     steps:
+      - name: Refuse anything except the pinned manual resident diagnostic
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_WORKFLOW_REF" == openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-resident-proof ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          jq -e --arg harness "$GITHUB_SHA" '
+            .inputs | .diagnose_resident == "true" and .workflow_ref == $harness and
+            .ref == "56d3167961b7c26725b83448ddc7b8cbd9811212" and .candidate_source_sha == .ref and
+            .target_context_ref == "extended-stable/2026.11.33" and .previous_version == "2026.11.33" and
+            .provider == "openai" and .mode == "upgrade" and .suite_filter == "ubuntu/packaged-upgrade" and
+            .candidate_version == "2026.11.34" and .candidate_artifact_id == "17296810941" and
+            .candidate_artifact_run_id == "50454183105" and .candidate_artifact_run_attempt == "1" and
+            .candidate_artifact_name == "openclaw-cross-os-release-checks-candidate-50454183105-1" and
+            .candidate_sha256 == "4758a4c47c7814bc135e0c555c1186b686175f6d93f76813b654f051cc27e12c" and
+            (.prepublish_plugin_registry_json | fromjson |
+              .prepublishPluginRegistryArtifactId == "17295929038" and
+              .prepublishPluginRegistryArtifactRunId == "50454183105" and
+              .prepublishPluginRegistryArtifactRunAttempt == "1" and
+              .prepublishPluginRegistryArtifactName == "openclaw-cross-os-prepublish-plugin-registry-50454183105-1")
+          ' "$GITHUB_EVENT_PATH" >/dev/null
+          echo '::warning::Diagnostic only; no release qualification.'
+
       - name: Validate provider secret availability
         env:
           PROVIDER: ${{ inputs.provider }}
@@ -895,6 +922,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci-published-driver-update.yml
     with:
+      diagnose_resident: ${{ inputs.diagnose_resident }}
       candidate_artifact_id: ${{ needs.prepare.outputs.candidate_artifact_id }}
       candidate_file_name: ${{ needs.prepare.outputs.candidate_file_name }}
       candidate_run_id: ${{ needs.prepare.outputs.candidate_artifact_run_id }}
@@ -905,6 +933,7 @@ jobs:
       prepublish_plugin_registry_json: ${{ needs.prepare.outputs.prepublish_plugin_registry_json }}
 
   cross_os_release_checks:
+    if: ${{ !inputs.diagnose_resident }}
     name: "${{ matrix.display_name }} / ${{ matrix.suite_label }}"
     needs: prepare
     strategy:

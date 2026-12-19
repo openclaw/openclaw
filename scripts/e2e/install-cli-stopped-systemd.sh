@@ -150,11 +150,28 @@ running() {
   candidate_cli
   ready
   rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
-  test "$(field ActiveState)" = active
-  test "$(field InvocationID)" != "$before"
   if [[ $baseline == 2026.11.33 ]]; then
+    local status
+    test "$(field ActiveState)" = active || {
+      echo 'Resident: active=false failure=activity' >&2
+      return 1
+    }
+    echo 'Resident: active=true' >&2
+    test "$(field InvocationID)" != "$before" || {
+      echo 'Resident: invocation_changed=false failure=invocation' >&2
+      return 1
+    }
+    echo 'Resident: invocation_changed=true' >&2
     journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
-      jq -se '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length == 1' >/dev/null
+      jq -se '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length |
+        ("Resident: post_cursor_starts=\(.)\n" | stderr | empty), (. == 1)' >/dev/null || {
+      status=$?
+      echo 'Resident: failure=start-proof' >&2
+      return "$status"
+    }
+  else
+    test "$(field ActiveState)" = active
+    test "$(field InvocationID)" != "$before"
   fi
   if grep -F 'Gateway restart failed' "$HOME/installer.log"; then
     echo 'Installer reported restart failure although the replacement Gateway is ready and serving RPC.' >&2

@@ -3,6 +3,9 @@ name: Published driver update
 on:
   workflow_call:
     inputs:
+      diagnose_resident:
+        type: boolean
+        default: false
       candidate_artifact_id:
         required: true
         type: string
@@ -280,9 +283,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [snapshots, resident]
+        scenario: ${{ fromJSON(inputs.diagnose_resident && '["resident"]' || '["snapshots","resident"]') }}
     timeout-minutes: 20
     steps:
+      - name: Refuse non-diagnostic published resident runs
+        if: matrix.scenario == 'resident' && (inputs.diagnose_resident || inputs.shell_installer_baseline == 'openclaw@2026.11.33')
+        env:
+          DIAGNOSTIC: ${{ inputs.diagnose_resident }}
+          SOURCE_SHA: ${{ inputs.shell_installer_ref }}
+          PACKAGE_SHA: ${{ inputs.candidate_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DIAGNOSTIC" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_WORKFLOW_REF" == openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-resident-proof ]]
+          [[ "$SOURCE_SHA" == 56d3167961b7c26725b83448ddc7b8cbd9811212 ]]
+          [[ "$PACKAGE_SHA" == 4758a4c47c7814bc135e0c555c1186b686175f6d93f76813b654f051cc27e12c ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -373,3 +388,8 @@ jobs:
           fi
           sudo env -i PATH="$PATH" "${registry_env[@]}" bash scripts/e2e/install-cli-stopped-systemd.sh \
             --vm "$package" "$installer" "$INSTALLER_SCENARIO"
+      - name: Refuse release qualification even when the diagnostic passes
+        if: inputs.diagnose_resident && success()
+        run: |
+          echo '::error::Resident diagnostic passed; not release acceptance.'
+          exit 1
