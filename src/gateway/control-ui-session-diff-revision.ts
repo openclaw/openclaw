@@ -285,11 +285,10 @@ export async function readCheckoutDiffRevision(
   const fingerprint = (() => {
     try {
       if (
-        !summaryOnly &&
         !hasSparseCheckoutConfig &&
         (readStat(nodePath.join(gitDir, "index"))?.size ?? 0n) > 1_048_576n
       ) {
-        return undefined;
+        return summaryOnly ? unavailableDiffRevision(timing, "oversized") : undefined;
       }
       const files = [root];
       const pending = [root];

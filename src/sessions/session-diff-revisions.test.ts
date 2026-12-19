@@ -87,6 +87,44 @@ function gitResult(stdout: string, code = 0): GitResult {
   return { ...createCommandResult({ stdout, code }), timeoutMs: 120_000 };
 }
 
+async function useLargeIndex(root: string) {
+  const actual = await vi.importActual<typeof import("../agents/worktrees/git.js")>(
+    "../agents/worktrees/git.js",
+  );
+  vi.mocked(runGit).mockReset().mockImplementation(actual.runGit);
+  const environment = Object.entries(process.env)
+    .filter(([key]) => /^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$|SUDO_UID$)/i.test(key))
+    .toSorted(([left], [right]) => left.localeCompare(right));
+  vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
+    createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
+  );
+  const lstat = fsSync.lstatSync;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((file, options) => {
+    const stat = lstat(file, options);
+    if (file === path.join(root, ".git/index") && stat) {
+      Object.defineProperty(stat, "size", { value: 2_000_000n });
+    }
+    return stat;
+  });
+  return vi.spyOn(fsSync, "opendirSync");
+}
+
+it.skipIf(process.platform === "win32")(
+  "falls back without a working-tree census for large-index summaries",
+  () =>
+    withCheckout("openclaw-large-index-summary-", async ({ root, write, timing }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      await write("tracked.txt", "after\n");
+      const directories = await useLargeIndex(root);
+      expect(await readCheckoutDiffRevision(root, [], true, timing)).toBeNull();
+      expect(timing.revisionUnavailableReason).toBe("oversized");
+      expect(directories.mock.calls.filter(([directory]) => directory === root)).toHaveLength(0);
+      expect(
+        vi.mocked(runGit).mock.calls.filter(([, args]) => args.includes("status")),
+      ).toHaveLength(0);
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([false, true])(
   "validates large-index diffs with sparse checkout %s",
   (sparse) =>
@@ -96,25 +134,7 @@ it.skipIf(process.platform === "win32").each([false, true])(
         await git("sparse-checkout", "set", "--no-cone", "tracked.txt");
       }
       await write("tracked.txt", "after\n");
-      const actual = await vi.importActual<typeof import("../agents/worktrees/git.js")>(
-        "../agents/worktrees/git.js",
-      );
-      vi.mocked(runGit).mockReset().mockImplementation(actual.runGit);
-      const environment = Object.entries(process.env)
-        .filter(([key]) => /^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$|SUDO_UID$)/i.test(key))
-        .toSorted(([left], [right]) => left.localeCompare(right));
-      vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
-        createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
-      );
-      const lstat = fsSync.lstatSync;
-      vi.spyOn(fsSync, "lstatSync").mockImplementation((file, options) => {
-        const stat = lstat(file, options);
-        if (file === path.join(root, ".git/index") && stat) {
-          Object.defineProperty(stat, "size", { value: 2_000_000n });
-        }
-        return stat;
-      });
-      const directories = vi.spyOn(fsSync, "opendirSync");
+      const directories = await useLargeIndex(root);
       const first = await readCheckoutDiffRevision(root);
       expect(first).not.toBeNull();
       expect(await readCheckoutDiffRevision(root)).toEqual(first);
