@@ -11,13 +11,19 @@ import {
 import {
   AgentHarnessPreflightError,
   agentHarnessAttemptTerminal,
+  buildAgentHookContextChannelFields,
   clearActiveEmbeddedRun,
   embeddedAgentLog,
   execPolicy,
   resolveBootstrapContextForRun,
+  resolveCompactionTimeoutMs,
+  runAgentHarnessAfterCompactionHook,
+  runAgentHarnessBeforeCompactionHook,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
+  type AgentHarnessCompactParams,
+  type AgentHarnessCompactResult,
   type AgentHarnessV2,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -69,6 +75,7 @@ type AttemptHooks = {
   onNotification: (method: string, params: Record<string, unknown>) => void;
 };
 type OpenSession = {
+  compactKey: string;
   server: VibeServer;
   vibeSessionId: string;
   key: string;
@@ -95,6 +102,15 @@ function stringField(value: unknown): string {
 
 function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function compactKey(
+  workspace: string,
+  model: string | undefined,
+  apiKey: string | undefined,
+  profile: string | undefined,
+) {
+  return JSON.stringify([workspace, model, profile, apiKey ? sha256(apiKey) : "vibe-login"]);
 }
 
 function turnError(turn: Record<string, unknown>, authProfileId?: string): Error {
@@ -150,6 +166,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   }
 
   async function openSession(input: {
+    compactKey: string;
     sessionId: string;
     apiKey?: string;
     key: string;
@@ -268,6 +285,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         throw new Error("Vibe returned no session id.");
       }
       const open: OpenSession = {
+        compactKey: input.compactKey,
         server,
         vibeSessionId: session.id,
         key: input.key,
@@ -762,6 +780,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           },
         };
         const opened = await openSession({
+          compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId),
           sessionId: params.sessionId,
           apiKey,
           key,
@@ -981,6 +1000,101 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     }
   }
 
+  async function compact(
+    params: AgentHarnessCompactParams &
+      Partial<Pick<AgentHarnessCompactParams<2>, "hostCapabilities">>,
+  ): Promise<AgentHarnessCompactResult> {
+    const { sessionId, hostCapabilities } = params;
+    if (!sessionId || !hostCapabilities || disposed) {
+      return { ok: false, compacted: false, reason: "missing-required-params" };
+    }
+    const operation = queue.enqueue(sessionId, async () => {
+      hostCapabilities.assertActive();
+      params.abortSignal?.throwIfAborted();
+      const open = sessions.get(sessionId);
+      const workspace = await realpath(params.workspaceDir);
+      const apiKey = params.resolvedApiKey ?? (process.env.MISTRAL_API_KEY?.trim() || undefined);
+      if (
+        disposed ||
+        !open ||
+        !open.server.channel.isOpen() ||
+        open.compactKey !== compactKey(workspace, params.model, apiKey, params.authProfileId) ||
+        (await options.sessionStore.lookup(sessionId))?.sessionId !== open.vibeSessionId
+      ) {
+        return { ok: false, compacted: false, reason: "missing_thread_binding" };
+      }
+      const ctx = {
+        runId: params.runId,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        sessionId,
+        workspaceDir: workspace,
+        modelProviderId: params.provider,
+        modelId: params.model,
+        trigger: params.trigger,
+        ...buildAgentHookContextChannelFields(params),
+      };
+      const timeout = AbortSignal.timeout(resolveCompactionTimeoutMs(params.config));
+      const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, timeout]) : timeout;
+      clearTimeout(open.idle);
+      try {
+        await runAgentHarnessBeforeCompactionHook({ sessionFile: params.sessionFile, ctx });
+        hostCapabilities.assertActive();
+        const { summary, state } = await open.server.channel.request(
+          "session/compact",
+          {
+            sessionId: open.vibeSessionId,
+            extraInstructions: params.customInstructions ?? "",
+          },
+          signal,
+        );
+        hostCapabilities.assertActive();
+        if (
+          !isRecord(state) ||
+          !isRecord(state.session) ||
+          state.session.id !== open.vibeSessionId ||
+          typeof summary !== "string" ||
+          !summary.trim()
+        ) {
+          throw new Error("Vibe did not confirm compaction of this session.");
+        }
+        await runAgentHarnessAfterCompactionHook({
+          sessionFile: params.sessionFile,
+          ctx,
+          compactedCount: 0,
+        });
+        return {
+          ok: true,
+          compacted: true,
+          compactionKind: "native-harness" as const,
+          ...(params.currentTokenCount !== undefined
+            ? {
+                result: {
+                  summary,
+                  tokensBefore: params.currentTokenCount,
+                  sessionId,
+                  sessionFile: params.sessionFile,
+                },
+              }
+            : {}),
+        };
+      } catch (error) {
+        if (signal.aborted) {
+          open.server.kill();
+        }
+        throw error;
+      } finally {
+        scheduleRelease(sessionId, open);
+      }
+    });
+    inFlight.add(operation);
+    try {
+      return await operation;
+    } finally {
+      inFlight.delete(operation);
+    }
+  }
+
   return {
     id: "vibe",
     label: "Mistral Vibe",
@@ -1000,6 +1114,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             reason: "Vibe requires an explicit vibe runtime and Mistral's official API endpoint.",
           },
     runAttempt,
+    compact,
     async withSessionContextReset(params, run) {
       params.assertCurrent();
       await active.get(params.sessionId)?.();

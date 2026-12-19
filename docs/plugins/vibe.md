@@ -69,6 +69,9 @@ OpenClaw runtime.
 - **Images.** Vibe receives images attached to a new turn alongside your message.
 - **Sessions.** Each chat keeps its Vibe session. After two idle minutes,
   the process stops. The next message starts a new process and resumes the session.
+- **Compaction.** Use `/compact` while the chat's Vibe process is running. Vibe
+  summarizes its own history. After an idle shutdown, send a message to resume
+  the session before compacting it.
 - **Thinking.** OpenClaw applies the selected level to this session only. If Vibe
   does not support it, choose one of the levels in the error message.
 - **Host access.** Vibe runs its tools on the Gateway host, outside OpenClaw's

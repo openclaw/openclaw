@@ -164,6 +164,48 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it("compacts only the current native session and preserves its next turn", async () => {
+    const { run, harness, params, bindings, requests } = setup();
+    await run({ resolvedApiKey: "test" });
+    const input = {
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      sessionFile: params.sessionFile,
+      workspaceDir: params.workspaceDir,
+      model: params.modelId,
+      provider: params.provider,
+      currentTokenCount: 1234,
+      customInstructions: "Keep decisions",
+      resolvedApiKey: "test",
+      hostCapabilities: {
+        kind: "agent-harness-host-capability" as const,
+        version: 1 as const,
+        assertActive: vi.fn(),
+        retainSourceAuthority: () => undefined,
+      },
+    };
+    const saved = bindings.get(input.sessionId)?.sessionId;
+    expect(await harness.compact?.({ ...input, model: "another-model" })).toMatchObject({
+      ok: false,
+      compacted: false,
+    });
+    expect(await harness.compact?.({ ...input, resolvedApiKey: "other" })).toMatchObject({
+      ok: false,
+      compacted: false,
+    });
+    expect(await harness.compact?.(input)).toMatchObject({
+      ok: true,
+      compacted: true,
+      result: { summary: "Saved context", tokensBefore: 1234 },
+    });
+    await run({ resolvedApiKey: "test" });
+    const calls = await requests();
+    expect(calls.filter((r) => r.method === "session/compact").map((r) => r.params)).toEqual([
+      { sessionId: saved, extraInstructions: "Keep decisions" },
+    ]);
+    expect(calls.filter((r) => r.method === "session/start")).toHaveLength(1);
+  });
+
   it("sends prepared images in order with the current prompt", async () => {
     const { run, requests } = setup();
     await run({

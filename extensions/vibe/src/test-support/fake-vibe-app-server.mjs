@@ -196,6 +196,8 @@ async function handle(state, message) {
       return;
     case "session/start":
       return reply({ state: { session: { id: `vibe-session-${++sessions}` } } });
+    case "session/compact":
+      return reply({ state: { session: { id: params.sessionId } }, summary: "Saved context" });
     case "session/resume":
       if (!String(params.sessionId).startsWith("vibe-session-")) {
         return fail("not_found", "Session not found");
