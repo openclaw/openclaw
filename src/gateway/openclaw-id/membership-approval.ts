@@ -7,8 +7,8 @@ import {
   verifyBrowserDeviceProof,
   type JsonValue,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { ClientTrust } from "./client-recovery-operations.js";
 import { isEnrollmentApprover } from "./client-recovery.js";
+import type { ClientTrust } from "./client-trust.js";
 import type { MembershipActor } from "./live-membership.js";
 
 const prepare = z.strictObject({

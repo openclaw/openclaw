@@ -8,7 +8,7 @@ import {
   randomBytes,
   utf8,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { ClientTrust } from "./client-recovery-operations.js";
+import type { ClientTrust } from "./client-trust.js";
 import { createMembershipApprovals } from "./membership-approval.js";
 
 it("requires both enrolled signatures for the exact current action, consumes once and rechecks at write admission", async () => {

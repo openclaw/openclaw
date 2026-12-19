@@ -15,7 +15,8 @@ import {
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
-import { advance, type V2Node } from "./client-recovery-operations.js";
+import { advance } from "./client-recovery-operations.js";
+import type { V2Node } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 import { liveInventory, ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
 import type { MembershipActor } from "./live-membership.js";
@@ -143,8 +144,6 @@ async function fixture() {
           authenticatedAccount: () => accountId,
           approvedRegistration: () => null,
           liveGrant: () => grant,
-          approvedReset: () => null,
-          publishedReset: () => false,
           notifyOwners: async () => false,
         },
       },

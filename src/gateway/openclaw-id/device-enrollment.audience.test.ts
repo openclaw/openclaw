@@ -7,8 +7,8 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { emptyRecord } from "./claw-store.js";
-import type { ClientTrust, Subject } from "./client-recovery-operations.js";
 import { prepareClientRecovery } from "./client-recovery.js";
+import type { ClientTrust, Subject } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 import { createMembershipApprovals } from "./membership-approval.js";
 import { listOwnerAttention } from "./owner-attention.js";

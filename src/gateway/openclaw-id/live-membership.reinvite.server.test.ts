@@ -124,8 +124,6 @@ async function setup() {
     authenticatedAccount: () => null,
     approvedRegistration: () => null,
     liveGrant: () => null,
-    approvedReset: () => null,
-    publishedReset: () => false,
     notifyOwners: async () => false,
   };
   const reduced = vi.fn(async (_profileId: string) => {});

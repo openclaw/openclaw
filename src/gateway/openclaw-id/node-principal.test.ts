@@ -47,7 +47,6 @@ it("resolves a node separately, refreshes authenticated activity, and invalidate
     current: () => authority,
     scheduledOwner: () => undefined,
     enabled: () => true,
-    scheduledOwner: () => undefined,
     status: () => ({ state: "off" }),
     warn: () => {},
   });

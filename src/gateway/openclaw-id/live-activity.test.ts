@@ -3,7 +3,7 @@ import {
   formatIrohEndpointKey,
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { ClientTrust } from "./client-recovery-operations.js";
+import type { ClientTrust } from "./client-trust.js";
 import { recordLiveActivity, nextLiveExpiry, expireLivePeers } from "./live-activity.js";
 
 it("expires the idle parent and its tools without retiring independent nodes or active members", async () => {

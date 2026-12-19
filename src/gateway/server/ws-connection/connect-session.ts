@@ -42,8 +42,10 @@ import {
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
 import { serializeEventPayload } from "../../node-registry.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
-import { browserChannelGuard } from "../../openclaw-id/tunnel-channel-owner.js";
-import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
+import {
+  browserChannelGuard,
+  openclawIdSubjectRolePolicy,
+} from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
 import { operatorRoleSubject } from "../../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";

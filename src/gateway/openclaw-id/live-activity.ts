@@ -3,7 +3,8 @@ import {
   type InactivityWindows,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { advance, type ClientTrust } from "./client-recovery-operations.js";
+import { advance } from "./client-recovery-operations.js";
+import type { ClientTrust } from "./client-trust.js";
 
 type Peer = { peerKey: IrohEndpointKey; enrolledAtMs: number };
 function seen(trust: ClientTrust, peer: Peer) {
