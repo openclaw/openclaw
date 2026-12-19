@@ -91,6 +91,37 @@ describe("collectTelegramStatusIssues", () => {
   });
 
   it.each([
+    ["privacy mode already disabled", { ok: true, bot: { canReadAllGroupMessages: true } }, false],
+    ["privacy mode enabled", { ok: true, bot: { canReadAllGroupMessages: false } }, true],
+    ["privacy mode unknown", { ok: true, bot: { canReadAllGroupMessages: null } }, true],
+    ["failed probe", { ok: false, bot: { canReadAllGroupMessages: true } }, true],
+    ["no probe", undefined, true],
+  ])("warns about unmentioned groups with %s: %s", (_name, probe, warns) => {
+    const issues = collectIssues({ allowUnmentionedGroups: true, probe });
+    expect(issues.some((issue) => /privacy mode/.test(issue.message))).toBe(warns);
+  });
+
+  it("checks privacy mode per account", () => {
+    const issues = collectTelegramStatusIssues([
+      {
+        accountId: "open",
+        enabled: true,
+        configured: true,
+        allowUnmentionedGroups: true,
+        probe: { ok: true, bot: { canReadAllGroupMessages: true } },
+      },
+      {
+        accountId: "private",
+        enabled: true,
+        configured: true,
+        allowUnmentionedGroups: true,
+        probe: { ok: true, bot: { canReadAllGroupMessages: false } },
+      },
+    ]);
+    expect(issues.map((issue) => issue.accountId)).toEqual(["private"]);
+  });
+
+  it.each([
     ["polling", 3_600_000, 1_860_000, true],
     ["polling", 60_000, 7_200_000, false],
     ["webhook", 3_600_000, undefined, false],
