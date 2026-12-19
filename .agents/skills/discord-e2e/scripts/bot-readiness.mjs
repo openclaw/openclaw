@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readBoundedResponseText } from "../../../../scripts/lib/bounded-response.mjs";
-import { acquireQaLease } from "../../telegram-e2e-userbot/scripts/qa-credential-lease.mjs";
+import { acquireQaLease } from "../../../../scripts/qa/qa-credential-lease.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const snowflake = (value) => typeof value === "string" && /^\d{17,20}$/u.test(value);

@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   resolveQaConvexBrokerConnection,
   runQaConvexLookup,
-} from "../../../../extensions/qa-lab/src/qa-credentials-bootstrap.ts";
+} from "../../extensions/qa-lab/src/qa-credentials-bootstrap.ts";
 
 const ENDPOINT_PREFIX = "/qa-credentials/v1";
 const CHUNKED_PAYLOAD_MARKER = "__openclawQaCredentialPayloadChunksV1";
@@ -36,13 +36,56 @@ function retryableAcquireError(error) {
   );
 }
 
-async function defaultRunConvexCli(args, options) {
-  // The standalone Telegram entrypoint keeps its existing child-process owner.
-  const { runCommand } = await import("./run-mock-sut-user-e2e.mjs");
-  const { withTelegramRun } = await import("./telegram-run-scope.mjs");
-  return await runQaConvexLookup(args, options, (command, argv, runOptions) =>
-    withTelegramRun(() => runCommand(command, argv, runOptions), { signal: options.signal }),
-  );
+function resolveLeaseBroker({ env, cwd, signal, runConvexCliImpl }) {
+  const interruption = new AbortController();
+  return resolveQaConvexBrokerConnection({
+    env,
+    cwd,
+    signal: signal ? AbortSignal.any([signal, interruption.signal]) : interruption.signal,
+    runConvexCliImpl:
+      runConvexCliImpl ??
+      ((args, options) =>
+        runConvexCli(args, options, (received) => {
+          interruption.abort(new Error(`QA lookup interrupted by ${received}`));
+        })),
+  });
+}
+
+async function runConvexCli(args, options, onSignal) {
+  const { runManagedCommand, hasUnjoinedWork } = await import("../lib/managed-child-process.mts");
+  return await runQaConvexLookup(args, options, async (bin, argv, execution) => {
+    let stdout = "";
+    let stderr = "";
+    try {
+      const status = await runManagedCommand({
+        ...execution,
+        bin,
+        args: argv,
+        onSignal,
+        requireProcessTreeExit: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        onReady(child) {
+          child.stdout.setEncoding("utf8").on("data", (chunk) => {
+            stdout = (stdout + chunk).slice(-1024 * 1024);
+          });
+          child.stderr.setEncoding("utf8").on("data", (chunk) => {
+            stderr = (stderr + chunk).slice(-1024 * 1024);
+          });
+        },
+      });
+      return { status, stdout, stderr, timedOut: false };
+    } catch (error) {
+      if (hasUnjoinedWork(error)) {
+        throw Object.assign(new Error("Convex helper cleanup was not confirmed."), {
+          code: "CLEANUP_UNCONFIRMED",
+        });
+      }
+      if (error?.code === "ETIMEDOUT") {
+        return { status: null, stdout, stderr, timedOut: true };
+      }
+      throw error;
+    }
+  });
 }
 
 async function readBrokerResponse(response, maxBytes) {
@@ -162,14 +205,14 @@ export async function acquireQaLease({
   env = process.env,
   signal,
   cwd = process.cwd(),
-  runConvexCliImpl = defaultRunConvexCli,
+  runConvexCliImpl,
   fetchImpl = fetch,
   sleepImpl = (ms) => delay(ms, undefined, { signal }),
   randomImpl = Math.random,
 } = {}) {
   if (!kind) throw new Error("acquireQaLease requires a credential kind.");
   signal?.throwIfAborted();
-  const broker = await resolveQaConvexBrokerConnection({
+  const broker = await resolveLeaseBroker({
     env,
     cwd,
     runConvexCliImpl,
@@ -231,11 +274,11 @@ export async function resumeQaLease({
   signal,
   cwd = process.cwd(),
   fetchImpl = fetch,
-  runConvexCliImpl = defaultRunConvexCli,
+  runConvexCliImpl,
   httpTimeoutMs = DEFAULT_HTTP_TIMEOUT_MS,
 }) {
   signal?.throwIfAborted();
-  const broker = await resolveQaConvexBrokerConnection({
+  const broker = await resolveLeaseBroker({
     env,
     cwd,
     runConvexCliImpl,

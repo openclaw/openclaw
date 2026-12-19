@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { acquireQaLease, resumeQaLease } from "../../../../scripts/qa/qa-credential-lease.mjs";
 import { credentialFixture, packCredential } from "./credential.test-support.mjs";
-import { resumeQaLease } from "./qa-credential-lease.mjs";
 import { runCommand, runTelegramTestScenario } from "./run-mock-sut-user-e2e.mjs";
 import {
   acquireTelegramTestCredential,
@@ -331,4 +331,33 @@ test("validates optional forum and distinct participant fixtures without echoing
       },
     );
   }
+});
+
+test("normal scoped release revokes the lease without turning successful work into cancellation", async () => {
+  const { withTelegramRun } = await import("./telegram-run-scope.mjs");
+  let lease;
+  const operations = [];
+  const result = await withTelegramRun(async (scope) => {
+    lease = await acquireQaLease({
+      kind: "telegram-test-userbot",
+      env: brokerEnv,
+      fetchImpl: async (url) => {
+        operations.push(url.split("/").at(-1));
+        return Response.json(
+          url.endsWith("/acquire")
+            ? { status: "ok", credentialId: "owned", leaseToken: "token", payload: {} }
+            : { status: "ok" },
+        );
+      },
+    });
+    scope.observeLease({
+      assertLeaseHealthy: lease.assertHealthy,
+      whenLeaseUnhealthy: lease.whenUnhealthy,
+      release: lease.release,
+    });
+    return "recorded";
+  });
+  assert.equal(result, "recorded");
+  assert.deepEqual(operations, ["acquire", "heartbeat", "release"]);
+  assert.throws(() => lease.assertHealthy(), /released/);
 });

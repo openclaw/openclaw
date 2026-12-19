@@ -87,7 +87,19 @@ it.each(["aggressive", "full"] as const)(
       skillPythonTest = `${skillRoot}.py`;
     const wrapper = "test/scripts/telegram-e2e-userbot-skill.test.ts";
     const routable = "src/infra/own.test.ts";
-    const cwd = fixture([unownedSkillTest, skillTest, skillPythonTest, wrapper, routable]);
+    const lease = "scripts/qa/qa-credential-lease.mjs";
+    const leaseTest = "scripts/qa/qa-credential-lease.test.mjs";
+    const cwd = fixture([
+      unownedSkillTest,
+      skillTest,
+      skillPythonTest,
+      wrapper,
+      routable,
+      lease,
+      leaseTest,
+    ]);
+    expect(select(cwd, [lease], selectionMode)).toEqual([wrapper]);
+    expect(select(cwd, [leaseTest], selectionMode)).toEqual([wrapper]);
     expect(select(cwd, [skillTest], selectionMode)).toEqual([wrapper]);
     expect(select(cwd, [unownedSkillTest, skillPythonTest, routable], selectionMode)).toEqual([
       routable,

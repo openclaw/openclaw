@@ -164,6 +164,7 @@ describe("repository Telegram E2E skill", () => {
       .toSorted()
       .map((entry) => path.join(scriptsDir, entry));
     expect(tests.length).toBeGreaterThan(0);
+    tests.push(path.resolve("scripts/qa/qa-credential-lease.test.mjs"));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, 110_000);
