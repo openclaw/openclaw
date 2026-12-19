@@ -149,6 +149,27 @@ and `--tailscale`, which the config file can't show. Older Gateways omit
 `bindHost` and `tailscaleMode`, so clients must not infer exposure from their
 absence.
 
+### Reusing hello feature lists on reconnect
+
+A client that can restore an in-memory copy of the feature lists can add
+`hello-feature-catalog-v1` to `connect.params.caps`. The first opted-in hello
+includes the full lists and a `features.catalogRevision` (a 43-character
+base64url digest). A reconnect can also offer
+`hello-feature-catalog-v1:<revision>` if it still holds those lists.
+
+On an exact match, the Gateway sends that revision and
+`features.catalogUnchanged: true`, with empty `methods` and `events` arrays
+and no `capabilities` property. Restore only the cached feature lists before
+publishing the hello. Use the current hello for authentication, snapshot, and
+policy. If the lists changed, the Gateway sends the full lists with a new
+revision. Without the base opt-in, the Gateway sends the normal feature lists
+without either catalog field. The negotiation tokens do not become effective
+client capabilities.
+
+If the acknowledgment does not match an offered and retained revision, reject
+the hello and reconnect without either catalog token. A legacy Gateway sends
+the full lists and no revision.
+
 ### Attachment limits
 
 `policy.attachments` is optional (older gateways omit it) and advertises

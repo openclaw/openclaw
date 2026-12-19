@@ -39,6 +39,7 @@ if [[ ${1:-} == --vm ]]; then
   test_args=("$payload/candidate.tgz" "$payload/install.sh")
   case "${3:-snapshots}" in
     snapshots) ;;
+    published-running) test_args+=(published-running) ;;
     resident)
       test_script="$(dirname "$0")/install-npm-resident-systemd.sh"
       test_args=(2026.12.11 2026.12.12 "$payload/candidate.tgz" running "$payload/install.sh")
@@ -99,15 +100,15 @@ candidate_cli() {
   jq -e --arg build "$build" '.buildId == $build' "$build_info" >/dev/null
 }
 
-npm install --global --no-audit --no-fund openclaw@2026.10.34
+baseline=2026.10.34
+if [[ ${3:-} == published-running ]]; then
+  test "$version" = 2026.11.34
+  baseline=2026.11.33
+fi
+npm install --global --no-audit --no-fund "openclaw@$baseline"
 "$claw" config set gateway "$(jq -nc --argjson port "$port" --arg token "$token" \
   '{mode: "local", bind: "loopback", port: $port, auth: {mode: "token", token: $token}}')" --strict-json
 "$claw" gateway install --force --runtime node --port "$port" --token "$token"
-systemctl --user start "$unit"
-ready
-systemctl --user stop "$unit"
-seed="$(mktemp -d "$HOME/installer-seed.XXXXXXXX")"
-cp -a --reflink=auto "$HOME/.local" "$HOME/.openclaw" "$HOME/.config" "$seed/"
 
 stopped() {
   test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
@@ -132,7 +133,16 @@ stopped() {
 running() {
   systemctl --user start "$unit"
   ready
-  rpc | jq -e '.rpc.ok' >/dev/null
+  local cursor command
+  if [[ $baseline == 2026.11.33 ]]; then
+    command="$(field ExecStart)"
+    [[ -n "$command" && "$command" != *openclaw-launcher.mjs* ]]
+    rpc | jq -e --arg version "$baseline" '.rpc.ok and .rpc.server.version == $version'
+    cursor="$(journalctl --user -u "$unit" -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p')"
+    test -n "$cursor"
+  else
+    rpc | jq -e '.rpc.ok' >/dev/null
+  fi
   local before
   before="$(field InvocationID)"
   test -n "$before"
@@ -142,12 +152,26 @@ running() {
   rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
   test "$(field ActiveState)" = active
   test "$(field InvocationID)" != "$before"
+  if [[ $baseline == 2026.11.33 ]]; then
+    journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
+      jq -se '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length == 1' >/dev/null
+  fi
   if grep -F 'Gateway restart failed' "$HOME/installer.log"; then
     echo 'Installer reported restart failure although the replacement Gateway is ready and serving RPC.' >&2
     return 1
   fi
   echo "Running: replacement is ready and serving candidate $build on $port."
 }
+
+if [[ $baseline == 2026.11.33 ]]; then
+  running
+  exit 0
+fi
+systemctl --user start "$unit"
+ready
+systemctl --user stop "$unit"
+seed="$(mktemp -d "$HOME/installer-seed.XXXXXXXX")"
+cp -a --reflink=auto "$HOME/.local" "$HOME/.openclaw" "$HOME/.config" "$seed/"
 
 set +e
 (set -e; stopped)

@@ -23,7 +23,6 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import type { SessionCreatedActor } from "../../../lib/session-owner.ts";
 import type { MobileHostDestination } from "../chat-mobile-host.ts";
-import { companionClearAction } from "../chat-panel-header-actions.tsx";
 import { chatPaneLayoutModel, ChatPaneLayoutHeaderActions } from "./chat-header-panel-actions.tsx";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import type { HeaderMenuSessionAction } from "./chat-quick-action.tsx";
@@ -150,10 +149,6 @@ function headerPresentationActions(
   }
   if (!view.commands) {
     return rows;
-  }
-  const companion = layout?.sideHeaderActionView ?? layout?.mainHeaderActionView;
-  if (companion) {
-    rows.push(companionClearAction(companion));
   }
   if (header.runAction) {
     rows.push({

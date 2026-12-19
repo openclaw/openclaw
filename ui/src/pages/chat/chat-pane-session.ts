@@ -291,7 +291,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
           }
           void refreshChatBranches(state, { ifStale: true });
           void this.probeSessionDiscussion(sessionKey);
-          this.hydrateSessionCompanion(sessionKey);
           void this.refreshSessionPullRequests();
         } else if (isCurrent()) {
           hydration.resume = () => scheduleHydration(historyCommitted);

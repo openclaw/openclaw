@@ -296,8 +296,18 @@ export async function handleSendChat(
       const submitKey = chatSubmitKey(host, "local", message, []);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
-        clearComposer("all");
-        await host.openSessionCompanion?.(question);
+        const recovery = captureChatCommandComposerRecovery(
+          host,
+          submitGuardOptions.scope,
+          clearComposer("all"),
+        );
+        const opened = await host.openSessionCompanion?.(question);
+        settleChatCommandComposer(
+          host,
+          recovery,
+          opened === true,
+          recovery.composer?.previousAttachments,
+        );
       });
       return undefined;
     }

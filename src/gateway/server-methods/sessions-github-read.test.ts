@@ -9,6 +9,7 @@ import * as stateWriter from "../../state/openclaw-state-worker-owner.js";
 import type { UserGitHubConnection } from "../../state/user-github-connections.js";
 import { updateUserGitHubConnection } from "../../state/user-github-connections.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { restoreTimersMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { personalGitHubStatusAsync as personalGitHubStatus } from "../github-personal-status.js";
 import * as publicationAvailability from "../github-publication-availability.js";
@@ -41,11 +42,7 @@ beforeEach(() => {
   clearGitHubCredentialVerificationCache();
   mockPublicationIdentity();
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreTimersMocksAndEnvs);
 
 const detectedPublisher = { ...publisher, source: "system-detected" };
 const disconnected = { personal: expect.objectContaining({ state: "disconnected" }) };
