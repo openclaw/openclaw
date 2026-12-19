@@ -15,6 +15,7 @@ type PruneContext = Pick<
   | "workerEnvironmentService"
   | "workerPlacementDispatchService"
 > & {
+  cron?: Pick<GatewayRequestContext["cron"], "list" | "getJob">;
   logGateway: Pick<GatewayRequestContext["logGateway"], "info" | "warn">;
   nodeRegistry: Pick<GatewayRequestContext["nodeRegistry"], "updateSurface">;
 };
@@ -27,7 +28,10 @@ export async function pruneSupersededSilentPairingsAfterApproval(params: {
   const { context } = params;
   const pruned = await pruneSupersededSilentPairedDevices({
     deviceId: params.deviceId,
-    protectedDeviceIds: params.connectedDeviceIds,
+    protectedDeviceIds: [
+      ...params.connectedDeviceIds,
+      ...(await listAutomationDeviceIds(context.cron)),
+    ],
     isDeviceConnected: (deviceId) => context.hasConnectedClientsForDevice?.(deviceId) ?? false,
   });
   for (const entry of pruned) {
@@ -51,4 +55,19 @@ export async function pruneSupersededSilentPairingsAfterApproval(params: {
     context.disconnectClientsForDevice?.(entry.deviceId);
   }
   return pruned;
+}
+
+async function listAutomationDeviceIds(cron: PruneContext["cron"]): Promise<string[]> {
+  if (!cron) {
+    return [];
+  }
+  const jobs = await cron.list({ includeDisabled: true });
+  return jobs.flatMap((job) => {
+    const stored = cron.getJob(job.id);
+    const stream = stored?.streamOperatorSource;
+    return [
+      stored?.operatorSource?.source.snapshot.device?.deviceId,
+      stream && "device" in stream ? stream.device?.deviceId : undefined,
+    ].filter((id): id is string => typeof id === "string");
+  });
 }
