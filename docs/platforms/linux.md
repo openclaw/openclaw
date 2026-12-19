@@ -804,6 +804,12 @@ gives about 6.8 MiB/s. Half of any finite ancestor IO limit further caps each
 corresponding rate. Gateway IO remains outside the exec ceiling. The policy is
 applied at Gateway startup.
 
+If the state directory's filesystem has no block device (for example ZFS,
+tmpfs, overlayfs, or NFS, including default Proxmox LXC containers), or its
+backing devices cannot be identified, startup skips only `io.max`. Agent
+commands keep CPU weight `10` and `memory.high`, and the Gateway logs an
+`IO ceiling skipped` warning with the reason; agent disk IO is not capped.
+
 Enable this policy for an older managed unit with an explicit
 `openclaw doctor --fix` or `openclaw gateway install --force`. Normal updates
 preserve the existing delegation policy, including units without delegation;

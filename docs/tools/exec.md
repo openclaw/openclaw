@@ -52,6 +52,9 @@ is not equal-share scheduling among every active session. Command cancellation
 and memory-limit enforcement still target the owned command tree. They do not
 terminate other commands sharing its session budget. Startup reports unavailable
 delegation with Doctor guidance; hosts without it retain their existing behavior.
+When the state filesystem has no block device (such as ZFS), only the I/O
+ceiling is skipped, with a startup warning; CPU weighting and memory protection
+still apply.
 
 Linux host agent command processes receive a zero core-size limit (`RLIMIT_CORE=0`),
 including their descendants. Host execution requires `prlimit` from util-linux
