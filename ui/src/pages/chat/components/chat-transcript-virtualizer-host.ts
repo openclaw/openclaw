@@ -4,6 +4,7 @@ import { createMcpAppUnmountGate } from "../../../components/mcp-app-unmount.ts"
 import { cancelLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
 import type { ChatScrollToEndOptions } from "../scroll.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
@@ -81,8 +82,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#scheduleEndReconcile();
   };
   readonly layout = new TranscriptLayoutOwner(this.#recordEndLayoutCorrection);
-  readonly #followEnd = (behavior = this.offsetState.scrollCommand?.behavior ?? "auto") =>
-    this.scrollToEnd({ source: "auto", behavior });
+  readonly #followEnd = (
+    behavior = this.offsetState.scrollCommand?.behavior ??
+      (this.#acceptedRows?.at(-1)?.streaming ? resolveScrollBehavior() : "auto"),
+  ) => this.scrollToEnd({ source: "auto", behavior });
   readonly #reconcilePosition = () => {
     const { offsetState } = this;
     if (this.connected) {
@@ -639,7 +642,11 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     scrollTranscriptToEnd(
       this.offsetState,
       this.virtualizer,
-      { source, behavior },
+      {
+        source,
+        behavior,
+        streamingFollow: source === "auto" && this.#acceptedRows?.at(-1)?.streaming,
+      },
       (preserveEnd) => this.cancelScroll(preserveEnd),
       () => this.#presentation.queueRowMeasure(),
       this.#endAnchor,

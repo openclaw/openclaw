@@ -22,7 +22,7 @@ type TranscriptRevealAnchor = { messageKey: string; rowKey: string; top: number 
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
-    | { behavior: ScrollBehavior; target: "end"; offset?: number }
+    | { behavior: ScrollBehavior; target: "end"; offset?: number; streamingFollow?: boolean }
     | {
         behavior: ScrollBehavior;
         target: "message-offset";
@@ -98,7 +98,11 @@ function hasReachedIssuedEnd(
 export function scrollTranscriptToEnd(
   state: TranscriptOffsetState,
   instance: Virtualizer<HTMLDivElement, HTMLElement>,
-  { source, behavior }: Required<ChatScrollToEndOptions>,
+  {
+    source,
+    behavior,
+    streamingFollow,
+  }: Required<ChatScrollToEndOptions> & { streamingFollow?: boolean },
   cancelScroll: (preserveEnd?: boolean) => void,
   measureSkippedRows: () => void,
   endAnchor: TranscriptEndAnchor,
@@ -127,10 +131,12 @@ export function scrollTranscriptToEnd(
   } else if (state.scrollCommand.behavior === "smooth" && behavior !== "smooth") {
     measureSkippedRows();
   }
+  const previous = state.scrollCommand?.target === "end" ? state.scrollCommand : null;
   const command = (state.scrollCommand = {
     behavior,
     target: "end",
-    offset: state.scrollCommand?.target === "end" ? state.scrollCommand.offset : undefined,
+    offset: previous?.offset,
+    streamingFollow: previous ? previous.streamingFollow : streamingFollow,
   });
   const scroll = () => {
     instance.scrollToEnd({ behavior });
@@ -163,13 +169,22 @@ export function scrollTranscriptOffset(
   const element = instance.scrollElement;
   const before = element?.scrollTop ?? 0;
   const command = state.scrollCommand;
-  const shrinkingSmoothEnd =
+  let behavior = options.behavior;
+  if (
     command?.target === "end" &&
     command.behavior === "smooth" &&
-    options.behavior === "auto" &&
+    behavior === "auto" &&
     command.offset !== undefined &&
-    offset < command.offset &&
-    offset > before;
+    offset > before
+  ) {
+    if (command.streamingFollow && offset > command.offset) {
+      instance.scrollToEnd({ behavior: "smooth" });
+      return;
+    }
+    if (offset < command.offset) {
+      behavior = "smooth";
+    }
+  }
   if (
     (command?.target === "end" || command?.target === "message-offset") &&
     options.behavior !== undefined
@@ -177,11 +192,7 @@ export function scrollTranscriptOffset(
     command.offset = offset;
   }
   if (element) {
-    writeTranscriptScroll(
-      element,
-      offset + (options.adjustments ?? 0),
-      shrinkingSmoothEnd ? "smooth" : (options.behavior ?? "auto"),
-    );
+    writeTranscriptScroll(element, offset + (options.adjustments ?? 0), behavior ?? "auto");
   }
   state.recordProgrammaticScroll?.(before, element?.scrollTop ?? 0, options.behavior === undefined);
 }

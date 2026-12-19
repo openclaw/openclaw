@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
@@ -337,6 +338,122 @@ suite.define(() => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
         true,
       );
+    },
+  );
+
+  it.each(["no-preference", "reduce", "overlap"] as const)(
+    "follows streaming paragraphs (%s)",
+    async (mode) => {
+      const reducedMotion = mode === "reduce" ? "reduce" : "no-preference";
+      const page = await newChatPage(suite, {
+        viewport: { width: 1280, height: 820 },
+        reducedMotion,
+      });
+      const gateway = await installMockGateway(page, {
+        historyMessages: Array.from({ length: 6 }, (_, i) =>
+          chatMessage(i % 2 ? "assistant" : "user", "Previous " + i),
+        ),
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      await page.getByText("Previous 5", { exact: false }).waitFor();
+      await waitForChatScrollIdle(page);
+      await page.locator(".agent-chat__composer-combobox textarea").fill("Describe the route");
+      await waitForChatScrollIdle(page);
+      await gateway.deferNext("chat.send");
+      await page.keyboard.press("Enter");
+      const request = await gateway.waitForRequest("chat.send");
+      const runId = requireString(requireRecord(request.params).idempotencyKey, "run id");
+      await gateway.resolveDeferred("chat.send");
+      let text = "# Directions\n\n";
+      const paragraph = (n: number) =>
+        "**Stop " + n + ".** Cross the bridge by the old mill and continue east.\n\n";
+      const emit = () =>
+        gateway.emitGatewayEvent("chat", {
+          sessionKey: "main",
+          runId,
+          state: "delta",
+          message: chatMessage("assistant", text, { timestamp: Date.now() }),
+        });
+      for (let n = 1; n <= 16; n++) {
+        text += paragraph(n);
+      }
+      await emit();
+      const marker = page.locator(".chat-thread p").filter({ hasText: "Stop 16." });
+      await marker.waitFor();
+      await waitForChatScrollIdle(page);
+      const initialTop = await page.locator(".chat-thread").evaluate((el) => el.scrollTop);
+      const samples = marker.evaluate(async (el) => {
+        const thread = el.closest(".chat-thread")!;
+        const tops: number[] = [];
+        const start = performance.now();
+        while (performance.now() - start < 1000) {
+          await new Promise(requestAnimationFrame);
+          const paragraphNode = Array.from(thread.querySelectorAll("p")).find((p) =>
+            p.textContent?.startsWith("Stop 16."),
+          );
+          if (paragraphNode) {
+            tops.push(Math.round(paragraphNode.getBoundingClientRect().top));
+          }
+        }
+        return tops;
+      });
+      for (let n = 17; n <= 20; n++) {
+        text += paragraph(n);
+        await emit();
+        if (mode === "overlap" && n === 17) {
+          await page.waitForFunction(
+            (start) => {
+              const el = document.querySelector(".chat-thread")!;
+              return el.scrollTop > start && el.scrollTop < el.scrollHeight - el.clientHeight - 1;
+            },
+            initialTop,
+            { timeout: 2000 },
+          );
+        } else {
+          await delay(125);
+        }
+      }
+      const tops = await samples;
+      const steps = tops.slice(1).map((top, i) => tops[i]! - top);
+      expect(tops[0]! - tops.at(-1)!).toBeGreaterThan(90);
+      if (reducedMotion === "reduce") {
+        expect(steps.filter((step) => step !== 0).length).toBeLessThanOrEqual(4);
+      } else {
+        expect(Math.max(...steps), JSON.stringify(tops)).toBeLessThan(mode === "overlap" ? 36 : 32);
+      }
+      if (mode === "overlap") {
+        for (let n = 21; n <= 140; n++) {
+          text += paragraph(n);
+          await emit();
+          await delay(48);
+        }
+        await page.getByText("Stop 140.", { exact: true }).waitFor();
+      }
+      await waitForChatScrollIdle(page);
+      expect(
+        await page
+          .locator(".chat-thread")
+          .evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+      ).toBeLessThanOrEqual(1);
+      if (mode === "overlap") {
+        const thread = page.locator(".chat-thread");
+        await thread.hover();
+        const atEnd = await thread.evaluate((el) => el.scrollTop);
+        text += paragraph(141);
+        await emit();
+        await page.waitForFunction(
+          (start) => document.querySelector(".chat-thread")!.scrollTop > start,
+          atEnd,
+        );
+        await page.mouse.wheel(0, -240);
+        await waitForChatScrollIdle(page);
+        const reading = await thread.evaluate((el) => el.scrollTop);
+        text += paragraph(142);
+        await emit();
+        await page.getByText("Stop 142.", { exact: true }).waitFor();
+        await waitForChatScrollIdle(page);
+        expect(await thread.evaluate((el) => el.scrollTop)).toBe(reading);
+      }
     },
   );
 });
