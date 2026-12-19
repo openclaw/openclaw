@@ -10,11 +10,18 @@ title: "Environment variables"
 OpenClaw pulls environment variables from multiple sources. The normal rule is **never override existing values**. For an OpenClaw-installed systemd service, the global `.env` may replace only service values that OpenClaw recorded as managed. Operator-owned service values still take precedence.
 Workspace `.env` files are a lower-trust source: OpenClaw ignores provider credentials and protected runtime controls from workspace `.env` before applying precedence.
 
-Systemd startup preserves managed process values referenced by config, including
-`${VAR}` and `$VAR` SecretRef shorthand in `$include` files. This also covers
-values supplied by an operator `EnvironmentFile=`. Managed values absent from
-both trusted dotenv files and current config references are removed from the
-Gateway process environment.
+During systemd startup, the Gateway preserves managed variables from trusted
+dotenv files and those referenced by configuration or auth profiles. These
+include `EnvironmentFile=` values referenced through `${VAR}` or `$VAR` in
+`$include` files and shared or per-agent API key and token SecretRefs.
+
+After configuration and state selection, the Gateway removes other managed
+values. PostgreSQL cleanup waits for activation and database admission.
+Incomplete preparation or isolated stores defer cleanup. Read-only inspection
+preserves inherited values and warns to run `openclaw doctor --fix` for
+unreadable profiles. Admission, reader-close, or snapshot cleanup failures
+can stop startup. Dev reset skips inspection. Service files and update
+records stay unchanged.
 
 ## Precedence (highest to lowest)
 
