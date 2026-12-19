@@ -3,12 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  nextEventLoopTurn,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
@@ -16,6 +11,7 @@ import { prepareRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles
 import { addSession, markBackgrounded, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   encodePluginModelCatalogRelativePath,
   loadPersistedPluginModelCatalogsReadOnly,
@@ -1676,12 +1672,10 @@ describe("gateway hot reload model state", () => {
         await initialCronState.reconcileExitWatchers();
         expect(spawn).toHaveBeenCalledOnce();
         const watchedRun = await withinTest(spawning, signal);
-        await withinTest(
-          awaitGateBeforeSettlement(
-            childStarted,
-            watchedRun.wait(),
-            "expected the supervised cron exit watcher to start",
-          ),
+        await waitForGate(
+          childStarted,
+          watchedRun.wait(),
+          "expected the supervised cron exit watcher to start",
           signal,
         );
         expect(await readFile(markerPath, "utf8")).toBe("run\n");
@@ -1744,12 +1738,8 @@ describe("gateway hot reload model state", () => {
     "preserves cron ownership across $losesOwner during $phase",
     async ({ phase, losesOwner }) => {
       const restartCron = phase !== "publication";
-      const started = createDeferred();
-      const release = createDeferred();
-      const hold = async () => {
-        started.resolve();
-        await release.promise;
-      };
+      const startedGate = createEnteredGate();
+      const hold = startedGate.wait;
       const oldCron = {
         start: vi.fn(async () => {}),
         stop: vi.fn(),
@@ -1793,20 +1783,20 @@ describe("gateway hot reload model state", () => {
             sourceConfig: {},
           },
         );
-        await started.promise;
+        await startedGate.entered;
         if (losesOwner === "shutdown") {
           handlers.stopRestartRetries();
         } else {
           current = false;
         }
-        release.resolve();
+        startedGate.release();
         await reload;
         expect(replacement.cron.start).toHaveBeenCalledTimes(
           restartCron && losesOwner === "candidate" ? 1 : 0,
         );
         expect(oldCron.stopAndDrain).toHaveBeenCalledTimes(restartCron ? 1 : 0);
       } finally {
-        release.resolve();
+        startedGate.release();
         handlers.stopRestartRetries();
       }
     },

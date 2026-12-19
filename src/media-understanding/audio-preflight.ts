@@ -6,13 +6,16 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
 import { isAudioAttachment } from "./attachments.normalize.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
+import { preferredMediaModelRank } from "./entry-capabilities.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
+import { resolveModelEntries } from "./resolve.js";
 import {
   buildProviderRegistry,
   createMediaAttachmentCache,
   normalizeMediaAttachments,
   resolveMediaAttachmentLocalRoots,
   runCapability,
+  runNativeAudioCaptions,
 } from "./runner.js";
 
 type AudioPreflightParams = {
@@ -28,45 +31,81 @@ type AudioPreflightParams = {
 export async function transcribeFirstAudio(
   params: AudioPreflightParams,
 ): Promise<string | undefined> {
-  return transcribeAudio(params, true);
+  return transcribeAudio(params, "first");
 }
 
 export async function transcribeAudioAttachments(
   params: AudioPreflightParams,
 ): Promise<string | undefined> {
-  return transcribeAudio(params, false);
+  return transcribeAudio(params, "all");
+}
+
+type CaptionTargets = {
+  captionIndexes: ReadonlySet<number>;
+  includeOrdinaryAudio: boolean;
+  captions: Map<number, string>;
+};
+
+export async function transcribeAudioWithCaptions(
+  params: AudioPreflightParams & Omit<CaptionTargets, "captions">,
+) {
+  const captions = new Map<number, string>();
+  const transcript = await transcribeAudio(params, { ...params, captions });
+  return { transcript, captions };
 }
 
 async function transcribeAudio(
   params: AudioPreflightParams,
-  firstOnly: boolean,
+  mode: "first" | "all" | CaptionTargets,
 ): Promise<string | undefined> {
   const { ctx, cfg } = params;
+  const firstOnly = mode === "first";
+  const targets = typeof mode === "object" ? mode : undefined;
 
   const audioConfig = cfg.tools?.media?.audio;
   if (audioConfig?.enabled === false) {
     return undefined;
   }
 
-  const attachments = normalizeMediaAttachments(ctx);
-  const firstAudio = attachments.find((att) => isAudioAttachment(att) && !att.alreadyTranscribed);
-
-  if (!firstAudio) {
-    return undefined;
-  }
-
   try {
-    const media = firstOnly ? [firstAudio] : attachments;
     const { agentDir, providers, activeModel } = params;
+    const preferred = audioConfig?.preferredModel?.trim();
+    let registry: ReturnType<typeof buildProviderRegistry> | undefined;
+    const providerRegistry = () => (registry ??= buildProviderRegistry(providers, cfg));
+    let source = ctx;
+    if (targets && preferred) {
+      const [first] = resolveModelEntries({
+        cfg,
+        capability: "audio",
+        config: audioConfig,
+        providerRegistry: providerRegistry(),
+      });
+      if (first && preferredMediaModelRank(first.entry, preferred) > 0) {
+        source = {
+          ...ctx,
+          media: ctx.media?.map((fact, index) =>
+            fact.nativeAudio && targets.captionIndexes.has(index)
+              ? { ...fact, nativeAudio: undefined }
+              : fact,
+          ),
+        };
+      }
+    }
+    const attachments = normalizeMediaAttachments(source);
+    const firstAudio = attachments.find((att) => isAudioAttachment(att) && !att.alreadyTranscribed);
+    if (!firstAudio) {
+      return undefined;
+    }
+    const media = firstOnly ? [firstAudio] : attachments;
     const localPathRoots = resolveMediaAttachmentLocalRoots({ cfg, ctx });
-    const providerRegistry = buildProviderRegistry(providers, cfg);
     const cache = createMediaAttachmentCache(media, {
       localPathRoots,
       ssrfPolicy: cfg.tools?.web?.fetch?.ssrfPolicy,
     });
     let result: Awaited<ReturnType<typeof runCapability>>;
     try {
-      result = await runCapability({
+      const run = targets && !targets.includeOrdinaryAudio ? runNativeAudioCaptions : runCapability;
+      result = await run({
         capability: "audio",
         cfg,
         ctx,
@@ -88,9 +127,17 @@ async function transcribeAudio(
         result.decision,
       ];
     }
-    const audioOutputs = result.outputs.filter(
-      (entry) => entry.kind === "audio.transcription" && entry.text.trim(),
-    );
+    const audioOutputs = [];
+    for (const output of result.outputs) {
+      if (output.kind !== "audio.transcription" || !output.text.trim()) {
+        continue;
+      }
+      if (targets && ctx.media?.[output.attachmentIndex]?.nativeAudio) {
+        targets.captions.set(output.attachmentIndex, output.text.trim());
+      } else {
+        audioOutputs.push(output);
+      }
+    }
     const transcript = formatAudioTranscripts(audioOutputs).trim();
     if (!transcript) {
       return undefined;

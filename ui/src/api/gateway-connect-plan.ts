@@ -324,6 +324,7 @@ export async function buildBrowserGatewayConnectPlan({
           "question-requester-session",
           ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
+          "update-host-install",
           "usage-refreshing",
         ],
       }),

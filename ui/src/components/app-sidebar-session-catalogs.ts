@@ -14,7 +14,7 @@ import type {
   CatalogSessionContinuedDetail,
   CatalogSessionKey,
 } from "../lib/sessions/catalog-key.ts";
-import { buildCatalogSessionKey, parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionHovercardRow,
@@ -45,18 +45,11 @@ export function findCatalogSessionHovercardRow(params: {
   for (const catalog of params.catalogs) {
     for (const host of catalog.hosts) {
       for (const session of host.sessions) {
-        const key =
-          session.sessionKey ??
-          buildCatalogSessionKey({
-            catalogId: catalog.id,
-            hostId: host.hostId,
-            threadId: session.threadId,
-          });
         const matchesCatalogKey =
           catalogKey?.catalogId === catalog.id &&
           catalogKey.hostId === host.hostId &&
           catalogKey.threadId === session.threadId;
-        if (key !== params.sessionKey && !matchesCatalogKey) {
+        if (session.sessionKey !== params.sessionKey && !matchesCatalogKey) {
           continue;
         }
         const cwd = normalizeOptionalString(session.cwd);
