@@ -8,6 +8,7 @@ import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.t
 
 const stopTelemetry = vi.hoisted(() => vi.fn());
 const startBrowserTelemetry = vi.hoisted(() => vi.fn(() => stopTelemetry));
+// mock-isolation: Exercise lazy telemetry admission without importing or starting the Faro SDK.
 vi.mock("./browser-telemetry.runtime.ts", () => ({ startBrowserTelemetry }));
 
 afterEach(() => vi.clearAllMocks());
