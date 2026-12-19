@@ -135,6 +135,7 @@
     "migrationProviders": ["codex"],
     "tools": [
       "codex_threads",
+      "codex_video_inspect",
       "codex_plugins",
       "codex_endpoint_probe",
       "codex_sessions_list",
