@@ -152,7 +152,7 @@ it.each(["indexed", "unclassified"])("rejects malformed %s session headers", asy
   expect(() => readSessionTranscriptHistoryEvents(scope)).toThrow(SyntaxError);
 });
 
-it.each(["indexed", "unindexed"])(
+it.each(["indexed", "unindexed", "NUL-prefix"])(
   "resolves a NUL inherited entry ID through %s navigation",
   async (kind) => {
     const copiedId = "copied\0id";
@@ -162,6 +162,11 @@ it.each(["indexed", "unindexed"])(
       messageEvent("local", copiedId, "Local answer.", "assistant"),
     ];
     await seedRows([null, ...events].map((event) => JSON.stringify(event)));
+    if (kind === "NUL-prefix") {
+      openDatabase()
+        .db.prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0")
+        .run("null\0", scope.sessionId);
+    }
     if (kind === "indexed") {
       await replaceTranscriptEvents(scope, events);
       expect(

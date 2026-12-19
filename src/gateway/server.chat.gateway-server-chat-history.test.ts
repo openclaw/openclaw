@@ -413,11 +413,12 @@ describe("gateway server chat", () => {
     });
   });
 
-  test.each(["NUL", "overdepth", "type-only", "type-only-after-prefix"])(
+  test.each(["NUL", "overdepth", "type-only", "type-only-after-prefix", "NUL-ID"])(
     "chat.history preserves imported inheritance after %s legacy rows",
     async (kind) => {
       await withMainSessionStore(async (dir) => {
         const sessionId = "sess-main";
+        const copiedId = kind === "NUL-ID" ? "legacy\0answer" : "legacy-answer";
         const scope = {
           agentId: "main",
           sessionKey: "agent:main:main",
@@ -439,18 +440,18 @@ describe("gateway server chat", () => {
               type: "session",
               version: 3,
               id: sessionId,
-              inheritedThrough: ["legacy-answer"],
+              inheritedThrough: [copiedId],
             },
             {
               type: "message",
-              id: "legacy-answer",
+              id: copiedId,
               parentId: null,
               message: assistantContent("Readable imported history", 1),
             },
             {
               type: "message",
               id: "local-answer",
-              parentId: "legacy-answer",
+              parentId: copiedId,
               message: assistantContent("Local answer", 2),
             },
           ].map((event, seq) => ({
@@ -460,13 +461,13 @@ describe("gateway server chat", () => {
             created_at: seq,
           })),
         });
-        if (kind === "NUL" || kind === "overdepth") {
+        if (kind === "NUL" || kind === "overdepth" || kind === "NUL-ID") {
           runOpenClawAgentWriteTransaction(
             ({ db }) => {
               db.prepare(
                 "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
               ).run(
-                kind === "NUL" ? "null\0" : "[".repeat(1001) + "0" + "]".repeat(1001),
+                kind === "overdepth" ? "[".repeat(1001) + "0" + "]".repeat(1001) : "null\0",
                 sessionId,
               );
             },
@@ -485,7 +486,7 @@ describe("gateway server chat", () => {
         expect(history.payload?.messages).toMatchObject([
           {
             __openclaw: {
-              id: "legacy-answer",
+              id: copiedId,
               transcriptPosition: { rawSeq: prefix.length + 1, inherited: true },
             },
           },
