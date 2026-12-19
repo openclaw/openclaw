@@ -10,7 +10,7 @@ import {
   isKeyedAssistantStreamFallbackMessage,
   transcriptRunId,
 } from "./chat-thread-run-identity.ts";
-import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
+import { streamCausalInterval } from "./stream-causal-boundary.ts";
 import { extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 export type ChatItemsFacts = ReplyAttributionFacts & {
@@ -70,32 +70,29 @@ function withoutMessageText(record: Record<string, unknown>): Record<string, unk
 }
 
 /**
- * Saved text that more work in the run follows is a note, whether the provider
- * saves it beside the call or in its own row. Nothing follows the answer, so it
- * stays even while the session row still reports the run. Imported rows carry no
- * run identity; the run's known interval bounds them.
+ * Saved text beside or before more work in the run is a note, whether or not the
+ * provider records why it stopped. Nothing follows the answer, so it stays even
+ * while the session row still reports the run. Imported rows carry no run
+ * identity; the run's interval bounds them.
  */
 export function withoutLiveRunNotes(messages: unknown[], runId: string): unknown[] {
-  const interval = knownStreamCausalInterval(messages, runId);
-  let workFollows = false;
+  const interval = streamCausalInterval(messages, runId);
+  let moreWork = false;
   return messages
     .toReversed()
     .map((message, reversedIndex) => {
       const index = messages.length - 1 - reversedIndex;
       const owner = transcriptRunId(message);
       const inRun =
-        owner === runId ||
-        (owner === undefined &&
-          interval !== null &&
-          index >= interval.start &&
-          index < interval.end);
-      const record = asRecord(message);
-      if (!inRun || record?.role !== "assistant") {
+        owner === runId || (owner === undefined && index >= interval.start && index < interval.end);
+      if (!inRun) {
         return message;
       }
-      const note = workFollows || record.stopReason === "toolUse";
-      workFollows ||= extractToolMessageRefs(message).length > 0;
-      return note ? withoutMessageText(record) : message;
+      moreWork ||= extractToolMessageRefs(message).length > 0;
+      const record = asRecord(message);
+      return record?.role === "assistant" && (moreWork || record.stopReason === "toolUse")
+        ? withoutMessageText(record)
+        : message;
     })
     .toReversed();
 }
