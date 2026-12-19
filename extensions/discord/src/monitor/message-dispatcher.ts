@@ -246,13 +246,38 @@ export function createDiscordMessageDispatcher(
                   ctx.abortSignal && lifecycleSignal
                     ? AbortSignal.any([ctx.abortSignal, lifecycleSignal])
                     : (ctx.abortSignal ?? lifecycleSignal);
+                const shutdown = new AbortController();
+                const abortTurn = () => shutdown.abort(processAbortSignal?.reason);
+                const detach = () => processAbortSignal?.removeEventListener("abort", abortTurn);
+                let adopted = false;
+                let processing: Promise<void> | undefined;
                 try {
                   await racePromiseWithAbortSignal(async () => {
+                    if (processAbortSignal?.aborted) {
+                      abortTurn();
+                    } else {
+                      processAbortSignal?.addEventListener("abort", abortTurn, { once: true });
+                    }
                     const { processDiscordMessage } = await loadMessageProcessRuntime();
-                    await processDiscordMessage(
-                      { ...ctx, abortSignal: processAbortSignal },
+                    processing = processDiscordMessage(
+                      {
+                        ...ctx,
+                        abortSignal: AbortSignal.any([
+                          admissionLifecycle.abortSignal,
+                          shutdown.signal,
+                        ]),
+                        turnAdoptionLifecycle: {
+                          ...admissionLifecycle,
+                          onAdopted: async () => {
+                            await admissionLifecycle.onAdopted();
+                            adopted = true;
+                            detach();
+                          },
+                        },
+                      },
                       last.replyEdits?.window,
                     );
+                    await processing;
                   }, processAbortSignal);
                   if (processAbortSignal?.aborted) {
                     await ingress.cancel();
@@ -261,11 +286,20 @@ export function createDiscordMessageDispatcher(
                   }
                 } catch (error) {
                   if (processAbortSignal?.aborted) {
+                    void processing?.catch((err: unknown) => {
+                      if (adopted) {
+                        params.runtime.error(
+                          danger(`discord adopted message run failed: ${String(err)}`),
+                        );
+                      }
+                    });
                     await ingress.cancel();
                   } else {
                     await ingress.abandon(error);
                     throw error;
                   }
+                } finally {
+                  detach();
                 }
               } finally {
                 settlePending();

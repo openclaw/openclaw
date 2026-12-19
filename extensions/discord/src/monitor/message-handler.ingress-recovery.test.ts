@@ -197,6 +197,72 @@ it.each(["dispatch", "buffer", "preflight", "queued", "returns", "throws"] as co
 );
 
 describe("Discord durable ingress settlement", () => {
+  it.each(["account", "dispatcher"] as const)(
+    "keeps an adopted turn live on %s stop",
+    async (stop) => {
+      await withQueue(async (queue) => {
+        const account = new AbortController();
+        const gate = barrier();
+        let signal: AbortSignal | undefined;
+        prepareQueuedContext();
+        processMessage.mockImplementation(async (ctx) => {
+          await ctx.turnAdoptionLifecycle.onAdopted();
+          signal = ctx.abortSignal;
+          await gate.wait();
+        });
+        const handler = createHandler({
+          queue,
+          handlerParams: createDiscordHandlerParams({ abortSignal: account.signal }),
+        });
+        try {
+          await handler(payload("adopted").rawMessage, {} as never);
+          await gate.entered;
+          await expectRecord(queue, "adopted", { kind: "completed" });
+          if (stop === "account") {
+            account.abort();
+          } else {
+            await handler.deactivate();
+          }
+          expect(signal?.aborted).toBe(false);
+        } finally {
+          gate.release();
+          await handler.deactivate();
+        }
+      });
+    },
+  );
+
+  it("logs instead of leaking an unhandled rejection if a detached adopted turn later fails", async () => {
+    await withQueue(async (queue) => {
+      const account = new AbortController();
+      const gate = barrier();
+      const runtimeError = vi.fn();
+      prepareQueuedContext();
+      processMessage.mockImplementation(async (ctx) => {
+        await ctx.turnAdoptionLifecycle.onAdopted();
+        await gate.wait();
+        throw new Error("late delivery failure");
+      });
+      const handlerParams = createDiscordHandlerParams({ abortSignal: account.signal });
+      handlerParams.runtime = { ...handlerParams.runtime, error: runtimeError };
+      const handler = createHandler({ queue, handlerParams });
+      try {
+        await handler(payload("adopted-fail").rawMessage, {} as never);
+        await gate.entered;
+        account.abort();
+        gate.release();
+        await vi.waitFor(() => {
+          expect(runtimeError).toHaveBeenCalledWith(
+            expect.stringContaining("late delivery failure"),
+          );
+        });
+      } finally {
+        gate.release();
+        await handler.deactivate();
+      }
+    });
+  });
+
   it("serves a live native mention before the remaining ambient recovery backlog", async () => {
     await withQueue(async (queue) => {
       const gate = barrier();
