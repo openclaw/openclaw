@@ -383,6 +383,7 @@ async function agentCommandInternalOwned(
       }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({
+          cfg,
           agentId: sessionAgentId,
           cwd: cwd ?? workspaceDir,
           entry: sessionEntry,

@@ -80,7 +80,11 @@ export async function withControlUiSessionGitHubRead<T>(
         ? await runGitWorkerOperation(
             {
               type: "checkout.context",
-              input: { root: session.source, githubHost: host },
+              input: {
+                root: session.source,
+                workspaceRoot: session.workspaceRoot,
+                githubHost: host,
+              },
             },
             { signal },
           )

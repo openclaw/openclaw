@@ -560,7 +560,11 @@ async function loadControlUiSessionBranchPullRequests(
         ? await runGitReadOperation(
             {
               type: "checkout.context",
-              input: { root: source, githubHost: deps.read.target.githubHost },
+              input: {
+                root: source,
+                workspaceRoot: target.workspaceRoot,
+                githubHost: target.githubHost,
+              },
             },
             { refresh: request.refresh },
           )

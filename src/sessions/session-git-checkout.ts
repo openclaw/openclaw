@@ -3,6 +3,7 @@ import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { runGit } from "../agents/worktrees/git.js";
 import { createGitCommandError, normalizeGitPathForFilesystem } from "../infra/git-exec.js";
+import type { GitCheckoutLocation } from "../infra/git-read-operations.js";
 import { readGitMetadataDirectories } from "../infra/git-root.js";
 import { hasGitWorkerContext } from "../infra/git-worker-context.js";
 import {
@@ -56,7 +57,27 @@ function allowsCrossFilesystemDiscovery(value = "") {
   return magnitude > 0 && magnitude <= (sign === "-" ? 2 ** 31 : 2 ** 31 - 1);
 }
 
-export function findSessionGitRoot(
+function resolveCheckoutLocation(
+  { cwd, workspaceRoot }: GitCheckoutLocation,
+  realpath = physicalPath,
+) {
+  const directory = realpath(cwd);
+  if (!directory) {
+    return undefined;
+  }
+  if (workspaceRoot === undefined) {
+    return { directory };
+  }
+  const limit = workspaceRoot === cwd ? directory : realpath(workspaceRoot);
+  return limit && isPathInside(limit, directory) ? { directory, limit } : undefined;
+}
+
+export function findSessionGitRoot(cwd: string, workspaceRoot?: string) {
+  const location = resolveCheckoutLocation({ cwd, workspaceRoot }, fs.realpathSync.native);
+  return location && findGitMarker(location.directory, undefined, location.limit);
+}
+
+function findGitMarker(
   directory: string,
   discovery?: GitCheckoutDiscovery,
   worktreeRoot?: string,
@@ -151,19 +172,23 @@ async function probeSessionCheckout(
 let warnedMissingWorktree = false;
 
 export async function readSessionGitCheckout(
-  cwd: string,
+  input: GitCheckoutLocation,
   discovery = captureGitCheckoutDiscovery(process.env),
 ) {
-  const directory = physicalPath(cwd);
-  if (!directory) {
+  const location = resolveCheckoutLocation(input);
+  if (!location) {
     return undefined;
   }
+  const { directory, limit } = location;
   const explicit = discovery.hasGitDir ? await probeSessionCheckout(directory) : undefined;
   const bound = explicit?.checkout;
-  if (bound && !isPathInside(bound.root, directory)) {
+  if (
+    bound &&
+    (!isPathInside(bound.root, directory) || (limit && !isPathInside(limit, bound.root)))
+  ) {
     return undefined;
   }
-  const marker = findSessionGitRoot(directory, discovery, bound?.root);
+  const marker = findGitMarker(directory, discovery, bound?.root ?? limit);
   if (marker) {
     if (bound && marker !== bound.root) {
       return undefined;

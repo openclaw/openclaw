@@ -56,10 +56,14 @@ vi.mock("../../config/sessions/session-accessor.js", () => ({
   patchSessionEntryCore,
 }));
 
-function mockSession(spawnedCwd: string, entry: Record<string, unknown> = {}): void {
+function mockSession(
+  spawnedCwd: string,
+  entry: Record<string, unknown> = {},
+  cfg: OpenClawConfig = {},
+): void {
   hoisted.loadSessionEntry.mockReturnValue({
     agentId: "main",
-    cfg: {},
+    cfg,
     entry: { sessionId: "s1", spawnedCwd, ...entry },
     storePath: "/tmp/sessions.json",
     canonicalKey: "agent:main:s1",
@@ -853,6 +857,12 @@ describe("loadSessionDiff", () => {
     mockSession(cwd);
 
     const checkout = { root, branch: "topic" };
+    expect(
+      await captureSessionDiffBaseline({ cwd, sessionId: "s1", workspaceRoot: cwd }),
+    ).toBeUndefined();
+    expect(
+      await captureSessionDiffBaseline({ cwd, sessionId: "s1", workspaceRoot: root }),
+    ).toMatchObject({ root });
     expect.soft(await checkoutContext(cwd)).toMatchObject({ ...checkout, repo: "project" });
     for (const summaryOnly of [true, false]) {
       expect.soft(await readDiff({ summaryOnly })).toMatchObject({
@@ -864,6 +874,42 @@ describe("loadSessionDiff", () => {
     expect((await readDiff()).files).toEqual([]);
     fs.appendFileSync(path.join(root, "note.txt"), "later\n");
     expect((await readDiff()).files[0]?.patch).toContain("+later");
+  });
+
+  it("selects the checkout for the current session workspace on every diff view", async () => {
+    seedRepo({ "note.txt": "base\n" });
+    repoGit("update-ref", "refs/remotes/origin/main", "HEAD");
+    repoGit("checkout", "-qb", "topic");
+    append("note.txt", "committed\n");
+    commitFiles("topic");
+    const commit = revision();
+    append("note.txt", "working\n");
+    const cwd = path.join(repoRoot, "folder");
+    fs.mkdirSync(cwd);
+    const cfg: OpenClawConfig = { agents: { defaults: { sandbox: { workspaceAccess: "ro" } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const read = async (
+      restricted: boolean,
+      view: { summaryOnly?: boolean; scope?: "commit"; commit?: string },
+    ) => {
+      mockSession(cwd, restricted ? { sandbox: "required" } : {}, cfg);
+      const calls = await requestDiff({ sessionKey: "agent:main:s1", ...view }, cfg);
+      expect.soft(calls).toMatchObject([
+        {
+          ok: true,
+          payload: restricted
+            ? { unavailableReason: "not_git", files: [], additions: 0, deletions: 0 }
+            : { root: repoRoot, files: [{ path: "note.txt" }] },
+        },
+      ]);
+    };
+    for (const restricted of [true, false, true]) {
+      await read(restricted, {});
+      await read(!restricted, { summaryOnly: true });
+      await read(restricted, { scope: "commit", commit });
+    }
+    mockSession(repoRoot, { sandbox: "required" }, cfg);
+    expect(await readDiff()).toMatchObject({ root: repoRoot, files: [{ path: "note.txt" }] });
   });
 
   it("stops at a damaged marker instead of reading the enclosing checkout", async () => {
@@ -1050,6 +1096,18 @@ describe("loadSessionDiff", () => {
     vi.stubEnv("GIT_DIR", path.relative(cwd, metadata));
     vi.stubEnv("GIT_WORK_TREE", "..");
     const expected = { root: repoRoot, branch: "main" };
+    expect(
+      await captureSessionDiffBaseline({ cwd, sessionId: "s1", workspaceRoot: cwd }),
+    ).toBeUndefined();
+    expect(
+      await runGitReadOperation({
+        type: "checkout.context",
+        input: { root: cwd, workspaceRoot: cwd },
+      }),
+    ).toBeNull();
+    expect(
+      await runGitReadOperation({ type: "checkout.diff", input: { cwd, workspaceRoot: repoRoot } }),
+    ).toMatchObject({ ...expected, files: [{ path: "note.txt" }] });
     expect(await checkoutContext(cwd)).toMatchObject({ ...expected, repo: "project" });
     expect(await readDiff()).toMatchObject({ ...expected, files: [{ path: "note.txt" }] });
     vi.stubEnv("GIT_WORK_TREE", undefined);

@@ -11,7 +11,11 @@ import type {
 import { runGit, runGitBuffered } from "../agents/worktrees/git.js";
 import type { SessionDiffBaseline } from "../config/sessions/types.js";
 import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
-import type { GitCheckoutDiffInput, GitReadOperations } from "../infra/git-read-operations.js";
+import type {
+  GitCheckoutDiffInput,
+  GitCheckoutLocation,
+  GitReadOperations,
+} from "../infra/git-read-operations.js";
 import { hasGitWorkerContext, requestGitWorkerEffect } from "../infra/git-worker-context.js";
 import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
 import { isSqliteFilePath } from "../infra/sqlite-file-path.js";
@@ -54,10 +58,10 @@ async function gitOut(
 }
 
 async function loadCheckoutRevision(
-  cwd: string,
+  location: GitCheckoutLocation,
   discovery?: GitCheckoutDiscovery,
 ): Promise<{ root: string; head?: string; branch?: string; objectFormat?: string } | undefined> {
-  const checkout = await readSessionGitCheckout(cwd, discovery).catch(() => undefined);
+  const checkout = await readSessionGitCheckout(location, discovery).catch(() => undefined);
   if (!checkout) {
     return undefined;
   }
@@ -335,7 +339,7 @@ export async function collectCheckoutDiff(
     deletions: 0,
     ...(unavailableReason ? { unavailableReason } : {}),
   });
-  const checkout = await loadCheckoutRevision(params.cwd, discovery);
+  const checkout = await loadCheckoutRevision(params, discovery);
   if (!checkout) {
     return empty("not_git");
   }
@@ -626,10 +630,10 @@ async function collectBaselineCandidates(
 }
 
 export async function collectCheckoutDiffBaseline(
-  params: { cwd: string },
+  params: GitCheckoutLocation,
   discovery?: GitCheckoutDiscovery,
 ): Promise<GitReadOperations["checkout.baseline"]["output"]> {
-  const checkout = await loadCheckoutRevision(params.cwd, discovery);
+  const checkout = await loadCheckoutRevision(params, discovery);
   if (!checkout) {
     return undefined;
   }

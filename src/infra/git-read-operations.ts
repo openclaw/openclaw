@@ -29,20 +29,24 @@ type GitPullRequestBranchFacts = {
   stats: { additions: number; deletions: number; changedFiles: number } | null;
 };
 
-export type GitCheckoutDiffInput = {
+export type GitCheckoutLocation = {
   cwd: string;
+  workspaceRoot?: string;
+};
+
+export type GitCheckoutDiffInput = GitCheckoutLocation & {
   baseCommit?: string;
   summaryOnly?: boolean;
   refreshIndex?: boolean;
 } & (
-  | {
-      scope?: "all" | "uncommitted";
-      commit?: never;
-      baseline?: SessionDiffBaseline;
-      sessionId?: string;
-    }
-  | { scope: "commit"; commit: string; baseline?: never; sessionId?: never }
-);
+    | {
+        scope?: "all" | "uncommitted";
+        commit?: never;
+        baseline?: SessionDiffBaseline;
+        sessionId?: string;
+      }
+    | { scope: "commit"; commit: string; baseline?: never; sessionId?: never }
+  );
 
 export type GitReadOperations = {
   "repository.identities": {
@@ -60,6 +64,7 @@ export type GitReadOperations = {
   "checkout.revision": {
     input: {
       root: string;
+      workspaceRoot?: string;
       scope: "context" | "refs" | "worktree" | "diff";
       gitSearchPath?: string;
       branch?: string;
@@ -74,7 +79,7 @@ export type GitReadOperations = {
     } | null;
   };
   "checkout.context": {
-    input: { root: string; githubHost?: string };
+    input: { root: string; workspaceRoot?: string; githubHost?: string };
     output: GitCheckoutContext | null;
   };
   "checkout.diff": { input: GitCheckoutDiffInput; output: Omit<SessionsDiffResult, "sessionKey"> };
@@ -94,7 +99,7 @@ export type GitReadOperations = {
     output: GitPullRequestBranchFacts | undefined;
   };
   "checkout.baseline": {
-    input: { cwd: string };
+    input: GitCheckoutLocation;
     output: Omit<SessionDiffBaseline, "sessionId"> | undefined;
   };
 };

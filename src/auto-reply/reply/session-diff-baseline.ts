@@ -2,12 +2,14 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
 import type { SessionInitResult } from "./session-init.types.js";
 
 type ReplySessionDiffBaselineParams = {
+  cfg: OpenClawConfig;
   agentId: string;
   workspaceDir: string;
   sessionState: Pick<
@@ -65,6 +67,7 @@ async function prepareReplySessionDiffBaseline(
     return;
   }
   const entry = await ensureSessionDiffBaseline({
+    cfg: params.cfg,
     agentId: params.agentId,
     cwd:
       normalizeOptionalString(sessionState.sessionEntry.spawnedCwd) ??

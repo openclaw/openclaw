@@ -44,27 +44,19 @@ function canDiscoverAlternateForkHeads(
 }
 
 export async function readCheckoutGitRevision(
-  {
-    root: cwd,
-    scope,
-    gitSearchPath,
-    branch,
-    defaultBranch,
-    summaryOnly = false,
-    refreshIndex = false,
-    paths: revisionPaths,
-  }: GitReadOperations["checkout.revision"]["input"],
+  input: GitReadOperations["checkout.revision"]["input"],
   timing?: DiffReadTiming,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
+  const { root: cwd, scope, gitSearchPath, branch, defaultBranch, paths: revisionPaths } = input;
   const environment = gitFilesystemEnvironmentRevision();
   if (!environment) {
     return unavailableDiffRevision(timing, "no-revision-environment");
   }
   try {
     if (scope === "diff") {
-      return await readCheckoutDiffRevision(cwd, revisionPaths, summaryOnly, timing, refreshIndex);
+      return await readCheckoutDiffRevision(cwd, input, timing);
     }
-    const root = scope === "context" ? findSessionGitRoot(fs.realpathSync.native(cwd)) : cwd;
+    const root = scope === "context" ? findSessionGitRoot(cwd, input.workspaceRoot) : cwd;
     if (!root) {
       return null;
     }
@@ -303,11 +295,14 @@ function readBranchStartedAt(
 }
 
 export async function readCheckoutGitContext(
-  cwd: string,
-  githubHost = "github.com",
+  {
+    root: cwd,
+    workspaceRoot,
+    githubHost = "github.com",
+  }: GitReadOperations["checkout.context"]["input"],
   discovery?: GitCheckoutDiscovery,
 ): Promise<GitReadOperations["checkout.context"]["output"]> {
-  const checkout = await readSessionGitCheckout(cwd, discovery);
+  const checkout = await readSessionGitCheckout({ cwd, workspaceRoot }, discovery);
   if (!checkout) {
     return null;
   }

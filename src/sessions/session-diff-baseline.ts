@@ -7,10 +7,12 @@ import {
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry, SessionDiffBaseline } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
+import { resolveSessionGitWorkspace } from "./session-git-workspace.js";
 
 const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
   Symbol.for("openclaw.sessionDiffBaselineCaptureInFlight"),
@@ -21,6 +23,7 @@ const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
 );
 
 export async function ensureSessionDiffBaseline(params: {
+  cfg: OpenClawConfig;
   agentId: string;
   cwd: string;
   entry: InternalSessionEntry;
@@ -50,11 +53,11 @@ export async function ensureSessionDiffBaseline(params: {
     async () => {
       let baseline: SessionDiffBaseline | undefined;
       try {
-        const { captureSessionDiffBaseline } = await import("./session-diff.js");
-        baseline = await captureSessionDiffBaseline({
-          cwd: params.cwd,
-          sessionId: entry.sessionId,
-        });
+        const workspace = resolveSessionGitWorkspace(params);
+        if (workspace) {
+          const { captureSessionDiffBaseline } = await import("./session-diff.js");
+          baseline = await captureSessionDiffBaseline({ ...workspace, sessionId: entry.sessionId });
+        }
       } catch (error) {
         if (isSessionWorkStartInvalidatedError(error)) {
           throw error;

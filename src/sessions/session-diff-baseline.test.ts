@@ -12,6 +12,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry, SessionDiffBaseline } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 
@@ -66,8 +67,14 @@ async function fixture(claim = true, agentId = "main", sessionKey = "agent:main:
     entry,
     target,
     read: () => loadSessionEntry(target) as InternalSessionEntry | undefined,
-    run: (isNewSession = false, current = entry) =>
-      ensureSessionDiffBaseline({ ...target, entry: current, cwd: "/workspace", isNewSession }),
+    run: (isNewSession = false, current = entry, cfg: OpenClawConfig = {}) =>
+      ensureSessionDiffBaseline({
+        ...target,
+        cfg,
+        entry: current,
+        cwd: "/workspace",
+        isNewSession,
+      }),
   };
 }
 
@@ -135,6 +142,32 @@ it.each([true, false])("shares a capture with a concurrent caller (new=%s)", asy
     capture.resolve(baseline());
     await Promise.allSettled([first, second]);
   }
+});
+
+it("captures only the agent workspace selected for a sandboxed session", async () => {
+  const privateSession = await fixture();
+  const unavailable = await privateSession.run(false, {
+    ...privateSession.entry,
+    sandbox: "required",
+  });
+  expect(unavailable.sessionDiffBaselineCapture?.status).toBe("unavailable");
+  expect(captureMocks.capture).not.toHaveBeenCalled();
+
+  const shared = await fixture();
+  captureMocks.capture.mockResolvedValue(baseline());
+  const settled = await shared.run(
+    false,
+    { ...shared.entry, sandbox: "required" },
+    {
+      agents: { defaults: { sandbox: { workspaceAccess: "ro" } } },
+    },
+  );
+  expect(captureMocks.capture).toHaveBeenCalledExactlyOnceWith({
+    cwd: "/workspace",
+    workspaceRoot: "/workspace",
+    sessionId,
+  });
+  expect(settled.sessionDiffBaseline).toEqual(baseline());
 });
 
 it("returns a terminal unavailable entry after capture failure and never retries it", async () => {

@@ -89,10 +89,16 @@ export async function readGitInstallationFiles(
 
 export async function readCheckoutDiffRevision(
   cwd: string,
-  previousPaths: string[] = [],
-  summaryOnly = false,
+  {
+    paths: previousPaths = [],
+    summaryOnly = false,
+    refreshIndex = false,
+    workspaceRoot,
+  }: Pick<
+    GitReadOperations["checkout.revision"]["input"],
+    "paths" | "summaryOnly" | "refreshIndex" | "workspaceRoot"
+  > = {},
   timing?: DiffReadTiming,
-  refreshIndex = false,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
   const environment = createHash("sha256")
     .update(
@@ -109,7 +115,7 @@ export async function readCheckoutDiffRevision(
   if (process.platform === "win32") {
     return unavailableDiffRevision(timing, "no-revision-platform");
   }
-  const root = findSessionGitRoot(fs.realpathSync.native(cwd));
+  const root = findSessionGitRoot(cwd, workspaceRoot);
   if (!root || nodePath.dirname(root).includes(nodePath.delimiter)) {
     return unavailableDiffRevision(timing, "no-revision-metadata");
   }

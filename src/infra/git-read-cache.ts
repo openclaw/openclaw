@@ -421,6 +421,7 @@ function createDiffReadCache(
     previous?: GitReadOperations["checkout.diff"]["output"],
   ): GitReadOperations["checkout.revision"]["input"] => ({
     root: input.cwd,
+    workspaceRoot: input.workspaceRoot,
     scope: "diff",
     summaryOnly: input.summaryOnly === true,
     refreshIndex: input.refreshIndex === true,
@@ -477,7 +478,7 @@ function createReadCaches() {
       (input: GitReadOperations["checkout.context"]["input"], signal) =>
         runGitWorkerOperation({ type: "checkout.context", input }, { signal }),
       { milliseconds: 0 },
-      ({ root }) => ({ root, scope: "context" }),
+      ({ root, workspaceRoot }) => ({ root, workspaceRoot, scope: "context" }),
       undefined,
       (context) => context !== null,
     ),

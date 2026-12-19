@@ -16,6 +16,7 @@ import {
 } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
 import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
@@ -207,6 +208,31 @@ describe("session branch diff stats", () => {
     await expect(readContext()).rejects.toThrow("Git did not finish");
     await expect(readContext()).rejects.toThrow("Git failed to start");
     await expect(readContext()).resolves.toMatchObject({ root, branch: "main" });
+  });
+
+  it("updates the PR checkout when the session workspace changes at the same path", async () => {
+    await initializeRepo();
+    await trackRemote("main");
+    await connectGithub();
+    const nested = path.join(root, "app");
+    await fs.mkdir(nested);
+    const read = async (
+      workspace: string,
+      mode: "all" | "off",
+      workspaceAccess: "none" | "ro" | "rw",
+    ) => {
+      setRuntimeConfigSnapshot({
+        agents: { defaults: { workspace, sandbox: { mode, workspaceAccess } } },
+      });
+      const result = await loadControlUiSessionPullRequests({ sessionKey: "agent:main:main" });
+      return result.repository;
+    };
+    const repository = { owner: "openclaw", repo: "openclaw" };
+    expect(await read(nested, "off", "none")).toEqual(repository);
+    expect.soft(await read(nested, "all", "ro")).toBeUndefined();
+    expect(await read(nested, "off", "none")).toEqual(repository);
+    expect.soft(await read(root, "all", "none")).toBeUndefined();
+    expect(await read(root, "all", "rw")).toEqual(repository);
   });
 
   it("recovers the PR repository after a failed checkout probe with unchanged metadata", async () => {

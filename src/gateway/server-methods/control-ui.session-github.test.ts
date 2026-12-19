@@ -68,6 +68,7 @@ it.each([
   "switched-origin",
   "included-origin",
   "rewritten-origin",
+  "nested-workspace",
   "admission-denied",
   "foreign-repository",
   "foreign-host",
@@ -81,7 +82,11 @@ it.each([
     await withOpenClawTestState({ scenario: "minimal" }, async ({ workspaceDir }) => {
       vi.stubEnv("FACTORY_AUTH_MODE", "github");
       vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "synthetic-broker-password");
-      const f = await createFixture("operator.read", true);
+      const f = await createFixture(
+        "operator.read",
+        true,
+        scenario === "nested-workspace" ? { sandbox: "required" } : {},
+      );
       try {
         linkEmail("github:engineering.ghe.com:50", f.profile.id);
         f.client.authenticatedFactoryGitHubAccountId = scenario === "actor-mismatch" ? 51 : 50;
@@ -89,6 +94,10 @@ it.each([
         f.client.internal = { ...f.client.internal, authenticatedOperator: true };
         setRuntimeConfigSnapshot({
           ...f.cfg,
+          agents:
+            scenario === "nested-workspace"
+              ? { defaults: { sandbox: { workspaceAccess: "ro" } } }
+              : f.cfg.agents,
           gateway: { ...f.cfg.gateway, github: { host, apiBaseUrl } },
           tools: {
             github: {
@@ -113,7 +122,14 @@ it.each([
         });
         const lifecycleRevision = "synthetic-lifecycle";
         let switchOrigin: (() => void) | undefined;
-        if (
+        if (scenario === "nested-workspace") {
+          initRepo(workspaceDir);
+          git(workspaceDir, "commit", "--allow-empty", "-qm", "initial");
+          git(workspaceDir, "remote", "add", "origin", originUrl);
+          const spawnedCwd = path.join(workspaceDir, "nested");
+          mkdirSync(spawnedCwd);
+          await f.seed(sessionKey, f.profile.id, { spawnedCwd, lifecycleRevision });
+        } else if (
           scenario === "switched-origin" ||
           scenario === "included-origin" ||
           scenario === "rewritten-origin"
@@ -273,7 +289,11 @@ it.each([
           }
         } else {
           expect(respond.mock.calls.map((args) => args.slice(0, 2))).toEqual([[false, undefined]]);
-          if (["foreign-repository", "foreign-host", "actor-mismatch"].includes(scenario)) {
+          if (
+            ["foreign-repository", "foreign-host", "actor-mismatch", "nested-workspace"].includes(
+              scenario,
+            )
+          ) {
             expect(fetcher).not.toHaveBeenCalled();
           }
           if (scenario === "admission-denied") {
