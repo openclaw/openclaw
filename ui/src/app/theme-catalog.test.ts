@@ -270,7 +270,8 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
 
     response = catalog();
     current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 3 }));
-    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
+    await expectDefined(applicationTheme.catalog?.read, "restored theme catalog read").result;
+    expect(document.documentElement.dataset.themeId).toBe(descriptor.id);
     expect(clients).toHaveLength(1);
     expect(current().stopped).toBe(0);
   } finally {
