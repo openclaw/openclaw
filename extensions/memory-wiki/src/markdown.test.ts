@@ -145,6 +145,16 @@ it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <ta
   },
 );
 
+it("keeps external Markdown links and images out of vault targets", () => {
+  const markdown = [
+    "![Logo](//cdn.example.org/logo.svg)",
+    "[Repository](git+ssh://example.org/team/repo)",
+    "[Call](matrix.to-v2:room)",
+    "[Local note](./team+notes.md#agenda)",
+  ].join("\n\n");
+  expect(extractWikiLinks(markdown, "entities/guide.md")).toEqual(["entities/team+notes.md"]);
+});
+
 it("filters literal links while parsing CommonMark destinations", () => {
   const markdown = [
     '\\\\[[Wiki target|Alias]]\n\n[Plan](../syntheses/plan(v2).md?view=full#details "Project plan")\n\n[Escaped](../syntheses/plan\\(v3\\).md)\n\n![Image](../assets/diagram.png)',
