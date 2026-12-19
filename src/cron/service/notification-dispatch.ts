@@ -1,8 +1,10 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { retryAsync } from "../../infra/retry.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
+import { loadCronJobsStoreWithConfigJobsReadOnlyByKey } from "../store/read-only.js";
 import type { CronFailureNotificationDelivery } from "../types.js";
 import { locked } from "./locked.js";
 import {
@@ -60,8 +62,22 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
-    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
-    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+    let jobs = state.store?.jobs;
+    if (state.handedOver) {
+      const { store } = await locked(state, () =>
+        retryAsync(
+          () => loadCronJobsStoreWithConfigJobsReadOnlyByKey(state.deps.storeKey, state.deps.env),
+          { attempts: 2, minDelayMs: 0 },
+        ),
+      );
+      jobs = store.jobs;
+    }
+    const current = jobs?.find((candidate) => candidate.id === jobId)?.state;
+    if (
+      !current ||
+      current.lastFailureNotificationId !== cycle.notificationId ||
+      current.lastFailureAlertAtMs !== cycle.alertAtMs
+    ) {
       return;
     }
     await dispatchCronNotification(state, {
