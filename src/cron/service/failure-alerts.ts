@@ -377,6 +377,25 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
+export function clearMovedFailureAlertAccount(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+): boolean {
+  const alert = next.failureAlert;
+  const unpinned = alert && { ...next, failureAlert: { ...alert, accountId: undefined } };
+  if (unpinned && hasFailureRepairOwner(next) && !hasJobFailureDestination(unpinned, "announce")) {
+    return false;
+  }
+  return clearRetargetedCronDeliveryAccount(
+    next.failureAlert,
+    {},
+    resolveFailureAlert(state, asAnnouncement(previous)),
+    resolveFailureAlert(state, asAnnouncement(next)),
+    true,
+  );
+}
+
 export function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
@@ -439,8 +458,7 @@ export function retargetFailureDelivery(
   const before = resolveFailureAlert(state, asAnnouncement(previous));
   const after = resolveFailureAlert(state, announcement);
   if (
-    !after?.to ||
-    after.mode !== "announce" ||
+    after?.mode !== "announce" ||
     before?.mode === "webhook" ||
     (before && sameFailureAlertRecipient(before, after))
   ) {

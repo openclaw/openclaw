@@ -31,7 +31,7 @@ import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
-  onReceiptSettlement?: (settlement: Promise<void>) => void;
+  onReceiptSettlement?: (settlement: Promise<void>, terminal?: Promise<void>) => void;
 };
 
 async function retryContendedFinalization<T>(
@@ -98,7 +98,7 @@ export async function finalizeCompletedCronRunOutcomes(
       outcomes.push(outcome);
       continue;
     }
-    const { executionSettlement, ...result } = outcome;
+    const { executionSettlement, effectReported, ...result } = outcome;
     if (outcome.request && outcome.isolatedAgentSetupTimeout && canPublish(outcome)) {
       maybeNotifyManualIsolatedSetupTimeout(state, {
         jobId: outcome.jobId,
@@ -106,29 +106,46 @@ export async function finalizeCompletedCronRunOutcomes(
         isolatedAgentSetupTimeout: outcome.isolatedAgentSetupTimeout,
       });
     }
-    const settlement = trackAsyncWork(async () => {
-      const settled = await waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
+    let receipt: Promise<void> | undefined;
+    const terminal = trackAsyncWork(async () => {
+      const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
+      const settled = effectReported
+        ? await Promise.race([cleanup, effectReported.then(() => "effect" as const)])
+        : await cleanup;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
             ...result,
             runReceiptContext: result.runReceiptContext ?? context,
-            sessionId: settledRestartSessionId(result, settled),
-            hadPotentialSideEffects:
-              result.hadPotentialSideEffects || settled?.hadPotentialSideEffects === true,
+            ...(settled === "effect"
+              ? { hadPotentialSideEffects: true, executionSettlement: cleanup }
+              : {
+                  sessionId: settledRestartSessionId(result, settled),
+                  hadPotentialSideEffects: settled?.hadPotentialSideEffects === true,
+                }),
           },
         ],
-        opts,
+        {
+          ...opts,
+          onReceiptSettlement: (pending) => {
+            receipt = pending;
+          },
+        },
       );
-      wakeCronRunQueues(state);
+      if (!receipt) {
+        wakeCronRunQueues(state);
+      }
     }).catch((error: unknown) => {
       state.deps.log.warn(
         { jobId: outcome.jobId, err: String(error) },
         "cron: execution settlement failed",
       );
     });
-    opts?.onReceiptSettlement?.(settlement);
+    opts?.onReceiptSettlement?.(
+      terminal.then(() => receipt),
+      terminal,
+    );
   }
   if (!outcomes.length) {
     return [];
@@ -160,6 +177,7 @@ export async function finalizeCompletedCronRunOutcomes(
               activeJobMarker,
               runReceiptContext: _context,
               executionSettlement,
+              effectReported: _effectReported,
               request,
               ...completed
             }) => ({

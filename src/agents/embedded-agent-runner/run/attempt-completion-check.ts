@@ -14,7 +14,20 @@ export function resolveUncheckedFileChanges(
     completionCheck?: EmbeddedRunCompletionCheck;
   },
 ) {
-  return attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
+  // The notice makes the model answer again after its first final was shown. Wake-ups in a chat
+  // session (exec completions, subagent reports to a parent) are "normal" urgency but land in front
+  // of the person, so only one-shot CLI runs, subagents, peer sessions_send requests (their result
+  // returns to the requesting agent) and background runs take the notice.
+  const provenance = attempt.inputProvenance;
+  const peerRequest =
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    !provenance.sourceRole &&
+    !provenance.sourceRelation;
+  return attempt.oneShotCliRun ||
+    attempt.spawnedBy ||
+    peerRequest ||
+    resolveModelCallUrgency(attempt) === "background"
     ? attempt.completionCheck?.uncheckedFileChanges
     : undefined;
 }

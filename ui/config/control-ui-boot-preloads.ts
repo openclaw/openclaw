@@ -10,6 +10,7 @@ const chatInteractionEntries = new Set([
 ]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",
+  "ui/src/lib/chat/composer-draft-store.runtime.ts",
   "ui/src/lib/protocol-validators.generated/history-state.js",
 ]);
 
