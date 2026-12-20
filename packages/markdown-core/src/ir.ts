@@ -41,6 +41,7 @@ import {
   type MarkdownStyle,
   type MarkdownStyleSpan,
 } from "./ir-spans.js";
+import { installStrictBoundaries } from "./strict-boundaries.js";
 import { renderMarkdownCodeTable, renderMarkdownTableBullets } from "./table-layout.js";
 import type { MarkdownTableMode } from "./types.js";
 
@@ -204,6 +205,7 @@ type RenderState = RenderTarget & {
 };
 
 export type MarkdownParseOptions = {
+  blockBoundaries?: "tables" | "tables-and-lists";
   assistantTranscriptRoleHeaders?: boolean;
   linkify?: boolean;
   enableSpoilers?: boolean;
@@ -246,7 +248,8 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     (options.enableSpoilers ? 16 : 0) |
     (options.tableMode && options.tableMode !== "off" ? 32 : 0) |
     (options.autolink === false ? 64 : 0) |
-    (options.allowAllLinkSchemes ? 128 : 0);
+    (options.allowAllLinkSchemes ? 128 : 0) |
+    (options.blockBoundaries === "tables-and-lists" ? 256 : options.blockBoundaries ? 512 : 0);
   const prepared = markdownParsers.get(key);
   if (prepared) {
     return prepared;
@@ -299,6 +302,13 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
   }
   if (options.allowAllLinkSchemes) {
     md.validateLink = () => true;
+  }
+  if (options.blockBoundaries) {
+    installStrictBoundaries(
+      md,
+      Boolean(options.tableMode && options.tableMode !== "off"),
+      options.blockBoundaries === "tables-and-lists",
+    );
   }
   markdownParsers.set(key, md);
   return md;

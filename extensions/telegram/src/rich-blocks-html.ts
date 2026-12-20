@@ -32,13 +32,6 @@ const INLINE_STYLE_TAGS: Record<
   sup: "superscript",
 };
 
-export function isTelegramInlineTag(name: string): boolean {
-  return (
-    Object.hasOwn(INLINE_STYLE_TAGS, name) ||
-    ["a", "span", "tg-math", "tg-emoji", "tg-time"].includes(name)
-  );
-}
-
 type RichTextDateTimeFormat = Extract<RichText, { type: "date_time" }>["date_time_format"];
 const MAX_TELEGRAM_UNIX_TIME = 2 ** 31 - 1;
 
@@ -54,17 +47,6 @@ export function parseHtmlAttrs(raw: string): Map<string, string> {
     }
   }
   return attrs;
-}
-
-export function isLiteralTelegramHtmlChild(
-  parent: string | undefined,
-  tag: { name: string; closing: boolean },
-) {
-  return (
-    (parent === "code" || parent === "pre") &&
-    !(tag.closing && tag.name === parent) &&
-    !(parent === "pre" && !tag.closing && tag.name === "code")
-  );
 }
 
 export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
@@ -86,7 +68,9 @@ export function parseHtmlFragment(ir: MarkdownIR): HtmlNode[] {
     const parent = stack.at(-1);
     if (
       literalRanges.some((range) => tag.start >= range.start && tag.start < range.end) ||
-      isLiteralTelegramHtmlChild(parent?.name, tag)
+      ((parent?.name === "code" || parent?.name === "pre") &&
+        !(tag.closing && tag.name === parent.name) &&
+        !(parent.name === "pre" && !tag.closing && tag.name === "code"))
     ) {
       continue;
     }
