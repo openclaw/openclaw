@@ -321,7 +321,10 @@ it("holds an ID switch while a legacy worker retains processes without lineage",
   };
   const observeProcesses = vi
     .fn()
-    .mockResolvedValueOnce({ processes: [{ status: "running" }], truncated: false })
+    .mockResolvedValueOnce({
+      processes: [{ status: "running", processId: "build-1", tail: "private" }],
+      truncated: false,
+    })
     .mockResolvedValueOnce({ processes: [], truncated: false });
   await invokeChatAbortHandler({
     context: createChatAbortContext({
@@ -342,7 +345,11 @@ it("holds an ID switch while a legacy worker retains processes without lineage",
           openclawIdLineage: { clawId: "old", rootPub: "root" },
           stopReason: "access-removed",
         });
-      expect(await stop()).toEqual({ status: "unconfirmed", workerIds: [placement.environmentId] });
+      expect(await stop()).toEqual({
+        status: "unconfirmed",
+        workerIds: [placement.environmentId],
+        runningProcesses: [{ workerId: "worker", processId: "build-1" }],
+      });
       expect(await stop()).toEqual({ status: "stopped" });
     },
   });

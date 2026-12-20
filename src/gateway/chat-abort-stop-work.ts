@@ -49,7 +49,14 @@ import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-p
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
-import { stopWorkerProcessesStartedBy } from "./worker-environments/stop-requester-processes.js";
+import {
+  stopWorkerProcessesStartedBy,
+  type RunningWorkerProcess,
+} from "./worker-environments/stop-requester-processes.js";
+
+export type OperatorStopResult = GatewayAccessGrantTerminationResult & {
+  runningProcesses?: RunningWorkerProcess[];
+};
 
 type AccessLossStopReason = "access-removed" | "access-reduced";
 
@@ -75,7 +82,7 @@ export function stopWorkStartedBy(selector: ScheduledWorkSelector): { stopReques
 export function stopWorkStartedBy(
   context: GatewayRequestContext,
   params: OperatorStopParams,
-): Promise<GatewayAccessGrantTerminationResult>;
+): Promise<OperatorStopResult>;
 export function stopWorkStartedBy(
   ...args: [ScheduledWorkSelector] | [GatewayRequestContext, OperatorStopParams]
 ) {
@@ -95,7 +102,7 @@ export function stopWorkStartedBy(
 async function stopOperatorWork(
   context: GatewayRequestContext,
   params: OperatorStopParams,
-): Promise<GatewayAccessGrantTerminationResult> {
+): Promise<OperatorStopResult> {
   const { session: selectedSession } = params;
   const startedBy = (
     identity: { sessionKey?: string; agentId?: string; sessionId?: string; storePath?: string },
@@ -157,7 +164,7 @@ async function stopOperatorWork(
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
   const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown): { unconfirmed: boolean; workerIds: string[] } => {
+    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
       settlementFailures.push(error);
       context.logGateway.warn(
         `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
@@ -165,7 +172,7 @@ async function stopOperatorWork(
       return { unconfirmed: true, workerIds: [] };
     },
   );
-  const { workerIds } = workerResult;
+  const { workerIds, runningProcesses } = workerResult;
   const bySession = new Map<
     string,
     {
@@ -277,7 +284,11 @@ async function stopOperatorWork(
     }
   }
   return settlementFailures.length || workerResult.unconfirmed
-    ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
+    ? {
+        status: "unconfirmed",
+        ...(workerIds.length ? { workerIds } : {}),
+        ...(runningProcesses ? { runningProcesses } : {}),
+      }
     : { status: "stopped" };
 }
 

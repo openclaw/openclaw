@@ -172,27 +172,32 @@ async function lookup(
   return "live";
 }
 
+export type SwitchAttempt = "initial" | "recovery" | "blocked";
+
 export async function resolveSwitch(
   change: UpgradeSwitch,
-  initial: boolean,
+  attempt: SwitchAttempt,
   signal: AbortSignal,
   stateDir: string,
 ): Promise<"retiring" | "failed" | "available" | "switching"> {
   try {
+    const pastCutoff = Date.now() >= change.expiresAtMs + 60_000;
+    if (attempt === "blocked" && !pastCutoff) {
+      return "switching";
+    }
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     deadline.throwIfAborted();
-    if (!initial) {
-      const pastCutoff = Date.now() >= change.expiresAtMs + 60_000;
+    if (attempt !== "initial") {
       const state = await lookup(change, deadline, stateDir);
       if (state !== "live") {
-        return state;
+        return attempt === "blocked" && state === "retiring" ? "switching" : state;
       }
       if (pastCutoff) {
         return "available";
       }
-      if (Date.now() >= change.expiresAtMs + 60_000) {
-        return "switching";
-      }
+    }
+    if (Date.now() >= change.expiresAtMs) {
+      return "switching";
     }
     const response = await fetch(new URL("/v2/claws", change.succession.body.audience), {
       method: "POST",

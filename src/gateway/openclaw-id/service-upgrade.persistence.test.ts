@@ -20,6 +20,7 @@ import {
   getRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -127,7 +128,7 @@ async function start(
   const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
   const alerts = vi.fn();
   const close = vi.fn();
-  const stopWork = vi.fn(async (): Promise<{ status: "stopped" | "unconfirmed" }> => ({
+  const stopWork = vi.fn(async (): Promise<OperatorStopResult> => ({
     status: "stopped",
   }));
   const stopJobs = vi.fn(async () => {});
@@ -469,7 +470,11 @@ for (const scenario of [
         throw new Error("No registration lease in fixture");
       });
       if (scenario === "unconfirmed") {
-        stopWork.mockResolvedValue({ status: "unconfirmed" });
+        stopWork.mockResolvedValue({
+          status: "unconfirmed",
+          workerIds: ["worker-17"],
+          runningProcesses: [{ workerId: "worker-17", processId: "build-1" }],
+        });
       }
       if (scenario === "retiring") {
         suspend.mockRejectedValueOnce(new Error("interrupted"));
@@ -611,6 +616,16 @@ for (const scenario of [
         return;
       }
       if (scenario === "unconfirmed") {
+        const status = (await rpc({}, "openclawId.status"))[1];
+        expect(status.upgrade).toMatchObject({
+          state: "switching",
+          reason: expect.stringMatching(/stop.*worker-17.*build-1/i),
+        });
+        for (const caller of ["remote", "reader"] as const) {
+          expect(JSON.stringify((await rpc({}, "openclawId.status", caller))[1])).not.toContain(
+            "worker-17",
+          );
+        }
         expect(posts).toHaveLength(0);
         expect((await readStoredClaw())?.upgrade?.state).toBe("switching");
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(false);
@@ -676,10 +691,11 @@ for (const scenario of [
         initial = false;
         if (scenario === "retry" || scenario === "expired") {
           vi.spyOn(Date, "now").mockReturnValue(
-            approval.expiresAtMs + (scenario === "expired" ? 60001 : 59999),
+            approval.expiresAtMs + (scenario === "expired" ? 60001 : -1),
           );
         }
         if (scenario === "expired") {
+          stopWork.mockResolvedValue({ status: "unconfirmed", workerIds: ["offline-worker"] });
           const paused = (await readStoredClaw())!;
           await writeStoredClaw({
             ...paused,

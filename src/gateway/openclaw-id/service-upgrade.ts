@@ -9,7 +9,7 @@ import { freshMemberGrant, requireRole } from "./live-membership.js";
 import { createProductionAuthority } from "./production-authority.js";
 import type { OpenClawIdEffects } from "./service.js";
 import { formerPeople, retirePredecessor, upgradeImpact } from "./upgrade-retirement.js";
-import { prepareSwitch, resolveSwitch } from "./upgrade-switch.js";
+import { prepareSwitch, resolveSwitch, type SwitchAttempt } from "./upgrade-switch.js";
 
 async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
   if (!record.authority || !record.discovery.owner_account_id) {
@@ -47,6 +47,7 @@ export async function describeProtocol(
   offered: "v1" | "v2",
   scheduler: ResetScheduler | undefined,
   localAdmin?: OpenClawIdAuthority,
+  hold?: string,
 ) {
   const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
   const pending = Boolean(record?.pending_unlinks?.length);
@@ -60,6 +61,9 @@ export async function describeProtocol(
           ...(localAdmin &&
           (state === "available" || state === "preparing" || state === "confirmed")
             ? { members: await eligibleMembers(record, localAdmin) }
+            : {}),
+          ...(localAdmin && hold && (state === "switching" || state === "retiring")
+            ? { reason: hold }
             : {}),
           ...(state === "failed"
             ? {
@@ -258,7 +262,7 @@ export async function discardAttempt(
 
 export async function advanceUpgrade(
   owner: OpenClawIdAuthority,
-  initial: boolean,
+  attempt: SwitchAttempt,
   signal: AbortSignal,
   stateDir: string,
   scheduler: ResetScheduler | undefined,
@@ -273,7 +277,7 @@ export async function advanceUpgrade(
   }
   const change = stage.change;
   if (stage.state === "switching") {
-    const state = await resolveSwitch(change, initial, signal, stateDir);
+    const state = await resolveSwitch(change, attempt, signal, stateDir);
     if (state === "switching") {
       return "pending";
     }

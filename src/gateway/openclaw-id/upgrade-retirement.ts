@@ -148,7 +148,15 @@ export async function quiescePredecessor(
   guard();
   const result = await effects.stopPredecessorWork(source);
   if (result.status !== "stopped") {
-    throw new Error("OpenClaw ID predecessor work cancellation unconfirmed");
+    const workers = result.workerIds?.map((workerId) => {
+      const ids = result.runningProcesses
+        ?.filter((row) => row.workerId === workerId)
+        .map((row) => row.processId);
+      return ids?.length ? `${workerId} (${ids.join(", ")})` : workerId;
+    });
+    return workers?.length
+      ? `Reconnect unavailable workers and stop running background processes on: ${workers.join(", ")}.`
+      : "Stop remaining background work and reconnect unavailable workers to finish the upgrade.";
   }
 }
 

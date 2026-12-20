@@ -125,7 +125,7 @@ it("hands the current v1 binding to the exact setup and accepts only its publish
     predecessor: { unlink: change.unlink, succession: change.succession },
   });
   network.mockResolvedValueOnce(Response.json(target, { status: 201 }));
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("retiring");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("retiring");
   expect(network).toHaveBeenCalledExactlyOnceWith(
     new URL("/v2/claws", audience),
     expect.objectContaining({
@@ -165,16 +165,16 @@ it("remains closed after a refusal, lost or unrecognized response", async () => 
     .mockResolvedValueOnce(Response.json({ error: { code: "conflict" } }, { status: 409 }))
     .mockResolvedValueOnce(Response.json({}, { status: 503 }))
     .mockResolvedValueOnce(Response.json({ checkpoint: {} }, { status: 201 }));
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("switching");
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("switching");
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("switching");
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("switching");
 });
 
 it("recovers a lost response from the exact signed tombstone, never from a different handover", async () => {
   const { stateDir, prepare, network } = await setup();
   const change = await prepare();
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("switching");
   const gone = (succession?: unknown) =>
     Response.json(
       { error: { code: "unlinked", unlink: change.unlink, succession } },
@@ -185,24 +185,29 @@ it("recovers a lost response from the exact signed tombstone, never from a diffe
     .mockResolvedValueOnce(gone())
     .mockResolvedValueOnce(gone({ ...change.succession, signature: "different" }));
   expect(change).not.toHaveProperty("stateDir");
-  expect(await resolveSwitch(structuredClone(change), false, signal, `${stateDir}/missing`)).toBe(
-    "retiring",
-  );
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("failed");
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("failed");
+  expect(
+    await resolveSwitch(structuredClone(change), "recovery", signal, `${stateDir}/missing`),
+  ).toBe("retiring");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("failed");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("failed");
   expect(network).toHaveBeenCalledTimes(4);
+  vi.spyOn(Date, "now").mockReturnValue(change.expiresAtMs + 60_000);
+  network.mockResolvedValueOnce(gone(change.succession));
+  expect(await resolveSwitch(change, "blocked", signal, stateDir)).toBe("switching");
 });
 
 it("signs the registration lookup and resends exactly the saved request only for a live predecessor", async () => {
   const { stateDir, prepare, network, registration, target, expiresAtMs } = await setup();
   const change = await prepare();
-  expect(await resolveSwitch(change, true, signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "initial", signal, stateDir)).toBe("switching");
   network
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(Response.json(registration))
     .mockResolvedValueOnce(Response.json(target));
-  vi.spyOn(Date, "now").mockReturnValue(expiresAtMs + 59_999);
-  expect(await resolveSwitch(structuredClone(change), false, signal, stateDir)).toBe("retiring");
+  vi.spyOn(Date, "now").mockReturnValue(expiresAtMs - 1);
+  expect(await resolveSwitch(structuredClone(change), "recovery", signal, stateDir)).toBe(
+    "retiring",
+  );
   expect(network.mock.calls[1]?.[0]).toEqual(
     new URL(`/v1/claws/${registration.claw_id}/descriptor`, audience),
   );
@@ -233,10 +238,10 @@ it("requires a live matching registration after the cutoff before allowing v1", 
     )
     .mockResolvedValueOnce(Response.json({}, { status: 404 }))
     .mockResolvedValueOnce(Response.json({ descriptor: registration.descriptor }));
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("switching");
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("switching");
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("switching");
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("available");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("available");
   expect(network).toHaveBeenCalledTimes(5);
 });
 
@@ -248,6 +253,17 @@ it("does not resume or resend if the live lookup straddles the cutoff", async ()
     clock.mockReturnValue(expiresAtMs + 60_000);
     return Response.json({ descriptor: registration.descriptor });
   });
-  expect(await resolveSwitch(change, false, signal, stateDir)).toBe("switching");
+  expect(await resolveSwitch(change, "recovery", signal, stateDir)).toBe("switching");
   expect(network).toHaveBeenCalledTimes(1);
+});
+
+it("does not post an expired approval, even on the first attempt", async () => {
+  const { stateDir, prepare, network, registration, expiresAtMs } = await setup();
+  const change = await prepare();
+  vi.spyOn(Date, "now").mockReturnValue(expiresAtMs);
+  network.mockImplementation(async () => Response.json(registration));
+  for (const attempt of ["initial", "recovery"] as const) {
+    expect(await resolveSwitch(change, attempt, signal, stateDir)).toBe("switching");
+  }
+  expect(network.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
 });

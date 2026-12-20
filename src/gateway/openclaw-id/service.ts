@@ -10,6 +10,7 @@ import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
+import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
@@ -53,7 +54,7 @@ export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
-  stopPredecessorWork?: (lineage: RootLineage) => Promise<{ status: "stopped" | "unconfirmed" }>;
+  stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],
@@ -141,6 +142,7 @@ export function createOpenClawIdService(params: {
     })());
   };
   const switchLifetime = new AbortController();
+  let upgradeHold: string | undefined;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let staging: ReturnType<typeof import("./service-upgrade.js").stageUpgrade> | undefined;
   const paused = () => {
@@ -557,17 +559,23 @@ export function createOpenClawIdService(params: {
       try {
         if (predecessor?.upgrade?.state === "switching") {
           const { quiescePredecessor } = await import("./upgrade-retirement.js");
-          await quiescePredecessor(predecessor, params.resetScheduler?.(), await getEffects(), () =>
-            switchLifetime.signal.throwIfAborted(),
+          upgradeHold = await quiescePredecessor(
+            predecessor,
+            params.resetScheduler?.(),
+            await getEffects(),
+            () => switchLifetime.signal.throwIfAborted(),
           );
         }
+      } catch {
+        upgradeHold =
+          "Check the automation scheduler and reconnect unavailable workers so the Gateway can confirm that work has stopped.";
       } finally {
         await stopRuntime();
       }
       const { advanceUpgrade } = await import("./service-upgrade.js");
       const result = await advanceUpgrade(
         owner,
-        initial,
+        upgradeHold ? "blocked" : initial ? "initial" : "recovery",
         switchLifetime.signal,
         params.getStateDir(),
         params.resetScheduler?.(),
@@ -577,6 +585,7 @@ export function createOpenClawIdService(params: {
         retry();
         return;
       }
+      upgradeHold = undefined;
       if (result === "closed") {
         status = { state: "failed", reason: "Discovery did not confirm the OpenClaw ID successor" };
         return;
@@ -1184,6 +1193,7 @@ export function createOpenClawIdService(params: {
         params.getConfig()?.protocol ?? "v1",
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
+        upgradeHold,
       );
     },
     async formerPeople(dismiss: boolean, guard: () => void) {
