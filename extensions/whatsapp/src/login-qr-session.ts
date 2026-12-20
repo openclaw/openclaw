@@ -42,6 +42,7 @@ const activeLogins = new Map<string, QrLogin>();
 
 export class LoginStart {
   private readonly starts: Set<LoginStart>;
+  previousQrClosed = false;
   readonly isRetry: boolean;
   readonly finished = createDeferred<void>();
   replacement?: LoginStart;
@@ -70,8 +71,7 @@ export class LoginStart {
     if (active !== this) {
       this.assertPending();
     }
-    const pending = startingLogins.get(this.accountId) ?? [];
-    for (const other of [active, ...pending]) {
+    for (const other of [active, ...(startingLogins.get(this.accountId) ?? [])]) {
       if (other === this && cause === "published") {
         break;
       }
@@ -106,7 +106,8 @@ export class LoginStart {
 }
 
 export const getActiveLogin = (accountId: string) => activeLogins.get(accountId);
-
+export const isLoginFresh = ({ expiresAt }: QrLogin) =>
+  expiresAt !== undefined && Date.now() < expiresAt;
 export const getLoginStart = (id: string) =>
   activeLogins.get(id)?.start ?? startingLogins.get(id)?.values().next().value;
 
@@ -118,14 +119,14 @@ export function closeLogin(login: QrLogin | undefined) {
   login.ready.resolve("ended");
   if (activeLogins.get(login.start.accountId) === login) {
     activeLogins.delete(login.start.accountId);
+    for (const pending of startingLogins.get(login.start.accountId) ?? []) {
+      pending.previousQrClosed = true;
+    }
   }
   if (!login.sock?.ws?.isClosed && !login.sock?.ws?.isClosing) {
     closeWaSocket(login.sock);
   }
 }
-
-export const isLoginFresh = ({ expiresAt }: QrLogin) =>
-  expiresAt !== undefined && Date.now() < expiresAt;
 
 async function updateLoginQrState(login: QrLogin, qr: string) {
   const render = renderQrPngDataUrl(qr);
@@ -177,9 +178,8 @@ export async function openQrLogin(opts: {
 }) {
   const { accountId, authDir, isLegacyAuthDir } = opts.account;
   const socketTiming = resolveWhatsAppSocketTiming();
-  const ready = createDeferred<LoginOutcome>();
   const login: QrLogin = {
-    ready,
+    ready: createDeferred<LoginOutcome>(),
     lifetime: new AbortController(),
     start: opts.start,
     authDir,
@@ -194,7 +194,7 @@ export async function openQrLogin(opts: {
   const qrTimer = setTimeout(() => {
     expired = true;
     if (!login.qrRenderPromise) {
-      ready.resolve("timeout");
+      login.ready.resolve("timeout");
     }
   }, timeoutMs);
   const attach = (sock: WaSocket) => {
@@ -249,7 +249,7 @@ export async function openQrLogin(opts: {
             login.qrDataUrl = undefined;
             login.qrRenderPromise = undefined;
             if (expired) {
-              ready.resolve("timeout");
+              login.ready.resolve("timeout");
             }
           }
           throw err;
@@ -259,7 +259,7 @@ export async function openQrLogin(opts: {
     await opts.beforeBootstrapPersistence();
     while (true) {
       const update = login.qrDataUrl ? undefined : login.qrUpdate.promise;
-      const outcome = await Promise.race([ready.promise, update]);
+      const outcome = await Promise.race([login.ready.promise, update]);
       if (login.lifetime.signal.aborted) {
         return { message: opts.start.cancellation ?? QR_UNAVAILABLE };
       }

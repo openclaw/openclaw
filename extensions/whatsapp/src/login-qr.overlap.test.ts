@@ -8,7 +8,6 @@ import * as session from "./session.js";
 vi.mock(import("./qr-image.js"), () => ({
   renderQrPngDataUrl: vi.fn(async (qr: string) => `image:${qr}`),
 }));
-
 vi.mock(import("./session.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   createWaSocket: vi.fn(),
@@ -53,7 +52,6 @@ beforeEach(({ task }) => {
     await expect(waitForWebLogin({ accountId })).resolves.toMatchObject({ connected: true });
   };
 });
-
 afterEach(() => vi.useRealTimers());
 
 async function holdFirstLogin() {
@@ -222,17 +220,19 @@ it("closes an expired QR even when the retry socket fails", async () => {
   expect(close).toHaveBeenCalledOnce();
 });
 
-it("keeps a retry pending across QR reuse and confirms its scan for both waiters", async () => {
+it.each(["pending", "active", "waiting"])("follows a forced retry from %s", async (phase) => {
   const opening = createAsyncGate();
   const checking = createAsyncGate();
-  const closeFirst = queueSocket("first", opening.wait);
-  const closeRetry = queueSocket("retry");
+  const closeFirst = queueSocket("first", phase === "pending" ? opening.wait : undefined);
+  const closeRetry = queueSocket("retry", checking.wait);
   const first = startWebLoginWithQr({ accountId });
-  await opening.entered;
-  const early = waitForWebLogin({ accountId });
-  const beforeCredentialPersistence = checking.wait;
-  const retry = startWebLoginWithQr({ accountId, force: true, beforeCredentialPersistence });
+  await (phase === "pending" ? opening.entered : first);
+  const waiting = phase === "waiting" ? waitForWebLogin({ accountId }) : undefined;
+  await nextTask();
+  const retry = startWebLoginWithQr({ accountId, force: true });
   await checking.entered;
+  const early = waiting ?? waitForWebLogin({ accountId });
+  await nextTask();
   opening.release();
   expect((await first).qrDataUrl).toBe("image:first");
   expect((await startWebLoginWithQr({ accountId })).qrDataUrl).toBe("image:first");

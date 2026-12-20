@@ -152,7 +152,7 @@ async function startLogin(
 async function checkLinkedLogin(login: QrLogin) {
   const auth = await readWebAuthExistsForDecision(login.authDir);
   if (auth.outcome === "stable" && !auth.exists) {
-    login.error = LINK_CLEARED;
+    login.start.cancellation = LINK_CLEARED;
     closeLogin(login);
   }
   return auth.outcome;
@@ -175,7 +175,7 @@ export async function waitForWebLogin(
   const cfg = await captureRuntimeConfigAsyncReader()();
   const { accountId } = resolveWhatsAppAccount({ cfg, accountId: opts.accountId });
   let start = getLoginStart(accountId);
-  const followReplacements = start?.isPending();
+  const followReplacements = !currentQrDataUrl || start?.isPending();
   const connectedAtEntry = start?.session?.connected ? start.session : undefined;
   const deadline = performance.now() + resolveTimerTimeoutMs(opts.timeoutMs, 120_000, 1000);
   let login: QrLogin | undefined;
@@ -189,6 +189,9 @@ export async function waitForWebLogin(
       continue;
     }
     if (start?.isPending()) {
+      if (currentQrDataUrl && start.previousQrClosed) {
+        return qrExpired();
+      }
       if (await raceWithTimeout(start.finished.promise, remaining, () => true)) {
         break;
       }
@@ -200,35 +203,43 @@ export async function waitForWebLogin(
     if (!start?.session) {
       return qrExpired("No active WhatsApp login in progress.");
     }
-    if (login !== start.session && !isLoginFresh(start.session)) {
-      closeLogin(start.session);
-      return qrExpired("The WhatsApp QR code expired. Start a new login to get another code.");
-    }
+    const expired = login !== start.session && !isLoginFresh(start.session);
     login = start.session;
     const { signal } = login.lifetime;
-    const onClose = { signal, onAbort: () => "closed" as const };
-    if (login.error) {
+    if (expired || login.error !== undefined || signal.aborted) {
+      closeLogin(login);
+      const canRetry = followReplacements && !start.cancellation && !login.confirmation;
+      const next = canRetry && getLoginStart(accountId);
+      if (next) {
+        start = next;
+        continue;
+      }
+      if (expired) {
+        return qrExpired("The WhatsApp QR code expired. Start a new login to get another code.");
+      }
+      if (login.error === undefined) {
+        return login.confirmation ?? qrExpired(start.cancellation);
+      }
       const loggedOut = login.errorStatus === 401;
       const message = loggedOut
         ? WHATSAPP_LOGGED_OUT_QR_MESSAGE
         : `WhatsApp login failed: ${login.error}`;
-      closeLogin(login);
       logInfo(message);
       runtime.log(danger(message));
       return loggedOut
         ? { connected: false, code: "signed-out", message }
         : { connected: false, message };
     }
-
-    if (login === connectedAtEntry && !signal.aborted) {
+    const onClose = { signal, onAbort: () => "closed" as const };
+    if (login === connectedAtEntry) {
       const check = checkLinkedLogin(login);
       const state = await raceWithTimeout(check, remaining, () => "unstable", onClose);
-      if (state === "unstable" && !signal.aborted) {
+      if (signal.aborted) {
+        continue;
+      }
+      if (state === "unstable") {
         break;
       }
-    }
-    if (signal.aborted) {
-      return login.confirmation ?? qrExpired(login.error);
     }
     if (login.connected) {
       login.confirmation = { connected: true, message: "✅ Linked! WhatsApp is ready." };
@@ -238,7 +249,6 @@ export async function waitForWebLogin(
       qrLinkedAccounts.add(accountId);
       return login.confirmation;
     }
-
     if (login.qrDataUrl && currentQrDataUrl && login.qrDataUrl !== currentQrDataUrl) {
       return {
         connected: false,
@@ -247,17 +257,10 @@ export async function waitForWebLogin(
       };
     }
 
-    const result = await raceWithTimeout(
-      Promise.race([login.waitPromise.then(() => "done" as const), login.qrUpdate.promise]),
-      remaining,
-      () => "timeout" as const,
-      onClose,
-    );
+    const update = Promise.race([login.waitPromise, login.qrUpdate.promise]);
+    const result = await raceWithTimeout(update, remaining, () => "timeout", onClose);
     if (result === "timeout") {
       break;
-    }
-    if (result === "done" && !login.connected && !login.error) {
-      return qrExpired();
     }
   }
   return {

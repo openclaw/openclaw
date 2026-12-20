@@ -1,14 +1,22 @@
-import { EventEmitter } from "node:events";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMockBaileys } from "../../../test/mocks/baileys.js";
 import { createAsyncGate } from "../../test-support/async-gate.test-support.js";
 import { resolveWhatsAppAuthDir } from "./accounts.js";
-import * as credsFiles from "./creds-files.js";
 import { startWebLoginWithQr, waitForWebLogin } from "./login-qr.js";
+import {
+  connectWithSavedLink,
+  createSocketQueue,
+  disconnect,
+  expectExpiredQr,
+  expectLinkState,
+  expectRetired,
+  saveCredentials,
+  holdNextCredentialRead,
+  type LoginSocket,
+} from "./login-qr.test-support.js";
 import { renderQrPngDataUrl } from "./qr-image.js";
-import { readWebAuthExistsForDecision, waitForCredsSaveQueue } from "./session.js";
 
 const makeSocket = vi.hoisted(() => vi.fn());
 vi.mock(import("./qr-image.js"), { spy: true });
@@ -18,9 +26,8 @@ vi.mock(import("./session.runtime.js"), async (importOriginal) => ({
   makeWASocket: makeSocket,
 }));
 
+const { nextSocket, restartSocket } = createSocketQueue(makeSocket);
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-const linked = { outcome: "stable", exists: true };
-const unlinked = { outcome: "stable", exists: false };
 
 let accountId: string;
 beforeEach(({ task }) => {
@@ -35,59 +42,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function holdNextCredentialRead() {
-  const read = createAsyncGate();
-  const readFile = credsFiles.readWebCredsJsonRaw;
-  vi.spyOn(credsFiles, "readWebCredsJsonRaw").mockImplementationOnce(async (path) => {
-    const contents = await readFile(path);
-    await read.wait();
-    return contents;
-  });
-  return read;
-}
-
-function nextSocket(beforeOpen?: () => void) {
-  const ws = {
-    isClosed: false,
-    close: vi.fn(() => {
-      ws.isClosed = true;
-    }),
-  };
-  const socket = { ev: new EventEmitter(), ws };
-  const opened = Promise.withResolvers<typeof socket>();
-  makeSocket.mockImplementationOnce(() => {
-    beforeOpen?.();
-    setImmediate(() => opened.resolve(socket));
-    return socket;
-  });
-  return opened.promise;
-}
-
 type StartOptions = Parameters<typeof startWebLoginWithQr>[0];
-type LoginSocket = Awaited<ReturnType<typeof nextSocket>>;
 
-function disconnect(socket: LoginSocket, statusCode: 401 | 408 | 515) {
-  const error = Object.assign(new Error("Disconnected"), { output: { statusCode } });
-  socket.ev.emit("connection.update", { connection: "close", lastDisconnect: { error } });
-}
-
-function restartSocket(socket: LoginSocket, statusCode: 401 | 515) {
-  const opening = nextSocket();
-  disconnect(socket, statusCode);
-  return opening;
-}
-
-async function confirmScan(socket: LoginSocket) {
+async function confirmScan(socket: LoginSocket, waiting?: ReturnType<typeof waitForWebLogin>) {
   socket.ev.emit("creds.update", {});
   socket.ev.emit("connection.update", { connection: "open" });
-  expect((await waitForWebLogin({ accountId })).connected).toBe(true);
+  expect((await (waiting ?? waitForWebLogin({ accountId }))).connected).toBe(true);
   expect(socket.ws.close).toHaveBeenCalledOnce();
-}
-
-async function saveCredentials(socket: LoginSocket, authDir: string) {
-  socket.ev.emit("creds.update", {});
-  await waitForCredsSaveQueue(authDir);
-  expect(await readWebAuthExistsForDecision(authDir)).toEqual(linked);
 }
 
 async function startPendingLogin(opts?: StartOptions) {
@@ -101,14 +62,6 @@ async function startPendingLogin(opts?: StartOptions) {
     await saveCredentials(socket, authDir);
   }
   return { socket, authDir, first, saveLink };
-}
-
-async function expectRetired(socket: LoginSocket, authDir: string) {
-  expect(socket.ws.close).toHaveBeenCalledOnce();
-  expect(await readWebAuthExistsForDecision(authDir)).toEqual(unlinked);
-  socket.ev.emit("creds.update", {});
-  await waitForCredsSaveQueue(authDir);
-  expect(await readWebAuthExistsForDecision(authDir)).toEqual(unlinked);
 }
 
 it("prevents a pairing restart from restoring credentials after a forced relink", async () => {
@@ -176,6 +129,22 @@ it("lets a retry still reading auth reuse the fresh QR after logout", async () =
   await confirmScan(recovery);
 });
 
+it("follows a recovery while the connected QR is checking its saved link", async () => {
+  const initial = await startPendingLogin();
+  await initial.saveLink();
+  await connectWithSavedLink(initial.socket);
+
+  const retry = await startPendingLogin();
+  const read = holdNextCredentialRead();
+  const waiting = waitForWebLogin({ accountId, timeoutMs: 2000 });
+  await read.entered;
+  retry.socket.ev.emit("connection.update", { connection: "open" });
+  const result = await waiting;
+  read.release();
+  expect((await retry.first).connected).toBe(true);
+  expect(result.connected).toBe(true);
+});
+
 it("expires a wait on logout while the previous connection is still reading credentials", async () => {
   const { socket, saveLink } = await startPendingLogin();
   await saveLink();
@@ -200,7 +169,7 @@ it("discards a disconnected retry QR after clearing the previous link", async ()
   const beforeCredentialPersistence = vi.fn(async () => {});
   const retry = await startPendingLogin({ force: true, beforeCredentialPersistence });
   expect(socket.ws.close).toHaveBeenCalledOnce();
-  expect(await readWebAuthExistsForDecision(authDir)).toEqual(unlinked);
+  await expectLinkState(authDir, false);
 
   const checking = createAsyncGate();
   beforeCredentialPersistence.mockImplementationOnce(checking.wait);
@@ -220,28 +189,34 @@ it("discards a disconnected retry QR after clearing the previous link", async ()
 });
 
 it.each([
-  ["second", "scan"],
-  ["second", "recovery"],
-  ["first", "scan"],
-  ["first", "recovery"],
-  ["second", "qr-then-recovery"],
-])("connects an early wait on the %s socket via %s", async (which, mode) => {
+  ["second", "scan", "pending"],
+  ["second", "recovery", "pending"],
+  ["first", "scan", "pending"],
+  ["first", "recovery", "pending"],
+  ["second", "recovery", "shown"],
+  ["second", "scan", "disconnected"],
+])("connects via %s %s with first QR %s", async (which, mode, phase) => {
   const first = await startPendingLogin();
   const second = await startPendingLogin();
   const [winner, other] = which === "first" ? [first, second] : [second, first];
   const waiting = waitForWebLogin({ accountId, timeoutMs: 5000 });
   await nextTask();
-  if (mode === "qr-then-recovery") {
+  if (phase !== "pending") {
     await first.saveLink();
+  }
+  if (phase === "disconnected") {
+    disconnect(first.socket, 500);
+    await nextTask();
+    await expectExpiredQr(accountId, (await first.first).qrDataUrl);
   }
   await (mode === "scan" ? winner.saveLink() : saveCredentials(winner.socket, winner.authDir));
   winner.socket.ev.emit("connection.update", { connection: "open" });
   expect((await waiting).connected).toBe(true);
   expect(other.socket.ws.close).toHaveBeenCalledOnce();
   disconnect(other.socket, 401);
-  expect(Boolean((await other.first).qrDataUrl)).toBe(mode === "qr-then-recovery");
+  expect(Boolean((await other.first).qrDataUrl)).toBe(phase !== "pending");
   await nextTask();
-  expect(await readWebAuthExistsForDecision(winner.authDir)).toEqual(linked);
+  await expectLinkState(winner.authDir, true);
 });
 
 it.each(["auth", "socket"])("keeps early waits attached during %s startup", async (phase) => {
@@ -266,10 +241,23 @@ it.each(["auth", "socket"])("keeps early waits attached during %s startup", asyn
   const shown = (await first).qrDataUrl;
   expect(shown).toBeTruthy();
   expect((await refresh).qrDataUrl).toBe(shown);
-  socket.ev.emit("creds.update", {});
-  socket.ev.emit("connection.update", { connection: "open" });
-  expect((await scan).connected).toBe(true);
-  expect(socket.ws.close).toHaveBeenCalledOnce();
+  await confirmScan(socket, scan);
+});
+
+it.each([0, 1001])("follows a retry across QR expiry after %i ms", async (delay) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const first = await startPendingLogin();
+  first.socket.ev.emit("connection.update", { qr: "old" });
+  const currentQrDataUrl = (await first.first).qrDataUrl;
+  vi.setSystemTime(Date.now() + 179_000);
+  const retry = await startPendingLogin({ force: true });
+  vi.setSystemTime(Date.now() + delay);
+  const waiting = waitForWebLogin({ accountId, timeoutMs: 3000 });
+  await nextTask();
+  vi.setSystemTime(Date.now() + (1001 - delay));
+  await expectExpiredQr(accountId, currentQrDataUrl);
+  await retry.saveLink();
+  await confirmScan(retry.socket, waiting);
 });
 
 it("allows three minutes to scan after socket setup", async () => {
@@ -283,6 +271,17 @@ it("allows three minutes to scan after socket setup", async () => {
   await confirmScan(socket);
 });
 
+it("confirms a timely scan when the link check finishes after expiry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { socket, saveLink } = await startPendingLogin();
+  vi.setSystemTime(Date.now() + 179_000);
+  await saveLink();
+  const waiting = waitForWebLogin({ accountId, timeoutMs: 3000 });
+  await nextTask();
+  await connectWithSavedLink(socket, () => vi.setSystemTime(Date.now() + 1001));
+  expect((await waiting).connected).toBe(true);
+});
+
 it("accepts a QR received before the timeout even if rendering finishes later", async () => {
   const render = Promise.withResolvers<string>();
   vi.mocked(renderQrPngDataUrl).mockReturnValueOnce(render.promise);
@@ -292,9 +291,7 @@ it("accepts a QR received before the timeout even if rendering finishes later", 
   expect(renderQrPngDataUrl).toHaveBeenCalledWith("slow");
   await vi.advanceTimersByTimeAsync(5000);
   render.resolve("image:slow");
-  const result = await first;
+  expect((await first).qrDataUrl).toBe("image:slow");
   vi.useRealTimers();
-
-  expect(result.qrDataUrl).toBe("image:slow");
   await confirmScan(socket);
 });
