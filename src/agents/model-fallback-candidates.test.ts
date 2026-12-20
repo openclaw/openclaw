@@ -111,16 +111,29 @@ it("keeps same-model fallbacks for distinct saved accounts", () => {
 
 describe("resolveImageFallbackCandidates", () => {
   it.each([
-    ["bare primary", undefined, "qwen2.5vl:7b", []],
-    ["override of ambiguous primary", "ollama/moondream", "qwen2.5vl:7b", ["moondream"]],
-    ["fallback alias before literal model", "ollama/moondream", "quick", ["quick"]],
-    ["unused ambiguous fallback", "ollama/qwen2.5vl:7b", "moondream", ["moondream"]],
+    ["bare primary", undefined, "moondream", "qwen2.5vl:7b", []],
+    [
+      "override of ambiguous primary",
+      "ollama/moondream",
+      "moondream",
+      "qwen2.5vl:7b",
+      ["moondream"],
+    ],
+    ["fallback alias before literal model", "ollama/moondream", "moondream", "quick", ["quick"]],
+    ["unused ambiguous fallback", "ollama/qwen2.5vl:7b", "moondream", "moondream", ["moondream"]],
+    [
+      "OpenRouter primary",
+      "ollama/moondream",
+      "openrouter/google/gemini-2.5-flash",
+      "qwen2.5vl:7b",
+      [],
+    ],
   ] as const)(
     "reaches the configured image provider: %s",
-    async (_name, modelOverride, fallback, otherModels) => {
+    async (_name, modelOverride, primary, fallback, otherModels) => {
       const cfg: OpenClawConfig = {
         ...imageConfig(
-          { primary: "moondream", fallbacks: [fallback] },
+          { primary, fallbacks: [fallback] },
           { "ollama/qwen2.5vl:7b": { alias: "quick" } },
         ),
         models: {

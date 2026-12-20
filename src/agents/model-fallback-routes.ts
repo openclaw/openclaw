@@ -32,6 +32,7 @@ import {
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
+import { resolveConfiguredOpenRouterCompatAlias } from "./model-selection-shared.js";
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 
 const log = createSubsystemLogger("model-selection");
@@ -102,7 +103,12 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
       manifestPlugins: params.manifestPlugins,
     };
     let resolved = resolveModelRefFromString(selection);
-    if (resolved && !resolved.alias && resolved.ref.model === raw.trim() && !raw.includes("/")) {
+    if (
+      resolved &&
+      !resolved.alias &&
+      !raw.includes("/") &&
+      !resolveConfiguredOpenRouterCompatAlias(selection)
+    ) {
       const matches = findConfiguredImageModelRefs({ cfg: params.cfg, ref: raw });
       if (matches.length > 1) {
         resolved = null;
