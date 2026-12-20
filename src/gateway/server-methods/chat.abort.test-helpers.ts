@@ -139,7 +139,7 @@ type ChatAbortTestContext = Record<string, unknown> & {
   logGateway: {
     info: (...args: unknown[]) => void;
     warn: (...args: unknown[]) => void;
-    isEnabled: (level: "warn") => boolean;
+    isEnabled: (level: string) => boolean;
   };
 };
 
