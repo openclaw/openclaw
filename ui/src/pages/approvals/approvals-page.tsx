@@ -506,6 +506,7 @@ export function ApprovalsPage() {
                           </InlineAlert>
                         ) : null}
                         <button
+                          style={{ flex: "none" }}
                           disabled={!view().connected || loadingMore()}
                           onClick={() => void loadPage(false)}
                         >
