@@ -495,20 +495,20 @@ export async function continueSessionQueuedInputs(
         if (!row.origin_source_json || row.consumed_event_id != null || options.ownsInput?.(row)) {
           continue;
         }
-        let wake: ScriptWakeOrigin | undefined;
+        let scriptWake: ScriptWakeOrigin | undefined;
         try {
-          wake = readScriptWakeOrigin(row, parseSessionPendingInputMessage(row.message_json));
+          scriptWake = readScriptWakeOrigin(row, parseSessionPendingInputMessage(row.message_json));
         } catch {
           continue;
         }
-        if (wake) {
-          const lookup = await readScriptWakeJob(context, wake.jobId);
+        if (scriptWake) {
+          const lookup = await readScriptWakeJob(context, scriptWake.jobId);
           assertCurrent();
           if (
             "error" in lookup
               ? lookup.retryScriptWake
               : lookup.job?.payload.kind === "script" &&
-                resolveCronJobConfigRevision(lookup.job) === wake.jobRevision
+                resolveCronJobConfigRevision(lookup.job) === scriptWake.jobRevision
           ) {
             return { ...failure, retryScriptWake: true };
           }
@@ -631,9 +631,10 @@ export async function continueSessionQueuedInputs(
     }
   };
   let flight: Promise<void> | undefined;
-  function defer(failure: QueuedInputReplayFailure): DeferredQueuedInputReplay {
+  function defer(initial: QueuedInputReplayFailure): DeferredQueuedInputReplay {
+    let failure = initial;
     return {
-      error: failure.error,
+      error: initial.error,
       get retryScriptWake() {
         return failure.retryScriptWake;
       },

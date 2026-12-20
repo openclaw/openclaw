@@ -19,6 +19,7 @@ import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
@@ -39,7 +40,6 @@ it.for([false, true])(
       const caseSuffix = humanFirst ? "-human-first" : "";
       const queuedRunId = `owner-restart-queued${caseSuffix}`;
       const reached = createDeferred();
-      const recovered = createDeferred();
       let restarted = false;
       const fixture = createChatFixture("queued-input-restart", {
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
@@ -50,16 +50,12 @@ it.for([false, true])(
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
-        async respond(body, _sessionId, response) {
+        async respond(body) {
           if (restarted) {
             if (!body.includes(wake) && !body.includes(human)) {
               return "The interrupted turn resumed.";
             }
-            const wakeTurn = body.lastIndexOf(wake) > body.lastIndexOf(human);
-            if (body.includes(human) && wakeTurn === humanFirst) {
-              response.once("finish", () => recovered.resolve());
-            }
-            return wakeTurn ? wakeAnswer : answer;
+            return body.lastIndexOf(wake) > body.lastIndexOf(human) ? wakeAnswer : answer;
           }
           reached.resolve();
           return undefined;
@@ -143,37 +139,47 @@ it.for([false, true])(
           const recorded = entry.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
+          const routeRetry = createDeferred();
           let routeRefused = false;
           const readRoute = entryReads.readSessionEntriesFromStoreInWorker;
           using routeReads = vi.spyOn(entryReads, "readSessionEntriesFromStoreInWorker");
           routeReads.mockImplementation((input, prepareSource) => {
             if (
-              !routeRefused &&
               input.sessionKeys?.includes(parent) &&
               input.sessionKeys.includes(target.sessionKey)
             ) {
-              routeRefused = true;
-              return Promise.reject(
-                new SqliteWorkerError("parent route unavailable", "unavailable"),
-              );
+              if (!routeRefused) {
+                routeRefused = true;
+                return Promise.reject(
+                  new SqliteWorkerError("parent route unavailable", "unavailable"),
+                );
+              }
+              routeRetry.resolve();
             }
             return readRoute(input, prepareSource);
           });
           using requester = vi.spyOn(dashboardAuthority, "createChatSendDashboardAuthority");
+          const start = chatDispatch.startChatDispatch;
+          using dispatch = vi.spyOn(chatDispatch, "startChatDispatch");
           if (humanFirst) {
             requester.mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
+            dispatch.mockImplementationOnce(async (params) => {
+              await withinTest(routeRetry.promise, signal);
+              return start(params);
+            });
           }
           restarted = true;
           await fixture.restart();
-          await expect(
-            withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
-            "the provider finishes the younger queued turn without a request kick",
-          ).resolves.toBeUndefined();
+          const lastInput = humanFirst ? wake : human;
           const order = humanFirst
             ? [human, answer, wake, wakeAnswer]
             : [wake, wakeAnswer, human, answer];
           await vi.waitFor(
             async () => {
+              expect(
+                fixture.requests.slice(before).some((body) => body.includes(lastInput)),
+                "the younger queued turn reaches the provider without a client request",
+              ).toBe(true);
               expect(
                 await fixture.client.request("agent.wait", {
                   runId: queuedRunId,
