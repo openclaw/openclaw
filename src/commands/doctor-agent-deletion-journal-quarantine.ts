@@ -37,7 +37,7 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 
 type JournalDatabase = Pick<OpenClawStateDatabase, "db" | "path">;
 

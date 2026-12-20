@@ -264,7 +264,7 @@ function configureManagedAlphaInstall() {
 async function approvedUninstall(pluginId: string) {
   const { executeSystemAgentOperation } = await import("../system-agent/operations.js");
   const { createSystemAgentTestRuntime } =
-    await import("../system-agent/system-agent.runtime.test-support.js");
+    await import("../setup-inference/system-agent.runtime.test-support.js");
   cli.promptYesNoMock.mockRejectedValueOnce(new cli.PromptInputClosedError());
   return executeSystemAgentOperation(
     { kind: "plugin-uninstall", pluginId },

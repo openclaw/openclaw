@@ -320,7 +320,7 @@ describe("resolvePluginRuntimeArtifact", () => {
 
   it("binds explicit bundled source selection before a built-preferred runtime loads", async () => {
     const { captureSystemAgentOwnerPluginArtifacts } =
-      await import("../system-agent/verified-inference.js");
+      await import("../setup-inference/verified-inference.js");
     const fixture = createBundledPluginFixture(".js", ["fixture"]);
     const { packageRoot } = fixture;
     write(fixture.source, 'export default { name: "fixture-source", register() {} };\n');

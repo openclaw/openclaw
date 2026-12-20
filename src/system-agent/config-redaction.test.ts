@@ -18,7 +18,7 @@ import {
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
 let pluginMetadata: SystemAgentPluginMetadataTestSnapshot | undefined;
 

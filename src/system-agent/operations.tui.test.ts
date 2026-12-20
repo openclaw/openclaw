@@ -5,8 +5,8 @@ import { runTui } from "../tui/tui.js";
 import type { SystemAgentOperation } from "./operations-parse.js";
 import { executeSystemAgentOperation, isPersistentSystemAgentOperation } from "./operations.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
-import { readLastSystemAgentAuditEntry } from "./system-agent.test-helpers.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
+import { readLastSystemAgentAuditEntry } from "../setup-inference/system-agent.test-helpers.js";
 
 // mock-isolation: Observe TUI dispatch without opening an interactive terminal or Gateway session.
 vi.mock("../tui/tui.js", () => ({ runTui: vi.fn() }));

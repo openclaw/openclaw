@@ -20,7 +20,7 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { SYSTEM_AGENT_ID } from "./agent-id.js";
+import { SYSTEM_AGENT_ID } from "../agents/system-agent-id.js";
 
 export type SystemAgentConfiguredRoute = {
   modelTarget?: "utility";

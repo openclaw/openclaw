@@ -39,7 +39,7 @@ type PromptDefaultModel = typeof import("../flows/model-picker.js").promptDefaul
 type ApplyAuthChoice = typeof import("../commands/auth-choice.apply.js").applyAuthChoice;
 type PrepareAuthChoice = typeof import("../commands/auth-choice.apply.js").prepareAuthChoice;
 type VerifySetupInferenceConfig =
-  typeof import("../system-agent/setup-inference.js").verifySetupInferenceConfig;
+  typeof import("../setup-inference/setup-inference.js").verifySetupInferenceConfig;
 type ConfigureGatewayForSetup = typeof import("./setup.gateway-config.js").configureGatewayForSetup;
 type ListSetupMigrationOptions =
   typeof import("./setup.migration-import.js").listSetupMigrationOptions;
@@ -283,7 +283,7 @@ vi.mock("./setup.migration-import.js", () => ({
 
 vi.mock("./setup.memory-import.js", () => ({ runSetupMemoryImportStep }));
 
-vi.mock("../system-agent/setup-inference.js", () => ({ verifySetupInferenceConfig }));
+vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInferenceConfig }));
 
 vi.mock("../config/config.js", async (importActual) => {
   const actual = await importActual<typeof import("../config/config.js")>();

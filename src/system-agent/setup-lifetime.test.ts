@@ -20,12 +20,12 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { executeSystemAgentOperation } from "./operations-execute.js";
 import type { SystemAgentOverview } from "./overview.js";
-import { verifySetupInferenceConfig } from "./setup-inference.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
-import { createSystemAgentPluginMetadataTestSnapshot } from "./system-agent.test-helpers.js";
+import { verifySetupInferenceConfig } from "../setup-inference/setup-inference.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
+import { createSystemAgentPluginMetadataTestSnapshot } from "../setup-inference/system-agent.test-helpers.js";
 
-vi.mock("./setup-inference.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./setup-inference.js")>()),
+vi.mock("../setup-inference/setup-inference.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-inference.js")>()),
   verifySetupInferenceConfig: vi.fn(),
 }));
 

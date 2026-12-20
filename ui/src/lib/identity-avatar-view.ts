@@ -1,4 +1,4 @@
-import { isReservedSystemAgentId } from "../../../src/system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../../../src/agents/system-agent-id.js";
 import { readCachedAvatarImageUrl, resolveAvatarImageUrl } from "./identity-avatar-loader.ts";
 import {
   resolveAvatar,

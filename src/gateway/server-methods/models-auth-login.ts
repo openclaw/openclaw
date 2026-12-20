@@ -22,7 +22,7 @@ import {
 } from "../../plugins/provider-login-options.js";
 import { createNonExitingRuntime } from "../../runtime.js";
 import { ProviderCredentialsSavedError } from "../../shared/provider-auth-result.js";
-import { toSavedAuthSetupKind } from "../../system-agent/setup-inference-core.js";
+import { toSavedAuthSetupKind } from "../../setup-inference/setup-inference-core.js";
 import { WizardSession } from "../../wizard/session.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";

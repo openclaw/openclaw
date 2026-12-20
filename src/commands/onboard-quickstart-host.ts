@@ -4,7 +4,7 @@ import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credential
 import { formatErrorMessage } from "../infra/errors.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { createQuickstartNotePrompter } from "../system-agent/setup-apply.js";
+import { createQuickstartNotePrompter } from "../setup-inference/setup-apply.js";
 import { t } from "../wizard/i18n/index.js";
 import { resolveGatewayStartupTiming } from "./gateway-startup-timing.js";
 import {

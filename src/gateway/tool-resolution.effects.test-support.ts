@@ -25,11 +25,11 @@ import {
   closeOpenClawStateDatabaseByPathAsync,
 } from "../state/openclaw-state-db-cache.js";
 import { SystemAgentChatEngine } from "../system-agent/chat-engine.js";
-import * as setupInference from "../system-agent/setup-inference.js";
+import * as setupInference from "../setup-inference/setup-inference.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
   createSystemAgentPluginMetadataTestSnapshot,
-} from "../system-agent/system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager } from "./exec-approval-manager.js";
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";

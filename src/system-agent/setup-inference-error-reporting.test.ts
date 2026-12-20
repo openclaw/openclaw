@@ -10,12 +10,12 @@ import * as pluginMetadata from "../plugins/plugin-metadata-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
-import { verifySetupInferenceConfig } from "./setup-inference-turn.js";
+import { verifySetupInferenceConfig } from "../setup-inference/setup-inference-turn.js";
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   createSystemAgentVerifiedInferenceTestFixture,
-} from "./system-agent.test-helpers.js";
-import * as verifiedInference from "./verified-inference.js";
+} from "../setup-inference/system-agent.test-helpers.js";
+import * as verifiedInference from "../setup-inference/verified-inference.js";
 
 // mock-isolation: Setup probes replace model I/O without loading the embedded runtime.
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -26,7 +26,7 @@ const { verifySetupInference, runSystemAgent, runGuidedOnboarding } = vi.hoisted
   runGuidedOnboarding: vi.fn(),
 }));
 // mock-isolation: Route verification through the controlled probe fixture, not operator config.
-vi.mock("./setup-inference.js", () => ({ verifySetupInference }));
+vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInference }));
 // mock-isolation: Observe execution admission without starting a real system-agent session.
 vi.mock("./system-agent.js", () => ({ runSystemAgent }));
 // mock-isolation: Error reporting must not launch interactive onboarding.

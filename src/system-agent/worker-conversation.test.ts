@@ -10,7 +10,7 @@ import {
 } from "../agents/session-placement-admission.js";
 import * as config from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import * as selection from "./inference-route.js";
+import * as selection from "../setup-inference/inference-route.js";
 import { runSystemAgentWorkerConversation } from "./worker-conversation.js";
 
 const cfg: OpenClawConfig = { cloudWorkers: { requiredProfile: "native" } };

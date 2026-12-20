@@ -33,12 +33,12 @@ import {
 import {
   explainPastedSystemAgentError,
   SYSTEM_AGENT_ERROR_HISTORY_TEXT,
-} from "./error-explanation.js";
+} from "../cli/explain-error.js";
 import type { SystemAgentGreetingPlanner } from "./greeting.js";
 import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
-} from "./inference-error.js";
+} from "../setup-inference/inference-error.js";
 import {
   requireSystemAgentInferenceRoute,
   requireSystemAgentPersistentApplyInference,
@@ -74,7 +74,7 @@ import {
   type SystemAgentApprovalIntent,
 } from "./operator-approval.js";
 import { loadSystemAgentOverview, type SystemAgentOverview } from "./overview.js";
-import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
+import type { SystemAgentVerifiedInferenceBinding } from "../setup-inference/verified-inference.js";
 
 export { SystemAgentWizardAnswerError } from "./chat-wizard-host.js";
 

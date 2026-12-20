@@ -101,7 +101,7 @@ export function registerSetupCommand(program: Command): void {
             "--explain-error cannot be combined with: " + unsupported.join(", ") + ".",
           );
         }
-        const { explainSystemAgentError } = await import("../../system-agent/error-explanation.js");
+        const { explainSystemAgentError } = await import("../explain-error.js");
         const reply = explainSystemAgentError(options.explainError);
         if (options.json) {
           writeRuntimeJson(defaultRuntime, { reply });

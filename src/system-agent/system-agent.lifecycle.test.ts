@@ -10,10 +10,10 @@ import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { resolveSystemAgentConfiguredRouteFromConfig } from "./inference-route.js";
+import { resolveSystemAgentConfiguredRouteFromConfig } from "../setup-inference/inference-route.js";
 import { runSystemAgent } from "./system-agent.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
-import { createSystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
+import { createSystemAgentVerifiedInferenceBinding } from "../setup-inference/verified-inference.js";
 
 it.each([false, true])(
   "owns the private harness until the conversation settles (throws: %s)",

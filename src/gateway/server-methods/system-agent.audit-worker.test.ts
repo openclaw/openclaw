@@ -58,7 +58,7 @@ vi.mock("../../system-agent/chat-engine.js", () => ({
   },
 }));
 // mock-isolation: Supply synthetic inference readiness without reading provider credentials.
-vi.mock("../../system-agent/inference-fallback.js", () => ({
+vi.mock("../../setup-inference/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback: async () => ({ ok: true, binding: {} }),
 }));
 vi.mock("../server/health-state.js", async (importOriginal) => ({

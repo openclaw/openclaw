@@ -4,7 +4,7 @@ import {
   isThemeAvatarHatId,
   type ThemeBranding,
 } from "../../../../packages/gateway-protocol/src/theme.ts";
-import { isReservedSystemAgentId } from "../../../../src/system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../../../../src/agents/system-agent-id.js";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import {
   resolveAgentIdentityAvatarView,

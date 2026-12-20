@@ -10,7 +10,7 @@ import { runUtf8CommandWithTimeout } from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { executeSystemAgentOperation as execute } from "./operations-execute.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 vi.mock("../process/exec.js", () => ({ runUtf8CommandWithTimeout: vi.fn() }));
 

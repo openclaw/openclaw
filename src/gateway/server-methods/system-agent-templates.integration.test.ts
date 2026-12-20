@@ -24,13 +24,13 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
-import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
+import { listSystemAgentAuditEntriesForTests } from "../../infra/system-agent-audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import { loadSystemAgentOverview } from "../../system-agent/overview.js";
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   createSystemAgentVerifiedInferenceTestFixture,
-} from "../../system-agent/system-agent.test-helpers.js";
+} from "../../setup-inference/system-agent.test-helpers.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
 import { readTemplateManifestFile } from "../../templates/reader.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";

@@ -22,9 +22,9 @@ import {
 import { defaultRuntime } from "../../runtime.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import * as hostedSetup from "../../system-agent/hosted-setup.runtime.js";
-import { SystemAgentInferenceUnavailableError } from "../../system-agent/inference-error.js";
-import { detectSetupInference } from "../../system-agent/setup-inference-detect.js";
-import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
+import { SystemAgentInferenceUnavailableError } from "../../setup-inference/inference-error.js";
+import { detectSetupInference } from "../../setup-inference/setup-inference-detect.js";
+import type { ActivateSetupInferenceParams } from "../../setup-inference/setup-inference.js";
 import * as workerConversation from "../../system-agent/worker-conversation.js";
 import type { SystemAgentWorkerRunTarget } from "../../system-agent/worker-session.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";

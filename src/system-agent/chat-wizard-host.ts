@@ -641,7 +641,7 @@ export class ChatWizardHost {
           details: { capability: setup.capability },
         };
     try {
-      const append = (await import("./audit.js")).appendSystemAgentAuditEntry;
+      const append = (await import("../infra/system-agent-audit.js")).appendSystemAgentAuditEntry;
       await append(entry);
     } catch (error) {
       log.warn(`${kind} setup completed without audit entry: ${formatErrorMessage(error)}`);

@@ -16,7 +16,7 @@ import {
 } from "../../infra/system-agent-approvals.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
+import { appendSystemAgentAuditEntry } from "../../infra/system-agent-audit.js";
 import { describeSystemAgentConfigApproval } from "../../system-agent/config-redaction.js";
 import {
   DelegatedChangeApprovalRequiredError,

@@ -8,7 +8,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { verifySetupInferenceConfig } from "../../system-agent/setup-inference-turn.js";
+import { verifySetupInferenceConfig } from "../../setup-inference/setup-inference-turn.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as sessionCreation from "../session-create-service.js";
 import {
@@ -30,7 +30,7 @@ vi.mock(import("./chat-send-handler.js"), () => ({
 }));
 
 // mock-isolation: control inference availability without contacting a real provider.
-vi.mock(import("../../system-agent/setup-inference-turn.js"), () => ({
+vi.mock(import("../../setup-inference/setup-inference-turn.js"), () => ({
   verifySetupInferenceConfig: vi.fn(),
 }));
 // mock-isolation: test durable transcript publication without a running Gateway event broadcaster.

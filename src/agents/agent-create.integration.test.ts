@@ -53,7 +53,7 @@ import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-d
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { executeSystemAgentOperation } from "../system-agent/operations-execute.js";
-import { createSystemAgentTestRuntime } from "../system-agent/system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 import {
   beginAgentDeletionJournal,
   readAgentDeletionJournal,

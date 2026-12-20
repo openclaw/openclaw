@@ -6,7 +6,7 @@ import { makeModel } from "../agents/embedded-agent-runner/model.test-harness.js
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
-import type { SystemAgentConfiguredRoute } from "../system-agent/inference-route.js";
+import type { SystemAgentConfiguredRoute } from "../setup-inference/inference-route.js";
 import { selectUpdateRepairInference } from "./update-repair-inference.js";
 
 const mocks = vi.hoisted(() => ({ hasAuth: vi.fn(), probe: vi.fn(), catalog: vi.fn() }));
@@ -21,11 +21,11 @@ vi.mock("../agents/model-auth.js", () => ({
   },
 }));
 vi.mock("../agents/model-catalog.js", () => ({ loadManifestModelCatalog: mocks.catalog }));
-vi.mock("../system-agent/setup-inference.js", () => ({ verifySetupInference: vi.fn() }));
-vi.mock("../system-agent/setup-inference-turn.js", () => ({ runSetupInferenceTurn: mocks.probe }));
+vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInference: vi.fn() }));
+vi.mock("../setup-inference/setup-inference-turn.js", () => ({ runSetupInferenceTurn: mocks.probe }));
 
 // mock-isolation: Project fixture routes without reading live agent state or credentials.
-vi.mock("../system-agent/inference-route.js", () => ({
+vi.mock("../setup-inference/inference-route.js", () => ({
   resolveSystemAgentConfiguredRouteFromConfig: async (
     config: OpenClawConfig,
     agentId: string,

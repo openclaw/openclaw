@@ -7,7 +7,7 @@ import type { GatewayHostLifecycle } from "../gateway/server-public.js";
 import { defaultRuntime } from "../runtime.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { executeSystemAgentOperation } from "./operations-execute.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 const { service, appendAudit } = vi.hoisted(() => ({
   service: {
@@ -24,7 +24,7 @@ const { service, appendAudit } = vi.hoisted(() => ({
     readCommand: vi.fn<GatewayService["readCommand"]>(),
     readRuntime: vi.fn<GatewayService["readRuntime"]>(),
   } satisfies GatewayService,
-  appendAudit: vi.fn<typeof import("./audit.js").appendSystemAgentAuditEntry>(),
+  appendAudit: vi.fn<typeof import("../infra/system-agent-audit.js").appendSystemAgentAuditEntry>(),
 }));
 
 vi.mock("../daemon/service.js", async (importOriginal) => ({
@@ -57,7 +57,7 @@ vi.mock("../config/config.js", async () => {
   };
 });
 
-vi.mock("./audit.js", () => ({
+vi.mock("../infra/system-agent-audit.js", () => ({
   SYSTEM_AGENT_AUDIT_STORE_LABEL: "test audit",
   appendSystemAgentAuditEntry: appendAudit,
 }));

@@ -9,7 +9,7 @@ import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
-import type { SetupInferenceDetection } from "../system-agent/setup-inference.js";
+import type { SetupInferenceDetection } from "../setup-inference/setup-inference.js";
 import { displayPath, resolveUserPath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import {
@@ -34,8 +34,8 @@ import {
 import type { OnboardOptions } from "./onboard-types.js";
 
 export type GuidedOnboardingDeps = GuidedOnboardingHandoffDeps & {
-  detect?: typeof import("../system-agent/setup-inference.js").detectSetupInference;
-  activate?: typeof import("../system-agent/setup-inference.js").activateSetupInference;
+  detect?: typeof import("../setup-inference/setup-inference.js").detectSetupInference;
+  activate?: typeof import("../setup-inference/setup-inference.js").activateSetupInference;
   persistRiskAcknowledgement?: (config: OpenClawConfig) => Promise<string | void>;
   persistAccessMode?: (mode: GuidedAccessMode) => Promise<void>;
   handoffMode?: "hatch" | "chat";
@@ -205,7 +205,7 @@ async function runGuidedOnboardingFlow(
     (resumingSetup ? localSetup?.teamCoordinatorId : undefined) ??
     (firstAgent?.team ? normalizeAgentId(firstAgent.name) : undefined);
   if (resumingSetup && hasAuthoredRoster) {
-    const { matchesLocalSetupWorkspace } = await import("../system-agent/setup-recovery.js");
+    const { matchesLocalSetupWorkspace } = await import("../setup-inference/setup-recovery.js");
     if (
       localSetup?.teamCoordinatorId &&
       !(await matchesLocalSetupWorkspace(existingConfig, workspace, localSetup.teamCoordinatorId))
@@ -224,9 +224,9 @@ async function runGuidedOnboardingFlow(
   }
 
   const activateInference =
-    deps.activate ?? (await import("../system-agent/setup-inference.js")).activateSetupInference;
+    deps.activate ?? (await import("../setup-inference/setup-inference.js")).activateSetupInference;
   const detect =
-    deps.detect ?? (await import("../system-agent/setup-inference.js")).detectSetupInference;
+    deps.detect ?? (await import("../setup-inference/setup-inference.js")).detectSetupInference;
   let detection: SetupInferenceDetection | undefined;
   const claimLocalSetup = (sourceConfig: OpenClawConfig) => {
     if (!localOnboarding) {
@@ -358,7 +358,7 @@ async function runGuidedOnboardingFlow(
     }
   } else {
     const { listManualSetupInferenceDetection } =
-      await import("../system-agent/setup-inference.js");
+      await import("../setup-inference/setup-inference.js");
     detection = await listManualSetupInferenceDetection();
   }
 
@@ -368,7 +368,7 @@ async function runGuidedOnboardingFlow(
       ? {
           refreshSavedCandidates: async () =>
             (
-              await import("../system-agent/setup-inference-detect.js")
+              await import("../setup-inference/setup-inference-detect.js")
             ).listSavedSetupInferenceRetryCandidates(setupAgentId),
         }
       : {}),
@@ -500,7 +500,7 @@ async function runGuidedOnboardingFlow(
         }
         assertLocalSetupOwner(ownerSnapshot.sourceConfig ?? ownerSnapshot.config);
       }
-      const { applySystemAgentSetup } = await import("../system-agent/setup-apply.js");
+      const { applySystemAgentSetup } = await import("../setup-inference/setup-apply.js");
       const applied = await withConsoleSubsystemsSuppressed(() =>
         applySystemAgentSetup(
           {
@@ -545,7 +545,7 @@ async function runGuidedOnboardingFlow(
       const appliedSnapshot =
         localSetup?.status === "pending"
           ? await (
-              await import("../system-agent/setup-recovery.js")
+              await import("../setup-inference/setup-recovery.js")
             ).completeLocalSetupRecovery({
               owner: localSetup,
               appliedConfigPath: applied.configPath,

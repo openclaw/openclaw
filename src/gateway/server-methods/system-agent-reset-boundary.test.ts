@@ -5,8 +5,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
-import { SystemAgentInferenceUnavailableError } from "../../system-agent/inference-error.js";
-import { createSystemAgentVerifiedInferenceTestFixture } from "../../system-agent/system-agent.test-helpers.js";
+import { SystemAgentInferenceUnavailableError } from "../../setup-inference/inference-error.js";
+import { createSystemAgentVerifiedInferenceTestFixture } from "../../setup-inference/system-agent.test-helpers.js";
 import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
@@ -31,7 +31,7 @@ const greetingMocks = vi.hoisted(() => ({
   resolveSystemAgentGreeting: vi.fn(async () => "welcome text"),
 }));
 
-vi.mock("../../system-agent/inference-fallback.js", () => ({
+vi.mock("../../setup-inference/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback:
     inferenceFallbackMocks.verifySystemAgentInferenceWithFallback,
 }));

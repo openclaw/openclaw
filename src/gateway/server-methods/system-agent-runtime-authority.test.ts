@@ -4,7 +4,7 @@ import type { AgentHarness } from "../../agents/harness/types.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createSystemAgentPluginMetadataTestSnapshot } from "../../system-agent/system-agent.test-helpers.js";
+import { createSystemAgentPluginMetadataTestSnapshot } from "../../setup-inference/system-agent.test-helpers.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WizardSession } from "../../wizard/session.js";
 import {
@@ -35,8 +35,8 @@ vi.mock("../../wizard/setup.shared.js", async (importOriginal) => ({
   readSetupConfigFileSnapshot: io.read,
   writeWizardConfigFile: io.write,
 }));
-vi.mock("../../system-agent/setup-inference-turn.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../system-agent/setup-inference-turn.js")>()),
+vi.mock("../../setup-inference/setup-inference-turn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../setup-inference/setup-inference-turn.js")>()),
   loadSetupInferencePluginGeneration: io.load,
 }));
 afterEach(() => {

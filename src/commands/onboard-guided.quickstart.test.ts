@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
-import * as setupDetection from "../system-agent/setup-inference-detect.js";
+import * as setupDetection from "../setup-inference/setup-inference-detect.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { VERSION } from "../version.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";

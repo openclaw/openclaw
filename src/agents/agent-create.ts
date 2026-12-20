@@ -31,7 +31,7 @@ import { resolveAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deleti
 import { recordAgentProvenance, type AgentCreatedVia } from "../state/agent-provenance.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 import { prepareOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "./system-agent-id.js";
 import { resolveUserPath } from "../utils.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 import { writeIdentityFile } from "./agent-create-identity.js";

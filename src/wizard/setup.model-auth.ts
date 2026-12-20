@@ -234,7 +234,7 @@ export async function runSetupModelAuthStep(params: {
         { persistProviderAuthProfileBatch },
       ] = await Promise.all([
         import("../commands/onboard-custom.js"),
-        import("../system-agent/setup-inference-custom.js"),
+        import("../setup-inference/setup-inference-custom.js"),
         import("../plugins/provider-auth-persistence.js"),
       ]);
       const customResult = await promptCustomApiConfig({

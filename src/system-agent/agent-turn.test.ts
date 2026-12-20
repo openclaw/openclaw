@@ -16,14 +16,14 @@ import {
   runSystemAgentTurn as runSystemAgentTurnImpl,
   type SystemAgentSession,
 } from "./agent-turn.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
   installSystemAgentClaudeCliBackendTestFixture,
   createSystemAgentSelectedProfileTestBinding,
   createSystemAgentPluginMetadataTestSnapshot,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
 vi.mock("../plugins/providers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/providers.js")>()),

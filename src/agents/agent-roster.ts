@@ -9,7 +9,7 @@ import {
   normalizeOptionalAgentId,
 } from "../routing/session-key.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
-import { SYSTEM_AGENT_ROSTER_ENTRIES } from "../system-agent/agent-id.js";
+import { SYSTEM_AGENT_ROSTER_ENTRIES } from "./system-agent-id.js";
 
 type AgentEntry = AgentConfig;
 type AgentRosterProperty = { kind: "entries" | "list"; value: unknown };

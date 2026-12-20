@@ -1,5 +1,5 @@
 import { createMemo, Show } from "solid-js";
-import { isReservedSystemAgentId } from "../../../../src/system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../../../../src/agents/system-agent-id.js";
 import type { AgentsListResult } from "../../api/types.ts";
 import {
   resolveLocalUserAvatarText,

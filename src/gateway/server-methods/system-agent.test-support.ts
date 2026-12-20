@@ -18,7 +18,7 @@ import {
   createSystemAgentVerifiedInferenceTestFixture,
   createSystemAgentPluginMetadataTestSnapshot,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "../../system-agent/system-agent.test-helpers.js";
+} from "../../setup-inference/system-agent.test-helpers.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import {
   greetingMocks,

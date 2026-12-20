@@ -4,8 +4,8 @@ const operationMocks = vi.hoisted(() => ({
   runConfigSet: vi.fn<typeof import("../cli/config-cli.js").runConfigSet>(),
   runConfigUnset: vi.fn<typeof import("../cli/config-cli.js").runConfigUnset>(),
   createAgent: vi.fn<typeof import("../agents/agent-create.js").createAgent>(),
-  applySetup: vi.fn<typeof import("./setup-apply.js").applySystemAgentSetup>(),
-  verifyInferenceConfig: vi.fn<typeof import("./setup-inference.js").verifySetupInferenceConfig>(),
+  applySetup: vi.fn<typeof import("../setup-inference/setup-apply.js").applySystemAgentSetup>(),
+  verifyInferenceConfig: vi.fn<typeof import("../setup-inference/setup-inference.js").verifySetupInferenceConfig>(),
 }));
 
 export { operationMocks };
@@ -19,12 +19,12 @@ vi.mock("../agents/agent-create.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/agent-create.js")>()),
   createAgent: operationMocks.createAgent,
 }));
-vi.mock("./setup-apply.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./setup-apply.js")>()),
+vi.mock("../setup-inference/setup-apply.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-apply.js")>()),
   applySystemAgentSetup: operationMocks.applySetup,
 }));
-vi.mock("./setup-inference.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./setup-inference.js")>()),
+vi.mock("../setup-inference/setup-inference.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-inference.js")>()),
   verifySetupInferenceConfig: operationMocks.verifyInferenceConfig,
 }));
 

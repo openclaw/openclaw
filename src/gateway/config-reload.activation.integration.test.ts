@@ -18,12 +18,12 @@ import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
-import { activateSavedSetupCredential } from "../system-agent/setup-inference-credential-access.js";
+import { activateSavedSetupCredential } from "../setup-inference/setup-inference-credential-access.js";
 import {
   captureSetupInferenceFileUndo,
   commitSetupInferenceActivation,
   type SetupInferenceConfigTarget,
-} from "../system-agent/setup-inference-transition.js";
+} from "../setup-inference/setup-inference-transition.js";
 import { startGatewayConfigReloader } from "./config-reload.js";
 import { ownedConfigReloadOptions } from "./config-reload.test-support.js";
 import { installWatcherMock } from "./config-reload.watcher.test-support.js";

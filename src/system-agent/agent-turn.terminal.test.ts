@@ -18,12 +18,12 @@ import {
   createSystemAgentSession,
   runSystemAgentTurn as runSystemAgentTurnImpl,
 } from "./agent-turn.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture as createSystemAgentVerifiedInferenceTestFixtureImpl,
   createSystemAgentPluginMetadataTestSnapshot,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let pluginMetadataSnapshot: SystemAgentPluginMetadataTestSnapshot | undefined;

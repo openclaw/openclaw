@@ -11,23 +11,23 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { transformConfigWithPendingPluginInstalls } from "../../plugins/install-record-commit.js";
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
-import { prepareAutomaticSetupCodex } from "../../system-agent/setup-inference-codex.js";
+import { appendSystemAgentAuditEntry } from "../../infra/system-agent-audit.js";
+import { prepareAutomaticSetupCodex } from "../../setup-inference/setup-inference-codex.js";
 import {
   SetupInferenceActivationIndeterminateError,
   SetupInferenceOwnerDriftError,
   redactSetupInferenceError,
   type SetupInferenceCandidate,
-} from "../../system-agent/setup-inference-core.js";
-import { scanSetupInference } from "../../system-agent/setup-inference-detect.js";
-import { rankSetupInferenceCandidates } from "../../system-agent/setup-inference-ranking.js";
+} from "../../setup-inference/setup-inference-core.js";
+import { scanSetupInference } from "../../setup-inference/setup-inference-detect.js";
+import { rankSetupInferenceCandidates } from "../../setup-inference/setup-inference-ranking.js";
 import {
   captureSetupInferenceFileUndo,
   commitSetupInferenceActivation,
   setupConfigPatchConflicts,
   type SetupInferenceConfigTarget,
-} from "../../system-agent/setup-inference-transition.js";
-import { applySetupNativeSessionCatalogPreference } from "../../system-agent/setup-native-session-catalogs.js";
+} from "../../setup-inference/setup-inference-transition.js";
+import { applySetupNativeSessionCatalogPreference } from "../../setup-inference/setup-native-session-catalogs.js";
 import { runExclusiveSystemAgentSetupActivation } from "./setup-admission.js";
 import {
   activateGatewaySetupInference,

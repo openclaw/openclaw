@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import type { ConfigFileSnapshot } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import type { probeGatewayUrl, probeLocalCommand } from "./probes.js";
+import type { probeGatewayUrl, probeLocalCommand } from "../setup-inference/probes.js";
 
 export async function withSystemAgentOverviewSources<T>(
   snapshot: ConfigFileSnapshot,
@@ -13,7 +13,7 @@ export async function withSystemAgentOverviewSources<T>(
 ): Promise<T> {
   const [config, probes, docsPaths] = await Promise.all([
     import("../config/config.js"),
-    import("./probes.js"),
+    import("../setup-inference/probes.js"),
     import("../agents/docs-path.js"),
   ]);
   const mocks = [

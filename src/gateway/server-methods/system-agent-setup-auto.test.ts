@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   SetupInferenceCandidate,
   SetupInferenceDetection,
-} from "../../system-agent/setup-inference-core.js";
+} from "../../setup-inference/setup-inference-core.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 import { SetupAdmissionBusyError } from "./setup-admission.js";
 import { runGatewayAutomaticSetup } from "./system-agent-setup-auto.js";
@@ -22,7 +22,7 @@ const fixture = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Discovery must never use this host's credentials.
-vi.mock("../../system-agent/setup-inference-detect.js", () => ({
+vi.mock("../../setup-inference/setup-inference-detect.js", () => ({
   scanSetupInference: async () => ({
     detection: await fixture.detect(),
     automaticLimit: fixture.automaticLimit(),
@@ -35,13 +35,13 @@ vi.mock("./system-agent-execution.js", () => ({
   activateGatewaySetupInference: fixture.activate,
 }));
 // mock-isolation: Managed installation is covered by Codex preparation tests.
-vi.mock("../../system-agent/setup-inference-codex.js", () => ({
+vi.mock("../../setup-inference/setup-inference-codex.js", () => ({
   prepareAutomaticSetupCodex: fixture.prepare,
 }));
 // mock-isolation: Config snapshots are fixed inputs; admission alone touches disk.
 vi.mock("../../config/config.js", () => ({ readConfigFileSnapshot: fixture.readConfig }));
 // mock-isolation: Observe requested config without applying it to the runtime.
-vi.mock("../../system-agent/setup-inference-transition.js", () => ({
+vi.mock("../../setup-inference/setup-inference-transition.js", () => ({
   commitSetupInferenceActivation: fixture.commit,
   captureSetupInferenceFileUndo: vi.fn(),
   setupConfigPatchConflicts: vi.fn(),
@@ -59,7 +59,7 @@ vi.mock("../../plugins/manifest-contract-eligibility.js", () => ({
   loadManifestMetadataSnapshot: () => ({ plugins: [] }),
 }));
 // mock-isolation: Never append audit events to the operator's database.
-vi.mock("../../system-agent/audit.js", () => ({ appendSystemAgentAuditEntry: fixture.audit }));
+vi.mock("../../infra/system-agent-audit.js", () => ({ appendSystemAgentAuditEntry: fixture.audit }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const presentedCodex = {

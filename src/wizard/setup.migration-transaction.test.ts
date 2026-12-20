@@ -64,7 +64,7 @@ vi.mock("../config/mutate.js", () => ({
 }));
 
 import { runSetupMigrationImport } from "./setup.migration-import.js";
-import "../system-agent/setup-inference.js";
+import "../setup-inference/setup-inference.js";
 
 const { offerLiveModelVerification } = await vi.importActual<
   typeof import("./setup.inference-verification.js")

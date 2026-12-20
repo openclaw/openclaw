@@ -47,7 +47,7 @@ import { buildUsageOverview } from "../../shared/usage-overview.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
+import { SYSTEM_AGENT_ID } from "../../agents/system-agent-id.js";
 import {
   type OpenClawTestState,
   withOpenClawTestState,

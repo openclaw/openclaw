@@ -2,7 +2,7 @@ import path from "node:path";
 import "./chat-engine.mocks.test-support.js";
 import { expect, it, vi } from "vitest";
 import type { SetupMemoryImportOutcome } from "../wizard/setup.memory-import.js";
-import * as audit from "./audit.js";
+import * as audit from "../infra/system-agent-audit.js";
 import {
   createChatEngine,
   configSnapshot,
@@ -14,7 +14,7 @@ import {
   type OpenClawConfig,
 } from "./chat-engine.test-support.js";
 import * as hostedSetup from "./hosted-setup.runtime.js";
-import { createInferenceConfigFixture } from "./inference-config.test-support.js";
+import { createInferenceConfigFixture } from "../setup-inference/inference-config.test-support.js";
 
 function createEngine(options: Parameters<typeof createChatEngine>[0] = {}) {
   return createChatEngine({ runAgentTurn: async () => null, ...options });

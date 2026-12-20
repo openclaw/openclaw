@@ -11,7 +11,7 @@ const { transcriptStoreMocks } = await import("./system-agent-transcript.mocks.t
 const inferenceFallbackMocks = vi.hoisted(() => ({ verify: vi.fn() }));
 
 // mock-isolation: Control inference completion without contacting providers.
-vi.mock("../../system-agent/inference-fallback.js", () => ({
+vi.mock("../../setup-inference/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback: inferenceFallbackMocks.verify,
 }));
 // mock-isolation: Keep greeting discovery and provider inference outside session-lifecycle tests.

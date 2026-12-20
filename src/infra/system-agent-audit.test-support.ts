@@ -1,9 +1,9 @@
-import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
+import { createSqliteAuditRecordStore } from "./sqlite-audit-record-store.js";
 import {
   SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
-} from "./audit.js";
+} from "./system-agent-audit.js";
 
 export function listSystemAgentAuditEntriesForTests(params?: { env?: NodeJS.ProcessEnv }) {
   return createSqliteAuditRecordStore<SystemAgentAuditEntry>({

@@ -20,21 +20,21 @@ import * as pluginMetadata from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { CommandLane } from "../process/lanes.js";
 import { planSystemAgentCommand } from "./assistant.test-support.js";
-import { resolveSystemAgentConfiguredRouteFromConfig } from "./inference-route.js";
+import { resolveSystemAgentConfiguredRouteFromConfig } from "../setup-inference/inference-route.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
   installSystemAgentClaudeCliBackendTestFixture,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 import {
   createSystemAgentVerifiedInferenceBinding,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 import {
   profileAuth,
   profileStore,
   requireFingerprint,
-} from "./verified-inference.test-support.js";
+} from "../setup-inference/verified-inference.test-support.js";
 
 const inferenceMocks = vi.hoisted(() => ({
   fastBindings: new WeakSet<object>(),
@@ -54,8 +54,8 @@ vi.mock("../agents/harness/runtime-plugin.js", async (importOriginal) => ({
   ),
 }));
 
-vi.mock("./verified-inference.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./verified-inference.js")>();
+vi.mock("../setup-inference/verified-inference.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../setup-inference/verified-inference.js")>();
   return {
     ...actual,
     resolveSystemAgentVerifiedInferenceRoute: (

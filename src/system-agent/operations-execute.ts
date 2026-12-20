@@ -4,8 +4,8 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { TuiBoundGateway } from "../tui/tui-types.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
-import { isReservedSystemAgentId, SYSTEM_AGENT_ID } from "./agent-id.js";
-import { SYSTEM_AGENT_AUDIT_STORE_LABEL } from "./audit.js";
+import { isReservedSystemAgentId, SYSTEM_AGENT_ID } from "../agents/system-agent-id.js";
+import { SYSTEM_AGENT_AUDIT_STORE_LABEL } from "../infra/system-agent-audit.js";
 import {
   redactSystemAgentConfig,
   redactSystemAgentConfigPath,

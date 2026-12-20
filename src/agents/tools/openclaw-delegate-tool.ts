@@ -13,7 +13,7 @@ import { resolveSessionFullAccessConsent } from "../../config/sessions/permissio
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
-import { SYSTEM_AGENT_ID } from "../../system-agent/agent-id.js";
+import { SYSTEM_AGENT_ID } from "../system-agent-id.js";
 import { DelegatedChangeApprovalRequiredError } from "../../system-agent/delegated-change-policy.js";
 import { formatOperatorMcpOAuthLinkResult } from "../agent-bundle-mcp-requester-connect.js";
 import { resolveAgentConfig } from "../agent-scope.js";

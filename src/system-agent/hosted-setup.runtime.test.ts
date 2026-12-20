@@ -19,7 +19,7 @@ import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-em
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
-import * as audit from "./audit.js";
+import * as audit from "../infra/system-agent-audit.js";
 import {
   createChatEngine,
   sharedVerifiedInferenceConfig,
@@ -33,7 +33,7 @@ import {
 } from "./chat-engine.test-support.js";
 import { ChatWizardHost } from "./chat-wizard-host.js";
 import * as hostedSetup from "./hosted-setup.runtime.js";
-import { createInferenceConfigFixture } from "./inference-config.test-support.js";
+import { createInferenceConfigFixture } from "../setup-inference/inference-config.test-support.js";
 
 function createEngine(options: ConstructorParameters<typeof SystemAgentChatEngine>[0] = {}) {
   return createChatEngine({ runAgentTurn: async () => null, ...options });

@@ -13,22 +13,22 @@ import { resolveStateDir } from "../config/paths.js";
 import type { CliSessionBinding } from "../config/sessions.js";
 import { CommandLane } from "../process/lanes.js";
 import { buildAgentMainSessionKey, toAgentStoreSessionKey } from "../routing/session-key.js";
-import { SYSTEM_AGENT_ID } from "./agent-id.js";
+import { SYSTEM_AGENT_ID } from "../agents/system-agent-id.js";
 import { buildSystemAgentSystemPrompt } from "./assistant-prompts.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import { requireSystemAgentInferenceRoute } from "./inference-guard.js";
-import type { SystemAgentConfiguredRoute } from "./inference-route.js";
+import type { SystemAgentConfiguredRoute } from "../setup-inference/inference-route.js";
 import {
   systemAgentRuntimeFailureGuidance,
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
 import type { SystemAgentProposalRef } from "./operator-approval.js";
-import { createSystemAgentUserTurnRecorder } from "./user-turn-transcript.js";
+import { createSystemAgentUserTurnRecorder } from "../setup-inference/user-turn-transcript.js";
 import {
   resolveSystemAgentExpectedAgentHarnessRuntimeArtifact,
   resolveSystemAgentVerifiedInferenceRoute,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 const SYSTEM_AGENT_TOOL_NAME = "openclaw";
 

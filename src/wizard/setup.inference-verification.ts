@@ -24,15 +24,15 @@ import type { RuntimeEnv } from "../runtime.js";
 import {
   resolveSystemAgentConfiguredRouteFromConfig,
   projectInferenceRoute,
-} from "../system-agent/inference-route.js";
-import { activateSavedSetupCredential } from "../system-agent/setup-inference-credential-access.js";
-import { isSetupCredentialReplacement } from "../system-agent/setup-inference-credentials.js";
+} from "../setup-inference/inference-route.js";
+import { activateSavedSetupCredential } from "../setup-inference/setup-inference-credential-access.js";
+import { isSetupCredentialReplacement } from "../setup-inference/setup-inference-credentials.js";
 import {
   commitSetupInferenceActivation,
   type SetupInferenceConfigTarget,
-} from "../system-agent/setup-inference-transition.js";
-import { revalidateStableSetupInferenceOwner } from "../system-agent/setup-inference-turn.js";
-import type { SystemAgentVerifiedInferenceBinding } from "../system-agent/verified-inference.js";
+} from "../setup-inference/setup-inference-transition.js";
+import { revalidateStableSetupInferenceOwner } from "../setup-inference/setup-inference-turn.js";
+import type { SystemAgentVerifiedInferenceBinding } from "../setup-inference/verified-inference.js";
 import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 import { runSetupModelAuthStep, type SetupModelAuthCandidate } from "./setup.model-auth.js";
@@ -167,7 +167,7 @@ export async function offerLiveModelVerification(params: {
       return { config: params.config, attempted: false, persisted: false, verified: false };
     }
   }
-  const inference = await import("../system-agent/setup-inference.js");
+  const inference = await import("../setup-inference/setup-inference.js");
   let shouldPersistCandidate = params.initialCandidate !== undefined;
   let savedProfile: { profileId: string; credential: AuthProfileCredential } | undefined;
   let verifiedBinding: SystemAgentVerifiedInferenceBinding | undefined;
@@ -181,9 +181,9 @@ export async function offerLiveModelVerification(params: {
       const agentId = resolveAmbientOwnerAgentId(config);
       if (candidate.authProfiles.length > 0) {
         const { saveSetupCredential, selectSetupCredential } =
-          await import("../system-agent/setup-inference-credentials.js");
+          await import("../setup-inference/setup-inference-credentials.js");
         const { projectSetupInferenceConfig } =
-          await import("../system-agent/setup-model-selection.js");
+          await import("../setup-inference/setup-model-selection.js");
         const model = requireDefaultModelForAgent({ cfg: config, agentId });
         const modelRef = `${model.provider}/${model.model}`;
         const profile = selectSetupCredential(candidate.authProfiles, modelRef, config);

@@ -21,15 +21,15 @@ const onboardingWelcomeMocks = vi.hoisted(() => ({
   buildOnboardingWelcome: vi.fn(),
 }));
 
-vi.mock("../../system-agent/setup-inference.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../system-agent/setup-inference.js")>()),
+vi.mock("../../setup-inference/setup-inference.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../setup-inference/setup-inference.js")>()),
   activateSetupInference: setupInferenceMocks.activateSetupInference,
   detectSetupInference: (agentId?: string) =>
     setupInferenceDetectionMocks.detectSetupInferenceIsolated({ agentId }),
   resolvePersistentApplyInference: setupInferenceMocks.resolvePersistentApplyInference,
   verifySetupInference: setupInferenceMocks.verifySetupInference,
 }));
-vi.mock("../../system-agent/inference-fallback.js", () => ({
+vi.mock("../../setup-inference/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback: inferenceFallbackMocks.verify,
 }));
 vi.mock("../../system-agent/greeting.js", async (importOriginal) => {

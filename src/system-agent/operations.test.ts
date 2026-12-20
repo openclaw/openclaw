@@ -21,12 +21,12 @@ import {
   isPersistentSystemAgentOperation,
   parseSystemAgentOperation,
 } from "./operations.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   expectSystemAgentAuditRecord as expectAuditRecord,
   readLastSystemAgentAuditEntry as readLastAuditEntry,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
 type TestConfig = Record<string, unknown>;
 

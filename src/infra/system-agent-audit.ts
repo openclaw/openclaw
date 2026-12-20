@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createSqliteAuditRecordWriter } from "../infra/sqlite-audit-record-store.async.js";
+import { createSqliteAuditRecordWriter } from "./sqlite-audit-record-store.async.js";
 import { redactSecrets } from "../logging/redact.js";
 
 export type SystemAgentAuditEntry = {

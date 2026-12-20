@@ -7,7 +7,7 @@ import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.j
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
-import { isReservedSystemAgentId } from "./agent-id.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import {
   formatSystemAgentConfigReviewPath,
   isSystemAgentSensitiveConfigPathEmbedding,

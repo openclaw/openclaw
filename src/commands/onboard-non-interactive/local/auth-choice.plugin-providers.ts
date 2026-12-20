@@ -279,7 +279,7 @@ export async function applyNonInteractivePluginProviderChoice(
     toApiKeyCredential: params.toApiKeyCredential,
   };
   const { isSetupCredentialReplacement, saveSetupCredential, selectSetupCredential } =
-    await import("../../../system-agent/setup-inference-credentials.js");
+    await import("../../../setup-inference/setup-inference-credentials.js");
   let result: OpenClawConfig | null;
   if (
     await isSetupCredentialReplacement({
@@ -308,8 +308,8 @@ export async function applyNonInteractivePluginProviderChoice(
       import("../../../state/openclaw-state-db.js"),
       import("../../../state/openclaw-state-db.paths.js"),
       import("../../../agents/model-ref-profile.js"),
-      import("../../../system-agent/setup-inference-core.js"),
-      import("../../../system-agent/setup-inference-custom.js"),
+      import("../../../setup-inference/setup-inference-core.js"),
+      import("../../../setup-inference/setup-inference-custom.js"),
     ]);
     const realStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
     const seeded = {

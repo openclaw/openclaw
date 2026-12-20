@@ -16,7 +16,7 @@ import {
 } from "../../state/user-profile-writes.js";
 import { setUserProfileRole, syncGitHubIdentity } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE } from "../../system-agent/audit.js";
+import { SYSTEM_AGENT_AUDIT_SCOPE } from "../../infra/system-agent-audit.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { handleGatewayRequest } from "../server-methods.js";

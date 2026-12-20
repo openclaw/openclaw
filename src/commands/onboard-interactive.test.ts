@@ -12,12 +12,12 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import type { BoundVerifySetupInferenceResult } from "../system-agent/setup-inference.js";
+import type { BoundVerifySetupInferenceResult } from "../setup-inference/setup-inference.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
   createSystemAgentPluginMetadataTestSnapshot,
-} from "../system-agent/system-agent.test-helpers.js";
-import { resolveSystemAgentVerifiedInferenceRoute } from "../system-agent/verified-inference.js";
+} from "../setup-inference/system-agent.test-helpers.js";
+import { resolveSystemAgentVerifiedInferenceRoute } from "../setup-inference/verified-inference.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import {
@@ -42,7 +42,7 @@ vi.mock("../cli/terminal-interactivity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/terminal-interactivity.js")>()),
   isTerminalInteractive: () => true,
 }));
-vi.mock("../system-agent/setup-inference.js", () => ({
+vi.mock("../setup-inference/setup-inference.js", () => ({
   verifySetupInference: mocks.verifySetupInference,
   completeSetupInference: vi.fn(),
 }));

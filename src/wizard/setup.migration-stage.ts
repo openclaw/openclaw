@@ -31,7 +31,7 @@ import {
   restoreSetupInferenceConfig,
   type SetupInferenceConfigTarget,
   type SetupInferenceConfigWriteOptions,
-} from "../system-agent/setup-inference-transition.js";
+} from "../setup-inference/setup-inference-transition.js";
 import { hashSetupMigrationConfig } from "./setup.migration-canonical.js";
 import {
   assertDisjointPromotionTargets,

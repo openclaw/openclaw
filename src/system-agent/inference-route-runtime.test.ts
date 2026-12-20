@@ -31,23 +31,23 @@ import {
 import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
-import { verifySystemAgentInferenceWithFallback } from "./inference-fallback.js";
+import { verifySystemAgentInferenceWithFallback } from "../setup-inference/inference-fallback.js";
 import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
-} from "./inference-route.js";
+} from "../setup-inference/inference-route.js";
 import { executeSystemAgentOperation } from "./operations.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
-import { applySystemAgentSetup } from "./setup-apply.js";
-import { activateSetupInference } from "./setup-inference-activate.js";
-import { completeSetupInference } from "./setup-inference-completion.js";
-import { verifySetupInference, verifySetupInferenceConfig } from "./setup-inference-turn.js";
-import * as setupInference from "./setup-inference.js";
+import { applySystemAgentSetup } from "../setup-inference/setup-apply.js";
+import { activateSetupInference } from "../setup-inference/setup-inference-activate.js";
+import { completeSetupInference } from "../setup-inference/setup-inference-completion.js";
+import { verifySetupInference, verifySetupInferenceConfig } from "../setup-inference/setup-inference-turn.js";
+import * as setupInference from "../setup-inference/setup-inference.js";
 import { runSystemAgent } from "./system-agent.js";
 import {
   createSystemAgentVerifiedInferenceBinding,
   resolveSystemAgentVerifiedInferenceRoute,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 // mock-isolation: The setup entrypoint exercises real route/auth owners, never a live model.
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -57,8 +57,8 @@ vi.mock("../cli/one-shot-exit.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/one-shot-exit.js")>()),
   requestExitAfterOneShotOutput: vi.fn(() => true),
 }));
-vi.mock("./setup-apply.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./setup-apply.js")>()),
+vi.mock("../setup-inference/setup-apply.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-apply.js")>()),
   applySystemAgentSetup: vi.fn(),
 }));
 

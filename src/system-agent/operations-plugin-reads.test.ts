@@ -3,7 +3,7 @@ import { runPluginsListCommand } from "../cli/plugins-list-command.js";
 import { runPluginsSearchCommand } from "../cli/plugins-search-command.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { executeSystemAgentOperation } from "./operations.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 // mock-isolation: Fixture catalog output proves bounded logging without installed-plugin discovery.
 vi.mock("../cli/plugins-list-command.js", () => ({ runPluginsListCommand: vi.fn() }));

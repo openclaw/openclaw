@@ -17,10 +17,10 @@ import { executeSystemAgentOperation, parseSystemAgentOperation } from "./operat
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
 const audit = vi.hoisted(() => vi.fn());
-vi.mock("./audit.js", () => ({ appendSystemAgentAuditEntry: audit }));
+vi.mock("../infra/system-agent-audit.js", () => ({ appendSystemAgentAuditEntry: audit }));
 
 const { withConfigFileHarness } = useConfigCliIntegrationHarness();
 

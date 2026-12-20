@@ -39,7 +39,7 @@ import {
   createSystemAgentPluginMetadataTestSnapshot,
   createSystemAgentVerifiedInferenceTestFixture,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "../../system-agent/system-agent.test-helpers.js";
+} from "../../setup-inference/system-agent.test-helpers.js";
 import { withLocalGatewayRequestScope } from "../local-request-context.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient } from "./types.js";

@@ -165,7 +165,7 @@ async function runCustomSetup(scenario: Scenario) {
     configModule.clearRuntimeConfigSnapshot();
   });
   await configModule.captureRuntimeConfigAsyncReader()();
-  const { activateSetupInference } = await import("../system-agent/setup-inference.js");
+  const { activateSetupInference } = await import("../setup-inference/setup-inference.js");
   const { runManualStage } = await import("./onboard-guided-manual.js");
   const activationResults: unknown[] = [];
   const replaceSelectedCredential = async () => {

@@ -16,10 +16,10 @@ import { materializeRuntimeConfig } from "../config/materialize.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
-import { resolveSystemAgentConfiguredRouteFromConfig } from "../system-agent/inference-route.js";
-import { commitSetupInferenceActivation } from "../system-agent/setup-inference-transition.js";
-import type { verifySetupInferenceConfig } from "../system-agent/setup-inference-turn.js";
-import { createSystemAgentVerifiedInferenceBinding } from "../system-agent/verified-inference.js";
+import { resolveSystemAgentConfiguredRouteFromConfig } from "../setup-inference/inference-route.js";
+import { commitSetupInferenceActivation } from "../setup-inference/setup-inference-transition.js";
+import type { verifySetupInferenceConfig } from "../setup-inference/setup-inference-turn.js";
+import { createSystemAgentVerifiedInferenceBinding } from "../setup-inference/verified-inference.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -33,8 +33,8 @@ import {
 } from "./setup.shared.js";
 
 const mocks = vi.hoisted(() => ({ verify: vi.fn<typeof verifySetupInferenceConfig>() }));
-vi.mock("../system-agent/setup-inference.js", () => ({ verifySetupInferenceConfig: mocks.verify }));
-vi.mock("../system-agent/setup-inference-turn.js", () => ({
+vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInferenceConfig: mocks.verify }));
+vi.mock("../setup-inference/setup-inference-turn.js", () => ({
   revalidateStableSetupInferenceOwner: async () => {},
 }));
 let state: OpenClawTestState;

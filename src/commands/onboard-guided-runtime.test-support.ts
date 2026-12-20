@@ -3,8 +3,8 @@ import { runGuidedOnboarding, type GuidedOnboardingDeps } from "./onboard-guided
 
 export type GuidedOrchestrationFixture = GuidedOnboardingDeps & {
   createPrompter?: typeof import("../wizard/clack-prompter.js").createClackPrompter;
-  listManualOptions?: typeof import("../system-agent/setup-inference.js").listManualSetupInferenceDetection;
-  applySetup?: typeof import("../system-agent/setup-apply.js").applySystemAgentSetup;
+  listManualOptions?: typeof import("../setup-inference/setup-inference.js").listManualSetupInferenceDetection;
+  applySetup?: typeof import("../setup-inference/setup-apply.js").applySystemAgentSetup;
   runMemorySetupFlow?: typeof import("../flows/memory-setup.js").runMemorySetupFlow;
   runAppRecommendations?: typeof import("../wizard/setup.app-recommendations.js").setupAppRecommendations;
   runBrowserHandoff?: typeof import("./onboard-browser-handoff.js").runBrowserHatchHandoff;
@@ -51,14 +51,14 @@ export async function runGuidedOnboardingWithFixtures(
       restore.push(() => spy.mockRestore());
     }
     if (listManualOptions) {
-      const owner = await import("../system-agent/setup-inference.js");
+      const owner = await import("../setup-inference/setup-inference.js");
       const spy = vi
         .spyOn(owner, "listManualSetupInferenceDetection")
         .mockImplementation(listManualOptions);
       restore.push(() => spy.mockRestore());
     }
     if (applySetup) {
-      const owner = await import("../system-agent/setup-apply.js");
+      const owner = await import("../setup-inference/setup-apply.js");
       const spy = vi.spyOn(owner, "applySystemAgentSetup").mockImplementation(applySetup);
       restore.push(() => spy.mockRestore());
     }

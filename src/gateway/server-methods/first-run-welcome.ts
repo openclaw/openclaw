@@ -19,7 +19,7 @@ import {
   withFirstRunWelcomeCards,
   MOLTY_IDENTITY,
 } from "../../shared/first-run-welcome.js";
-import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../../agents/system-agent-id.js";
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { createGatewaySession } from "../session-create-service.js";

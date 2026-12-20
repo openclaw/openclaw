@@ -13,13 +13,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as agentProvenance from "../state/agent-provenance.js";
 import { readAgentProvenance } from "../test-utils/agent-provenance.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
+import { listSystemAgentAuditEntriesForTests } from "../infra/system-agent-audit.test-support.js";
 import {
   describeSystemAgentPersistentOperation,
   executeSystemAgentOperation,
 } from "./operations.js";
 import type { SystemAgentProposalRef } from "./operator-approval.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
 

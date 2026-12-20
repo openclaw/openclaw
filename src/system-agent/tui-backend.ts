@@ -20,16 +20,16 @@ import type {
   TuiSessionList,
   TuiSessionCreateOptions,
 } from "../tui/tui-backend.js";
-import { SYSTEM_AGENT_ID } from "./agent-id.js";
+import { SYSTEM_AGENT_ID } from "../agents/system-agent-id.js";
 import { SystemAgentChatEngine, type SystemAgentChatEngineOptions } from "./chat-engine.js";
 import {
   SYSTEM_AGENT_ERROR_HISTORY_TEXT,
   systemAgentErrorPasteOffset,
-} from "./error-explanation.js";
+} from "../cli/explain-error.js";
 import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
-} from "./inference-error.js";
+} from "../setup-inference/inference-error.js";
 import { requireSystemAgentPersistentApplyInference } from "./inference-guard.js";
 import { buildOnboardingWelcome } from "./onboarding-welcome.js";
 import { loadOverviewForOperation } from "./operations-execution-helpers.js";
@@ -38,7 +38,7 @@ import { formatSystemAgentStartupMessage } from "./overview.js";
 import {
   resolveSystemAgentVerifiedInferenceState,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 type RunTui = typeof import("../tui/tui.js").runTui;
 

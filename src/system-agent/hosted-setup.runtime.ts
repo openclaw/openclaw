@@ -10,7 +10,7 @@ import type {
   MemoryImportProviderOutcome,
   SetupMemoryImportOutcome,
 } from "../wizard/setup.memory-import.js";
-import { appendSystemAgentAuditEntry } from "./audit.js";
+import { appendSystemAgentAuditEntry } from "../infra/system-agent-audit.js";
 
 const log = createSubsystemLogger("system-agent/chat-wizard-host");
 

@@ -31,7 +31,7 @@ import { ProviderAuthFailure, readProviderAuthFailure } from "../plugins/provide
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { resolveUserPath } from "../utils.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
-import { appendSystemAgentAuditEntry } from "./audit.js";
+import { appendSystemAgentAuditEntry } from "../infra/system-agent-audit.js";
 import {
   projectInferenceRoute,
   resolveSystemAgentConfiguredRouteFromConfig,

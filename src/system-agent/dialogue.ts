@@ -6,7 +6,7 @@ import type { SystemAgentChatReply } from "./chat-wizard-host.js";
 import {
   SystemAgentInferenceUnavailableError,
   isSystemAgentInferenceUnavailableError,
-} from "./inference-error.js";
+} from "../setup-inference/inference-error.js";
 import { getRegularAgentSetupNotice } from "./operations-execution-helpers.js";
 import { isInvalidConfigSetOperation } from "./operations-internal.js";
 import {
@@ -19,7 +19,7 @@ import { loadSystemAgentOverview, type SystemAgentOverview } from "./overview.js
 import {
   resolveSystemAgentVerifiedInferenceRoute,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 type SystemAgentDialogueOptions = {
   loadOverview?: typeof loadSystemAgentOverview;

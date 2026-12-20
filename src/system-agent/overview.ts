@@ -20,7 +20,7 @@ import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { createSetupTranslator, type SetupTranslator } from "../wizard/i18n/index.js";
-import { probeGatewayUrl, probeLocalCommand, type LocalCommandProbe } from "./probes.js";
+import { probeGatewayUrl, probeLocalCommand, type LocalCommandProbe } from "../setup-inference/probes.js";
 
 type SystemAgentSummary = {
   id: string;

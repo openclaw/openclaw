@@ -7,7 +7,7 @@ import { expect, it as baseIt, vi } from "vitest";
 import { CONFIG_AUDIT_MAX_ENTRIES, CONFIG_AUDIT_SCOPE } from "../config/io.audit.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE } from "../system-agent/audit.js";
+import { SYSTEM_AGENT_AUDIT_SCOPE } from "./system-agent-audit.js";
 import * as fsSafe from "./fs-safe.js";
 import { createSqliteAuditRecordStore } from "./sqlite-audit-record-store.js";
 import {

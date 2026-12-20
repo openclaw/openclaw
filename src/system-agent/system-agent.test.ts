@@ -3,15 +3,15 @@ import { runDaemonRestart } from "../cli/daemon-cli/lifecycle.js";
 import * as configModule from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { createInferenceConfigFixture } from "./inference-config.test-support.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { createInferenceConfigFixture } from "../setup-inference/inference-config.test-support.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
 import * as overviewModule from "./overview.js";
 import { runSystemAgent, type RunSystemAgentOptions } from "./system-agent.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
-import { createSystemAgentVerifiedInferenceTestFixture } from "./system-agent.test-helpers.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
+import { createSystemAgentVerifiedInferenceTestFixture } from "../setup-inference/system-agent.test-helpers.js";
 import { runSystemAgentTui as runInteractiveTui } from "./tui-backend.js";
-import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
+import type { SystemAgentVerifiedInferenceBinding } from "../setup-inference/verified-inference.js";
 
 const plannerMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Runner admission tests must not launch an interactive terminal.
@@ -33,8 +33,8 @@ vi.mock("../plugins/providers.js", async (importOriginal) => ({
   resolveOwningPluginIdsForProviderRef: vi.fn(() => []),
 }));
 
-vi.mock("./verified-inference.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./verified-inference.js")>();
+vi.mock("../setup-inference/verified-inference.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../setup-inference/verified-inference.js")>();
   return {
     ...actual,
     resolveSystemAgentVerifiedInferenceRoute: (

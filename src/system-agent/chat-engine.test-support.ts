@@ -19,18 +19,18 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig as resolveRouteImpl,
   type SystemAgentConfiguredRoute,
   type SystemAgentConfigSnapshot,
-} from "./inference-route.js";
+} from "../setup-inference/inference-route.js";
 import type { SystemAgentOverview } from "./overview.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture as makeFixtureImpl,
   createSystemAgentPluginMetadataTestSnapshot as prepareMetadata,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 import {
   createSystemAgentVerifiedInferenceBinding as bindInference,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
-import { profileStore, requireFingerprint } from "./verified-inference.test-support.js";
+} from "../setup-inference/verified-inference.js";
+import { profileStore, requireFingerprint } from "../setup-inference/verified-inference.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(async () => configSnapshot({})),
@@ -75,8 +75,8 @@ vi.mock("../wizard/setup.memory-import.js", () => ({
   runSetupMemoryImportStep: mocks.runSetupMemoryImportStep,
 }));
 
-vi.mock("./verified-inference.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./verified-inference.js")>();
+vi.mock("../setup-inference/verified-inference.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../setup-inference/verified-inference.js")>();
   return {
     ...actual,
     resolveSystemAgentVerifiedInferenceRoute: (
@@ -354,6 +354,6 @@ export type { OpenClawConfig };
 export type { WizardPrompter } from "../wizard/prompts.js";
 export { SystemAgentWizardAnswerError } from "./chat-engine.js";
 export type { SystemAgentChatEngineOptions } from "./chat-engine.js";
-export { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+export { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 export { RuntimeSystemAgentChatEngine, mocks };
 export { operationMocks } from "./chat-engine.mocks.test-support.js";

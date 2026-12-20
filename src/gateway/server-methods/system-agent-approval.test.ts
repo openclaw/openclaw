@@ -31,14 +31,14 @@ import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
-import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
+import { listSystemAgentAuditEntriesForTests } from "../../infra/system-agent-audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
   createSystemAgentPluginMetadataTestSnapshot,
   readLastSystemAgentAuditEntry,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "../../system-agent/system-agent.test-helpers.js";
+} from "../../setup-inference/system-agent.test-helpers.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
@@ -71,7 +71,7 @@ const setupInferenceMocks = vi.hoisted(() => ({ resolvePersistentApplyInference:
 vi.mock("../../cli/config-cli.js", () => ({ runConfigSet: vi.fn() }));
 // mock-isolation: Approval composition uses the real staged consent owner, not package downloads or runtime code.
 vi.mock("../../plugins/management-mutations.js", () => ({ installManagedPlugin: vi.fn() }));
-vi.mock("../../system-agent/setup-inference.js", () => ({
+vi.mock("../../setup-inference/setup-inference.js", () => ({
   resolvePersistentApplyInference: setupInferenceMocks.resolvePersistentApplyInference,
 }));
 

@@ -16,7 +16,7 @@ import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOsHomeDir } from "../infra/home-dir.js";
-import { probeLocalCommand, type LocalCommandProbe } from "../system-agent/probes.js";
+import { probeLocalCommand, type LocalCommandProbe } from "../setup-inference/probes.js";
 import {
   CLAUDE_CLI_DEFAULT_MODEL_REF,
   CODEX_APP_SERVER_DEFAULT_MODEL_REF,

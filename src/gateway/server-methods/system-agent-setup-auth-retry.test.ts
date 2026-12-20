@@ -16,7 +16,7 @@ import type {
 import { wizardHandlers } from "./wizard.js";
 
 const setupInferenceMocks = vi.hoisted(() => ({ activateSetupInference: vi.fn() }));
-vi.mock("../../system-agent/setup-inference.js", () => ({
+vi.mock("../../setup-inference/setup-inference.js", () => ({
   activateSetupInference: setupInferenceMocks.activateSetupInference,
 }));
 const authClient = {

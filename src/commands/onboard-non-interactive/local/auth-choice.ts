@@ -241,7 +241,7 @@ export async function applyNonInteractiveAuthChoice(params: {
       }
       if (customApiKeyInput !== undefined && resolvedCustomApiKey?.source !== "profile") {
         const { isSetupCredentialReplacement, saveSetupCredential } =
-          await import("../../../system-agent/setup-inference-credentials.js");
+          await import("../../../setup-inference/setup-inference-credentials.js");
         if (
           await isSetupCredentialReplacement({
             provider: result.providerId,
@@ -250,7 +250,7 @@ export async function applyNonInteractiveAuthChoice(params: {
           })
         ) {
           const { prepareCustomSetupCredentials } =
-            await import("../../../system-agent/setup-inference-custom.js");
+            await import("../../../setup-inference/setup-inference-custom.js");
           const prepared = prepareCustomSetupCredentials(result);
           const saved = await saveSetupCredential({
             profile: prepared.profiles[0]!,

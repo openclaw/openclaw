@@ -23,7 +23,7 @@ import {
   appendSystemAgentAuditEntry,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
-} from "../../system-agent/audit.js";
+} from "../../infra/system-agent-audit.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";

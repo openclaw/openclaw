@@ -4693,7 +4693,7 @@ async function resolveGatewayLiveRequestedModels(): Promise<string | undefined> 
     throw new Error("OPENCLAW_LIVE_GATEWAY_OPENAI_API_DEFAULT requires OPENAI_API_KEY");
   }
   const { detectInferenceBackends } = await import("../commands/onboard-inference.js");
-  const probes = await import("../system-agent/probes.js");
+  const probes = await import("../setup-inference/probes.js");
   const cliCredentials = await import("../agents/cli-credentials.js");
   const probe = vi
     .spyOn(probes, "probeLocalCommand")

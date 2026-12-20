@@ -15,11 +15,11 @@ import {
   type OnboardingRecommendationsRecord,
   type OnboardingRecommendationsStore as Store,
 } from "../state/onboarding-recommendations.js";
-import * as recommendations from "../system-agent/setup-app-recommendations.js";
+import * as recommendations from "../setup-inference/setup-app-recommendations.js";
 import type {
   SetupAppRecommendationsResult,
   SetupAppScanPhase,
-} from "../system-agent/setup-app-recommendations.js";
+} from "../setup-inference/setup-app-recommendations.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { WizardPrompter } from "./prompts.js";
 import { setupAppRecommendations as runAppRecommendations } from "./setup.app-recommendations.js";

@@ -5,7 +5,7 @@ import type { ModelProviderConfig } from "../../../config/types.models.js";
 import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import * as pluginEnable from "../../../plugins/enable.js";
 import type { ProviderAuthMethod } from "../../../plugins/types.js";
-import "../../../system-agent/setup-inference-credentials.js";
+import "../../../setup-inference/setup-inference-credentials.js";
 import { migrateLegacyConfig } from "../../doctor/shared/legacy-config-migrate.js";
 import { createTestModelDefinition } from "../../test-runtime-config-helpers.js";
 import { applyNonInteractivePluginProviderChoice } from "./auth-choice.plugin-providers.js";

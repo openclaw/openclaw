@@ -230,7 +230,7 @@ describe("gateway config methods", () => {
       const rootBefore = await fs.readFile(original.path, "utf8");
       const includeBefore = await fs.readFile(includePath, "utf8");
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-      const inference = await import("../system-agent/setup-inference.js");
+      const inference = await import("../setup-inference/setup-inference.js");
       const verification = vi.spyOn(inference, "verifySetupInferenceConfig");
       verification.mockResolvedValue({ ok: true, modelRef: model, latencyMs: 1 });
       const result = await executeSystemAgentOperation(

@@ -16,8 +16,8 @@ import * as secretStore from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { SystemAgentOperationExitError } from "./operations-execution-helpers.js";
 import { executeSystemAgentOperation } from "./operations.js";
-import * as setupInference from "./setup-inference.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import * as setupInference from "../setup-inference/setup-inference.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 

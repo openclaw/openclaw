@@ -17,18 +17,18 @@ import {
   type SystemAgentAssistantPlan,
 } from "./assistant-prompts.js";
 import type { SystemAgentGreetingFacts, SystemAgentGreetingPlan } from "./greeting.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import { requireSystemAgentInferenceRoute } from "./inference-guard.js";
 import {
   systemAgentRuntimeFailureGuidance,
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
 import type { SystemAgentOverview } from "./overview.js";
-import { isLocalSystemAgentRoute } from "./route-locality.js";
+import { isLocalSystemAgentRoute } from "../setup-inference/route-locality.js";
 import {
   resolveSystemAgentExpectedAgentHarnessRuntimeArtifact,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 export {
   buildSystemAgentAssistantUserPrompt,

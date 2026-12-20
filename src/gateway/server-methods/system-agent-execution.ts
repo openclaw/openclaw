@@ -10,7 +10,7 @@ import type {
   ActivateSetupInferenceParams,
   ActivateSetupInferenceResult,
   VerifySetupInferenceResult,
-} from "../../system-agent/setup-inference.js";
+} from "../../setup-inference/setup-inference.js";
 import type { WizardProgress } from "../../wizard/prompts.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -38,7 +38,7 @@ export async function verifyGatewaySetupInference(params: {
 }): Promise<VerifySetupInferenceResult> {
   const [{ readConfigFileSnapshot }, { verifySetupInference }] = await Promise.all([
     import("../../config/config.js"),
-    import("../../system-agent/setup-inference.js"),
+    import("../../setup-inference/setup-inference.js"),
   ]);
   const runtimeConfig = params.context.getRuntimeConfig();
   const appliedHash = getRuntimeConfigAppliedHash();
@@ -85,7 +85,7 @@ export async function activateGatewaySetupInference(
   let result: ActivateSetupInferenceResult;
   try {
     result = await runSystemAgentGatewayTask(async () => {
-      const { activateSetupInference } = await import("../../system-agent/setup-inference.js");
+      const { activateSetupInference } = await import("../../setup-inference/setup-inference.js");
       return activateSetupInference({
         ...params,
         onActivationStarted: () => {

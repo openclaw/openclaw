@@ -7,13 +7,13 @@ import type {
   SetupInferenceCandidate,
   SetupInferenceDetection,
   SetupInferenceFailureStatus,
-} from "../system-agent/setup-inference.js";
+} from "../setup-inference/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { AuthChoiceGroup } from "./auth-choice-options.static.js";
 
 type ActivateSetupInference =
-  typeof import("../system-agent/setup-inference.js").activateSetupInference;
+  typeof import("../setup-inference/setup-inference.js").activateSetupInference;
 
 const SETUP_FAILURE_REASON_KEYS: Record<SetupInferenceFailureStatus, string> = {
   auth: "wizard.guided.failureAuth",

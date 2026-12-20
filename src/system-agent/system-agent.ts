@@ -2,7 +2,7 @@ import { stdin as defaultStdin, stdout as defaultStdout } from "node:process";
 import { withProgress } from "../cli/progress.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
 import { resolveSystemAgentOperation } from "./dialogue.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import {
   requireSystemAgentInferenceRoute,
   requireSystemAgentPersistentApplyInference,
@@ -17,7 +17,7 @@ import { formatSystemAgentOverview, loadSystemAgentOverview } from "./overview.j
 import {
   hasCurrentSystemAgentOwnerPluginArtifacts,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 export type RunSystemAgentOptions = {
   message?: string;

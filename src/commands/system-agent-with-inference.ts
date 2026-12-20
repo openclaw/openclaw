@@ -2,7 +2,7 @@ import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
-import type { BoundVerifySetupInferenceResult } from "../system-agent/setup-inference.js";
+import type { BoundVerifySetupInferenceResult } from "../setup-inference/setup-inference.js";
 import type { SystemAgentCommandOptions } from "../system-agent/system-agent.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
@@ -57,9 +57,9 @@ export async function runSystemAgentWithInference(
     const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
     await captureRuntimeConfigAsyncReader()();
     const { activateStandaloneSetupSecrets } =
-      await import("../system-agent/standalone-secrets-runtime.js");
+      await import("../setup-inference/standalone-secrets-runtime.js");
     await activateStandaloneSetupSecrets();
-    const { verifySetupInference } = await import("../system-agent/setup-inference.js");
+    const { verifySetupInference } = await import("../setup-inference/setup-inference.js");
     inference = await withConsoleSubsystemsSuppressed(() =>
       verifySetupInference({ runtime, bindSession: true }),
     );

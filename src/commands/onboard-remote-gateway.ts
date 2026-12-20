@@ -19,7 +19,7 @@ import type {
   ActivateSetupInferenceParams,
   ActivateSetupInferenceResult,
   SetupInferenceDetection,
-} from "../system-agent/setup-inference.js";
+} from "../setup-inference/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "../wizard/prompts.js";
 import { answerGatewayWizardStep } from "./gateway-wizard-step.js";

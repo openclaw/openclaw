@@ -6,14 +6,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import type { LocalOnboardingState } from "../state/local-onboarding-state.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import { executeSystemAgentOperation as executeOperation } from "./operations.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
-import type { SystemAgentSetupApplyResult } from "./setup-apply.js";
-import { applySystemAgentSetup } from "./setup-apply.js";
-import { verifySetupInferenceConfig } from "./setup-inference.js";
-import { loadLocalSetupRecovery } from "./setup-recovery.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import type { SystemAgentSetupApplyResult } from "../setup-inference/setup-apply.js";
+import { applySystemAgentSetup } from "../setup-inference/setup-apply.js";
+import { verifySetupInferenceConfig } from "../setup-inference/setup-inference.js";
+import { loadLocalSetupRecovery } from "../setup-inference/setup-recovery.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 import {
   expectSystemAgentAuditRecord as expectAuditRecord,
   expectTestRecordFields as expectRecordFields,
@@ -21,18 +21,18 @@ import {
   createSystemAgentPluginMetadataTestSnapshot,
   readLastSystemAgentAuditEntry as readLastAuditEntry,
   type SystemAgentPluginMetadataTestSnapshot,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
 const model = "openai/gpt-5.5";
 const previousModel = "anthropic/claude-sonnet-4-6";
 const workspace = "/tmp/approved-workspace";
 const configPath = "/tmp/openclaw.json";
-vi.mock("./setup-apply.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./setup-apply.js")>()),
+vi.mock("../setup-inference/setup-apply.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-apply.js")>()),
   applySystemAgentSetup: vi.fn(),
 }));
-vi.mock("./setup-inference.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./setup-inference.js")>()),
+vi.mock("../setup-inference/setup-inference.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-inference.js")>()),
   verifySetupInferenceConfig: vi.fn(),
 }));
 const localOnboarding = vi.hoisted(() => {

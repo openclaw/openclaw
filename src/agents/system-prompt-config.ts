@@ -4,7 +4,7 @@ import { isRestartEnabled } from "../config/commands.flags.js";
 import { resolveNativeCommandsEnabled } from "../config/commands.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
-import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
+import { describeSystemAgentConfigConflict } from "../setup-inference/setup-config-snapshot.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";

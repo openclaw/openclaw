@@ -1,18 +1,18 @@
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import {
   resolveSystemAgentVerifiedInferenceRoute,
   type SystemAgentVerifiedInferenceBinding,
-} from "./verified-inference.js";
+} from "../setup-inference/verified-inference.js";
 
 export async function requireSystemAgentPersistentApplyInference(
-  params: Parameters<typeof import("./setup-inference.js").resolvePersistentApplyInference>[0],
+  params: Parameters<typeof import("../setup-inference/setup-inference.js").resolvePersistentApplyInference>[0],
   onUnavailable: (failures: readonly unknown[]) => never,
 ) {
   if (!params.binding) {
     throw new SystemAgentInferenceUnavailableError("conversation");
   }
   try {
-    const { resolvePersistentApplyInference } = await import("./setup-inference.js");
+    const { resolvePersistentApplyInference } = await import("../setup-inference/setup-inference.js");
     const route = await resolvePersistentApplyInference(params);
     if (route) {
       return route;

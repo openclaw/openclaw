@@ -97,7 +97,7 @@ export async function updateAgentConfigEntry(
     ? await Promise.all([
         import("../../agents/model-runtime-choice.js"),
         import("../../commands/models/shared.js"),
-        import("../../system-agent/setup-model-selection.js"),
+        import("../../setup-inference/setup-model-selection.js"),
       ])
     : undefined;
   let validateSelection: (() => string | undefined) | undefined;

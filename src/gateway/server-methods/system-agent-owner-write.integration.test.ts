@@ -24,7 +24,7 @@ import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   createSystemAgentVerifiedInferenceTestFixture,
-} from "../../system-agent/system-agent.test-helpers.js";
+} from "../../setup-inference/system-agent.test-helpers.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { systemAgentHandlers } from "./system-agent.js";

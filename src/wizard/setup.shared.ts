@@ -21,7 +21,7 @@ import {
   captureSetupInferenceFileUndo,
   type SetupInferenceConfigTarget,
   type SetupInferenceConfigWriteOptions,
-} from "../system-agent/setup-inference-transition.js";
+} from "../setup-inference/setup-inference-transition.js";
 import { t } from "./i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "./prompts.js";
 import { getSecurityNoteMessage, getSecurityNoteTitle } from "./setup.security-note.js";

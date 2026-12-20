@@ -1,4 +1,4 @@
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "./system-agent-id.js";
 import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimeOwner,

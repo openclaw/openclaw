@@ -20,7 +20,7 @@ import {
   type OpenClawConfig,
 } from "./chat-engine.test-support.js";
 import * as hostedSetup from "./hosted-setup.runtime.js";
-import { createInferenceConfigFixture } from "./inference-config.test-support.js";
+import { createInferenceConfigFixture } from "../setup-inference/inference-config.test-support.js";
 import { SystemAgentOperationExitError } from "./operations-execution-helpers.js";
 import * as operations from "./operations.js";
 

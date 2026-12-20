@@ -4,7 +4,7 @@ import { listTrustedChannelPluginCatalogEntries } from "../commands/channel-setu
 import { readConfigFileSnapshot } from "../config/config.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSystemAgentOperation } from "./operations.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 // mock-isolation: A fixture config keeps the real owner and workspace resolution in the path.
 vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: vi.fn() }));

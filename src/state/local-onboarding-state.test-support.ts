@@ -7,7 +7,7 @@ import {
   replaceConfigFile,
   withConfigMutationExclusive,
 } from "../config/config.js";
-import { completeLocalSetupRecovery } from "../system-agent/setup-recovery.js";
+import { completeLocalSetupRecovery } from "../setup-inference/setup-recovery.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,

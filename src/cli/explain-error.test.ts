@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { explainPastedSystemAgentError } from "./error-explanation.js";
+import { explainPastedSystemAgentError } from "./explain-error.js";
 
 it.each([
   [

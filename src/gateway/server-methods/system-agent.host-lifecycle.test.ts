@@ -16,9 +16,9 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
-import * as systemAgentAudit from "../../system-agent/audit.js";
+import * as systemAgentAudit from "../../infra/system-agent-audit.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
-import { readLastSystemAgentAuditEntry } from "../../system-agent/system-agent.test-helpers.js";
+import { readLastSystemAgentAuditEntry } from "../../setup-inference/system-agent.test-helpers.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";

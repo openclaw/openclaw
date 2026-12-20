@@ -29,7 +29,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../shared/transcript-only-openclaw-assistant.js";
-import { verifySetupInferenceConfig } from "../../system-agent/setup-inference-turn.js";
+import { verifySetupInferenceConfig } from "../../setup-inference/setup-inference-turn.js";
 import type { TemplateSetupReport } from "../../templates/conversation.js";
 import { TEMPLATE_AGENT_OPENING_MESSAGE } from "../../templates/conversation.js";
 import { buildTemplateDependencyMessage } from "../../templates/setup-prompt.js";

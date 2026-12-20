@@ -13,7 +13,7 @@ const inferenceMocks = vi.hoisted(() => ({
   runSystemAgent: vi.fn(),
   runGuidedOnboarding: vi.fn(),
 }));
-vi.mock("../system-agent/setup-inference.js", () => ({
+vi.mock("../setup-inference/setup-inference.js", () => ({
   verifySetupInference: inferenceMocks.verifySetupInference,
 }));
 vi.mock("../system-agent/system-agent.js", () => ({

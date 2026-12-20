@@ -9,12 +9,12 @@ import {
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { CommandLane } from "../process/lanes.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
-import { resolveSystemAgentConfiguredRouteFromConfig } from "./inference-route.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
+import { resolveSystemAgentConfiguredRouteFromConfig } from "../setup-inference/inference-route.js";
 import {
   redactSetupInferenceError,
   SETUP_INFERENCE_TEST_TIMEOUT_MS,
-} from "./setup-inference-core.js";
+} from "../setup-inference/setup-inference-core.js";
 import type { SystemAgentWorkerRunTarget } from "./worker-session.js";
 
 export async function runSystemAgentWorkerConversation(input: {

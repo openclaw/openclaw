@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as cliCredentials from "../agents/cli-credentials.js";
 import * as facadeRuntime from "../plugin-sdk/facade-runtime.js";
-import * as probes from "../system-agent/probes.js";
+import * as probes from "../setup-inference/probes.js";
 import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,

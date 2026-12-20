@@ -25,7 +25,7 @@ import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
-import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
+import { listSystemAgentAuditEntriesForTests } from "../infra/system-agent-audit.test-support.js";
 import { resolveSystemAgentConfiguredRouteFromConfig as resolveConfiguredRoute } from "./inference-route.js";
 import { credential, fixture, modelRef } from "./setup-inference-activate.test-support.js";
 import * as credentialActivation from "./setup-inference-credential-access.js";

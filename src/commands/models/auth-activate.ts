@@ -3,8 +3,8 @@ import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import { toSavedAuthSetupKind } from "../../system-agent/setup-inference-core.js";
-import { activateSetupInference } from "../../system-agent/setup-inference.js";
+import { toSavedAuthSetupKind } from "../../setup-inference/setup-inference-core.js";
+import { activateSetupInference } from "../../setup-inference/setup-inference.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
 import { loadValidConfigSnapshotOrThrow, resolveModelsTargetAgent } from "./shared.js";
 

@@ -27,7 +27,7 @@ import {
   type SetupAppRecommendationMatch,
   type SetupAppRecommendationsResult,
   type SetupAppScanPhase,
-} from "../system-agent/setup-app-recommendations.js";
+} from "../setup-inference/setup-app-recommendations.js";
 import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 

@@ -34,9 +34,9 @@ export async function runConversationalOnboarding(
   const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
   await captureRuntimeConfigAsyncReader()();
   const { activateStandaloneSetupSecrets } =
-    await import("../system-agent/standalone-secrets-runtime.js");
+    await import("../setup-inference/standalone-secrets-runtime.js");
   await activateStandaloneSetupSecrets();
-  const { verifySetupInference } = await import("../system-agent/setup-inference.js");
+  const { verifySetupInference } = await import("../setup-inference/setup-inference.js");
   const inference = await verifySetupInference({ runtime, bindSession: true });
   if (!inference.ok) {
     runtime.error(`OpenClaw requires working inference: ${inference.error}`);

@@ -9,15 +9,15 @@ import type { RuntimeEnv } from "../runtime.js";
 import type { TuiBackend } from "../tui/tui-backend.js";
 import type { SystemAgentChatEngine } from "./chat-engine.js";
 import { runHostedGatewaySetup, runHostedSearchSetup } from "./hosted-setup.runtime.js";
-import { createInferenceConfigFixture } from "./inference-config.test-support.js";
-import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { createInferenceConfigFixture } from "../setup-inference/inference-config.test-support.js";
+import { SystemAgentInferenceUnavailableError } from "../setup-inference/inference-error.js";
 import type { SystemAgentCommandDeps, SystemAgentOperation } from "./operations.js";
 import { createSystemAgentOverviewFixture } from "./overview.fixture.test-support.js";
 import type { SystemAgentOverview } from "./overview.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
-import { createSystemAgentVerifiedInferenceTestFixture } from "./system-agent.test-helpers.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
+import { createSystemAgentVerifiedInferenceTestFixture } from "../setup-inference/system-agent.test-helpers.js";
 import { runSystemAgentTui, type SystemAgentTuiOptions } from "./tui-backend.js";
-import { resolveSystemAgentVerifiedInferenceState } from "./verified-inference.js";
+import { resolveSystemAgentVerifiedInferenceState } from "../setup-inference/verified-inference.js";
 
 const verifiedInferenceMocks = vi.hoisted(() => ({
   preparedBindings: new WeakMap<object, OpenClawConfig>(),
@@ -49,8 +49,8 @@ vi.mock("../agents/prepared-model-catalog.js", () => ({
   readPreparedModelCatalog: vi.fn(async () => []),
 }));
 
-vi.mock("./verified-inference.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./verified-inference.js")>();
+vi.mock("../setup-inference/verified-inference.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../setup-inference/verified-inference.js")>();
   return {
     ...original,
     resolveSystemAgentVerifiedInferenceState: vi.fn(async (binding) => {

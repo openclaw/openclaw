@@ -15,7 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { safeStatSync } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import type { OrphanAgentDir } from "./doctor-state-integrity-format.js";
 
 function tryResolveNativeRealPath(targetPath: string): string | null {

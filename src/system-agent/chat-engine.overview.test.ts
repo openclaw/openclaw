@@ -12,10 +12,10 @@ import { SystemAgentChatEngine } from "./chat-engine.js";
 import {
   createSystemAgentPluginMetadataTestSnapshot,
   createSystemAgentVerifiedInferenceTestFixture,
-} from "./system-agent.test-helpers.js";
+} from "../setup-inference/system-agent.test-helpers.js";
 
-vi.mock("./probes.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./probes.js")>()),
+vi.mock("../setup-inference/probes.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/probes.js")>()),
   probeLocalCommand: async (command: string) => ({ command, found: false }),
   probeGatewayUrl: async (url: string) => ({ url, reachable: false }),
 }));

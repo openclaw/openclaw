@@ -15,7 +15,7 @@ import {
   SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
-} from "../../system-agent/audit.js";
+} from "../../infra/system-agent-audit.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import {

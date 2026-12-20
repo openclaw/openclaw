@@ -34,7 +34,7 @@ import {
 import {
   isSystemAgentInferenceUnavailableError,
   SystemAgentInferenceUnavailableError,
-} from "../../system-agent/inference-error.js";
+} from "../../setup-inference/inference-error.js";
 import { buildNewAgentWelcome } from "../../system-agent/new-agent-welcome.js";
 import { buildOnboardingWelcome } from "../../system-agent/onboarding-welcome.js";
 import { parseSystemAgentConfigCommand } from "../../system-agent/operations-parse.js";
@@ -147,7 +147,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     "openclaw.setup.detect",
     validateSystemAgentSetupDetectParams,
     async ({ params, respond }) => {
-      const { detectSetupInference } = await import("../../system-agent/setup-inference.js");
+      const { detectSetupInference } = await import("../../setup-inference/setup-inference.js");
       respond(true, await detectSetupInference(params.agentId), undefined);
     },
   ),
@@ -156,7 +156,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     validateSystemAgentSetupDetectParams,
     async ({ params, respond }) => {
       const { listManualSetupInferenceDetection } =
-        await import("../../system-agent/setup-inference.js");
+        await import("../../setup-inference/setup-inference.js");
       respond(true, await listManualSetupInferenceDetection(params.agentId), undefined);
     },
   ),
@@ -202,7 +202,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           new WizardSession(
             async (prompter, signal, runnerSession) => {
               const { setupNativeRuntime } =
-                await import("../../system-agent/setup-native-runtime.js");
+                await import("../../setup-inference/setup-native-runtime.js");
               await setupNativeRuntime({
                 ...params,
                 prompter,
@@ -367,7 +367,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         .prepareRun(assertCurrent, workerSignal)
         .catch(async (error: unknown) => {
           const { redactSetupInferenceError } =
-            await import("../../system-agent/setup-inference-core.js");
+            await import("../../setup-inference/setup-inference-core.js");
           throw new SystemAgentInferenceUnavailableError("conversation", [
             await redactSetupInferenceError(error),
           ]);
@@ -459,7 +459,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           : undefined;
         const verifyInference = async () => {
           const { verifySystemAgentInferenceWithFallback } =
-            await import("../../system-agent/inference-fallback.js");
+            await import("../../setup-inference/inference-fallback.js");
           return verifySystemAgentInferenceWithFallback({
             ...(params.delegation ? { requestingAgentId: params.delegation.agentId } : {}),
             runtime: defaultRuntime,

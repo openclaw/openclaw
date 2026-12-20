@@ -4,8 +4,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildPluginCapabilityConsentReview } from "../../plugins/capability-summary.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { SetupInferenceActivationIndeterminateError } from "../../system-agent/setup-inference-core.js";
-import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
+import { SetupInferenceActivationIndeterminateError } from "../../setup-inference/setup-inference-core.js";
+import type { ActivateSetupInferenceParams } from "../../setup-inference/setup-inference.js";
 import { createPluginCapabilityConsentPrompter } from "../../wizard/plugin-capability-consent.js";
 import { WizardSession } from "../../wizard/session.js";
 import { expectRpcSuccess } from "../rpc-frame.test-support.js";
@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
 const { activate } = mocks;
 
 // mock-isolation: Control activation settlement without launching or provisioning inference processes.
-vi.mock("../../system-agent/setup-inference.js", () => ({
+vi.mock("../../setup-inference/setup-inference.js", () => ({
   activateSetupInference: mocks.activate,
 }));
 // mock-isolation: Resolve scripted provider choices without real credential prompts or storage.

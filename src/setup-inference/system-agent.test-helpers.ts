@@ -27,7 +27,7 @@ import {
   type resolvePluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot.js";
 import * as pluginArtifactIdentity from "../plugins/plugin-runtime-artifact-identity.js";
-import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
+import { listSystemAgentAuditEntriesForTests } from "../infra/system-agent-audit.test-support.js";
 import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfigSnapshot,

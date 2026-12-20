@@ -9,8 +9,8 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
-import { appendSystemAgentAuditEntry } from "./audit.js";
-import { projectInferenceRoute, type DefaultInferenceRouteProjection } from "./inference-route.js";
+import { appendSystemAgentAuditEntry } from "../infra/system-agent-audit.js";
+import { projectInferenceRoute, type DefaultInferenceRouteProjection } from "../setup-inference/inference-route.js";
 import type {
   SystemAgentCommandDeps,
   SystemAgentOperation,
@@ -18,7 +18,7 @@ import type {
 } from "./operations-parse.js";
 import { formatSystemAgentPersistentPlan } from "./operations-parse.js";
 import type { SystemAgentOverview } from "./overview.js";
-import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
+import type { SystemAgentVerifiedInferenceBinding } from "../setup-inference/verified-inference.js";
 
 export const CONFIG_GET_OUTPUT_MAX_CHARS = 2_000;
 export const CONFIG_SCHEMA_CHILDREN_MAX = 40;
@@ -382,7 +382,7 @@ async function verifyCurrentSetupInference(runtime: RuntimeEnv): Promise<{
       "OpenClaw setup requires working inference first. Run `openclaw onboard` on the machine running OpenClaw, then retry.",
     );
   }
-  const { verifySetupInferenceConfig } = await import("./setup-inference.js");
+  const { verifySetupInferenceConfig } = await import("../setup-inference/setup-inference.js");
   const verification = await verifySetupInferenceConfig({
     config: beforeConfig,
     configSnapshot: before,
@@ -456,11 +456,11 @@ export async function executeSetup(
     runtime,
     opts,
     run: async (ctx) => {
-      const { applySystemAgentSetup } = await import("./setup-apply.js");
+      const { applySystemAgentSetup } = await import("../setup-inference/setup-apply.js");
       const surface = ctx.deps?.setupSurface ?? "cli";
       const recovery =
         surface === "cli"
-          ? await (await import("./setup-recovery.js")).loadLocalSetupRecovery(operation.workspace)
+          ? await (await import("../setup-inference/setup-recovery.js")).loadLocalSetupRecovery(operation.workspace)
           : undefined;
       const workspace =
         recovery?.workspace ?? resolveUserPath(operation.workspace ?? process.cwd());
@@ -520,14 +520,14 @@ export async function executeSetDefaultModel(
     opts,
     run: async (ctx) => {
       const { mutateConfigFile } = await import("../config/config.js");
-      const { createSystemAgentModelSelectionUpdater } = await import("./setup-model-selection.js");
+      const { createSystemAgentModelSelectionUpdater } = await import("../setup-inference/setup-model-selection.js");
       const targetAgentId = operation.agentId;
       const projectRoute = (config: OpenClawConfig) => projectInferenceRoute(config, targetAgentId);
       const selectModel = await createSystemAgentModelSelectionUpdater({
         model: operation.model,
         ...(targetAgentId ? { targetAgentId } : {}),
       });
-      const { verifySetupInferenceConfig } = await import("./setup-inference.js");
+      const { verifySetupInferenceConfig } = await import("../setup-inference/setup-inference.js");
       let persistedModelRef = operation.model;
       let inferenceLatencyMs = 0;
       let persistedBinding: SystemAgentVerifiedInferenceBinding | undefined;

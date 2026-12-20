@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // mock-isolation: The activation owner verifies and commits; these tests only check what prepare asks of it.
-vi.mock("../../system-agent/setup-inference.js", () => ({
+vi.mock("../../setup-inference/setup-inference.js", () => ({
   activateSetupInference: mocks.activate,
 }));
 // mock-isolation: Controlled snapshots, never the operator's configuration.

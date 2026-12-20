@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { sanitizeConfigAuditRecord, type ConfigAuditRecord } from "../config/io.audit.js";
 import { redactSecrets } from "../logging/redact.js";
-import type { SystemAgentAuditEntry } from "../system-agent/audit.js";
+import type { SystemAgentAuditEntry } from "./system-agent-audit.js";
 import type { LegacyAuditLogSource } from "./state-migrations.audit-logs.types.js";
 
 export type PreparedAuditRecord = {

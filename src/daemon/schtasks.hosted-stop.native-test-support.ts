@@ -18,7 +18,7 @@ import {
   SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
-} from "../system-agent/audit.js";
+} from "../infra/system-agent-audit.js";
 import { executeSystemAgentOperation } from "../system-agent/operations-execute.js";
 
 export async function runHostedStopNativeProbe(params: {

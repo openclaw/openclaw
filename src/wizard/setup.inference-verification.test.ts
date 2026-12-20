@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { SetupInferenceConfigTarget } from "../system-agent/setup-inference-transition.js";
-import { verifySetupInferenceConfig } from "../system-agent/setup-inference-turn.js";
+import type { SetupInferenceConfigTarget } from "../setup-inference/setup-inference-transition.js";
+import { verifySetupInferenceConfig } from "../setup-inference/setup-inference-turn.js";
 import { authCandidate, createEmptyWizardPrompter } from "./setup.credentials.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   runEmbedded: vi.fn<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>(),
 }));
 
-vi.mock("../system-agent/setup-inference.js", () => ({
+vi.mock("../setup-inference/setup-inference.js", () => ({
   verifySetupInferenceConfig: mocks.verify,
 }));
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: mocks.runEmbedded }));

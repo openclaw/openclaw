@@ -16,7 +16,7 @@ import {
 import { getPreparedAgentDeletionDiscovery } from "../state/agent-deletion-journal-status.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 
 type GatewayAgentListRow = {
   id: string;

@@ -9,7 +9,7 @@ import { listProviderLoginOptions } from "../../plugins/provider-login-options.j
 import {
   supportsSetupManualSecret,
   supportsSetupTextInference,
-} from "../../system-agent/setup-inference-auth-options.js";
+} from "../../setup-inference/setup-inference-auth-options.js";
 import type { ModelProviderCapability } from "./models-auth-status.types.js";
 
 export function resolveModelProviderCapabilities(params: {

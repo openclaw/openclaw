@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
-import { resolveSystemAgentConfiguredRouteFromConfig } from "../system-agent/inference-route.js";
+import { resolveSystemAgentConfiguredRouteFromConfig } from "../setup-inference/inference-route.js";
 import { selectUpdateRepairInference } from "./update-repair-inference.js";
 
 const probe = vi.hoisted(() => vi.fn());
@@ -25,7 +25,7 @@ vi.mock("../agents/model-auth.js", () => ({
   hasAvailableAuthForProvider: async () => true,
   resolveApiKeyForProviderCore: async () => ({ apiKey: "synthetic-credential" }),
 }));
-vi.mock("../system-agent/setup-inference-turn.js", () => ({ runSetupInferenceTurn: probe }));
+vi.mock("../setup-inference/setup-inference-turn.js", () => ({ runSetupInferenceTurn: probe }));
 
 const config: OpenClawConfig = {
   agents: {

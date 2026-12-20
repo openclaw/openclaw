@@ -21,7 +21,7 @@ import {
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
-import type { SystemAgentConfiguredRoute } from "../system-agent/inference-route.js";
+import type { SystemAgentConfiguredRoute } from "../setup-inference/inference-route.js";
 import { settleWithCleanup } from "./error-graph-internal.js";
 import { GatewayScheduler } from "./gateway-scheduler.js";
 import { sanitizeHostExecEnv, withHostExecInheritedEnvOmitted } from "./host-env-security.js";

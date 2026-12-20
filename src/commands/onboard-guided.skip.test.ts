@@ -54,7 +54,7 @@ it.each(["interrupted", "replaced"] as const)(
     const { runGuidedOnboardingWithFixtures: runGuidedOnboarding } =
       await import("./onboard-guided-runtime.test-support.js");
     const { readConfigFileSnapshot } = await import("../config/config.js");
-    const { applySystemAgentSetup } = await import("../system-agent/setup-apply.js");
+    const { applySystemAgentSetup } = await import("../setup-inference/setup-apply.js");
     const { beginLocalOnboarding, readLocalOnboardingState } =
       await import("../state/local-onboarding-state.js");
     const prompter = createWizardPrompter({}, { selectValues: ["full", "full"] });

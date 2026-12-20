@@ -46,10 +46,10 @@ vi.mock("../agents/model-auth.js", async () => {
   return { hasAvailableAuthForProvider, resolveApiKeyForProviderCore };
 });
 vi.mock("../agents/model-catalog.js", () => ({ loadManifestModelCatalog: () => [] }));
-vi.mock("../system-agent/setup-inference.js", () => ({ verifySetupInference: vi.fn() }));
-vi.mock("../system-agent/setup-inference-turn.js", () => ({ runSetupInferenceTurn: mocks.probe }));
+vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInference: vi.fn() }));
+vi.mock("../setup-inference/setup-inference-turn.js", () => ({ runSetupInferenceTurn: mocks.probe }));
 // mock-isolation: Select the fixture's configured route without loading real system-agent state.
-vi.mock("../system-agent/inference-route.js", () => ({
+vi.mock("../setup-inference/inference-route.js", () => ({
   resolveSystemAgentConfiguredRouteFromConfig: async (config: OpenClawConfig, agentId: string) => {
     const agent = config.agents?.entries?.[agentId];
     const raw = typeof agent?.model === "string" ? agent.model : agent?.model?.primary;

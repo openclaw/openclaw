@@ -17,8 +17,8 @@ const GATEWAY_E2E_TIMEOUT_MS = 90_000;
 
 const setup = vi.hoisted(() => ({ activate: vi.fn() }));
 // mock-isolation: Pause setup work, not authenticated dispatch, admission or operator capture.
-vi.mock("../system-agent/setup-inference.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../system-agent/setup-inference.js")>()),
+vi.mock("../setup-inference/setup-inference.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/setup-inference.js")>()),
   activateSetupInference: setup.activate,
 }));
 

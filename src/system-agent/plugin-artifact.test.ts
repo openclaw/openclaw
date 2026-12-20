@@ -11,7 +11,7 @@ import {
   executePluginArtifactActivation as activateArtifact,
   prepareSystemAgentPluginArtifact as prepareArtifact,
 } from "./plugin-artifact.js";
-import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
+import { createSystemAgentTestRuntime } from "../setup-inference/system-agent.runtime.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   install: vi.fn(),
@@ -31,11 +31,11 @@ vi.mock("../config/config.js", () => ({
     hash: "config",
   }),
 }));
-vi.mock("./inference-route.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./inference-route.js")>()),
+vi.mock("../setup-inference/inference-route.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../setup-inference/inference-route.js")>()),
   projectInferenceRoute: vi.fn(async () => ({ route: null })),
 }));
-vi.mock("./audit.js", () => ({ appendSystemAgentAuditEntry: mocks.audit }));
+vi.mock("../infra/system-agent-audit.js", () => ({ appendSystemAgentAuditEntry: mocks.audit }));
 vi.mock("../plugins/install-config.js", () => ({
   loadConfigForInstall: async () => ({ config: {}, baseHash: "config", writeOptions: {} }),
 }));
