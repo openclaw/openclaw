@@ -628,11 +628,13 @@ it("omits an unchanged minute but sends a genuinely changed minute", async () =>
 
 it("preserves inherited alert fields while editing a command with hidden alert controls", async () => {
   const { submit } = editFields(
-    { payload: { kind: "command", argv: ["node", "report.mjs"] }, failureAlert: {} },
+    {
+      payload: { kind: "command", argv: ["node", "report.mjs"] },
+      failureAlert: { after: 1, channel: "slack" },
+    },
     { description: "Only metadata changed" },
   );
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("payload");
-  // oxlint-disable-next-line unicorn/prefer-structured-clone -- hidden controls must not materialize defaults on the wire
-  expect(JSON.parse(JSON.stringify(patch.failureAlert))).toEqual({});
+  expect(patch.failureAlert).toEqual({ after: 1, channel: "slack" });
 });

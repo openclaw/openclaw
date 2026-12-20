@@ -27,20 +27,25 @@ function isCronFormSessionTarget(value: string): value is CronFormState["session
   );
 }
 
+function alertChannel(job: CronJob, form?: CronFormState) {
+  const alert = job.failureAlert || undefined;
+  const nested = job.delivery?.failureDestination;
+  const channel = form?.failureAlertChannel ?? alert?.channel ?? "last";
+  if (channel !== "last" || alert?.channel) {
+    return channel;
+  }
+  return alert?.to || form?.failureAlertTo || nested?.to
+    ? "last"
+    : (nested?.channel ?? form?.deliveryChannel ?? job.delivery?.channel);
+}
+
 function changedChannel(before?: string, after?: string) {
   return Boolean(before && after && before !== "last" && after !== "last" && before !== after);
 }
 
 export function alertChannelChanged(job: CronJob, form: CronFormState) {
-  const alert = job.failureAlert || undefined;
-  const nested = job.delivery?.failureDestination;
-  const before = alert?.channel ?? nested?.channel ?? job.delivery?.channel;
-  const after =
-    form.failureAlertChannel !== "last" || alert?.channel
-      ? form.failureAlertChannel
-      : (nested?.channel ?? form.deliveryChannel);
-  const pinned = !alert?.channel && (alert?.to || form.failureAlertTo || nested?.to);
-  return !pinned && form.failureAlertDeliveryMode !== "webhook" && changedChannel(before, after);
+  const moved = changedChannel(alertChannel(job), alertChannel(job, form));
+  return moved && form.failureAlertDeliveryMode !== "webhook";
 }
 
 export function invalidateStaleDeliveryRoute(
@@ -75,13 +80,14 @@ export function invalidateStaleDeliveryRoute(
       ? { ...patch, deliveryThreadId: undefined }
       : patch;
   if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
-    if (changedChannel(current.deliveryChannel, patch.deliveryChannel)) {
+    const next = { ...current, ...patch };
+    if (next.deliveryChannel !== current.deliveryChannel) {
       const saved = editing.delivery;
-      const account = patch.deliveryChannel === saved?.channel ? saved?.accountId : "";
+      const account = changedChannel(saved?.channel, next.deliveryChannel) ? "" : saved?.accountId;
       resolved = { ...resolved, deliveryAccountId: patch.deliveryAccountId ?? account ?? "" };
     }
-    const moved = alertChannelChanged(editing, { ...current, ...patch });
-    if (moved || alertChannelChanged(editing, current)) {
+    if (alertChannel(editing, current) !== alertChannel(editing, next)) {
+      const moved = alertChannelChanged(editing, next);
       const account = moved || !editing.failureAlert ? "" : editing.failureAlert.accountId;
       const failureAlertAccountId = patch.failureAlertAccountId ?? account ?? "";
       resolved = { ...resolved, failureAlertAccountId };

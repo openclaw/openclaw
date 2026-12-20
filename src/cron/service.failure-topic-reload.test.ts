@@ -43,6 +43,27 @@ type TopicCase = {
 
 const cases: TopicCase[] = [
   {
+    name: "a nested destination switches the account's channel",
+    initial: {
+      ...alertAccount,
+      delivery: { ...slack, failureDestination: { channel: "slack", to: "channel:C456" } },
+    },
+    patch: { delivery: { failureDestination: { channel: "telegram", to: c } } },
+    expected: { to: c },
+  },
+  {
+    name: "changing the agent switches the default report channel",
+    initial: { ...alertAccount, agentId: "old", delivery: { mode: "announce" } },
+    patch: { agentId: "next" },
+    config: {
+      agents: {
+        old: { delivery: { channel: "slack", to: "channel:C123" } },
+        next: scoped.agents.next,
+      },
+    },
+    expected: { to: a, threadId: 77 },
+  },
+  {
     name: "owned account-only alert inherits the new topic",
     initial: alertAccount,
     patch: move,

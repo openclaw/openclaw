@@ -364,20 +364,16 @@ export function retargetFailureDelivery(
     const destinationOnly = key === "failureDestination";
     const route = destinationOnly ? destination : next.failureAlert;
     const change = destinationOnly ? nested : requested.failureAlert;
-    if (!route || !route.accountId || (!requested.delivery && !change)) {
+    if (!route || !route.accountId) {
       return false;
     }
     const resolve = (job: CronStoredJob) => {
       const report = asAnnouncement(job);
       return resolveFailureAlert(state, destinationOnly ? { ...report, failureAlert: {} } : report);
     };
-    return clearRetargetedCronDeliveryAccount(
-      route,
-      change || {},
-      resolve(previous),
-      resolve(next),
-      requested.delivery,
-    );
+    const before = resolve(previous);
+    const after = resolve(next);
+    return clearRetargetedCronDeliveryAccount(route, change || {}, before, after, true);
   }
   const clearNested = clearAccount("failureDestination");
   const clearAlert = clearAccount("failureAlert");

@@ -86,9 +86,10 @@ it.each([
   }
 });
 
-it.each([false, true])(
-  "restores accounts on returning to the saved channel (explicit replacements: %s)",
-  async (replace) => {
+it.each(["return", "via last", "replace", "pinned draft"])(
+  "keeps account choices across channel edits (%s)",
+  async (scenario) => {
+    const replace = scenario === "replace";
     const row = scheduledJob("digest", {
       delivery: { mode: "announce", channel: "slack", to: "channel:C123", accountId: "report" },
       failureAlert: { after: 1, accountId: "alerts" },
@@ -105,20 +106,34 @@ it.each([false, true])(
         deliveryAccountId: "",
         failureAlertAccountId: "",
       });
+      if (scenario === "via last") {
+        page.patchForm({ deliveryChannel: "last" });
+      }
+      if (scenario === "pinned draft") {
+        page.patchForm({ failureAlertChannel: "telegram" });
+        page.patchForm({ failureAlertAccountId: "tg-alerts" });
+      }
       const accounts = { deliveryAccountId: "new-report", failureAlertAccountId: "new-alerts" };
       page.patchForm({ deliveryChannel: "slack", ...(replace ? accounts : {}) });
-      expect
-        .soft(page.cron.cronForm)
-        .toMatchObject(
-          replace ? accounts : { deliveryAccountId: "report", failureAlertAccountId: "alerts" },
-        );
+      expect.soft(page.cron.cronForm).toMatchObject(
+        replace
+          ? accounts
+          : {
+              deliveryAccountId: "report",
+              failureAlertAccountId: scenario === "pinned draft" ? "tg-alerts" : "alerts",
+            },
+      );
       page.submitForm();
       await waitForCronPage(() => expect(update).toHaveBeenCalledOnce());
       const wire = JSON.stringify(update.mock.calls[0]?.[0]);
       const { patch }: CronUpdateParams = JSON.parse(wire);
       expect.soft(patch.delivery?.accountId).toBe(replace ? "new-report" : "report");
       expect(patch.failureAlert).toEqual(
-        replace ? { after: 1, accountId: "new-alerts" } : { after: 1 },
+        scenario === "pinned draft"
+          ? { after: 1, channel: "telegram", accountId: "tg-alerts" }
+          : replace
+            ? { after: 1, accountId: "new-alerts" }
+            : { after: 1 },
       );
     } finally {
       page.remove();

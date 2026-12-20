@@ -460,7 +460,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           state,
           client,
           editingJob,
-          controlsOnly ? { ...controls, failureAlert } : job,
+          controlsOnly ? { ...controls, failureAlert: editingJob.failureAlert } : job,
           "save",
           isCurrent,
           reportFeedback,
