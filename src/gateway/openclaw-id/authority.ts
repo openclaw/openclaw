@@ -38,6 +38,7 @@ import {
   clawStoreRows,
   emptyRecord,
   readStoredClaw,
+  remotePaused,
   writeStoredClaw,
   storedOwnerProfile,
   type InviteReport,
@@ -128,6 +129,7 @@ export function createOpenClawIdAuthority(
   memberRolesEnabled: () => boolean = () => true,
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
+  readStartup?: () => Promise<StoredClaw | undefined>,
 ) {
   const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
@@ -143,8 +145,11 @@ export function createOpenClawIdAuthority(
       ),
     );
 
+  let initialRead = readStartup;
   const readInitial = async (): Promise<void> => {
-    const stored = await store.read();
+    const read = initialRead ?? store.read;
+    initialRead = undefined;
+    const stored = await read();
     if (!stored) {
       return;
     }
@@ -239,11 +244,16 @@ export function createOpenClawIdAuthority(
     throw error;
   };
 
+  let detached = false;
   const commit = async (
     candidate: StoredClaw,
     assertCurrent?: () => void,
     requestedRoles?: ReadonlyMap<string, string>,
+    transition = false,
   ) => {
+    if (detached || (remotePaused(record) && !transition)) {
+      throw new Error("OpenClaw ID protocol switch in progress");
+    }
     const retained = retainBrowserRequests(candidate, nowSeconds(), record);
     const prepared = await retainMemberRecoveryUses(
       record,
@@ -327,7 +337,7 @@ export function createOpenClawIdAuthority(
       : { kind: "owner", peerKey, authority: lineage(grantId) };
   }
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
-    if (!isIrohEndpointKey(peerKey)) {
+    if (remotePaused(record) || detached || !isIrohEndpointKey(peerKey)) {
       return undefined;
     }
     const state = record?.authority;
@@ -379,6 +389,26 @@ export function createOpenClawIdAuthority(
   return {
     load,
 
+    transitionUpgrade(expected: StoredClaw, next: StoredClaw, guard: () => void) {
+      return serialize(async () => {
+        if ((await load()) !== expected) {
+          throw new Error("OpenClaw ID link changed during upgrade");
+        }
+        await commit(next, guard, undefined, true);
+        if (next.client_trust && !expected.client_trust) {
+          detached = true;
+        }
+      });
+    },
+    dismissFormerPeople(guard: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (current?.client_trust && current.formerPeople) {
+          const { formerPeople: _snapshot, ...next } = current;
+          await commit(next, guard);
+        }
+      });
+    },
     retireClientTrust(clawId: string, assertRetired: () => void) {
       return serialize(async () => {
         const current = await load();
@@ -459,6 +489,8 @@ export function createOpenClawIdAuthority(
       return () => {
         const state = record?.authority;
         return Boolean(
+          !remotePaused(record) &&
+          !detached &&
           state &&
           activeOwnerDevices(state, nowSeconds()).some((device) =>
             device.cert.body.peer_keys.includes(peerKey),

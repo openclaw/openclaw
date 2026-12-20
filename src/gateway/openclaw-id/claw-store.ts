@@ -19,7 +19,22 @@ export type OpenClawIdAccount = {
   emailVerified?: boolean;
 };
 
+export type ProtocolUpgrade =
+  | { state: "preparing" | "confirmed" }
+  | {
+      state: "switching" | "retiring" | "failed";
+      storeKey: string;
+      change: import("./upgrade-switch.js").UpgradeSwitch;
+    };
+
+export function remotePaused(record?: StoredClaw) {
+  return record?.upgrade !== undefined && "change" in record.upgrade;
+}
+
 export type StoredClaw = {
+  upgrade?: ProtocolUpgrade;
+  upgradedEndpoint?: boolean;
+  formerPeople?: import("./upgrade-retirement.js").FormerPeople;
   v: 1;
   claw_id: string;
   hostname: string | null;

@@ -1,0 +1,327 @@
+import { afterEach, expect, vi } from "vitest";
+import {
+  clientRecoveryPublicKey,
+  issueOwnerKit,
+  nativeRecoveryMlDsa87,
+  prepareClawBinding,
+  proveOwnership,
+  signStatement,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
+import { linkedClaw } from "./openclaw-id.test-support.js";
+import { createOpenClawIdService } from "./service.js";
+
+const it = stateTest("id-protocol-upgrade");
+afterEach(() => vi.restoreAllMocks());
+const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
+const config = {
+  enabled: true,
+  protocol: "v2",
+  loaderDomain: "claws.example.test",
+  issuerUrl: "https://issuer.example.test",
+  discoveryUrl: "https://discovery.example.test",
+  relayUrl: "https://relay.example.test",
+} as const;
+
+async function start(inventory = true) {
+  const { authority, prep, stateDir, w1 } = await linkedClaw();
+  await authority.recordDiscovery({
+    owner_account_id: account.sub,
+    published_binding_seq: prep.binding_seq,
+  });
+  await writeStoredClaw(authority.current()!);
+  const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
+  const close = vi.fn();
+  const cancel = vi.fn(async () => 1);
+  const stopJobs = vi.fn(async () => {});
+  const reconcileNodes = vi.fn(async () => {});
+  const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
+    const service = createOpenClawIdService({
+      getConfig: () => ({
+        ...config,
+        enabled: enabled(),
+        protocol,
+        ...(offline ? { relayUrl: undefined } : {}),
+      }),
+      getStateDir: () => stateDir,
+      getGatewayServer: () => undefined,
+      log: { warn: vi.fn(), info: vi.fn() },
+      resetScheduler: () => ({
+        getLoadedJobs: () => [],
+        openClawIdResetImpact: () => (inventory ? { enabled: 2, disabled: 0 } : null),
+        prepareStoreKey: async () => "store",
+        getStoreKey: () => "store",
+        suspendOpenClawIdJobs: suspend,
+        stopOpenClawIdRuns: stopJobs,
+      }),
+    });
+    service.bindEffects(async () => ({
+      captureConnections: (keys) =>
+        keys.includes(w1) && !close.mock.calls.length ? ["remote"] : [],
+      closeConnections: close,
+      cancelRuns: cancel,
+      reconcileNodePairings: reconcileNodes,
+      revokeDeviceTokens: async (tokens) => tokens,
+    }));
+    return service;
+  };
+  const owner = restart();
+  const begin = { action: "setup_key", hostname: prep.hostname };
+  const connection = new AbortController();
+  const setup = (await owner.localSetup())!;
+  setup.signedIn(connection.signal, account);
+  const run = (params: unknown) => setup.run(connection.signal, params, () => {});
+  return { owner, restart, begin, run, close, cancel, stopJobs, suspend, w1, reconcileNodes };
+}
+
+it("keeps v1 admission until switch and discards cancelled or interrupted preparations", async () => {
+  const { owner, run, begin, restart, w1 } = await start();
+  try {
+    expect(await owner.protocolStatus()).toMatchObject({
+      protocol: { active: "v1", offered: "v2" },
+      upgrade: { state: "available", impact: { ownerDevices: 1 } },
+    });
+    expect(await run({ ...begin, hostname: "wrong.claws.example.test" })).toBeNull();
+    expect(await run(begin)).toMatchObject({ hostname: begin.hostname });
+    expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
+    expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+    expect(await run({ action: "setup_cancel" })).toEqual({ cancelled: true });
+    expect((await readStoredClaw())?.upgrade).toBeUndefined();
+    await run(begin);
+  } finally {
+    await owner.stop();
+  }
+  for (const state of ["preparing", "confirmed"] as const) {
+    const stored = (await readStoredClaw())!;
+    await writeStoredClaw({ ...stored, upgrade: { state } });
+    const next = restart();
+    try {
+      expect(await next.protocolStatus()).toMatchObject({ upgrade: { state: "available" } });
+      expect(await next.isOwnerClient("tunnel", w1)).toBe(true);
+    } finally {
+      await next.stop();
+    }
+  }
+});
+
+for (const scenario of [
+  "success",
+  "lost",
+  "retiring",
+  "refused",
+  "retry",
+  "expired",
+  "conflict",
+  "no-inventory",
+] as const) {
+  it(`upgrades at the same hostname through local setup: ${scenario}`, async () => {
+    const { owner, run, begin, restart, close, cancel, stopJobs, suspend, w1, reconcileNodes } =
+      await start(scenario !== "no-inventory");
+    let current = owner;
+    try {
+      const context = await run(begin);
+      if (!context || !("gatewayKeyId" in context)) {
+        throw new Error("missing key");
+      }
+      const issued = await issueOwnerKit(context, context.gatewayKeyId, nativeRecoveryMlDsa87);
+      const keys = {
+        ownerKey: issued.publicKey,
+        rootPin: issued.context.rootPin,
+        recoveryKey: await clientRecoveryPublicKey(
+          issued.kit,
+          issued.context,
+          nativeRecoveryMlDsa87,
+        ),
+      };
+      const approval = await run({ action: "setup_prepare", keys });
+      if (!approval || !("request" in approval)) {
+        throw new Error("missing approval");
+      }
+      const plan = await prepareClawBinding(approval.request);
+      let initial = true;
+      const posts: unknown[] = [];
+      let request: unknown;
+      let persisted: unknown;
+      let handover: object = {};
+      const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const path = new URL(input instanceof Request ? input.url : input).pathname;
+        if (path === "/v1/sessions") {
+          return Response.json({ session: "session", account_id: account.sub }, { status: 201 });
+        }
+        if (path === "/v2/claws/confirm") {
+          return new Response(null, { status: scenario === "refused" ? 403 : 204 });
+        }
+        if (path === "/v2/claws") {
+          if (
+            !close.mock.calls.length ||
+            !cancel.mock.calls.length ||
+            !stopJobs.mock.calls.length ||
+            (await owner.isOwnerClient("tunnel", w1))
+          ) {
+            throw new Error("v1 was not quiesced before switching");
+          }
+          const stage = (await readStoredClaw())?.upgrade;
+          if (stage?.state !== "switching") {
+            throw new Error("switch not durable");
+          }
+          persisted = stage.change.request;
+          request = JSON.parse(String(init?.body));
+          handover = stage.change.request.predecessor;
+          posts.push(init?.body);
+          if (initial && ["lost", "retry", "expired", "conflict"].includes(scenario)) {
+            throw new Error("lost response");
+          }
+          return Response.json(stage.change.successor.delivery?.pending?.target, { status: 201 });
+        }
+        if (path.startsWith("/v1/claws/") && scenario === "conflict") {
+          return Response.json({ error: { code: "unlinked" } }, { status: 410 });
+        }
+        if (path.startsWith("/v1/claws/") && (scenario === "retry" || scenario === "expired")) {
+          const predecessor = (await readStoredClaw())!;
+          return Response.json({
+            descriptor: {
+              v: 1,
+              transport: "iroh",
+              claw_id: predecessor.claw_id,
+              relay_url: "https://relay.example.test/",
+              root_pub: predecessor.authority!.anchor.root_pub,
+              binding: predecessor.binding,
+              published_at: Math.floor(Date.now() / 1000),
+            },
+          });
+        }
+        if (path.startsWith("/v1/claws/") && scenario === "lost") {
+          return Response.json({ error: { code: "unlinked", ...handover } }, { status: 410 });
+        }
+        throw new Error("No registration lease in fixture");
+      });
+      if (scenario === "retiring") {
+        suspend.mockRejectedValueOnce(new Error("interrupted"));
+      }
+      const submitted = run({
+        action: "setup_commit",
+        bindingDigest: plan.bindingDigest,
+        confirmed: true,
+        idToken: "test-token",
+        enrollmentCode: "code",
+        ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
+      });
+      if (scenario === "no-inventory") {
+        await expect(submitted).rejects.toThrow(/automation inventory/);
+        expect(posts).toHaveLength(0);
+        expect(close).not.toHaveBeenCalled();
+        expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
+        expect((await readStoredClaw())?.upgrade).toBeUndefined();
+        return;
+      }
+      const result = await submitted;
+      if (scenario === "refused") {
+        expect(result).toBeNull();
+        expect(network).toHaveBeenCalledTimes(2);
+        expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
+        return;
+      }
+      expect(close).toHaveBeenCalledExactlyOnceWith(["remote"]);
+      expect(cancel).toHaveBeenCalledWith(["remote"]);
+      expect(stopJobs).toHaveBeenCalled();
+      expect(request).toBeDefined();
+      expect(request).toEqual(persisted);
+      if (scenario !== "success") {
+        expect(result).toBeNull();
+        expect((await readStoredClaw())?.upgrade?.state).toBe(
+          scenario === "retiring" ? "retiring" : "switching",
+        );
+        expect(await owner.isOwnerClient("tunnel", w1)).toBe(false);
+        expect(owner.retiringScheduleLineage()).toHaveProperty("rootPub");
+        await owner.stop();
+        initial = false;
+        if (scenario === "retry" || scenario === "expired") {
+          vi.spyOn(Date, "now").mockReturnValue(
+            approval.expiresAtMs + (scenario === "expired" ? 60001 : 59999),
+          );
+        }
+        reconcileNodes.mockClear();
+        current = scenario === "expired" ? restart("v2", true) : restart("v1");
+        await current.reconcileRuntimePolicy();
+        if (scenario === "expired" || scenario === "conflict") {
+          expect(await current.protocolStatus()).toMatchObject({
+            upgrade: { state: scenario === "expired" ? "available" : "failed" },
+          });
+          expect(await current.isOwnerClient("tunnel", w1)).toBe(scenario === "expired");
+          expect(reconcileNodes).not.toHaveBeenCalled();
+          expect(posts).toHaveLength(1);
+          expect(suspend).not.toHaveBeenCalled();
+          return;
+        }
+        if (scenario === "retry") {
+          expect(posts).toEqual([posts[0], posts[0]]);
+        }
+      } else {
+        expect(result).toEqual({ published: true, clawId: context.clawId });
+      }
+      expect(await current.linkSummary()).toMatchObject({
+        version: 2,
+        linked: true,
+        hostname: begin.hostname,
+        clawId: context.clawId,
+      });
+      expect(close).toHaveBeenCalledWith(["remote"]);
+      expect(suspend).toHaveBeenCalled();
+      expect((await readStoredClaw())?.authority).toBeNull();
+      expect(JSON.stringify(await readStoredClaw())).not.toContain("test-token");
+      await current.stop();
+      let active = false;
+      current = restart("v1", false, () => active);
+      await current.loadTokenBindings();
+      expect(await current.liveAuthority()).toBeNull();
+      active = true;
+      await current.reconcileRuntimePolicy();
+      expect(await current.liveAuthority()).not.toBeNull();
+      expect(await current.protocolStatus()).toEqual({
+        protocol: { active: "v2", offered: "v1" },
+        upgrade: null,
+      });
+      expect(await current.isOwnerClient("tunnel", w1)).toBe(false);
+      expect(await current.formerPeople(false, () => {})).toMatchObject({
+        ownerDevices: [{ label: "phone" }],
+      });
+      expect(await current.formerPeople(true, () => {})).toBeNull();
+      expect((await readStoredClaw())?.formerPeople).toBeUndefined();
+    } finally {
+      await current.stop();
+    }
+  });
+}
+
+it("offers first setup over a prepared v1 record without losing pending unlinks", async () => {
+  const { owner, restart } = await start();
+  await owner.stop();
+  const record = (await readStoredClaw())!;
+  const previous = await linkedClaw();
+  const statement = await signStatement(
+    "ClawUnlink",
+    { claw_id: previous.clawId, binding_seq: 1 },
+    previous.device,
+  );
+  const pending_unlinks = [
+    { statement, hostname: previous.prep.hostname, discovery_url: config.discoveryUrl },
+  ];
+  await writeStoredClaw({ ...record, pending_unlinks });
+  const blocked = restart();
+  try {
+    expect(await blocked.localSetup()).toBeNull();
+    expect(await blocked.protocolStatus()).toMatchObject({ upgrade: { state: "failed" } });
+    expect((await readStoredClaw())?.pending_unlinks).toEqual(pending_unlinks);
+  } finally {
+    await blocked.stop();
+  }
+  await writeStoredClaw({ ...emptyRecord(record.claw_id), hostname: record.hostname });
+  const fresh = restart();
+  try {
+    expect(await fresh.linkSummary()).toEqual({ linked: false, version: 2 });
+    expect(await fresh.localSetup()).toBeTruthy();
+  } finally {
+    await fresh.stop();
+  }
+});

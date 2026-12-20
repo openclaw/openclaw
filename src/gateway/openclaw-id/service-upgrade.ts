@@ -1,0 +1,250 @@
+import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import type { OpenClawIdAuthority } from "./authority.js";
+import { emptyRecord, remotePaused, type StoredClaw } from "./claw-store.js";
+import type { ResetScheduler } from "./client-trust.js";
+import { createLiveAuthority } from "./live-authority.js";
+import { createProductionAuthority } from "./production-authority.js";
+import type { OpenClawIdEffects } from "./service.js";
+import { formerPeople, retirePredecessor, upgradeImpact } from "./upgrade-retirement.js";
+import { prepareSwitch, resolveSwitch } from "./upgrade-switch.js";
+
+export async function describeProtocol(
+  record: StoredClaw | undefined,
+  offered: "v1" | "v2",
+  scheduler: ResetScheduler | undefined,
+) {
+  const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
+  const pending = Boolean(record?.pending_unlinks?.length);
+  const state = record?.upgrade?.state ?? (pending ? "failed" : "available");
+  const upgrade =
+    record?.authority && record.hostname && (offered === "v2" || record.upgrade)
+      ? {
+          state,
+          hostname: record.hostname,
+          impact: await upgradeImpact(record, scheduler),
+          ...(state === "failed"
+            ? {
+                reason: pending
+                  ? "Finish pending unlinks before upgrading remote access."
+                  : "Discovery retired this address without confirming this upgrade. Remote access remains off.",
+              }
+            : {}),
+        }
+      : null;
+  return { protocol: { active, offered }, upgrade };
+}
+
+export async function stageUpgrade(params: {
+  owner: OpenClawIdAuthority;
+  config: GatewayOpenClawIdConfig;
+  stateDir: string;
+  current: () => boolean;
+  scheduler: () => ResetScheduler | undefined;
+  switchNow: () => Promise<boolean>;
+  discard: () => Promise<void>;
+}) {
+  const { owner, config, stateDir, current } = params;
+  const original = owner.current();
+  if (
+    !original?.authority ||
+    !original.hostname ||
+    !original.discovery.owner_account_id ||
+    !config.discoveryUrl ||
+    remotePaused(original)
+  ) {
+    return null;
+  }
+  const audience = new URL(config.discoveryUrl).origin;
+  const check = () => {
+    const record = owner.current();
+    if (
+      !current() ||
+      !record?.authority ||
+      record.pending_unlinks?.length ||
+      record.claw_id !== original.claw_id ||
+      record.hostname !== original.hostname ||
+      record.discovery.owner_account_id !== original.discovery.owner_account_id ||
+      remotePaused(record)
+    ) {
+      throw new Error("OpenClaw ID upgrade target changed");
+    }
+    return record;
+  };
+  const production = createProductionAuthority(config, stateDir, undefined, {
+    hostname: original.hostname,
+    accountId: original.discovery.owner_account_id,
+    async prepare(guard) {
+      const record = check();
+      await owner.transitionUpgrade(record, { ...record, upgrade: { state: "preparing" } }, () => {
+        check();
+        guard();
+      });
+    },
+    async cancel(guard) {
+      const record = check();
+      if (record.upgrade) {
+        await discardAttempt(owner, record, guard);
+      }
+    },
+    async commit(successor, code, expiresAtMs, guard) {
+      try {
+        const record = check();
+        if (record.upgrade?.state !== "preparing") {
+          return false;
+        }
+        const assertCurrent = () => {
+          check();
+          guard();
+        };
+        await owner.transitionUpgrade(
+          record,
+          { ...record, upgrade: { state: "confirmed" } },
+          assertCurrent,
+        );
+        const confirmed = check();
+        const change = await prepareSwitch(
+          confirmed,
+          successor,
+          code,
+          expiresAtMs,
+          audience,
+          stateDir,
+        );
+        const scheduler = params.scheduler();
+        const lineage = {
+          clawId: confirmed.claw_id,
+          rootPub: confirmed.authority!.anchor.root_pub,
+        };
+        const storeKey = await scheduler?.prepareStoreKey?.();
+        const inventory = scheduler?.openClawIdResetImpact?.(lineage);
+        if (
+          !storeKey ||
+          !inventory ||
+          !scheduler?.suspendOpenClawIdJobs ||
+          !scheduler.stopOpenClawIdRuns
+        ) {
+          throw new Error("OpenClaw ID upgrade requires a current automation inventory");
+        }
+        await owner.transitionUpgrade(
+          confirmed,
+          { ...confirmed, upgrade: { state: "switching", change, storeKey } },
+          () => {
+            assertCurrent();
+            const currentScheduler = params.scheduler();
+            const jobs = currentScheduler?.openClawIdResetImpact?.(lineage);
+            if (
+              currentScheduler?.getStoreKey?.() !== storeKey ||
+              inventory.enabled !== jobs?.enabled ||
+              inventory.disabled !== jobs.disabled
+            ) {
+              throw new Error("OpenClaw ID automation inventory changed");
+            }
+          },
+        );
+      } catch (error) {
+        const record = owner.current();
+        if (current() && record?.upgrade && !remotePaused(record)) {
+          await discardAttempt(owner, record, () => {
+            check();
+          });
+        }
+        await params.discard();
+        throw error;
+      }
+      return params.switchNow();
+    },
+  });
+  const staged = await createLiveAuthority(
+    production.inputs,
+    stateDir,
+    current,
+    async () => {},
+    () => undefined,
+  );
+  await production.start(staged);
+  return {
+    setup: production.setup,
+    stop: async () => {
+      staged.api.reset.stop();
+      await staged.api.registration.stop();
+    },
+  };
+}
+
+export async function discardAttempt(
+  owner: OpenClawIdAuthority,
+  record: StoredClaw,
+  guard: () => void,
+) {
+  const { upgrade: _upgrade, ...rest } = record;
+  await owner.transitionUpgrade(record, rest, guard);
+}
+
+export async function advanceUpgrade(
+  owner: OpenClawIdAuthority,
+  initial: boolean,
+  signal: AbortSignal,
+  stateDir: string,
+  scheduler: ResetScheduler | undefined,
+  effects: () => Promise<OpenClawIdEffects> | undefined,
+) {
+  const guard = () => signal.throwIfAborted();
+  guard();
+  let record = owner.current();
+  const stage = record?.upgrade;
+  if (!record || !stage || !("change" in stage) || stage.state === "failed") {
+    return "closed";
+  }
+  const change = stage.change;
+  if (stage.state === "switching") {
+    const state = await resolveSwitch(change, initial, signal, stateDir);
+    if (state === "switching") {
+      return "pending";
+    }
+    if (state === "available") {
+      await discardAttempt(owner, record, guard);
+      return "v1";
+    }
+    await owner.transitionUpgrade(
+      record,
+      {
+        ...record,
+        upgrade: { state, change, storeKey: stage.storeKey },
+        ...(state === "retiring" ? { formerPeople: formerPeople(record) } : {}),
+      },
+      guard,
+    );
+    if (state === "failed") {
+      return "closed";
+    }
+    record = owner.current();
+  }
+  const trust = change.successor;
+  const accepted = trust.delivery?.pending?.target;
+  if (
+    !record?.formerPeople ||
+    !accepted ||
+    !trust.publicBinding ||
+    record.hostname !== trust.publicBinding.hostname ||
+    accepted.checkpoint.bindingDigest !== trust.binding.bindingDigest
+  ) {
+    throw new Error("Incomplete OpenClaw ID successor");
+  }
+  await retirePredecessor(record, scheduler, await effects(), guard, stage.storeKey);
+  await owner.transitionUpgrade(
+    record,
+    {
+      ...emptyRecord(trust.binding.clawId),
+      hostname: record.hostname,
+      upgradedEndpoint: true,
+      formerPeople: record.formerPeople,
+      client_trust: {
+        ...trust,
+        previousGrantDigest: accepted.checkpoint.grantDigest,
+        delivery: { accepted, pending: null },
+      },
+    },
+    guard,
+  );
+  return "v2";
+}

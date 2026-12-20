@@ -19,6 +19,7 @@ const confirmation = {
   confirmed: z.literal(true),
 };
 const request = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("setup_cancel") }),
   z.strictObject({ action: z.literal("setup_key"), hostname: z.string().max(253) }),
   z.strictObject({
     action: z.literal("setup_prepare"),
@@ -39,10 +40,24 @@ type Attempt = {
   prepared?: { approval: BindingApproval; keys: OwnerPublicKeys };
 };
 
+export type UpgradeSetup = {
+  hostname: string;
+  accountId: string;
+  prepare: (guard: () => void) => Promise<void>;
+  cancel: (guard: () => void) => Promise<void>;
+  commit: (
+    successor: NonNullable<import("./claw-store.js").StoredClaw["client_trust"]>,
+    code: string,
+    expiresAtMs: number,
+    guard: () => void,
+  ) => Promise<boolean>;
+};
+
 export function createProductionSetup(
   audience: string,
   domain: string,
   live: () => Live | undefined,
+  upgrade?: UpgradeSetup,
 ) {
   const accounts = new WeakMap<object, Pick<OpenClawIdAccount, "sub" | "exp">>();
   let attempt: Attempt | undefined;
@@ -105,9 +120,21 @@ export function createProductionSetup(
         };
         assertCurrent();
         const { api, authority } = owner;
+        if (upgrade && accountId !== upgrade.accountId) {
+          return null;
+        }
+        if (params.action === "setup_cancel") {
+          if (attempt?.connection !== connection) {
+            return null;
+          }
+          attempt = undefined;
+          await upgrade?.cancel(assertCurrent);
+          return { cancelled: true };
+        }
         if (params.action === "setup_key") {
           const { hostname } = params;
           if (
+            (upgrade && hostname !== upgrade.hostname) ||
             !hostname.endsWith(`.${domain}`) ||
             !/^[a-z0-9-]{1,63}$/.test(hostname.slice(0, -domain.length - 1))
           ) {
@@ -121,7 +148,21 @@ export function createProductionSetup(
             generation: randomBytes(16).toString("base64url"),
             grantId: randomBytes(16).toString("base64url"),
           };
+          await upgrade?.prepare(assertCurrent);
+          assertCurrent();
           attempt = { connection, context };
+          if (upgrade) {
+            connection.addEventListener(
+              "abort",
+              () => {
+                if (attempt?.context === context && !confirming) {
+                  attempt = undefined;
+                  void upgrade.cancel(() => {}).catch(() => {});
+                }
+              },
+              { once: true },
+            );
+          }
           const gateway = await api.setupKey(connection);
           return gateway && { ...context, ...gateway, scopeDigest: await ownerScopeDigest() };
         }
@@ -136,6 +177,9 @@ export function createProductionSetup(
           }
           candidate.prepared = { approval: structuredClone(approval), keys: params.keys };
           return approval;
+        }
+        if (upgrade && params.action === "setup_resume") {
+          return null;
         }
         const trust = authority.current()?.client_trust;
         const pending = trust?.delivery?.pending;
@@ -203,11 +247,22 @@ export function createProductionSetup(
           }
           attempt = undefined;
           assertCurrent();
+          if (upgrade) {
+            const successor = authority.current()?.client_trust;
+            return successor &&
+              (await upgrade.commit(successor, code, approval.expiresAtMs, assertCurrent))
+              ? { published: true, clawId }
+              : null;
+          }
           const publication = await authority.clientRecovery.publish(signal);
           return publication?.state === "published" ? { published: true, clawId } : null;
         } finally {
           confirmed = undefined;
           confirming = false;
+          if (upgrade && connection.aborted && attempt === candidate) {
+            attempt = undefined;
+            await upgrade.cancel(() => {});
+          }
         }
       },
     },
