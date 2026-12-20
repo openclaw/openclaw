@@ -441,6 +441,16 @@ it("recovers a delivered announcement after its committed native receipt is unre
     cleanup: "delete",
   });
   const completed = createDeferred<unknown>();
+  let deleteDispatchedAt: number | undefined;
+  const gateway = fixture.gateway.getMockImplementation()!;
+  fixture.gateway.mockImplementation(async (request) => {
+    if (request.method === "sessions.delete") {
+      deleteDispatchedAt = storedAnnouncement(run.runId)?.deleteCleanupDispatchedAt;
+      request.assertDispatchCurrent?.();
+      return {};
+    }
+    return gateway(request);
+  });
   const readbackEntered = createDeferred();
   const releaseReadback = createDeferred();
   const restore = registryPersistence.restoreUncertainSubagentWrites;
@@ -518,6 +528,17 @@ it("recovers a delivered announcement after its committed native receipt is unre
     });
     await fixture.settle();
     expect(storedAnnouncement(run.runId)).toBeUndefined();
+    const deletions = fixture.gateway.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request.method === "sessions.delete");
+    expect(deletions).toHaveLength(1);
+    expect(deletions[0]?.params).toMatchObject({
+      key: run.childSessionKey,
+      deleteTranscript: true,
+      expectedSessionId: expect.any(String),
+      expectedLifecycleRevision: expect.any(String),
+    });
+    expect(deleteDispatchedAt).toBeTypeOf("number");
     expect(turns.start).toHaveBeenCalledOnce();
     expect(fixture.announce).toHaveBeenCalledOnce();
   } finally {

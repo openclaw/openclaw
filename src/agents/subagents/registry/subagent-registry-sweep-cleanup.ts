@@ -18,6 +18,7 @@ import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
 import { getRecordedSubagentChildAuthority, subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
+  assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
 import { SUBAGENT_SESSION_RUN_TTL_MS } from "./subagent-registry-work-index.js";
@@ -95,6 +96,9 @@ export function createSubagentSweepContext(
       }
       readsStarted = true;
       assertCurrent();
+      if ("context" in source) {
+        assertSubagentRegistryWriteOutcomeKnown([entry.runId], source.context.admission);
+      }
     },
   };
   async function removeSession(entry: SubagentRunRecord) {
@@ -293,126 +297,139 @@ export function createSubagentSweepContext(
       groupId,
       requesterAgentId,
     } of collectorArchiveCandidates.values()) {
-      const readGroup = () => [
-        ...options.getRunsForCollectorGroup(requesterSessionKey, groupId, requesterAgentId),
-      ];
-      const groupEntries = readGroup();
-      if (
-        groupEntries.some(
-          ([, candidate]) =>
-            !isCollectorArchiveReady(candidate, now) ||
-            !cleanupIdentities.has(getSubagentRunRuntimeKey(candidate)) ||
-            (!shouldSuppressSubagentSessionCleanup(candidate) &&
-              !cleanupIdentities.get(getSubagentRunRuntimeKey(candidate))) ||
-            !isCleanupCurrent(candidate, candidate),
-        )
-      ) {
-        continue;
-      }
-      for (const [candidateRunId, candidate] of groupEntries) {
-        if (drainSignal.aborted) {
-          return false;
-        }
-        const warnCleanup = (message: string, failure?: { error: unknown }) =>
-          options.warn(message, {
-            runId: candidateRunId,
-            childSessionKey: candidate.childSessionKey,
-            groupId,
-            ...failure,
-          });
-        let current = runs.get(candidateRunId);
-        if (!isCleanupCurrent(current, candidate) || !isCollectorArchiveReady(current, now)) {
-          continue collectorGroups;
-        }
-        try {
-          const result = await removeSession(current);
-          if (result === "pending") {
-            continue collectorGroups;
-          }
-          if (result === "changed") {
-            const updated = await mutateCleanup(
-              runs,
-              current,
-              (row) => isCollectorArchiveReady(row, now),
-              (draft) => {
-                draft.execution.suppressSessionEffects = true;
-              },
-            );
-            if (!updated) {
-              continue collectorGroups;
-            }
-            current = updated;
-          }
-        } catch (error) {
-          warnCleanup("sessions.delete failed during collector group sweep; keeping group", {
-            error,
-          });
-          continue collectorGroups;
-        }
-        if (!isCleanupCurrent(runs.get(candidateRunId), candidate)) {
-          continue collectorGroups;
-        }
-        if (!(await safeRemoveAttachmentsDir(current))) {
-          warnCleanup("attachment cleanup failed during collector group sweep; keeping group");
-          continue collectorGroups;
+      try {
+        const readGroup = () => [
+          ...options.getRunsForCollectorGroup(requesterSessionKey, groupId, requesterAgentId),
+        ];
+        const groupEntries = readGroup();
+        for (const [, candidate] of groupEntries) {
+          readScope.assertRunCurrent(candidate);
         }
         if (
-          current.cleanup !== "delete" &&
-          !shouldSuppressSubagentSessionEffects(current) &&
-          typeof current.contextEngineCleanupCompletedAt !== "number"
+          groupEntries.some(
+            ([, candidate]) =>
+              !isCollectorArchiveReady(candidate, now) ||
+              !cleanupIdentities.has(getSubagentRunRuntimeKey(candidate)) ||
+              (!shouldSuppressSubagentSessionCleanup(candidate) &&
+                !cleanupIdentities.get(getSubagentRunRuntimeKey(candidate))) ||
+              !isCleanupCurrent(candidate, candidate),
+          )
         ) {
+          continue;
+        }
+        for (const [candidateRunId, candidate] of groupEntries) {
+          if (drainSignal.aborted) {
+            return false;
+          }
+          const warnCleanup = (message: string, failure?: { error: unknown }) =>
+            options.warn(message, {
+              runId: candidateRunId,
+              childSessionKey: candidate.childSessionKey,
+              groupId,
+              ...failure,
+            });
+          let current = runs.get(candidateRunId);
+          if (!isCleanupCurrent(current, candidate) || !isCollectorArchiveReady(current, now)) {
+            continue collectorGroups;
+          }
           try {
-            await options.runContextEngineSubagentEnded(sweptContext(current));
-            if (
-              !(await mutateCleanup(
+            readScope.assertRunCurrent(current);
+            const result = await removeSession(current);
+            if (result === "pending") {
+              continue collectorGroups;
+            }
+            if (result === "changed") {
+              const updated = await mutateCleanup(
                 runs,
                 current,
                 (row) => isCollectorArchiveReady(row, now),
                 (draft) => {
-                  draft.contextEngineCleanupCompletedAt = Date.now();
+                  draft.execution.suppressSessionEffects = true;
                 },
-              ))
-            ) {
-              continue collectorGroups;
+              );
+              if (!updated) {
+                continue collectorGroups;
+              }
+              current = runs.get(candidateRunId);
+              if (!current || !isCleanupCurrent(current, candidate)) {
+                continue collectorGroups;
+              }
             }
           } catch (error) {
-            warnCleanup(
-              "context-engine cleanup failed during collector group sweep; keeping group",
-              { error },
-            );
+            warnCleanup("sessions.delete failed during collector group sweep; keeping group", {
+              error,
+            });
             continue collectorGroups;
           }
-        }
-      }
-      const deleted = await mutateSubagentRuns(
-        groupEntries.map(([runId]) => runId),
-        (rows) => {
-          const liveGroup = readGroup();
-          if (
-            liveGroup.length !== groupEntries.length ||
-            groupEntries.some(([runId, expected]) => {
-              const current = rows.get(runId);
-              return (
-                !isCleanupCurrent(current, expected) ||
-                !isCollectorArchiveReady(current, now) ||
-                !liveGroup.some(([, member]) => isSameSubagentRun(member, expected))
-              );
-            })
-          ) {
-            return { value: false };
+          if (!isCleanupCurrent(runs.get(candidateRunId), candidate)) {
+            continue collectorGroups;
           }
-          return {
-            value: true,
-            postimages: new Map(groupEntries.map(([runId]) => [runId, null])),
-            removalReason: "retention",
-          };
-        },
-        { runs, deleteOnly: true },
-      );
-      if (deleted) {
-        for (const [runId] of groupEntries) {
-          options.clearPendingLifecycleError(runId);
+          readScope.assertRunCurrent(current);
+          if (!(await safeRemoveAttachmentsDir(current))) {
+            warnCleanup("attachment cleanup failed during collector group sweep; keeping group");
+            continue collectorGroups;
+          }
+          if (
+            current.cleanup !== "delete" &&
+            !shouldSuppressSubagentSessionEffects(current) &&
+            typeof current.contextEngineCleanupCompletedAt !== "number"
+          ) {
+            try {
+              await options.runContextEngineSubagentEnded(sweptContext(current));
+              if (
+                !(await mutateCleanup(
+                  runs,
+                  current,
+                  (row) => isCollectorArchiveReady(row, now),
+                  (draft) => {
+                    draft.contextEngineCleanupCompletedAt = Date.now();
+                  },
+                ))
+              ) {
+                continue collectorGroups;
+              }
+            } catch (error) {
+              warnCleanup(
+                "context-engine cleanup failed during collector group sweep; keeping group",
+                { error },
+              );
+              continue collectorGroups;
+            }
+          }
         }
+        const deleted = await mutateSubagentRuns(
+          groupEntries.map(([runId]) => runId),
+          (rows) => {
+            const liveGroup = readGroup();
+            if (
+              liveGroup.length !== groupEntries.length ||
+              groupEntries.some(([runId, expected]) => {
+                const current = rows.get(runId);
+                return (
+                  !isCleanupCurrent(current, expected) ||
+                  !isCollectorArchiveReady(current, now) ||
+                  !liveGroup.some(([, member]) => isSameSubagentRun(member, expected))
+                );
+              })
+            ) {
+              return { value: false };
+            }
+            return {
+              value: true,
+              postimages: new Map(groupEntries.map(([runId]) => [runId, null])),
+              removalReason: "retention",
+            };
+          },
+          { runs, deleteOnly: true },
+        );
+        if (deleted) {
+          for (const [runId] of groupEntries) {
+            options.clearPendingLifecycleError(runId);
+          }
+        }
+      } catch (error) {
+        readScope.assertCurrent();
+        options.warn("collector group sweep deferred", { groupId, error });
       }
     }
     return true;

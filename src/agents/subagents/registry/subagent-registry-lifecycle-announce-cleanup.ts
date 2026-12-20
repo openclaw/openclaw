@@ -194,10 +194,6 @@ export const startSubagentAnnounceCleanupFlow = (
       skipAnnounce: true,
       ...options,
     });
-  if (!checkDescendants && alreadyDelivered()) {
-    runCleanup(() => finalizeDelivered());
-    return true;
-  }
   const suppressChildSessionEffects = async () => {
     suppressSessionEffects = true;
     await commit((draft) => {
@@ -227,6 +223,54 @@ export const startSubagentAnnounceCleanupFlow = (
     }
     return childSessionEffectsAllowed();
   };
+  const cleanupChildSession = async () => {
+    if (cleanup === "delete" && (await prepareChildSessionEffects())) {
+      const currentSession = await loadSessionEntryByKey(
+        entry.childSessionKey,
+        resolveSubagentChildAgentId(entry),
+      );
+      if (await prepareChildSessionEffects()) {
+        const childAuthority = resolveSubagentChildAuthority(entry, currentSession ?? null);
+        if (childAuthority.status !== "verified") {
+          await suppressChildSessionEffects();
+        } else {
+          await commit((draft) => {
+            draft.deleteCleanupDispatchedAt ??= Date.now();
+          });
+          const sessionCleanup = await deleteSubagentSessionForCleanup({
+            callGateway: params.callGateway,
+            gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
+            isCurrent: childSessionEffectsAllowed,
+            prepareCurrent: prepareChildSessionEffects,
+            childSessionKey: entry.childSessionKey,
+            childAgentId: childAuthority.childAgentId,
+            spawnMode: entry.spawnMode,
+            expectedSessionId: childAuthority.sessionIdentity.sessionId,
+            expectedLifecycleRevision: childAuthority.sessionIdentity.lifecycleRevision,
+            onError: (error) =>
+              params.warn("sessions.delete failed during subagent cleanup", {
+                error: buildSafeLifecycleErrorMeta(error),
+                runId,
+                childSessionKey: entry.childSessionKey,
+              }),
+          });
+          if (sessionCleanup === "failed") {
+            throw new Error("subagent session cleanup did not complete");
+          }
+          if (sessionCleanup === "changed") {
+            await suppressChildSessionEffects();
+          }
+        }
+      }
+    }
+  };
+  if (!checkDescendants && alreadyDelivered()) {
+    runCleanup(async () => {
+      await cleanupChildSession();
+      await finalizeDelivered();
+    });
+    return true;
+  }
   if (entry.expectsCompletionMessage === false || skipRequesterDelivery) {
     runCleanup(async () => {
       await Promise.resolve();
@@ -253,48 +297,11 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       if (checkDescendants && alreadyDelivered()) {
+        await cleanupChildSession();
         await finalizeDelivered();
         return;
       }
-      if (cleanup === "delete" && (await prepareChildSessionEffects())) {
-        const currentSession = await loadSessionEntryByKey(
-          entry.childSessionKey,
-          resolveSubagentChildAgentId(entry),
-        );
-        if (await prepareChildSessionEffects()) {
-          const childAuthority = resolveSubagentChildAuthority(entry, currentSession ?? null);
-          if (childAuthority.status !== "verified") {
-            await suppressChildSessionEffects();
-          } else {
-            await commit((draft) => {
-              draft.deleteCleanupDispatchedAt ??= Date.now();
-            });
-            const sessionCleanup = await deleteSubagentSessionForCleanup({
-              callGateway: params.callGateway,
-              gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
-              isCurrent: childSessionEffectsAllowed,
-              prepareCurrent: prepareChildSessionEffects,
-              childSessionKey: entry.childSessionKey,
-              childAgentId: childAuthority.childAgentId,
-              spawnMode: entry.spawnMode,
-              expectedSessionId: childAuthority.sessionIdentity.sessionId,
-              expectedLifecycleRevision: childAuthority.sessionIdentity.lifecycleRevision,
-              onError: (error) =>
-                params.warn("sessions.delete failed during subagent cleanup", {
-                  error: buildSafeLifecycleErrorMeta(error),
-                  runId,
-                  childSessionKey: entry.childSessionKey,
-                }),
-            });
-            if (sessionCleanup === "failed") {
-              throw new Error("subagent session cleanup did not complete");
-            }
-            if (sessionCleanup === "changed") {
-              await suppressChildSessionEffects();
-            }
-          }
-        }
-      }
+      await cleanupChildSession();
       assertPersistenceCurrent();
       if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
         await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);

@@ -173,14 +173,14 @@ export class SubagentRegistryCommitReceiptError extends SubagentRegistryWriteErr
   }
 }
 
-export function isSubagentRegistryReadbackPending(error: unknown): boolean {
+export function isSubagentRegistryReadbackPending(
+  error: unknown,
+): error is SubagentRegistryWriteError {
   return (
-    error instanceof SubagentRegistryCommitReceiptError ||
-    (error instanceof SubagentRegistryWriteError &&
-      error.outcome === "committed" &&
-      error.publication === "superseded") ||
-    (hasSqliteWorkerOutcomeUnknown(error) &&
-      !(error instanceof SubagentRegistryWriteError && error.outcome === "committed"))
+    error instanceof SubagentRegistryWriteError &&
+    (error.outcome === "unknown" ||
+      error instanceof SubagentRegistryCommitReceiptError ||
+      (error.outcome === "committed" && error.publication === "superseded"))
   );
 }
 
@@ -573,11 +573,12 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
       );
     }
   } catch (error) {
-    if (isSubagentRegistryReadbackPending(error)) {
-      pending.uncertain =
-        error instanceof SubagentRegistryWriteError
-          ? error
-          : new SubagentRegistryWriteError("unknown", error);
+    const failure =
+      !(error instanceof SubagentRegistryWriteError) && hasSqliteWorkerOutcomeUnknown(error)
+        ? new SubagentRegistryWriteError("unknown", error)
+        : error;
+    if (isSubagentRegistryReadbackPending(failure)) {
+      pending.uncertain = failure;
       try {
         options.onUncertain?.();
       } finally {
@@ -586,7 +587,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
         }
       }
     }
-    throw error;
+    throw failure;
   } finally {
     pending.settled.resolve();
     for (const runId of runIds) {
@@ -618,23 +619,11 @@ export function restoreUncertainSubagentWrites(runs: Map<string, SubagentRunReco
             { current: true },
           );
           assertSubagentRegistryWriteSourceCurrent(context);
-          const { settle: reconciled } = installRestoredSubagentRegistryRows(
-            runs,
-            restored,
-            context,
-            { runIds, pending: selected },
-          );
-          const failures: unknown[] = [];
-          notifyListeners(
-            [
-              reconciled,
-              () =>
-                publishSubagentRunsAfterAtomicStore(runs, runIds, context.admission.databasePath)(),
-            ],
-            undefined,
-            (error) => failures.push(error),
-          );
-          throwCollectedErrors(failures, "Subagent registry readback publication failed");
+          const { publish } = installRestoredSubagentRegistryRows(runs, restored, context, {
+            runIds,
+            pending: selected,
+          });
+          publish();
           return restored.size;
         });
       }
@@ -654,27 +643,13 @@ export async function restoreSubagentRunsFromDisk(params: {
   return withSubagentRegistryRestore(context, () =>
     consumeFreshSubagentRegistryRows(context, mode, (restored) => {
       params.assertCurrent?.();
-      const { added, settle: reconciled } = installRestoredSubagentRegistryRows(
+      const { added, publish } = installRestoredSubagentRegistryRows(
         params.runs,
         restored,
         context,
         { mergeOnly: params.mergeOnly },
       );
-      const failures: unknown[] = [];
-      notifyListeners(
-        [
-          reconciled,
-          () =>
-            publishSubagentRunsAfterAtomicStore(
-              params.runs,
-              undefined,
-              context.admission.databasePath,
-            )(),
-        ],
-        undefined,
-        (error) => failures.push(error),
-      );
-      throwCollectedErrors(failures, "Subagent registry restore publication failed");
+      publish();
       return added;
     }),
   );
@@ -710,7 +685,7 @@ function installRestoredSubagentRegistryRows(
     mergeOnly?: boolean;
     pending?: Iterable<PendingRegistryWrite>;
   } = {},
-): { added: number; settle: () => void } {
+): { added: number; publish: () => void } {
   const full = options.runIds === undefined;
   const runIds = [...new Set(options.runIds ?? [...runs.keys(), ...restored.keys()])].filter(
     (runId) => !options.mergeOnly || !runs.has(runId),
@@ -786,10 +761,9 @@ function installRestoredSubagentRegistryRows(
   }
   return {
     added,
-    settle: () => {
+    publish: () => {
       const callbacks = [...repairs];
       for (const write of pending) {
-        pendingWrites.delete(write);
         const onReconciled = write.onReconciled;
         write.onReconciled = undefined;
         if (onReconciled) {
@@ -798,7 +772,19 @@ function installRestoredSubagentRegistryRows(
       }
       const failures: unknown[] = [];
       notifyListeners(callbacks, undefined, (error) => failures.push(error));
-      throwCollectedErrors(failures, "Subagent registry readback settlement failed");
+      try {
+        publishSubagentRunsAfterAtomicStore(
+          runs,
+          full ? undefined : runIds,
+          context.admission.databasePath,
+        )();
+        for (const write of pending) {
+          pendingWrites.delete(write);
+        }
+      } catch (error) {
+        failures.push(error);
+      }
+      throwCollectedErrors(failures, "Subagent registry readback publication failed");
     },
   };
 }

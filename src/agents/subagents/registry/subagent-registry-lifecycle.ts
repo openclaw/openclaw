@@ -29,6 +29,7 @@ import type {
   CleanupBookkeepingParams,
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
+  SubagentCleanupResume,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
 import {
@@ -89,7 +90,7 @@ const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   entry.execution.suppressSessionEffects !== true;
 
 export class SubagentLifecycleController {
-  readonly scheduledResumeTimers = new Map<object, ReturnType<typeof setTimeout>>();
+  readonly scheduledResumeTimers = new Map<object, SubagentCleanupResume>();
   readonly cleanupFailureCounts = new WeakMap<object, number>();
   readonly activeRequesterSettleWakes = new Map<string, RequesterSettleWakeEvaluation>();
   readonly waitingRequesterSettleWakes = new Map<string, RequesterSettleWakeWait>();
@@ -302,7 +303,7 @@ export class SubagentLifecycleController {
   ) => scheduleResumeSubagentRun(this, entry, delayMs, undefined, stateContext);
 
   clearRuntimeState = () => {
-    for (const timer of this.scheduledResumeTimers.values()) {
+    for (const { timer } of this.scheduledResumeTimers.values()) {
       clearTimeout(timer);
     }
     this.scheduledResumeTimers.clear();
@@ -350,9 +351,13 @@ export class SubagentLifecycleController {
   captureActiveCleanupForReadback = (entry: SubagentRunRecord): (() => void) => {
     const identity = getSubagentRunRuntimeKey(entry);
     const generation = this.cleanupGenerations.get(identity);
+    const ownsCleanup = () =>
+      this.activeCleanupAttempts.has(identity) ||
+      (generation !== undefined &&
+        this.scheduledResumeTimers.get(identity)?.historyGeneration === generation);
     if (
       generation === undefined ||
-      !this.activeCleanupAttempts.has(identity) ||
+      !ownsCleanup() ||
       !this.isCleanupAttemptCurrent(entry, generation)
     ) {
       return () => {};
@@ -361,7 +366,7 @@ export class SubagentLifecycleController {
       const current = getCurrentSubagentRunOwner(this.options.runs, entry);
       if (
         !current ||
-        !this.activeCleanupAttempts.has(identity) ||
+        !ownsCleanup() ||
         !this.isCleanupGenerationCurrent(entry, generation) ||
         current.cleanupHandled ||
         current.cleanupCompletedAt ||

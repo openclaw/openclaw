@@ -8,6 +8,7 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
+import * as registryPersistence from "./subagent-registry-persistence.js";
 import {
   createArchivedSubagentSweeperRun,
   createSubagentSweeperHarness,
@@ -82,6 +83,66 @@ it("keeps sweeping other runs when one requester transcript is cold", async () =
     } finally {
       settle.mockRestore();
     }
+  });
+});
+
+it("keeps healthy requester wakes running while registry readback is unavailable", async () => {
+  await withSweeperState(async () => {
+    const uncertain = createArchivedSubagentSweeperRun({
+      runId: "uncertain-requester",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const healthy = createArchivedSubagentSweeperRun({
+      runId: "healthy-requester",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const { sweeper, runs, resumeRequesterSettleWake, sweepPendingLifecycle } =
+      createSubagentSweeperHarness(uncertain);
+    runs.set(healthy.runId, healthy);
+    const failure = new registryPersistence.SubagentRegistryWriteError(
+      "unknown",
+      new Error("registry receipt unavailable"),
+    );
+    const restore = registryPersistence.restoreSubagentRunsFromDisk;
+    using readback = vi
+      .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+      .mockRejectedValue(new Error("readback unavailable"));
+    try {
+      await expect(
+        registryPersistence.mutateSubagentRuns([uncertain.runId], () => ({ value: undefined }), {
+          runs,
+          commit: async () => {
+            throw failure;
+          },
+        }),
+      ).rejects.toBe(failure);
+      await sweeper.runTick();
+      expect(resumeRequesterSettleWake.mock.calls.map(([runId]) => runId)).toEqual([healthy.runId]);
+      expect(sweepPendingLifecycle).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(readback).toHaveBeenCalledTimes(2);
+      expect(resumeRequesterSettleWake.mock.calls.map(([runId]) => runId)).toEqual([
+        healthy.runId,
+        healthy.runId,
+      ]);
+    } finally {
+      await sweeper.reset();
+      await restore({ runs });
+    }
+  });
+});
+
+it("retains a failed readback retry when there are no resident rows", async () => {
+  await withSweeperState(async () => {
+    const { sweeper, runs, sweepPendingLifecycle } = createSubagentSweeperHarness();
+    runs.clear();
+    using readback = vi
+      .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+      .mockRejectedValue(new Error("readback unavailable"));
+    await sweeper.runTick();
+    expect(sweepPendingLifecycle).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readback).toHaveBeenCalledTimes(2);
   });
 });
 

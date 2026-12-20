@@ -339,11 +339,8 @@ export const finalizeResumedAnnounceGiveUp = async (
     // A restart resumes the run through normal cleanup.
     const runtimeKey = getSubagentRunRuntimeKey(entry);
     const retry = (delayMs: number) => {
-      clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
+      clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
       const timer = setTimeout(() => {
-        if (context.scheduledResumeTimers.get(runtimeKey) === timer) {
-          context.scheduledResumeTimers.delete(runtimeKey);
-        }
         void runWithSubagentCleanupWorkAdmission(() =>
           finalizeResumedAnnounceGiveUp(context, {
             ...giveUpParams,
@@ -351,29 +348,38 @@ export const finalizeResumedAnnounceGiveUp = async (
             stateContext,
             historyRetry: true,
           }),
-        ).catch((error: unknown) => {
-          params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
-          // Same policy as detached cleanup: stop for a retired source or a replaced attempt,
-          // back off, and bound retries once the history write has committed.
-          try {
-            if (!isCurrent()) {
+        )
+          .catch((error: unknown) => {
+            params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+            // Stop for a retired source or replaced attempt, and bound retries once committed.
+            try {
+              if (!isCurrent()) {
+                return;
+              }
+            } catch {
               return;
             }
-          } catch {
-            return;
-          }
-          if (entry.cleanupCompletedAt) {
-            return;
-          }
-          const failureCount = context.incrementCleanupFailureCount(entry);
-          if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
-            return;
-          }
-          retry(resolveAnnounceRetryDelayMs(failureCount));
-        });
+            if (entry.cleanupCompletedAt) {
+              return;
+            }
+            const failureCount = context.incrementCleanupFailureCount(entry);
+            if (
+              entry.delivery?.status !== "pending" &&
+              failureCount > MAX_DETACHED_CLEANUP_RETRIES
+            ) {
+              return;
+            }
+            retry(resolveAnnounceRetryDelayMs(failureCount));
+          })
+          .finally(() => {
+            if (context.scheduledResumeTimers.get(runtimeKey) === scheduled) {
+              context.scheduledResumeTimers.delete(runtimeKey);
+            }
+          });
       }, delayMs);
       timer.unref();
-      context.scheduledResumeTimers.set(runtimeKey, timer);
+      const scheduled = { timer, historyGeneration: cleanupGeneration };
+      context.scheduledResumeTimers.set(runtimeKey, scheduled);
     };
     retry(MIN_ANNOUNCE_RETRY_DELAY_MS);
     return;

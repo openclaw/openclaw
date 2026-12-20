@@ -1,3 +1,4 @@
+import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { notifyListeners, registerListener } from "../../../shared/listeners.js";
 
@@ -48,18 +49,21 @@ export function publishSubagentRunChanges(
 ): void {
   revision++;
   const event = { runIds, sessionKeys: keys };
-  for (const listener of listeners.projection) {
-    listener(event);
-  }
+  const failures: unknown[] = [];
+  const failed = (error: unknown) => failures.push(error);
+  notifyListeners(listeners.projection, event, failed);
+  const sessionNotifications: Array<() => void> = [];
   if (!keys?.length) {
-    sessionChanges.emit({ all: true, scope: "subagent-runs" });
+    sessionNotifications.push(() => sessionChanges.emit({ all: true, scope: "subagent-runs" }));
   }
   for (const sessionKey of new Set(keys)) {
     if (sessionKey) {
-      sessionChanges.emit({ sessionKey, scope: "runtime" });
+      sessionNotifications.push(() => sessionChanges.emit({ sessionKey, scope: "runtime" }));
     }
   }
+  notifyListeners(sessionNotifications, undefined, failed);
   if (source === "persistence") {
-    notifyListeners(listeners.persistence, event);
+    notifyListeners(listeners.persistence, event, failed);
   }
+  throwCollectedErrors(failures, "Subagent registry notification failed");
 }

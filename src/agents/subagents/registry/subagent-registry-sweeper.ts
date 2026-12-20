@@ -69,6 +69,7 @@ export function createSubagentRegistrySweeper(params: {
   let scheduled: { timer: NodeJS.Timeout; at: number } | undefined;
   let sweepInProgress = false;
   let rerunRequested = false;
+  let readbackPending = false;
   const pendingWork = new Set<Promise<unknown>>();
 
   function trackWork<T>(run: () => Promise<T>): Promise<T> {
@@ -91,11 +92,12 @@ export function createSubagentRegistrySweeper(params: {
     clearTimeout(scheduled?.timer);
     scheduled = undefined;
     rerunRequested = false;
+    readbackPending = false;
   }
 
   function stopIfIdle() {
     const pendingRequesterSettlements = params.resumePendingRequesterSettlements();
-    if (runs.size === 0 && !pendingRequesterSettlements) {
+    if (runs.size === 0 && !pendingRequesterSettlements && !readbackPending) {
       stop();
     }
   }
@@ -157,12 +159,13 @@ export function createSubagentRegistrySweeper(params: {
     try {
       try {
         await restoreUncertainSubagentWrites(runs);
+        readbackPending = false;
       } catch (error) {
+        readbackPending = true;
         params.warn("subagent registry readback is pending", { error });
         if (!drainSignal.aborted) {
           schedule();
         }
-        return;
       }
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
@@ -194,6 +197,7 @@ export function createSubagentRegistrySweeper(params: {
           if (!selected || !isSameSubagentRunOwner(selected, snapshot)) {
             continue;
           }
+          readScope.assertRunCurrent(selected);
           if (
             selected.killReconciliation &&
             (await reconcileRetiredSubagentCancellation(selected, now)) === false

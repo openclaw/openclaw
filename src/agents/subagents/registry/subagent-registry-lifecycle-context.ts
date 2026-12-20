@@ -82,8 +82,13 @@ export interface SubagentLifecycleCompletionContext extends SubagentLifecycleCom
   startSubagentAnnounceCleanupFlow(entry: SubagentRunRecord): boolean;
 }
 
+export type SubagentCleanupResume = {
+  timer: ReturnType<typeof setTimeout>;
+  historyGeneration?: number;
+};
+
 export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommonContext {
-  readonly scheduledResumeTimers: Map<object, ReturnType<typeof setTimeout>>;
+  readonly scheduledResumeTimers: Map<object, SubagentCleanupResume>;
   readonly cleanupFailureCounts: WeakMap<object, number>;
   readonly cleanupReservations: Set<object>;
   readonly activeCleanupAttempts: Map<object, number>;

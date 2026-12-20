@@ -256,6 +256,9 @@ describe("subagent registry cleanup scheduling", () => {
             sessionId: sibling.runId,
             lifecycleRevision: "reset-revision",
           });
+          if (kind === "collector group") {
+            expect(runs.has(sibling.runId)).toBe(false);
+          }
         } finally {
           await sweeper.reset();
         }

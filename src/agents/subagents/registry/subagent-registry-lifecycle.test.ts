@@ -22,6 +22,7 @@ import {
   registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
 } from "../../../infra/agent-run-registry.js";
+import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../../../plugins/registry-inspection-resources.js";
 import { retireInspectionInstances } from "../../../plugins/registry-inspection.test-support.js";
@@ -114,6 +115,7 @@ import { registerTerminalStateSignalAuthorityTests } from "./subagent-registry-t
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
+import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 type LifecycleControllerParams = SubagentLifecycleOptions;
@@ -966,6 +968,107 @@ describe("subagent registry lifecycle hardening", () => {
       }
     },
   );
+
+  it.each(["scheduled", "executing"] as const)(
+    "retains the history-only cleanup owner through readback while %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      const entry = createRunEntry({
+        endedAt: Date.now() - 1_000,
+        expectsCompletionMessage: true,
+        outcome: { status: "ok" },
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+        retainAttachmentsOnKeep: true,
+      });
+      const runs = new Map([[entry.runId, entry]]);
+      const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+      const settleNormally = settle.getMockImplementation()!;
+      const gate = createEnteredGate();
+      settle.mockResolvedValueOnce("requesterBusy").mockImplementationOnce(async (...args) => {
+        if (phase === "executing") {
+          await gate.wait();
+        }
+        return settleNormally(...args);
+      });
+      const announce = vi.fn(async () => "undelivered" as const);
+      const controller = createLifecycleController({
+        entry,
+        runs,
+        runSubagentAnnounceFlow: announce,
+      });
+      try {
+        const join = observeRootWork();
+        expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        await join();
+        let tick: ReturnType<typeof vi.advanceTimersByTimeAsync> | undefined;
+        if (phase === "executing") {
+          tick = vi.advanceTimersByTimeAsync(1_000);
+          await gate.entered;
+        }
+        const current = readLifecycleRun(entry);
+        const restore = controller.captureActiveCleanupForReadback(current);
+        runs.set(
+          current.runId,
+          copySubagentRunRuntimeOwner(current, { ...current, cleanupHandled: false }),
+        );
+        restore();
+        expect(readLifecycleRun(entry).cleanupHandled).toBe(true);
+        gate.release();
+        await tick;
+        if (phase === "scheduled") {
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        await waitForLifecycleState(() =>
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
+        );
+        expect(settle).toHaveBeenCalledTimes(2);
+        expect(announce).toHaveBeenCalledOnce();
+      } finally {
+        gate.release();
+        settle.mockReset().mockImplementation(settleNormally);
+        controller.clearRuntimeState();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("leaves an uncertain transcript write with its history owner without reannouncing", async () => {
+    vi.useFakeTimers();
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: true,
+    });
+    const failure = new SqliteWorkerError("transcript receipt unavailable", "outcome-unknown");
+    completionDeliveryMocks.settleSubagentCompletionInHistory.mockRejectedValueOnce(failure);
+    const announce = vi.fn(async () => "undelivered" as const);
+    const controller = createLifecycleController({
+      entry,
+      runSubagentAnnounceFlow: announce,
+      resumeSubagentRun: (runId) => {
+        const current = controller.options.runs.get(runId);
+        if (current) {
+          controller.startSubagentAnnounceCleanupFlow(current);
+        }
+      },
+    });
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await expect(join()).rejects.toThrow("Failed to settle subagent cleanup roots");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(announce).toHaveBeenCalledOnce();
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      expect(controller.scheduledResumeTimers.size).toBe(0);
+    } finally {
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
 
   it("retries only the history settlement, also after a failed retry, once the requester's run ends", async () => {
     vi.useFakeTimers();

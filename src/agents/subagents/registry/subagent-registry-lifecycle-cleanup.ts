@@ -1,4 +1,5 @@
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   runWithGatewayDetachedWorkAdmission,
   runWithGatewayDetachedWorkContinuation,
@@ -100,7 +101,7 @@ export function scheduleResumeSubagentRun(
   if (!currentRun()) {
     return;
   }
-  clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
+  clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
   const timer = setTimeout(() => {
     const run =
       cleanupGeneration === undefined
@@ -129,7 +130,7 @@ export function scheduleResumeSubagentRun(
             },
           });
         }
-        if (context.scheduledResumeTimers.get(runtimeKey) !== timer || !currentRun()) {
+        if (context.scheduledResumeTimers.get(runtimeKey) !== scheduled || !currentRun()) {
           return;
         }
         context.scheduledResumeTimers.delete(runtimeKey);
@@ -157,14 +158,15 @@ export function scheduleResumeSubagentRun(
         params.warn("subagent delivery resume failed", { runId: entry.runId, error: err });
       })
       .finally(() => {
-        if (context.scheduledResumeTimers.get(runtimeKey) === timer) {
+        if (context.scheduledResumeTimers.get(runtimeKey) === scheduled) {
           context.scheduledResumeTimers.delete(runtimeKey);
           params.resumedRuns.delete(runtimeKey);
         }
       });
   }, delayMs);
   timer.unref();
-  context.scheduledResumeTimers.set(runtimeKey, timer);
+  const scheduled = { timer };
+  context.scheduledResumeTimers.set(runtimeKey, scheduled);
 }
 
 export function runDetachedCleanupAttempt(
@@ -225,6 +227,9 @@ export function runDetachedCleanupAttempt(
             { waitForRegistryOutcome: true },
           );
           return;
+        }
+        if (hasSqliteWorkerOutcomeUnknown(err)) {
+          throw err;
         }
         if (err instanceof SubagentRegistryWriteError && err.outcome === "committed") {
           if (err.publication === "superseded") {

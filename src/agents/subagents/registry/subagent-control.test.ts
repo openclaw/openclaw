@@ -93,6 +93,7 @@ import {
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-persistence.js";
 import * as registryPersistence from "./subagent-registry-persistence.js";
+import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
 import * as subagentRegistry from "./subagent-registry.js";
@@ -661,6 +662,7 @@ describe("killSubagentRunAdmin", () => {
     "live sibling",
     "readback retry",
     "readback throw",
+    "readback publication",
     "publication refused",
     "withdrawal callback",
   ] as const)("settles requester withdrawal after %s", async (fault) => {
@@ -680,6 +682,7 @@ describe("killSubagentRunAdmin", () => {
       fault === "lost receipt" ||
       fault === "readback retry" ||
       fault === "readback throw" ||
+      fault === "readback publication" ||
       fault === "live sibling";
     const sibling =
       fault === "live sibling"
@@ -727,6 +730,25 @@ describe("killSubagentRunAdmin", () => {
       );
     }
     let faulted = false;
+    let recoveredPublications = 0;
+    let persistenceNotified = false;
+    const stopProjection = subscribeSubagentRunChanges("projection", () => {
+      if (
+        fault !== "readback publication" ||
+        subagentRuns.get(run.runId)?.delivery?.status !== "not_required"
+      ) {
+        return;
+      }
+      recoveredPublications += 1;
+      if (recoveredPublications === 1) {
+        throw new Error("readback projection failed");
+      }
+    });
+    const stopPersistence = subscribeSubagentRunChanges("persistence", () => {
+      if (subagentRuns.get(run.runId)?.delivery?.status === "not_required") {
+        persistenceNotified = true;
+      }
+    });
     fixture.worker.mockImplementation((context, operation, options) => {
       let admission: SqliteWorkerOperationAdmission | undefined;
       const createAdmission = options?.createAdmission;
@@ -747,6 +769,7 @@ describe("killSubagentRunAdmin", () => {
                 (fault === "lost receipt" ||
                   fault === "readback retry" ||
                   fault === "readback throw" ||
+                  fault === "readback publication" ||
                   fault === "live sibling")
               ) {
                 faulted = true;
@@ -788,6 +811,12 @@ describe("killSubagentRunAdmin", () => {
       return set(key, row);
     });
     let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+    const cancelInput = vi.fn(() => {
+      if (fault === "withdrawal callback") {
+        faulted = true;
+        throw new Error("withdrawal callback failed");
+      }
+    });
     let probeClaim: ReturnType<typeof tryClaimSessionControllerTask>;
     const retire = subagentRegistry.retireSubagentObligations;
     using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
@@ -796,16 +825,7 @@ describe("killSubagentRunAdmin", () => {
       input = reserveSessionControllerSource(run.requesterSessionKey, {
         sourceTurnId: subagentCompletionSourceId(run),
         policy: { mode: "followup" },
-        ...(fault === "withdrawal callback"
-          ? {
-              adapter: {
-                cancel: () => {
-                  faulted = true;
-                  throw new Error("withdrawal callback failed");
-                },
-              },
-            }
-          : {}),
+        adapter: { cancel: cancelInput },
         target: captureSessionTarget({
           storeScope: run.requesterStorePath ?? storePath,
           physicalStorePath: run.requesterStorePath,
@@ -869,6 +889,18 @@ describe("killSubagentRunAdmin", () => {
           expect(input.withdrawalHolds).toBe(1);
         }
         await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 10_000 });
+        if (fault === "readback publication") {
+          await vi.waitFor(() => expect(recoveredPublications).toBeGreaterThanOrEqual(2), {
+            timeout: 15_000,
+          });
+          expect(persistenceNotified).toBe(true);
+          await mutateSubagentRuns([run.runId], (rows) => ({
+            value: undefined,
+            postimages: new Map([
+              [run.runId, { ...rows.get(run.runId)!, task: "after readback publication" }],
+            ]),
+          }));
+        }
       } else if (fault === "publication refused") {
         await vi.waitFor(() =>
           expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required"),
@@ -893,6 +925,7 @@ describe("killSubagentRunAdmin", () => {
       const committed = fault !== "before write";
       expect(input.withdrawalHolds).toBe(0);
       expect(input.abortSignal.aborted).toBe(committed);
+      expect(cancelInput).toHaveBeenCalledTimes(committed ? 1 : 0);
       expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
         committed ? "not_required" : "pending",
       );
@@ -903,6 +936,8 @@ describe("killSubagentRunAdmin", () => {
         expect(probeClaim).toBeDefined();
       }
     } finally {
+      stopProjection();
+      stopPersistence();
       fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
       publication.mockRestore();
       if (!restored) {
