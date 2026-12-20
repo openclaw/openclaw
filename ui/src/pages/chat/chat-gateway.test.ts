@@ -1224,6 +1224,54 @@ describe("handleChatGatewayEvent", () => {
     expect(activeChatRunStartupStatus(state.chatRunStartup)).toBeNull();
   });
 
+  it.each([
+    ["newer", 3, "Recovered", false, "Recovered"],
+    ["replacement", 3, "Recovered", true, "Recovered"],
+    ["older", 1, "Stale", false, null],
+    ["equal", 2, "Stale", false, null],
+    ["unordered", undefined, "Stale", false, null],
+    ["empty", 3, "", true, ""],
+    ["spaces", 3, "   ", true, ""],
+    ["heartbeat", 3, "HEARTBEAT_OK", true, ""],
+    ["fragment", 3, undefined, false, null],
+    ["foreign", 3, "Other", false, null],
+  ] as const)(
+    "routes %s deltas after partial output and an assistant error",
+    (kind, seq, text, replace, stream) => {
+      const state = createState({ chatRunId: "run-1" });
+      receive(state, "delta", { seq: 1, message: replyText("Partial") });
+      receive(state, "error", {
+        seq: 2,
+        errorMessage: "provider rate limit",
+        message: { ...replyText("⚠️ Error: provider rate limit"), stopReason: "error" },
+      });
+      const terminal = [...state.chatMessages];
+      receive(state, "delta", {
+        seq,
+        replace,
+        sessionKey: kind === "foreign" ? "other" : "main",
+        ...(text === undefined ? { deltaText: "Recovered" } : { message: replyText(text) }),
+      });
+      const resumed = stream !== null || kind === "fragment";
+      expect(getChatSessionProjection(state).runs["run-1"]?.status).toBe(
+        resumed ? "streaming" : "error",
+      );
+      expect(state.chatRunId).toBe(resumed ? "run-1" : null);
+      expect(state.chatStream).toBe(stream);
+      if (resumed) {
+        expect(state.chatRunError).toBeNull();
+        if (kind === "fragment") {
+          expectAssistant(state, "Partial");
+        } else {
+          expect(state.chatMessages).toEqual([]);
+        }
+      } else {
+        expect(state.chatRunError).not.toBeNull();
+        expect(state.chatMessages).toEqual(terminal);
+      }
+    },
+  );
+
   it("keeps resumed deltas in one reply after repeated normalized assistant role errors", () => {
     const role = " Assistant ";
     const content = [{ type: "text", text: "⚠️ Error: provider rate limit" }];

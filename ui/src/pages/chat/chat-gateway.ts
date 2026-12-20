@@ -262,7 +262,13 @@ export function handleChatGatewayEvent(
       },
     });
   };
-  if (payload.state === "delta" && payload.runId && !activeRunMatches && payload.message != null) {
+  if (
+    payload.state === "delta" &&
+    payload.runId &&
+    !activeRunMatches &&
+    payload.message != null &&
+    getChatSessionProjection(state, scope).runs[payload.runId]?.status !== "error"
+  ) {
     const isProvisional = (entry: unknown) => {
       const fallback = asRecord(asRecord(entry)?.openclawStreamFallback);
       return fallback?.runId === payload.runId && !fallback?.itemId;
@@ -416,6 +422,17 @@ export function handleChatGatewayEvent(
     if (payload.state === "status") {
       adoptStartedChatRun(state, payload.runId, Date.now());
     } else {
+      if (previousTerminalRun?.status === "error" && payload.message != null) {
+        const retained = state.chatMessages.filter((entry) => {
+          const fallback = asRecord(asRecord(entry)?.openclawStreamFallback);
+          return (
+            fallback?.runId !== payload.runId || fallback?.source !== "current" || fallback.itemId
+          );
+        });
+        if (retained.length !== state.chatMessages.length) {
+          publishChatSessionProjectionMessages(state, retained, { scope });
+        }
+      }
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
