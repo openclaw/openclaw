@@ -234,7 +234,7 @@ export async function ensureGatewayServiceForOnboarding(params: {
   const containerBlock =
     linuxWithoutUserSystemd || opts.installDaemon === false
       ? undefined
-      : resolveContainerHostServiceBlock({
+      : await resolveContainerHostServiceBlock({
           service: "gateway",
           wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
         });

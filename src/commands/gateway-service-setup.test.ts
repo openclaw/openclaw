@@ -23,6 +23,11 @@ vi.mock("node:fs", async (importOriginal) =>
     await importOriginal<typeof import("node:fs")>(),
   ),
 );
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withSelectedTransport(
+    await importOriginal<typeof import("../daemon/systemd-user-transport.js")>(),
+  ),
+);
 
 // mock-isolation: npm staging is the package updater's own contract and must not run here.
 vi.mock("../infra/package-update-steps.js", () => ({

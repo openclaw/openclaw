@@ -170,7 +170,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   };
   const containerBlock = existingManagedCommand
     ? undefined
-    : resolveContainerHostServiceBlock({
+    : await resolveContainerHostServiceBlock({
         service: "node",
         wrapperPath: installEnv.OPENCLAW_WRAPPER,
       });

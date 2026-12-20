@@ -26,7 +26,7 @@ export async function prepareGatewayServiceInstall(params: {
   });
   const containerBlock = params.existingCommand
     ? undefined
-    : resolveContainerHostServiceBlock({
+    : await resolveContainerHostServiceBlock({
         service: "gateway",
         wrapperPath: plan.environment?.[OPENCLAW_WRAPPER_ENV_KEY],
         env: runtime.env,

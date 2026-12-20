@@ -223,7 +223,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   });
   const containerBlock = existingManagedCommand
     ? undefined
-    : resolveContainerHostServiceBlock({
+    : await resolveContainerHostServiceBlock({
         service: "gateway",
         wrapperPath: opts.wrapper ?? installEnv[OPENCLAW_WRAPPER_ENV_KEY],
       });

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 
 type ContainerHost = {
   tool: "distrobox" | "Toolbx";
@@ -45,23 +46,25 @@ function sessionBusSockets(address = ""): string[] {
   });
 }
 
-function reachesHostUserManager(env: NodeJS.ProcessEnv): boolean {
-  const uid = process.geteuid?.();
-  const runtimeDir = env.XDG_RUNTIME_DIR?.trim() || `/run/user/${uid}`;
+async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> {
+  const transport = await resolveSystemdUserTransport(env).catch(() => undefined);
+  if (!transport || transport.kind === "machine") {
+    return false;
+  }
   const managerSockets = (dir: string) =>
     dir.startsWith("/") ? [`${dir}/bus`, `${dir}/systemd/private`] : [];
   const hostRoutes = new Set(
-    [runtimeDir, `/run/user/${uid}`]
+    [transport.runtimeDir, `/run/user/${process.geteuid?.()}`]
       .flatMap(managerSockets)
       .map((socket) => fileIdentity(`${HOST_ROOT}${socket}`))
       .filter((identity) => identity !== undefined),
   );
-  return [...sessionBusSockets(env.DBUS_SESSION_BUS_ADDRESS), ...managerSockets(runtimeDir)].some(
-    (route) => hostRoutes.has(fileIdentity(route) ?? ""),
+  return sessionBusSockets(transport.address).some((socket) =>
+    hostRoutes.has(fileIdentity(socket) ?? ""),
   );
 }
 
-function resolveContainerHost(env: NodeJS.ProcessEnv): ContainerHost | null {
+async function resolveContainerHost(env: NodeJS.ProcessEnv): Promise<ContainerHost | null> {
   const enterPath = env.DISTROBOX_ENTER_PATH?.trim();
   const containerId = env.CONTAINER_ID?.trim();
   const toolboxPath = env.TOOLBOX_PATH?.trim();
@@ -72,19 +75,19 @@ function resolveContainerHost(env: NodeJS.ProcessEnv): ContainerHost | null {
     const name = readToolboxName();
     host = name ? { tool: "Toolbx", name, enter: [toolboxPath, "run", "--container", name] } : null;
   }
-  return host && reachesHostUserManager(env) ? host : null;
+  return host && (await reachesHostUserManager(env)) ? host : null;
 }
 
-export function resolveContainerHostServiceBlock(params: {
+export async function resolveContainerHostServiceBlock(params: {
   service: "gateway" | "node";
   wrapperPath?: string;
   env?: NodeJS.ProcessEnv;
-}): { message: string; hints: string[] } | undefined {
+}): Promise<{ message: string; hints: string[] } | undefined> {
   if (process.platform !== "linux" || params.wrapperPath?.trim()) {
     return undefined;
   }
   const env = params.env ?? process.env;
-  const host = resolveContainerHost(env);
+  const host = await resolveContainerHost(env);
   if (!host) {
     return undefined;
   }
@@ -96,7 +99,10 @@ export function resolveContainerHostServiceBlock(params: {
       "Install it with a wrapper that enters the container, or run the install on the host.",
     hints: [
       `Create an executable wrapper in your home folder that enters the container with ${host.enter.join(" ")} and runs the CLI's absolute path inside it. ` +
-        "Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines.",
+        "Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines." +
+        (host.tool === "Toolbx"
+          ? " Toolbx's toolbox run keeps Podman as a child process, so stopping the service may leave OpenClaw running in the container."
+          : ""),
       params.service === "gateway"
         ? `Then run: ${formatCliCommand("openclaw gateway install --wrapper <wrapper>", env)}`
         : `Then run: OPENCLAW_WRAPPER=<wrapper> ${formatCliCommand("openclaw node install", env)}`,

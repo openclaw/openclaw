@@ -7,10 +7,10 @@ import { isSystemdUserServiceAvailable } from "../daemon/systemd.js";
 export async function canOfferGatewayServiceForOnboarding(): Promise<boolean> {
   if (
     resolveDaemonInstallBlockMessage("gateway") ||
-    resolveContainerHostServiceBlock({
+    (await resolveContainerHostServiceBlock({
       service: "gateway",
       wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
-    }) ||
+    })) ||
     resolveGatewayService().unsupportedReason
   ) {
     return false;
