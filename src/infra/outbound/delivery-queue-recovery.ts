@@ -275,12 +275,13 @@ async function settleQueuedFailure(
 ): Promise<"moved-to-failed" | "failed" | "already-gone"> {
   let terminalized = false;
   try {
-    const unknownSend = needsUnknownSendReconciliation(params.entry);
+    const priorUnknown = params.entry.priorSendUnconfirmed === true;
+    const unknownSend = priorUnknown || needsUnknownSendReconciliation(params.entry);
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
       ...(params.terminals ? { terminals: params.terminals } : {}),
       ...(unknownSend ? { unknownSendCleanup: true as const } : {}),
-      ...(params.rejectionError !== undefined
+      ...(params.rejectionError !== undefined && !priorUnknown
         ? { outcome: "failed" as const, rejectionError: params.rejectionError }
         : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
     };
@@ -990,7 +991,7 @@ async function drainQueuedEntry(
           ...opts,
           error: errMsg,
           claimedAttemptId: producerClaimId,
-          ...(permanentPlatformRejection
+          ...(permanentPlatformRejection && replay !== "blind"
             ? { rejectionError: permanentPlatformRejection.message }
             : {}),
           events: messageSentEvents,
@@ -1182,13 +1183,14 @@ async function processQueuedRecovery(
     }
   }
   if (admission.status !== "allowed") {
-    // Claiming a blind retry clears the previous send marker. Only an
-    // untouched delivery can be rejected here without reconciliation.
+    // A reservation spends an attempt before dispatch. Older rows without
+    // replay evidence are conclusive only if they have never spent one.
+    const priorUnknown = entry.priorSendUnconfirmed ?? attemptCount > 0;
     const settled = await settleQueuedFailure(
       {
         ...opts,
         error: admission.reason,
-        ...(!needsReconciliation && attemptCount === 0 ? { rejectionError: admission.reason } : {}),
+        ...(!needsReconciliation && !priorUnknown ? { rejectionError: admission.reason } : {}),
       },
       stateContext,
     );

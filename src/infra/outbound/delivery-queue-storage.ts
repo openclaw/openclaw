@@ -125,6 +125,7 @@ function createQueuedDelivery(
     maxRetries: params.maxRetries,
     retryCount: 0,
     attemptCount: 0,
+    priorSendUnconfirmed: false,
   };
 }
 

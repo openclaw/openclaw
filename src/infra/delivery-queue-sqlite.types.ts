@@ -89,6 +89,9 @@ export type DeliveryQueueEntryState = {
   requiresProducerClaim?: boolean;
   producerClaimId?: string;
   attemptCount?: number;
+  // A blind retry replaces the active send marker. Remember whether an
+  // older attempt may still have reached the recipient across later claims.
+  priorSendUnconfirmed?: boolean;
   completionRetention?: DeliveryQueueCompletionRetention;
   cronRunReceipt?: CronRunDeliveryReceipt;
   retainOnFailure?: true;

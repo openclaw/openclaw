@@ -2542,16 +2542,15 @@ describe("deliverOutboundPayloads", () => {
         threadId: "child",
         conversationReadOrigin: "direct-operator" as const,
       };
-      if (stage === "queue admission") {
-        await expect(deliverOutboundPayloads(delivery)).rejects.toThrow(
-          /does not support thread delivery/,
-        );
-      } else {
-        await expect(deliverOutboundPayloadsCore(delivery)).rejects.toMatchObject({
-          message: expect.stringContaining("does not support thread delivery"),
-          retryable: false,
-        });
-      }
+      const result =
+        stage === "queue admission"
+          ? deliverOutboundPayloads(delivery)
+          : deliverOutboundPayloadsCore(delivery);
+      await expect(result).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await expect(result).rejects.toMatchObject({
+        message: expect.stringContaining("does not support thread delivery"),
+        retryable: false,
+      });
       expect(queueMocks.enqueueDelivery).not.toHaveBeenCalled();
       expect(sendText).not.toHaveBeenCalled();
     },

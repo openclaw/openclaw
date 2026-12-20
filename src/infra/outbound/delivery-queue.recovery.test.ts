@@ -756,61 +756,81 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
-  it.each(["queued", "first claim", "blind retry"])(
-    "reports a blocked thread final only when no send could have started (%s)",
-    async (phase) => {
-      const id = "pending-final-thread";
-      const { completion } = await pendingFinal(id, {
-        threadId: "007",
-        maxRetries: 2,
-        retryAmbiguousFinalText: true,
-      });
-      if (phase !== "queued") {
-        const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
-        assert(claim);
-        if (phase === "blind retry") {
-          await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
-          await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
-          const started = readQueuedEntry(tmpDir(), id);
-          assert(typeof started.platformSendStartedAt === "number");
-          const replay = await claimDeliveryPlatformSendAttempt(
+  it.each([
+    "queued",
+    "first claim",
+    "first reservation",
+    "blind retry",
+    "refused blind retry",
+    "reconciled retry",
+  ])("reports a blocked thread final only when no send could have started (%s)", async (phase) => {
+    const id = "pending-final-thread";
+    const { completion } = await pendingFinal(id, {
+      threadId: "007",
+      maxRetries: 2,
+      retryAmbiguousFinalText: true,
+    });
+    if (phase !== "queued") {
+      const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+      assert(claim);
+      const replaying = phase.endsWith("retry");
+      if (replaying || phase === "first reservation") {
+        await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
+      }
+      if (replaying) {
+        await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
+        const started = readQueuedEntry(tmpDir(), id);
+        assert(typeof started.platformSendStartedAt === "number");
+        const replay = await claimDeliveryPlatformSendAttempt(
+          id,
+          tmpDir(),
+          started.platformSendStartedAt,
+          claim,
+          undefined,
+          phase === "reconciled retry" ? undefined : true,
+        );
+        assert(replay);
+        if (phase === "refused blind retry") {
+          await reserveDeliveryAttempt(id, 2, tmpDir(), replay);
+          await deliveryQueueStorage.failDeliveryBeforePlatformSend(
             id,
+            "offline",
             tmpDir(),
-            started.platformSendStartedAt,
-            claim,
-            undefined,
-            true,
+            replay,
           );
-          assert(replay);
         }
+      }
+      if (phase !== "refused blind retry") {
         setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() - 1 });
         await expectPending({
           recoveryState: "producer_claimed",
-          attemptCount: phase === "blind retry" ? 1 : 0,
+          attemptCount: phase === "first claim" ? 0 : 1,
         });
+      } else {
+        await expectPending({ recoveryState: undefined, attemptCount: 2 });
       }
-      resolveDeliveryPluginMock.mockReturnValue({
-        id: "demo-channel-a",
-        capabilities: { threads: true },
-        threading: { acceptsThreadId: false },
-      });
-      await closeStateDatabaseForTest();
-      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
-      await closeConversationAgentDatabases();
-      await closeStateDatabaseForTest();
-      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
-      expect(deliver).not.toHaveBeenCalled();
-      const ambiguous = phase === "blind retry";
-      expect(
-        loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
-      ).toEqual([{ id, state: ambiguous ? "unknown" : "suppressed" }]);
-      expect(drainSystemEvents(completion.sessionKey)).toEqual(
-        ambiguous
-          ? []
-          : [expect.stringContaining("Channel demo-channel-a does not support thread delivery")],
-      );
-    },
-  );
+    }
+    resolveDeliveryPluginMock.mockReturnValue({
+      id: "demo-channel-a",
+      capabilities: { threads: true },
+      threading: { acceptsThreadId: false },
+    });
+    await closeStateDatabaseForTest();
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    await closeConversationAgentDatabases();
+    await closeStateDatabaseForTest();
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+    expect(deliver).not.toHaveBeenCalled();
+    const ambiguous = phase.endsWith("blind retry");
+    expect(
+      loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+    ).toEqual([{ id, state: ambiguous ? "unknown" : "suppressed" }]);
+    expect(drainSystemEvents(completion.sessionKey)).toEqual(
+      ambiguous
+        ? []
+        : [expect.stringContaining("Channel demo-channel-a does not support thread delivery")],
+    );
+  });
   it.each([false, true])(
     "settles a blocked conversation operation using its send evidence (started=%s)",
     async (started) => {
