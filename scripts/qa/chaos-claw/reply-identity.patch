@@ -1,0 +1,435 @@
+diff --git a/src/gateway/server.chat-command-context.test.ts b/src/gateway/server.chat-command-context.test.ts
+index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..c80d1eb27f4c8938d970ae7d07a6a7ddd1db9f6a 100644
+--- a/src/gateway/server.chat-command-context.test.ts
++++ b/src/gateway/server.chat-command-context.test.ts
+@@ -1,0 +2,5 @@ import assert from "node:assert/strict";
++import { createHash, randomUUID } from "node:crypto";
++import { once } from "node:events";
++import { realpath, writeFile } from "node:fs/promises";
++import { basename, dirname, isAbsolute, join, relative } from "node:path";
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
+@@ -3 +8,7 @@ import { beforeEach, expect, test, vi } from "vitest";
+-import type { WebSocket } from "ws";
++import { WebSocket } from "ws";
++import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
++import { rankForward } from "../../scripts/qa/chaos-claw/lineage-planner.js";
++import {
++  acquireGatewayTestWebSocket,
++  closeGatewayTestWebSocket,
++} from "../../test/helpers/gateway-websocket.js";
+@@ -7,0 +19 @@ import {
++import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
+@@ -8,0 +21,5 @@ import { readSessionTranscriptContextMessages } from "../config/sessions/session
++import {
++  inspectTranscriptEventsSync,
++  readTranscriptEventId,
++  readTranscriptEventMessage,
++} from "../config/sessions/session-accessor.sqlite-read.js";
+@@ -13,0 +31 @@ import { extractFirstTextBlock } from "../shared/chat-message-content.js";
++import { loadRealChatDispatch } from "./server-methods/chat-send-authority.test-support.js";
+@@ -15,0 +34,2 @@ import {
++  connectReq,
++  trackConnectChallengeNonce,
+@@ -24,0 +45 @@ let ws: WebSocket;
++let replyPort: number;
+@@ -26,0 +48 @@ installConnectedControlUiServerSuite((started) => {
++  replyPort = started.port;
+@@ -108,0 +131,398 @@ test.each([
++
++test(
++  "recovers two byte-identical command replies by committed ID after a clean reconnect",
++  { timeout: 90_000, retry: 0 },
++  async ({ signal }) => {
++    const aliases = ["A", "B"] as const;
++    type Alias = (typeof aliases)[number];
++    const seed = "cc-reply-identity-v1";
++    const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
++    const same = (a: unknown, b: string) =>
++      typeof a === "string" && Buffer.from(a, "utf8").equals(Buffer.from(b, "utf8"));
++    const id = (value: unknown) => {
++      assert(typeof value === "string" && value.length > 0, "missing identity");
++      return value;
++    };
++    const plain = (message: unknown) => {
++      const m = asRecord(message);
++      const content = m.content;
++      if (typeof content === "string") {
++        return content;
++      }
++      if (Array.isArray(content) && content.length === 1 && asRecord(content[0]).type === "text") {
++        const text = asRecord(content[0]).text;
++        return typeof text === "string" ? text : undefined;
++      }
++      return undefined;
++    };
++    type Selection = { complete: boolean; ids: string[]; bytes: boolean; rowBytes: boolean };
++    const judge = (expected: string, x: Selection) =>
++      !x.complete
++        ? "inconclusive"
++        : x.ids.length === 1 && x.ids[0] === expected && x.bytes && x.rowBytes
++          ? "exact"
++          : "mismatch";
++    const report = {
++      version: 1,
++      seed,
++      stage: "setup",
++      disposition: "inconclusive",
++      fresh: {} as Record<string, string>,
++      controls: [] as string[],
++      order: [] as Alias[],
++      observations: {} as Partial<Record<Alias, Selection>>,
++      terminal: {} as Partial<
++        Record<
++          Alias,
++          {
++            wait: string;
++            pages: number;
++            result: string;
++            outputHash: string | null;
++            rowHashes: Array<string | null>;
++          }
++        >
++      >,
++      clean: {} as Partial<
++        Record<Alias, { final: string; row: string; bytes: string; rowBytes: string }>
++      >,
++      normalCloses: 0,
++      released: false,
++      drained: false,
++      cleanupErrors: 0,
++      connected: false,
++      calibrated: false,
++      winner: "none",
++    };
++    const owned: WebSocket[] = [];
++    const closed = new Set<WebSocket>();
++    const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
++    const rpc = async (
++      socket: WebSocket,
++      method: string,
++      params: unknown,
++      requestSignal = deadline(),
++    ) => {
++      const response = await rpcReq(socket, method, params, requestSignal);
++      assert(response.ok && response.payload, "RPC evidence unavailable");
++      return response.payload;
++    };
++    const open = async () => {
++      const socket = new WebSocket(`ws://127.0.0.1:${replyPort}`);
++      owned.push(socket);
++      trackConnectChallengeNonce(socket);
++      await acquireGatewayTestWebSocket(socket, 8_000);
++      const res = await connectReq(socket, { prePairDevice: false, timeoutMs: 8_000 });
++      const hello = asRecord(res.payload);
++      const server = asRecord(hello.server);
++      assert(res.ok && hello.type === "hello-ok" && asRecord(hello.auth).role === "operator");
++      const self = await rpc(socket, "users.self", {});
++      return {
++        socket,
++        principal: id(asRecord(self.profile).id),
++        boot: id(server.bootId),
++        connection: id(server.connId),
++      };
++    };
++    const closeNormally = async (socket: WebSocket) => {
++      assert(socket.readyState === WebSocket.OPEN, "unexpected close");
++      const closing = once(socket, "close", { signal: AbortSignal.timeout(5_000) });
++      socket.close(1000);
++      const [code] = await closing;
++      assert(code === 1000 && Number(socket.readyState) === WebSocket.CLOSED, "unclean close");
++      closed.add(socket);
++      report.normalCloses++;
++    };
++    const output = process.env.CC_REPLY_REPORT;
++    let publishedTo: string | undefined;
++    if (output) {
++      assert(isAbsolute(output), "report must be outside checkout");
++      const directory = await realpath(dirname(output));
++      publishedTo = join(directory, basename(output));
++      const rel = relative(await realpath(process.cwd()), publishedTo);
++      assert(rel.startsWith("../") || rel === "..", "report must be outside checkout");
++    }
++    try {
++      report.fresh.home = hash(await realpath(id(process.env.OPENCLAW_STATE_DIR)));
++      const dispatch = await loadRealChatDispatch();
++      dispatchInboundMessageMock.mockImplementation((params: unknown) => {
++        const input = params as Parameters<typeof dispatch>[0];
++        return dispatch({ ...input, cfg: withFullRuntimeReplyConfig(input.cfg) });
++      });
++      const first = await open();
++      report.fresh.boot = hash(first.boot);
++      report.fresh.first = hash(first.connection);
++      const sessionKey = `agent:main:command-recovery-${randomUUID()}`;
++      const runs = { A: randomUUID(), B: randomUUID() };
++      assert(runs.A !== runs.B);
++      await rpc(first.socket, "sessions.create", { key: sessionKey, agentId: "main" });
++      const entry = await loadGatewaySessionEntryReadOnlyAsync(sessionKey);
++      const scope = {
++        agentId: entry.agentId,
++        sessionKey: entry.canonicalKey,
++        sessionId: id(entry.entry?.sessionId),
++      };
++      assert(scope.sessionKey === sessionKey && scope.agentId === "main");
++      Object.assign(report.fresh, {
++        key: hash(sessionKey),
++        physical: hash(scope.sessionId),
++        runA: hash(runs.A),
++        runB: hash(runs.B),
++      });
++      const census = () =>
++        inspectTranscriptEventsSync({ ...scope, storePath: entry.storePath }).events.flatMap(
++          (event) => {
++            const m = readTranscriptEventMessage(event);
++            return m
++              ? [
++                  {
++                    id: id(readTranscriptEventId(event)),
++                    role: m.role,
++                    key: m.idempotencyKey,
++                    text: plain(m),
++                    fingerprint: hash(JSON.stringify(event)),
++                  },
++                ]
++              : [];
++          },
++        );
++      assert(census().length === 0, "nonempty initial session");
++      const oracle: Array<{ user: string; answer: string; text: string }> = [];
++      let prefix: string[] = [];
++      for (const label of aliases) {
++        report.stage = `control-${label}`;
++        const runId = runs[label];
++        const finalPromise = onceMessage(
++          first.socket,
++          (e) =>
++            e.type === "event" &&
++            e.event === "chat" &&
++            e.payload?.state === "final" &&
++            e.payload?.runId === runId &&
++            e.payload?.sessionKey === sessionKey,
++          deadline(),
++        );
++        const [final, ack] = await Promise.all([
++          finalPromise,
++          rpc(first.socket, "chat.send", { sessionKey, message: "/whoami", idempotencyKey: runId }),
++        ]);
++        assert(ack.runId === runId && ack.status === "started", "missing accepted run");
++        const rows = census();
++        assert(
++          rows.length === prefix.length + 2 && prefix.every((v, i) => rows[i].fingerprint === v),
++        );
++        const [u, a] = rows.slice(-2);
++        assert(u.role === "user" && u.key === `${runId}:user` && u.text === "/whoami");
++        assert(
++          a.role === "assistant" &&
++            a.key === runId &&
++            typeof a.text === "string" &&
++            a.text.startsWith("🧭 Identity"),
++        );
++        assert(new Set(rows.map((r) => r.id)).size === rows.length);
++        const delivered = asRecord(final.payload?.message);
++        const deliveredId = id(asRecord(delivered.__openclaw).id);
++        const text = plain(delivered);
++        assert(
++          delivered.role === "assistant" &&
++            deliveredId === a.id &&
++            typeof text === "string" &&
++            same(text, a.text),
++        );
++        oracle.push({ user: u.id, answer: a.id, text: a.text });
++        report.clean[label] = {
++          final: hash(deliveredId),
++          row: hash(a.id),
++          bytes: hash(text),
++          rowBytes: hash(a.text),
++        };
++        report.fresh[`user${label}`] = hash(u.id);
++        report.fresh[`answer${label}`] = hash(a.id);
++        prefix = rows.map((r) => r.fingerprint);
++      }
++      assert(
++        same(oracle[0].text, oracle[1].text) && dispatchInboundMessageMock.mock.calls.length === 2,
++      );
++      report.calibrated = true;
++      report.stage = "reconnect";
++      await closeNormally(first.socket);
++      const second = await open();
++      assert(
++        second.connection !== first.connection &&
++          second.boot === first.boot &&
++          second.principal === first.principal,
++      );
++      report.fresh.second = hash(second.connection);
++      const fullPage = (page: Record<string, unknown>) => {
++        const rows = Array.isArray(page.messages) ? page.messages.map(asRecord) : [];
++        return (
++          page.sessionKey === sessionKey &&
++          page.sessionId === scope.sessionId &&
++          page.hasMore !== true &&
++          rows.length === 4 &&
++          aliases.every((label, i) => {
++            const u = rows[2 * i],
++              a = rows[2 * i + 1];
++            const um = asRecord(u.__openclaw),
++              am = asRecord(a.__openclaw);
++            return (
++              u.role === "user" &&
++              um.id === oracle[i].user &&
++              um.idempotencyKey === `${runs[label]}:user` &&
++              a.role === "assistant" &&
++              am.id === oracle[i].answer &&
++              am.truncated !== true &&
++              same(plain(a), oracle[i].text)
++            );
++          })
++        );
++      };
++      assert(
++        fullPage(
++          await rpc(second.socket, "chat.history", {
++            sessionKey,
++            agentId: scope.agentId,
++            limit: 200,
++          }),
++        ),
++      );
++      report.connected = true;
++      const menu = ["older-first", "newer-first"].map((action) => ({
++        id: action,
++        group: "read",
++        safe: true,
++        cost: 1,
++      }));
++      const decision = rankForward({
++        seed,
++        step: 0,
++        state: "reconnected",
++        remaining: 2,
++        menu,
++        history: [],
++        witnesses: [],
++        supports: [],
++      });
++      report.winner = decision.chosen;
++      assert(menu.some((offer) => offer.id === report.winner));
++      report.order = decision.chosen === "older-first" ? ["A", "B"] : ["B", "A"];
++      const reference = (label: Alias): Selection => {
++        const c = report.clean[label]!;
++        return { complete: true, ids: [c.final], bytes: c.bytes === c.rowBytes, rowBytes: true };
++      };
++      const a = reference("A"),
++        b = reference("B");
++      const A = report.clean.A!.row,
++        B = report.clean.B!.row;
++      assert(A !== B && judge(A, a) === "exact" && judge(B, b) === "exact");
++      assert(
++        judge(A, { ...a, ids: b.ids }) === "mismatch" &&
++          judge(B, { ...b, ids: a.ids }) === "mismatch",
++      );
++      assert(judge(A, { ...a, ids: b.ids }) === "mismatch" && judge(B, b) === "exact");
++      assert(judge(B, { ...b, complete: false }) === "inconclusive");
++      report.controls = ["swapped", "reused-newer", "missing-witness"];
++      for (const label of report.order) {
++        report.stage = `inspect-${label}`;
++        const expected = oracle[label === "A" ? 0 : 1];
++        const runId = runs[label];
++        const wait = await rpc(second.socket, "agent.wait", { runId, timeoutMs: 5_000 });
++        assert(wait.runId === runId && wait.status === "ok", "missing terminal wait");
++        const x: Selection = { complete: true, ids: [], bytes: false, rowBytes: true };
++        let pages = 0;
++        const rowHashes: Array<string | null> = [];
++        const result = await recoverTerminalReply({
++          scope,
++          runId,
++          result: wait,
++          signal: deadline(),
++          request: async (method, params, requestSignal) => {
++            assert(
++              (method === "chat.history" || method === "chat.message.get") &&
++                params.sessionKey === sessionKey &&
++                params.agentId === scope.agentId,
++            );
++            const response = await rpc(second.socket, method, params, requestSignal);
++            if (method === "chat.history") {
++              pages++;
++              x.complete &&= fullPage(response);
++            }
++            return response;
++          },
++          onMessage: (m) => {
++            const selected = asRecord(m.__openclaw).id;
++            x.ids.push(
++              m.role !== "assistant"
++                ? "other-role"
++                : typeof selected === "string" && selected
++                  ? hash(selected)
++                  : "no-id",
++            );
++            const returnedText = plain(m);
++            rowHashes.push(returnedText === undefined ? null : hash(returnedText));
++            x.rowBytes &&= same(returnedText, expected.text);
++          },
++        });
++        x.complete &&=
++          result.unavailable !== "history-request-failed" &&
++          result.unavailable !== "session-changed";
++        x.bytes = same(result.outputText, expected.text);
++        report.terminal[label] = {
++          wait: "ok",
++          pages,
++          rowHashes,
++          outputHash: typeof result.outputText === "string" ? hash(result.outputText) : null,
++          result:
++            result.unavailable === "reply-not-found"
++              ? "not-found"
++              : result.unavailable
++                ? "unavailable"
++                : typeof result.outputText === "string"
++                  ? "output"
++                  : "no-output",
++        };
++        report.observations[label] = x;
++      }
++      const outcomes = aliases.map((k) => judge(report.clean[k]!.row, report.observations[k]!));
++      report.disposition = outcomes.includes("inconclusive")
++        ? "inconclusive"
++        : outcomes.includes("mismatch")
++          ? "mismatch"
++          : "exact";
++      report.stage = "observed";
++    } catch {
++      report.disposition = "inconclusive";
++    } finally {
++      for (const socket of owned.filter((s) => !closed.has(s))) {
++        try {
++          await closeNormally(socket);
++        } catch {
++          report.disposition = "inconclusive";
++          report.stage = "cleanup";
++          try {
++            await closeGatewayTestWebSocket(socket);
++          } catch {
++            report.cleanupErrors++;
++          }
++        }
++      }
++      report.released = owned.length === 2 && closed.size === 2;
++      try {
++        await vi.waitFor(() => assert(getActiveGatewayRootWorkCount() === 0), { timeout: 5_000 });
++        report.drained = true;
++      } catch {
++        report.stage = "cleanup";
++        report.disposition = "inconclusive";
++      } finally {
++        dispatchInboundMessageMock.mockReset();
++      }
++      if (!report.released || !report.drained || report.cleanupErrors) {
++        report.disposition = "inconclusive";
++      }
++      if (publishedTo) {
++        await writeFile(publishedTo, JSON.stringify(report) + "\n", { flag: "wx", mode: 0o600 });
++      }
++    }
++    expect(report.disposition, report.stage).toBe("exact");
++  },
++);
