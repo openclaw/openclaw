@@ -13,6 +13,7 @@ import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
 import * as contextFiles from "./system-prompt-context-files.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
+import { git, initializeGitFixture } from "./worktrees/git-fixture.test-support.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
@@ -391,6 +392,37 @@ describe("buildAgentSystemPrompt", () => {
       expect(prompt).toContain(`Docs: ${path.join(linkRoot, "docs")}`);
       expect(prompt).toContain(`Source: ${linkRoot}`);
       expect(prompt).not.toContain("say the docs could not be checked");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps readable local docs in a registered sibling worktree unless strict", async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docs-wt-")));
+    try {
+      const repo = await initializeGitFixture(base, "repo", "seed.txt", "fixture\n");
+      const docsWorktree = path.join(base, "openclaw-a");
+      const boundWorktree = path.join(base, "openclaw-b");
+      await git(repo, "worktree", "add", "--quiet", "--detach", docsWorktree);
+      await git(repo, "worktree", "add", "--quiet", "--detach", boundWorktree);
+      fs.mkdirSync(path.join(docsWorktree, "docs"));
+      const params = {
+        workspaceDir: docsWorktree,
+        runtimeCwd: boundWorktree,
+        fsReadRoot: boundWorktree,
+        docsPath: path.join(docsWorktree, "docs"),
+        sourcePath: docsWorktree,
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      };
+      const prompt = renderPrompt(params);
+      expect(prompt).toContain(`Docs: ${path.join(docsWorktree, "docs")}`);
+      expect(prompt).toContain(`Source: ${docsWorktree}`);
+      expect(prompt).not.toContain("say the docs could not be checked");
+
+      const strictPrompt = renderPrompt({ ...params, fsStrictWorkspaceRoot: true });
+      expect(strictPrompt).toContain("Docs: https://docs.openclaw.ai");
+      expect(strictPrompt).not.toContain(path.join(docsWorktree, "docs"));
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }

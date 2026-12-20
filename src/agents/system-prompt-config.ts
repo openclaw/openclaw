@@ -90,9 +90,10 @@ async function resolveConfiguredRenderParams(
     })?.workspaceOnly ?? false;
   const fsReadRoot =
     renderParams.fsReadRoot ?? participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
+  const fsStrictWorkspaceRoot = participationCeiling !== undefined;
   if (!config) {
     return sessionPermissionPolicy || participationCeiling || requireWorkspaceOnly || trigger
-      ? { ...renderParams, fsWorkspaceOnly, fsReadRoot }
+      ? { ...renderParams, fsWorkspaceOnly, fsReadRoot, fsStrictWorkspaceRoot }
       : renderParams;
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
@@ -133,6 +134,7 @@ async function resolveConfiguredRenderParams(
     memoryCitationsMode: config.memory?.citations,
     fsWorkspaceOnly,
     fsReadRoot,
+    fsStrictWorkspaceRoot,
   };
 }
 

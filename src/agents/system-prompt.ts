@@ -105,6 +105,7 @@ import {
   buildWatchedSessionsPromptLines,
   type PreparedWatchedSessionsPrompt,
 } from "./watched-sessions-prompt.js";
+import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 type PromptLine = string | false | undefined | PromptLine[];
 
@@ -208,6 +209,7 @@ export type AgentSystemPromptParams = {
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
   fsReadRoot?: string;
+  fsStrictWorkspaceRoot?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
     level: "minimal" | "extensive";
@@ -417,12 +419,26 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       return referencePath;
     }
     const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
-    return isPathInside(
-      resolveIdentityPathViaExistingAncestorSync(readRoot),
-      resolveIdentityPathViaExistingAncestorSync(trimmed),
-    )
-      ? referencePath
-      : undefined;
+    const canonicalReference = resolveIdentityPathViaExistingAncestorSync(trimmed);
+    if (
+      isPathInside(resolveIdentityPathViaExistingAncestorSync(readRoot), canonicalReference)
+    ) {
+      return referencePath;
+    }
+    if (params.fsStrictWorkspaceRoot) {
+      return undefined;
+    }
+    try {
+      const selectedRoot = resolveHostWorkspaceRoot(readRoot, trimmed);
+      return isPathInside(
+        resolveIdentityPathViaExistingAncestorSync(selectedRoot),
+        canonicalReference,
+      )
+        ? referencePath
+        : undefined;
+    } catch {
+      return undefined;
+    }
   };
   const docsPath = reachableReferencePath(params.docsPath);
   const sourcePath = reachableReferencePath(params.sourcePath);
