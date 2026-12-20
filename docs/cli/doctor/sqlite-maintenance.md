@@ -45,6 +45,17 @@ Inspect the service status and journal, and have the process owner stop the
 remaining children before retrying. A root-owned child may require administrator
 help even when the Gateway itself runs as a user service.
 
+## Outdated worker instructions
+
+If a resumed worker still follows instructions you replaced, stop the Gateway
+and run `openclaw doctor --fix`. OpenClaw also checks older sessions when it
+starts after an upgrade.
+
+Before removing generated instructions, OpenClaw verifies a backup of the
+affected database, including archived history. Keep the backup at the reported
+path. OpenClaw preserves your messages and attachments and leaves instructions
+in place when it can’t verify their source.
+
 ## Shared state SQLite compaction
 
 See [Database schemas](/reference/database-schemas) for schema versioning, integrity checks, and downgrade recovery.
