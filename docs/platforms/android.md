@@ -264,7 +264,7 @@ Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. 
 ## Settings
 
 - **Settings → Providers & Models** shows the selected agent's credential status. Use **Refresh** to recheck model availability.
-- **Settings → OpenClaw** opens a Gateway settings assistant when the operator connection has `operator.admin` and the Gateway supports `openclaw.chat`. Secret replies use masked input and are redacted locally.
+- **Settings → Talk to your agent** opens your main chat. Enter provider credentials in the Gateway’s model setup.
 - **Settings → Gateway** shows connection details. Tap **Instance ID** to copy this phone's identifier.
 - On **Health**, **Chat: Not ready** means chat health is unconfirmed; the Gateway can still be **Online**.
 

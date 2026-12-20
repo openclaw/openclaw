@@ -30,10 +30,8 @@ stable Windows downloads for this cross-platform
 - delegates install, start, stop, and restart to the CLI-managed systemd user service
 - discovers nearby Bonjour Gateways and opens each Control UI in its own window,
   so several dashboards can be used at once
-- opens custodian onboarding after automatic local setup; manual setup keeps the
-  explicit Models picker
-- continues into guided onboarding after connecting a new model, which can import
-  detected Claude Code, Codex, or Hermes memories (also under **Settings → Import Memory**)
+- opens **Models** after automatic local setup or the model picker after manual setup
+- imports detected Claude Code, Codex, or Hermes memories from **Settings → Import Memory**
 - stays available from the system tray when its window is closed
 
 Window controls share the dashboard's top row. Drag empty header space or a
@@ -169,7 +167,7 @@ to the tray does not. The sharing choice persists across restarts.
 ### First-run setup
 
 With no saved configuration or Gateway profiles, the app sets up a local Gateway
-automatically and opens custodian onboarding, which prepares available AI access.
+automatically and opens **Models**. Select **AI setup** to check available connections.
 **Use a different Gateway** opens Manage Gateways, **Review permissions** opens
 this computer's permissions, and **Open AI setup** opens Models. Automatic setup
 never joins a discovered Gateway. If it fails, the manual choices appear with the

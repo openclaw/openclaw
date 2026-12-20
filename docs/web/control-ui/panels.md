@@ -25,9 +25,13 @@ disclosure. Task progress remains independently collapsible. If the connection
 drops, progress shows **Disconnected · Activity may be outdated** while keeping
 the saved steps visible. A failed refresh keeps the last update and offers a retry.
 
+<a id="openclaw-system-care" />
+
 ## Home dock
 
 Use the **Home** button in the sidebar footer, or in the toolbar when the sidebar is collapsed, to open the selected agent's main conversation alongside your current page. The agent's avatar and name sit at the top of the dock; select either to continue that conversation in its chat page. When the same Home conversation is already open as the page, the dock stays hidden rather than showing it twice.
+
+For earlier setup conversations and configuration changes, open **Settings → System history** as an administrator. To connect a model, open **Settings → Models**.
 
 Home stays on the right and starts at 400 pixels wide. Drag its left edge, or focus the divider and use the arrow keys, to adjust it between 360 and 480 pixels. The browser remembers your choice separately from other panels. On phones, Home overlays the page as a full-width sheet without changing its saved desktop width.
 
