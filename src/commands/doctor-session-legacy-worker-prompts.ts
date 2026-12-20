@@ -27,6 +27,8 @@ import {
   openSqliteReadOnlyDatabase,
   prepareArtifactPreservingSqliteRead,
 } from "../infra/sqlite-snapshot-source.js";
+import { observeFileFamily } from "../infra/update-doctor-scan-receipts.js";
+import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
@@ -52,8 +54,23 @@ async function inspectWorkerSessions(target: ExistingAgentDatabaseTarget) {
       sql
         .selectFrom("transcript_event_identities")
         .select("session_id")
+        .where("message_idempotency_key", "is not", null)
         .where("message_idempotency_key", "like", "worker-commit-%")
-        .union(sql.selectFrom("session_transcript_cold_archives").select("session_id")),
+        .union(
+          sql
+            .selectFrom("session_transcript_cold_archives as cold")
+            .select("cold.session_id")
+            .where((eb) =>
+              eb(
+                "cold.event_count",
+                ">",
+                eb
+                  .selectFrom("transcript_event_identities as identities")
+                  .select((inner) => inner.fn.countAll<number>().as("count"))
+                  .whereRef("identities.session_id", "=", "cold.session_id"),
+              ),
+            ),
+        ),
     ).rows;
     if (!sessions.length) {
       return [];
@@ -75,6 +92,9 @@ async function inspectWorkerSessions(target: ExistingAgentDatabaseTarget) {
     db.close();
   }
 }
+
+type StartupScan = { revision: string; sessions: LegacyWorkerPromptRepair[] };
+const startupScans = new WeakMap<OpenClawConfig, Map<string, StartupScan>>();
 
 export async function planLegacyWorkerPrompts(params: {
   cfg: OpenClawConfig;
@@ -99,10 +119,21 @@ export async function planLegacyWorkerPrompts(params: {
   const targets = getDatabaseEngineInput("agent")
     ? []
     : (params.targets ?? listExistingAgentDatabaseTargets(params.cfg, env));
+  const scans = params.targets ? undefined : getOrCreateWeakOwnerMap(startupScans, params.cfg);
   for (const target of targets) {
-    const sessions = await withArtifactPreservingStateReads(() => inspectWorkerSessions(target), {
-      agentDatabases: true,
-    });
+    signal?.throwIfAborted();
+    const path = target.sqlitePath;
+    const revision = scans && observeFileFamily(path);
+    const previous = scans?.get(path);
+    let sessions = previous?.revision === revision ? previous?.sessions : undefined;
+    if (!sessions) {
+      sessions = await withArtifactPreservingStateReads(() => inspectWorkerSessions(target), {
+        agentDatabases: true,
+      });
+      if (scans && revision && revision === observeFileFamily(path)) {
+        scans.set(path, { revision, sessions });
+      }
+    }
     for (const session of sessions) {
       if (session.preserved) {
         warnings.push(
@@ -130,6 +161,7 @@ export async function planLegacyWorkerPrompts(params: {
     async apply() {
       const changes: string[] = [];
       for (const { target, affected } of repairs) {
+        scans?.delete(target.sqlitePath);
         assertAccess();
         const prepareSnapshot = await prepareSessionArchiveSnapshot(target.sqlitePath);
         assertAccess();

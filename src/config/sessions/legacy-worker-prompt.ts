@@ -104,6 +104,10 @@ function readCheckpoint(data: Record<string, unknown>, historyId: string | null)
   };
 }
 
+export function mayContainLegacyWorkerPrompt(bytes: Buffer) {
+  return bytes.includes(SYSTEM_PROMPT_UPDATE_HEADER) || bytes.includes("\\u");
+}
+
 export function legacyWorkerPromptPlan() {
   const edits: Edit[] = [];
   const ids = new Set<string>();

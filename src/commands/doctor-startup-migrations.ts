@@ -55,21 +55,14 @@ export async function planDoctorStartupMigrations(params: {
       throw error;
     },
   });
-  let memory: DoctorStartupMigration | undefined;
-  try {
-    const { planRetiredMemoryStartup } = await import("./doctor-retired-memory.js");
-    memory = await planRetiredMemoryStartup(cfg, env);
-  } catch (error) {
-    memory = failedMigration("retired-memory-state", error);
-  }
-  let workerPrompts: DoctorStartupMigration;
-  try {
-    const { planLegacyWorkerPrompts } = await import("./doctor-session-legacy-worker-prompts.js");
-    workerPrompts = await planLegacyWorkerPrompts(params);
-  } catch (error) {
-    workerPrompts = failedMigration("session-legacy-worker-prompts", error);
-  }
-  const workspace = memory;
+  const [workerPrompts, workspace] = await Promise.all([
+    import("./doctor-session-legacy-worker-prompts.js")
+      .then(({ planLegacyWorkerPrompts }) => planLegacyWorkerPrompts(params))
+      .catch((error: unknown) => failedMigration("session-legacy-worker-prompts", error)),
+    import("./doctor-retired-memory.js")
+      .then(({ planRetiredMemoryStartup }) => planRetiredMemoryStartup(cfg, env))
+      .catch((error: unknown) => failedMigration("retired-memory-state", error)),
+  ]);
   let deferred: DoctorStartupMigration | undefined;
   return [
     {

@@ -4,6 +4,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry, type TranscriptEvent } from "../config/sessions/session-accessor.js";
+import * as archive from "../config/sessions/session-accessor.sqlite-archive.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
@@ -191,6 +192,9 @@ it("removes only verified worker updates and backs up the original history once"
       env: state.env,
     };
     const database = openOpenClawAgentDatabase(scope);
+    const plan = () => planDoctorStartupMigrations({ cfg, env: state.env });
+    const inspections = vi.spyOn(archive, "runSqliteTranscriptArchiveWorkerOperation");
+    await plan();
     const prefix = "## Rules\nInitial rule.";
     const renderedPrefix = "## Rules\nOld rule.";
     const suffix = `\n\nSystem prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n${renderedPrefix}`;
@@ -273,8 +277,10 @@ it("removes only verified worker updates and backs up the original history once"
     await waitForSessionTranscriptIndexReconcile(other);
     const original = readTranscriptEventRows(database, scope.sessionId);
     const unchanged = readTranscriptEventRows(database, other.sessionId);
-    const plan = () => planDoctorStartupMigrations({ cfg, env: state.env });
-    for (const migration of await plan()) {
+    await plan();
+    const repeated = await plan();
+    const inspectionsBeforeRepair = inspections.mock.calls.length;
+    for (const migration of repeated) {
       if (migration.pending === "work") {
         await migration.apply();
       }
@@ -283,6 +289,7 @@ it("removes only verified worker updates and backs up the original history once"
       JSON.parse(row.eventJson),
     );
     expect(repaired[2].message).toEqual({ ...message, __openclaw: metadata });
+    expect(inspectionsBeforeRepair).toBe(1);
     expect(repaired.at(-1).data).toEqual({ ...checkpoint, restart: false });
     expect(readTranscriptEventRows(database, other.sessionId)).toEqual(unchanged);
     expect((await plan()).some((migration) => migration.pending === "work")).toBe(false);
