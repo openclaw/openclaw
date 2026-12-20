@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
-import { sanitizeToolCallId, type ToolCallIdMode } from "../../tool-call-id.js";
+import { replayToolCallIdBase, type ToolCallIdMode } from "../../tool-call-id.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 import {
@@ -45,7 +45,7 @@ export function wrapStreamFnTrimToolCallNames(
   replayToolCallIdMode?: ToolCallIdMode,
 ): StreamFn {
   const replayId = (id: string) =>
-    replayToolCallIdMode ? sanitizeToolCallId(id, replayToolCallIdMode) : id;
+    replayToolCallIdMode ? replayToolCallIdBase(id, replayToolCallIdMode) : id;
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
     countedMessages: new WeakSet<object>(),
