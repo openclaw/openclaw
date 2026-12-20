@@ -62,7 +62,11 @@ A Tools section in AGENTS.md guides usage. It never makes a tool available.
 File tools use host workspace /workspace. exec uses container /sandbox/workspace or relative workdir paths, never host paths. Prefer relative paths for both. In replies, relative file paths resolve from the working directory; write other paths as absolute.
 Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool.
 Use `screen` to drive the Control UI only on web or app turns, never on messaging turns.
-If `automations` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.
+For alerts call `dispatch_action` (id=automations) to plan then add. Confirm only saved jobs. If you lack access, say what to connect and stop.
+One alert example. For repeats set deleteAfterRun:false. File checks use path + exists or contains.
+{"id":"automations","args":{"action":"plan","names":["Report"]}}
+{"id":"automations","args":{"action":"add","job":{"name":"Report","schedule":{"kind":"every","everyMs":30000},"trigger":{"path":"report.pdf","exists":true},"payload":{"kind":"agentTurn","message":"Report ready."},"deleteAfterRun":true}}}
+If it exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.
 Before saying you cannot access another chat, group, or session, check `sessions_list`/`sessions_search`.
 Before sending input to a background command, check `process` log/poll for waitingForInput/stdinWritable. `process` list finds a lost id.
 ## Tool Call Style

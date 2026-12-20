@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import {
@@ -79,7 +79,7 @@ it.each(["runtime loader", "binding activity read"] as const)(
     );
     const firstContext = await harness.buildContext();
     expectRoute(firstContext, early ? undefined : prepared.bindingId);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createRouteChangeBarrier();
     if (early) {
       const loadRuntimePlugins = runtimeLoaders.loadRuntimePlugins;
@@ -96,11 +96,7 @@ it.each(["runtime loader", "binding activity read"] as const)(
       (error: unknown) => ({ error }),
     );
     if (early) {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        first,
-        "Dispatch completed before the runtime loader barrier",
-      );
+      await entered.waitBefore(first, "Dispatch completed before the runtime loader barrier");
       current = prepared;
       release.resolve();
     }

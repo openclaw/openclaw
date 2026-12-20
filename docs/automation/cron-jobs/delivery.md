@@ -185,6 +185,8 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 Failure-alert webhook destinations must be HTTP or HTTPS URLs; invalid URLs are rejected on save. A lost response leaves the alert **Unknown**. An HTTP rejection or a failure before sending records **Not delivered** and triggers the in-app fallback notification; Unknown does not. For owner-targeted or `directPolicy: "block"` routes, that fallback stays in-session.
 
+Clearing a failure-alert webhook URL restores the normal alert route unless another webhook URL is inherited. Jobs already saved without a webhook URL also use the normal alert and owner-repair policy.
+
 A model run that finishes with a reply saying the task is blocked is a successful run. It follows normal delivery (`NO_REPLY` suppresses it) and does not count as a failure. Provider failures and execution timeouts do.
 
 **Policy.** A job with a failure route is alerted from its first failure, with a 1-hour cooldown between different failures; the same unresolved failure repeats at most once a day. The route is a resolved failure destination or the primary announce target, and a job created from a conversation always has one. Other jobs stay quiet unless a per-job or global `failureAlert` object activates the policy.
@@ -248,7 +250,11 @@ While provider network failures, request timeouts, overloads, rate limits, or se
 
 Known retired model routes fail before another request. `openclaw doctor --fix` replaces a provider-declared retired override with its declared successor when the agent's model policy allows it, or clears the override so the job inherits the agent default. If policy disallows the successor, Doctor keeps the reference and reports the required change.
 
-A failed run never turns a job off. A recurring job keeps its schedule with error backoff; a one-shot ends after its final attempt. Only repeated schedule-computation failures auto-disable a job: after 3 errors it records `state.autoDisabled.reason` as `schedule-errors`, `openclaw doctor` reports it, and its agent gets a notice. Older jobs can carry `consecutive-failures`. After fixing the cause, run `openclaw automations enable <jobId>` to clear the reason and failure streaks. Use `openclaw automations list --all` to see disabled jobs.
+Recurring automations back off after ordinary failures. [Timed one-shots](/automation/cron-jobs/managing-jobs#run-timing-and-one-shots) end after their final attempt. Execution errors stop `on-exit` watchers immediately.
+
+Refused operator authority or a permanent plugin-command failure disables an automation immediately without `state.autoDisabled`. Check history. For authority refusals, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).
+
+Three consecutive schedule-computation errors, or a missing or invalid required next-run time, record `state.autoDisabled.reason` as `schedule-errors`. Doctor reports it, and the agent gets a notice. Fix the schedule, then `openclaw automations enable <jobId>` clears failure state. Older records may show `consecutive-failures`. List disabled automations: `openclaw automations list --all`.
 
 A job linked to the conversation that created it pauses when that conversation is removed or archived, or its bound worktree no longer exists. The next occurrence runs nothing, the job is disabled, and its agent gets one notice naming the conversation and `openclaw automations enable <jobId>`. This records no `state.autoDisabled` reason. Re-enabling pauses it again while the conversation is still gone. `/new` does not pause the job, command jobs never pause, and [session maintenance](/gateway/config-agents/sessions) does not archive a conversation an enabled job depends on.
 

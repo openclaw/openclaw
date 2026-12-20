@@ -5,6 +5,7 @@ import {
   parseNodeJoinLink,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 import { runNodeJoin } from "./openclaw-id-join.js";
 
@@ -103,12 +104,10 @@ test("signs the actual selected surface, saves after verification, and shares pr
   expect(mocks.run.mock.invocationCallOrder[0]).toBeGreaterThan(
     mocks.enroll.mock.invocationCallOrder[0]!,
   );
-  expect(mocks.run).toHaveBeenCalledWith(
-    expect.objectContaining({
-      gatewayTarget: { kind: "openclaw-id", openclawId: target },
-      preparedRuntime: prepared,
-    }),
-  );
+  expectPartialCall(mocks.run, {
+    gatewayTarget: { kind: "openclaw-id", openclawId: target },
+    preparedRuntime: prepared,
+  });
   expect(mocks.install).not.toHaveBeenCalled();
 });
 test("--service connects once then installs the saved target with the selected commands", async () => {
@@ -175,13 +174,11 @@ test("v2 service join passes the selected manifest and does not hand off the inv
       discoveryUrl: "https://v2.example",
     }),
   );
-  expect(mocks.run).toHaveBeenCalledWith(
-    expect.objectContaining({
-      gatewayTarget: { kind: "openclaw-id", openclawId: enrolled },
-      preparedRuntime: prepared,
-      stopAfterFirstConnect: true,
-    }),
-  );
+  expectPartialCall(mocks.run, {
+    gatewayTarget: { kind: "openclaw-id", openclawId: enrolled },
+    preparedRuntime: prepared,
+    stopAfterFirstConnect: true,
+  });
   expect(mocks.install).toHaveBeenCalledWith({
     displayName: "Build",
     commands: ["system.run"],

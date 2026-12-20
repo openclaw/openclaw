@@ -193,7 +193,7 @@ Tool calls group into activity rows that name the action and target, such as **R
 - Workflow and Code Mode calls show their children nested under the operation. Native Codex Code Mode calls show **run JavaScript** without a purpose; **Tool input** shows the source and **Raw details** the original response.
 - Retries stay in the working row (**Retrying…**, **Retrying in …s**, **Trying fallback model…**).
 
-In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Live turns, turns without an answer, and turns that handed off with `sessions_yield` stay expanded.
+In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Work stays expanded until the answer arrives, even across pauses and resumes.
 
 #### Inline command trail
 
@@ -213,7 +213,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
 - When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
-- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. **Copy message text** copies your submitted text (not files) without sending it.
+- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. Use **Copy as markdown** on your message to copy the text without resending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
 - Retained partial replies from an aborted, timed-out, or canceled run show **Interrupted**. If a reply cannot be saved, stopping still succeeds with a save warning; copy any text you want to keep.
 - Archived sessions stay readable; unarchive to continue.

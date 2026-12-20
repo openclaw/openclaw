@@ -154,7 +154,7 @@ docs/plugins/manifest/capabilities.md	37
 docs/plugins/manifest/models.md	47
 docs/plugins/manifest/setup-and-auth.md	36
 docs/plugins/manifest/surfaces.md	64
-docs/plugins/memory-wiki.md	42
+docs/plugins/memory-wiki.md	41
 docs/plugins/message-presentation.md	41
 docs/plugins/plugin-inventory.md	35
 docs/plugins/sdk-agent-harness/attempt-runtime.md	32

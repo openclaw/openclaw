@@ -294,6 +294,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const restartCommandsEnabled = params.restartCommandsEnabled !== false;
   const messageToolAvailable = availableTools.has("message");
   const hasAutomations = availableTools.has(AUTOMATIONS_TOOL_NAME);
+  const dispatchAutomations =
+    !isCronSessionKey(runtimeInfo?.sessionKey) &&
+    !params.deferredToolsDirectlyCallable &&
+    !visibleTools.has(AUTOMATIONS_TOOL_NAME) &&
+    visibleTools.has(TOOL_CALL_RAW_TOOL_NAME);
   const readToolName = resolveToolName("read");
   const waitHints = [
     hasExec ? `${resolveToolName("exec")} awaitResults=true` : "",
@@ -384,6 +389,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`];
   const careSection = buildCareSection({
     controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+    messagingAvailable:
+      Boolean(runtimeChannel) || messageToolAvailable || availableTools.has("sessions_send"),
   });
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
@@ -502,14 +509,14 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         presentationTools.has("screen") &&
           `Use \`${resolveToolName("screen")}\` to drive the Control UI only on web or app turns, never on messaging turns.`,
         hasAutomations && [
-          !isCronSessionKey(runtimeInfo?.sessionKey) && [
-            `For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Use a connected event, stream or read-only condition. If no connected tool can read the requested account, tell the user what to connect and stop. Otherwise call plan then add before replying. Report only a confirmed save or why it failed. Never substitute a background process.`,
-            !visibleTools.has(AUTOMATIONS_TOOL_NAME) &&
-              visibleTools.has(TOOL_CALL_RAW_TOOL_NAME) &&
-              availableTools.has("ls") &&
-              `Call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` with each of the following argument shapes when triggers are available. Adapt the condition and message to the request.\n${watchExample(AUTOMATIONS_TOOL_NAME)}`,
-          ],
-          `If \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one \`run\`; remove it if that fails.`,
+          dispatchAutomations
+            ? [
+                `For alerts call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` (id=${AUTOMATIONS_TOOL_NAME}) to plan then add. Confirm only saved jobs. If you lack access, say what to connect and stop.`,
+                availableTools.has("ls") && watchExample(AUTOMATIONS_TOOL_NAME),
+              ]
+            : !isCronSessionKey(runtimeInfo?.sessionKey) &&
+              `For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Use a connected event, stream or read-only condition. If no connected tool can read the requested account, tell the user what to connect and stop. Otherwise call plan then add before replying. Report only a confirmed save or why it failed. Never substitute a background process.`,
+          `If ${dispatchAutomations ? "it" : `\`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\``} exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one \`run\`; remove it if that fails.`,
         ],
       ],
       nativeCommandGuidanceLines,
@@ -532,6 +539,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         hasOpenClaw,
         hasGateway,
         hasExec,
+        hasInteractiveChannel: Boolean(runtimeChannel),
         restartCommandsEnabled,
         setupIssue: params.openClawSetupIssue,
       }),
@@ -603,7 +611,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         : "",
     output_directives: () =>
       !isMinimal &&
-      (!sourceMessageToolOnly || messageToolAvailable) &&
+      (sourceMessageToolOnly ? messageToolAvailable : Boolean(runtimeChannel)) &&
       buildAssistantOutputDirectivesSection({
         sourceMessageToolOnly,
         messageToolAvailable,

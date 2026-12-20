@@ -1,12 +1,15 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { operatorScopeSatisfied } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { CronJob } from "../../api/types.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import type { SidebarAttentionItem } from "../../components/sidebar-attention-entries.ts";
 import { t } from "../../i18n/index.ts";
 import { isGatewayAvailable } from "../gateway-availability.ts";
+import { canExecuteCronJob } from "./human-owner.ts";
 
 type SuspendedAutomation = {
   id: string;
@@ -14,7 +17,12 @@ type SuspendedAutomation = {
   name: string;
   wasEnabled: boolean;
   recreate?: true;
+  blocked?: "admin" | "unknown";
 };
+
+export function canRestoreAutomation(job: SuspendedAutomation) {
+  return !job.recreate && !job.blocked;
+}
 
 type Reauthorization = {
   restored: { id: string; enabled: boolean }[];
@@ -50,6 +58,7 @@ function createRecovery(gateway: ApplicationGateway) {
   let scope: ReturnType<typeof gatewayPresentationScope> | undefined;
   let client: GatewayBrowserClient | null = null;
   let profileId: string | undefined;
+  let checkHost = false;
   let generation = 0;
   let confirmation: AbortController | undefined;
 
@@ -95,8 +104,40 @@ function createRecovery(gateway: ApplicationGateway) {
       if (!Array.isArray(jobs)) {
         throw new Error("Invalid cron.listSuspended response");
       }
+      const reviewed: SuspendedAutomation[] = [];
+      for (const job of jobs) {
+        if (!current(request)) {
+          return;
+        }
+        if (!checkHost || job.recreate) {
+          reviewed.push(job);
+          continue;
+        }
+        const definition = await connection
+          .request<CronJob>("cron.get", { id: job.id })
+          .catch(() => undefined);
+        if (
+          !definition ||
+          definition.id !== job.id ||
+          !job.revision ||
+          definition.configRevision !== job.revision ||
+          !definition.payload?.kind ||
+          !definition.schedule?.kind ||
+          (definition.schedule.kind === "stream" && definition.streamExecutionHost !== "gateway")
+        ) {
+          reviewed.push({ ...job, blocked: "unknown" });
+        } else {
+          reviewed.push(
+            canExecuteCronJob(gateway, definition) ? job : { ...job, blocked: "admin" },
+          );
+        }
+      }
       if (current(request)) {
-        publish({ ...state, jobs, error: state.error === "restore" ? "restore" : undefined });
+        publish({
+          ...state,
+          jobs: reviewed,
+          error: state.error === "restore" ? "restore" : undefined,
+        });
       }
     } catch {
       if (current(request)) {
@@ -109,12 +150,15 @@ function createRecovery(gateway: ApplicationGateway) {
     const next = eligibleClient();
     const identity = gatewayPresentationScope(gateway);
     const profile = gateway.snapshot.selfUser?.id;
-    if (next === client && scope === identity && profile === profileId) {
+    const { canWrite, canAdmin } = readGatewayOperatorAccess(gateway.snapshot);
+    const writer = canWrite && !canAdmin;
+    if (next === client && scope === identity && profile === profileId && checkHost === writer) {
       return;
     }
     generation++;
     confirmation?.abort();
     client = next;
+    checkHost = writer;
     scope = identity;
     profileId = profile;
     publish({ jobs: [], busy: false });
@@ -166,7 +210,7 @@ function createRecovery(gateway: ApplicationGateway) {
       publish({ ...state, result: undefined });
     },
     async restore(confirm: (signal: AbortSignal) => Promise<boolean>) {
-      const jobs = state.jobs.filter((job) => !job.recreate);
+      const jobs = state.jobs.filter(canRestoreAutomation);
       if (!client || !jobs.length || state.busy || state.error === "load" || !current(generation)) {
         return;
       }
@@ -185,7 +229,7 @@ function createRecovery(gateway: ApplicationGateway) {
           const names = new Map(jobs.map(({ id, name }) => [id, name]));
           const enabled = restored.filter((job) => job.enabled).length;
           publish({
-            jobs: state.jobs.filter((job) => job.recreate),
+            jobs: state.jobs.filter((job) => !canRestoreAutomation(job)),
             busy: true,
             result: {
               enabled,
