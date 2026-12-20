@@ -571,6 +571,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     if (deferred) {
       const reply = await params.openingReply;
       if (
+        !reply ||
         hasExplicitSessionName(await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent))
       ) {
         return false;
@@ -580,12 +581,10 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       if (entry.pendingWorktree?.titleSource) {
         titleSource = sourceText;
       }
-      if (reply) {
-        titleSource = truncateUtf16Safe(
-          `User: ${truncateUtf16Safe(titleSource, 500)}\nAssistant: ${reply}`,
-          SESSION_TITLE_SOURCE_MAX_CHARS,
-        );
-      }
+      titleSource = truncateUtf16Safe(
+        `User: ${truncateUtf16Safe(titleSource, 500)}\nAssistant: ${reply}`,
+        SESSION_TITLE_SOURCE_MAX_CHARS,
+      );
     }
 
     const generate = (abortSignal?: AbortSignal) =>

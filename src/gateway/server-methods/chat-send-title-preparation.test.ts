@@ -335,18 +335,18 @@ it.each([
   });
 });
 
-it("names a thin opening from its message when the turn only delivers an error", async () => {
-  await withTitle({}, async ({ waiting, append, reply, start }) => {
+it("keeps a thin opening untitled when the turn only delivers an error", async () => {
+  await withTitle({}, async ({ scope, waiting, append, reply, start }) => {
     await append("Review this");
     const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
     const ready = waiting();
-    const started = start("Review this", turn.promise);
+    void start("Review this", turn.promise);
     await ready;
+    const title = sessionTitleRequests.get(scope);
     turn.resolve(await reply("Agent failed before reply generation.", true));
-    await started;
-    expect(generate).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ userMessage: "Review this" }),
-    );
+    await expect(title).resolves.toBe(false);
+    expect(generate).not.toHaveBeenCalled();
+    expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
   });
 });
 
