@@ -252,6 +252,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
   inMemoryRuns?: Iterable<T>;
   now?: number;
   requesterScope?: { sessionKey: string; agentId: string };
+  resolveRequesterAgentId?: (entry: T) => string | undefined;
 }): SubagentRunReadIndex<T> {
   const { runs } = params;
   const now = params.now ?? Date.now();
@@ -644,13 +645,18 @@ export function buildScopedSubagentRunReadIndexFromRuns<T extends SubagentRunRea
   requesterAgentId?: string,
   requesterStorePath?: string | null,
   rootRunIds?: ReadonlySet<string>,
-  options?: { inMemoryRuns?: Iterable<T>; now?: number },
+  options?: {
+    inMemoryRuns?: Iterable<T>;
+    now?: number;
+    resolveRequesterAgentId?: (entry: T) => string | undefined;
+  },
 ): SubagentRunReadIndex<T> {
   const scoped = Boolean(requesterAgentId || requesterStorePath !== undefined || rootRunIds);
+  const resolveRequesterAgentId = options?.resolveRequesterAgentId ?? resolveRecordedRequester;
   const inScope = (entry: T) =>
     entry.requesterSessionKey !== rootSessionKey ||
     ((!rootRunIds || rootRunIds.has(entry.runId)) &&
-      (!requesterAgentId || resolveRecordedRequester(entry) === requesterAgentId) &&
+      (!requesterAgentId || resolveRequesterAgentId(entry) === requesterAgentId) &&
       (requesterStorePath === undefined ||
         (entry.requesterStorePath ?? null) === requesterStorePath));
   return buildSubagentRunReadIndexFromRuns({

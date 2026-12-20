@@ -38,8 +38,10 @@ export function resolveControllerSessionKey(
 export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(params: {
   runs: Map<string, T>;
   inMemoryRuns?: Iterable<T>;
+  resolveRequesterAgentId?: (entry: T) => string | undefined;
 }) {
   const { runs } = params;
+  const resolveRequesterAgentId = params.resolveRequesterAgentId ?? resolveRecordedRequester;
   const inMemoryDisplayByChildSessionKey = new Map<string, T>();
   const runsByChildSessionKey = new Map<string, T[]>();
   const latestRunsByChildSessionKey = new Map<string, T>();
@@ -293,7 +295,7 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     }
     const children = new Map<string, T[]>();
     for (const entry of latest.values()) {
-      const key = ownerKey(entry.requesterSessionKey, resolveRecordedRequester(entry));
+      const key = ownerKey(entry.requesterSessionKey, resolveRequesterAgentId(entry));
       const entries = children.get(key) ?? [];
       entries.push(entry);
       children.set(key, entries);

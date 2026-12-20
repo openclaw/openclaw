@@ -1,4 +1,10 @@
 import { expect, it } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { createSubagentRunRecord as makeRun } from "../../subagent-test-fixtures.test-helpers.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import {
@@ -7,6 +13,7 @@ import {
   buildScopedSubagentRunReadIndexFromRuns as scopedIndex,
   listRunsForControllerFromRuns as listControlledRuns,
 } from "./subagent-registry-queries.js";
+import { captureSubagentSessionListReadIndex } from "./subagent-registry-read-index.js";
 import { countActiveSubagentRunsForSession as countActiveRuns } from "./subagent-registry-state.js";
 import { buildSubagentRunView } from "./subagent-run-view.js";
 
@@ -24,6 +31,67 @@ const rawOwners = (owners: (string | undefined)[], now = Date.now()) =>
       generation: index + 1,
     }),
   );
+
+it.each(
+  (["snapshot", "live"] as const).flatMap((layout) =>
+    (["fixed", "ambiguous", "foreign", "invalid"] as const).map((mode) => ({ layout, mode })),
+  ),
+)("resolves legacy requester ownership in $layout reads ($mode)", ({ layout, mode }) => {
+  const previous = getRuntimeConfigSnapshot();
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      ...(mode === "ambiguous" ? {} : { defaults: { sessionStore: { agentId: "ops" } } }),
+      entries: { ops: {}, research: {} },
+    },
+    ...(mode === "ambiguous" ? {} : { session: { store: "/stores/shared.sqlite" } }),
+  };
+  setRuntimeConfigSnapshot(cfg);
+  try {
+    const now = Date.now();
+    const parent = makeRun({
+      runId: "legacy-parent",
+      requesterSessionKey: "root",
+      requesterAgentId: "ops",
+      childSessionKey: "global",
+      childAgentId: "ops",
+      createdAt: now - 20,
+      endedAt: now - 10,
+      cleanupCompletedAt: now - 9,
+    });
+    const child = makeRun({
+      runId: "legacy-child",
+      requesterSessionKey: "global",
+      requesterAgentId:
+        mode === "foreign" ? "research" : mode === "invalid" ? "bad/owner" : undefined,
+      childSessionKey: "agent:ops:subagent:legacy-child",
+      childAgentId: "ops",
+      createdAt: now - 5,
+      startedAt: now - 4,
+    });
+    const index = captureSubagentSessionListReadIndex(
+      toRunMap(parent, ...(layout === "snapshot" ? [child] : [])),
+      now,
+      layout === "live" ? [child] : [],
+    );
+    expect(index.countPendingDescendantRuns("root", { requesterAgentId: "ops" })).toBe(
+      mode === "fixed" ? 1 : 0,
+    );
+    const removal = new Map([[child.runId, undefined]]);
+    const updated = index.patch(
+      layout === "snapshot" ? removal : new Map(),
+      layout === "live" ? removal : new Map(),
+      now,
+    );
+    expect(updated.countPendingDescendantRuns("root", { requesterAgentId: "ops" })).toBe(0);
+  } finally {
+    if (previous) {
+      setRuntimeConfigSnapshot(previous);
+    } else {
+      clearRuntimeConfigSnapshot();
+    }
+  }
+});
 
 it("preserves distinct owners and unresolved diagnostic rows", () => {
   const now = Date.now();
