@@ -27,7 +27,10 @@ import {
 } from "./chat-message-attachment-source.ts";
 import { AssistantAttachmentStatusCard } from "./chat-message-attachment-status-solid.tsx";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
-import { isLocalAssistantAttachmentSource } from "./chat-message-local-media.ts";
+import {
+  isCanonicalInboundMediaSource,
+  isLocalAssistantAttachmentSource,
+} from "./chat-message-local-media.ts";
 import type { MessageMediaAction } from "./chat-message-media-actions.ts";
 import { resolveAttachmentImageKind } from "./chat-message-media-projection.ts";
 import {
@@ -385,6 +388,10 @@ function AttachmentContent(
     !model().pastedText &&
     (model().resolved?.status === "unavailable" ||
       (model().resolved?.status === "checking" && !props.admission));
+  const quickTimeSize = () =>
+    isCanonicalInboundMediaSource(attachment().url) && attachment().mimeType === "video/quicktime"
+      ? model().media?.sizeBytes
+      : undefined;
   const card = () => (
     <CompactAttachmentCard
       kind={attachment().kind}
@@ -402,9 +409,9 @@ function AttachmentContent(
       onFocus={props.admission?.onAdmit}
     />
   );
-  const scope = () =>
+  const scope = (...identity: unknown[]) =>
     JSON.stringify([
-      attachment().url,
+      ...identity,
       props.options.sessionKey,
       props.options.agentId,
       props.options.connectionEpoch,
@@ -418,8 +425,72 @@ function AttachmentContent(
     return sourceUrl && !isCrossOriginHttpSource(sourceUrl) ? sourceUrl : undefined;
   };
   const ready = () => !props.admission || Boolean(model().media);
+  let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
+  const videoScope = () =>
+    scope(props.options.messageSendId, attachment().label, attachment().mimeType, props.gallery);
+  const preview = createMemo(() => {
+    if (props.presentation !== "preview" || attachment().kind !== "video" || !ready()) {
+      localPoster = undefined;
+      return undefined;
+    }
+    const src = model().safeAttachmentUrl;
+    const url = attachment().url;
+    const identity = videoScope();
+    if (localPoster?.scope === identity && props.options.mediaReadAllowed !== false) {
+      if (
+        props.options.localSubmission &&
+        !localPoster.savedUrl &&
+        src?.startsWith("data:video/")
+      ) {
+        return localPoster.key;
+      }
+      if (
+        isCanonicalInboundMediaSource(url) &&
+        (!localPoster.savedUrl || localPoster.savedUrl === url) &&
+        (model().resolved?.status === "checking" || (src && quickTimeSize()))
+      ) {
+        localPoster.savedUrl = url;
+        return localPoster.key;
+      }
+    }
+    const key =
+      src &&
+      model().openAttachmentSidebar &&
+      (props.gallery || model().media?.playback === "native" || quickTimeSize())
+        ? JSON.stringify([identity, url, attachment().artifactId, src, quickTimeSize()])
+        : undefined;
+    if (localPoster?.key !== key) {
+      localPoster = undefined;
+    }
+    return key;
+  });
   return (
     <Switch fallback={card()}>
+      <Match when={preview()}>
+        {(key) => (
+          <MessageVideoPreview
+            key={key()}
+            src={model().safeAttachmentUrl}
+            native={model().media?.playback === "native"}
+            quickTimeSize={quickTimeSize()}
+            gallery={props.gallery}
+            label={attachment().label}
+            onPoster={(loaded) => {
+              if (!loaded) {
+                localPoster = undefined;
+              } else if (
+                props.options.localSubmission &&
+                props.options.messageSendId &&
+                attachment().url.startsWith("blob:") &&
+                attachment().mimeType === "video/quicktime"
+              ) {
+                localPoster = { scope: videoScope(), key: key() };
+              }
+            }}
+            onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
+          />
+        )}
+      </Match>
       <Match when={unavailable()}>
         <AssistantAttachmentStatusCard
           label={attachment().label}
@@ -438,7 +509,7 @@ function AttachmentContent(
         <ChatPastedText
           src={pastedTextSource()}
           sizeBytes={model().media?.sizeBytes ?? attachment().sizeBytes}
-          scope={scope()}
+          scope={scope(attachment().url)}
           onOpen={model().openAttachmentSidebar}
           admission={props.admission}
         />
@@ -518,36 +589,6 @@ function AttachmentContent(
           prop:onExpand={model().openVideoOverlay}
           prop:onFallbackExpand={model().openAttachmentSidebar}
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
-        />
-      </Match>
-      <Match
-        when={
-          ready() &&
-          props.presentation === "preview" &&
-          attachment().kind === "video" &&
-          (props.gallery || model().media?.playback === "native") &&
-          model().safeAttachmentUrl &&
-          model().openAttachmentSidebar
-        }
-      >
-        <MessageVideoPreview
-          key={JSON.stringify([
-            props.options.resourceBasePath ?? "",
-            props.options.authToken?.trim() ?? "",
-            props.options.sessionKey,
-            props.options.agentId,
-            props.options.policyKey,
-            props.options.connectionEpoch ?? 0,
-            attachment().url,
-            attachment().artifactId,
-            model().safeAttachmentUrl,
-            400,
-            225,
-          ])}
-          src={model().safeAttachmentUrl!}
-          native={model().media?.playback === "native"}
-          label={attachment().label}
-          onOpen={() => (props.onPlay ?? model().openAttachmentSidebar)?.()}
         />
       </Match>
     </Switch>
