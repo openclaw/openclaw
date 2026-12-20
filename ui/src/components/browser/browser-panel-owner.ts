@@ -7,6 +7,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { createPageRequestDelay } from "../../lib/page-request.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
 import {
   BrowserTextInsertionError,
@@ -79,7 +80,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (
         (event === "plugin.browser.login_requested" ||
           event === "plugin.browser.login_view_changed") &&
-        payload === host.sessionKey
+        typeof payload === "string" &&
+        areUiSessionKeysEquivalent(payload, host.sessionKey)
       ) {
         panel.setState("noticeText", null);
         panel.checkLogin(true);

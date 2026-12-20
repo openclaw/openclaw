@@ -768,43 +768,52 @@ describe("Browser panel streaming", () => {
   const status = { available: true, controlled: false, byYou: false, login: signIn };
   const ended = { type: "event" as const, event: "plugin.browser.login_ended", payload: signIn.id };
 
-  it("pauses an open view for card sign-in and restores it after handback", async () => {
-    let pending = false;
-    const { controller, host } = setup(async ({ path }) =>
-      path === "/tabs"
-        ? {
-            running: true,
-            tabs: [
-              {
-                ...createBrowserPanelTestTab("tab-a", pending ? "" : NEXT_URL, "Page"),
-                ...(pending ? { urlUnavailableReason: "private" } : {}),
-              },
-            ],
-          }
-        : undefined,
-    );
-    host.sessionKey = "agent:main:chat";
-    const socket = await start(controller);
-    pending = true;
-    controller.handleGatewayEvent({
-      type: "event",
-      event: "plugin.browser.login_requested",
-      payload: host.sessionKey,
-    });
-    socket.disconnect(1000);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(controller.tabs[0]?.urlUnavailableReason).toBe("private");
-    expect(controller.view).toBeNull();
-    expect(controller.errorText).toBeNull();
+  it.each([
+    { mode: "interact", sessionKey: "agent:main:chat" },
+    { mode: "annotate", sessionKey: "agent:main:chat" },
+    { mode: "interact", sessionKey: "agent:main:CHAT" },
+  ] as const)(
+    "pauses a $mode view for card sign-in ($sessionKey)",
+    async ({ mode, sessionKey }) => {
+      let pending = false;
+      const { controller, host } = setup(async ({ path }) =>
+        path === "/tabs"
+          ? {
+              running: true,
+              tabs: [
+                {
+                  ...createBrowserPanelTestTab("tab-a", pending ? "" : NEXT_URL, "Page"),
+                  ...(pending ? { urlUnavailableReason: "private" } : {}),
+                },
+              ],
+            }
+          : undefined,
+      );
+      host.sessionKey = sessionKey;
+      const socket = await start(controller);
+      controller.setMode(mode);
+      pending = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_requested",
+        payload: "agent:main:chat",
+      });
+      socket.disconnect(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.tabs[0]?.urlUnavailableReason).toBe("private");
+      expect(controller.mode).toBe("interact");
+      expect(controller.view).toBeNull();
+      expect(controller.errorText).toBeNull();
 
-    pending = false;
-    controller.handleGatewayEvent(ended);
-    await flush();
-    await receive(sockets.at(-1)!, screencastFrame(NEXT_URL));
-    expect(controller.view?.url).toBe(NEXT_URL);
-    expect(controller.unavailableTabText).toBeNull();
-    expect(controller.errorText).toBeNull();
-  });
+      pending = false;
+      controller.handleGatewayEvent(ended);
+      await flush();
+      await receive(sockets.at(-1)!, screencastFrame(NEXT_URL));
+      expect(controller.view?.url).toBe(NEXT_URL);
+      expect(controller.unavailableTabText).toBeNull();
+      expect(controller.errorText).toBeNull();
+    },
+  );
 
   it("defers a sign-in from another profile until control is released", async () => {
     let releases = 0;
