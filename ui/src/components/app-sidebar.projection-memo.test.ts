@@ -251,6 +251,29 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
 });
 
+it("reads one unread snapshot per chip scan and falls back only when missing", async () => {
+  const { sidebar } = await mount([
+    session("reply", { key: "agent:work:reply", agentId: "work", unread: true }),
+  ]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const agents = [{ id: "MAIN" }, { id: "other" }, { id: "WORK" }];
+  const snapshot = vi.spyOn(owner.sessionData, "chipUnreadAgentIds", "get");
+  expect(owner.otherAgentsHaveUnread([{ id: "MAIN" }])).toBe(false);
+  expect(snapshot).not.toHaveBeenCalled();
+
+  const check = (ids: string[] | undefined, expected: boolean) => {
+    snapshot.mockClear().mockReturnValue(ids);
+    expect(owner.otherAgentsHaveUnread(agents)).toBe(expected);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+  };
+  check(undefined, true);
+  check([], false);
+  check(["main", "unlisted"], false);
+  check(["work"], true);
+  check(undefined, true);
+});
+
 it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
   const { sidebar } = await mount([session("ordinary")]);
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
