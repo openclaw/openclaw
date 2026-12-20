@@ -1,10 +1,6 @@
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
-import { repairSessionLegacyWorkerPrompts } from "./doctor-session-legacy-worker-prompts.js";
-import { listDoctorSessionTranscriptTargets } from "./doctor-session-transcript-scan.js";
 import { readCronStoreSelectionForDoctor } from "./doctor/cron/default-store-selection.js";
 import { hasLegacyCronStoreRepairWork } from "./doctor/cron/legacy-repair-plan.js";
 import {
@@ -38,8 +34,6 @@ export async function planDoctorStartupMigrations(params: {
       }),
     }));
   }
-  const signal = resolveSqliteInspectionSignal();
-  const maintenance = getOpenClawDatabaseMaintenanceScope();
   const databasePath = resolveOpenClawStateSqlitePath(env);
   const selection = await readCronStoreSelectionForDoctor(cfg, env);
   const storePath = selection.status === "ready" ? selection.storePath : undefined;
@@ -53,64 +47,23 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
-  const failedMemory = (error: unknown): DoctorStartupMigration => ({
-    id: "retired-memory-state",
+  const failedMigration = (id: string, error: unknown): DoctorStartupMigration => ({
+    id,
     pending: "work",
     databasePaths: [],
     apply: async () => {
       throw error;
     },
   });
-  let memory: DoctorStartupMigration | undefined;
-  try {
-    const { planRetiredMemoryStartup } = await import("./doctor-retired-memory.js");
-    memory = await planRetiredMemoryStartup(cfg, env);
-  } catch (error) {
-    memory = failedMemory(error);
-  }
-  const workspace = memory;
+  const [workerPrompts, workspace] = await Promise.all([
+    import("./doctor-session-legacy-worker-prompts.js")
+      .then(({ planLegacyWorkerPrompts }) => planLegacyWorkerPrompts(params))
+      .catch((error: unknown) => failedMigration("session-legacy-worker-prompts", error)),
+    import("./doctor-retired-memory.js")
+      .then(({ planRetiredMemoryStartup }) => planRetiredMemoryStartup(cfg, env))
+      .catch((error: unknown) => failedMigration("retired-memory-state", error)),
+  ]);
   let deferred: DoctorStartupMigration | undefined;
-  let workerMigration: DoctorStartupMigration;
-  try {
-    const transcriptTargets = listDoctorSessionTranscriptTargets({ cfg, env });
-    const workerPrompts = await repairSessionLegacyWorkerPrompts({
-      cfg,
-      env,
-      targets: transcriptTargets,
-      shouldRepair: false,
-    });
-    workerMigration = {
-      id: "session-legacy-worker-prompts",
-      pending: workerPrompts.failed ? "work" : workerPrompts.pending,
-      databasePaths:
-        workerPrompts.pending === "none"
-          ? []
-          : transcriptTargets.map((target) => target.sqlitePath),
-      apply: async () => {
-        const result = await repairSessionLegacyWorkerPrompts({
-          cfg,
-          env,
-          targets: transcriptTargets,
-          shouldRepair: true,
-        });
-        if (result.failed) {
-          throw new Error([...result.changes, ...result.warnings].join("\n"));
-        }
-        return result;
-      },
-    };
-  } catch (error) {
-    signal?.throwIfAborted();
-    maintenance?.assertReadAdmission();
-    workerMigration = {
-      id: "session-legacy-worker-prompts",
-      pending: "work",
-      databasePaths: [],
-      apply: async () => {
-        throw error;
-      },
-    };
-  }
   return [
     {
       id: "cron-payloads",
@@ -136,7 +89,7 @@ export async function planDoctorStartupMigrations(params: {
         try {
           backup = await workspace?.prepareBackup?.();
         } catch (error) {
-          deferred = failedMemory(error);
+          deferred = failedMigration("retired-memory-state", error);
         }
         const result = await applyLegacyCronStoreRepair({
           cfg,
@@ -150,6 +103,6 @@ export async function planDoctorStartupMigrations(params: {
       },
     },
     ...(workspace ? [{ ...workspace, apply: () => (deferred ?? workspace).apply() }] : []),
-    workerMigration,
+    workerPrompts,
   ];
 }

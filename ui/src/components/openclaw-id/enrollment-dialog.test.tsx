@@ -129,3 +129,38 @@ it("retires the dialog and ignores late proof on a replacement connection", asyn
   expect(document.body.textContent).not.toContain(pending.code);
   expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
 });
+
+it("names the member account and never describes a member request as owner access", async () => {
+  const pending = { ...device(), role: "member", accountId: "member-a" };
+  const { request } = open(pending);
+  await shows("Member access · member-a");
+  expect(document.body.textContent).not.toContain("Owner access");
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+  });
+});
+
+it("denies the exact pending device without confirming a code match", async () => {
+  const pending = device();
+  const { request, result } = open(pending);
+  await shows(pending.code);
+  expect(checkbox()?.checked).toBe(false);
+  request.mockResolvedValueOnce({ ok: true });
+  click("Deny device");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+    deny: true,
+  });
+  await shows("Device request denied.");
+  expect(button("Approve device")).toBeUndefined();
+  click("Close");
+  await result;
+});

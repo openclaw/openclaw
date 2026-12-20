@@ -129,12 +129,6 @@ export async function runSessionTranscriptsHealth(ctx: DoctorHealthFlowContext):
       }
     },
   });
-  const { noteSessionLegacyWorkerPromptHealth } =
-    await import("../commands/doctor-session-legacy-worker-prompts.js");
-  await noteSessionLegacyWorkerPromptHealth({
-    ...sessionTranscriptRepairInputs(ctx),
-    onWarnings: (warnings) => recordDoctorHealthWarnings(ctx, [], warnings),
-  });
 }
 
 function sessionTranscriptRepairInputs(ctx: DoctorHealthFlowContext) {

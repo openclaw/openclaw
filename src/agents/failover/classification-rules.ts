@@ -391,8 +391,12 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
 ]);
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
+  requestBodyTooLarge: boolean,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
+  if (requestBodyTooLarge && normalized === "invalid_request_error") {
+    return null;
+  }
   return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {

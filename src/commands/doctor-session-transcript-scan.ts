@@ -3,21 +3,15 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { resolveAllAgentSessionStoreTargetsSync } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
   projectExistingAgentDatabaseTargets,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import {
-  openSqliteReadOnlyDatabase,
-  openSqliteReadOnlyDatabaseWithSource,
-  prepareArtifactPreservingSqliteRead,
-  type SqliteReadOnlyDatabaseSource,
-} from "../infra/sqlite-snapshot-source.js";
 import { beginUpdateDoctorHistoricalScan } from "../infra/update-doctor-scan-receipts.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcript-readers.js";
@@ -25,7 +19,6 @@ import { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcri
 type DoctorSessionTranscriptScanParams = {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-  targets?: readonly ExistingAgentDatabaseTarget[];
   cleanScanIdentity?: (target: ExistingAgentDatabaseTarget) => readonly unknown[];
   selectSessionIds?: (
     reader: ReadOnlySqliteTranscriptReader,
@@ -33,10 +26,7 @@ type DoctorSessionTranscriptScanParams = {
   ) => readonly string[];
 };
 
-export function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscriptScanParams) {
-  if (params.targets) {
-    return params.targets;
-  }
+function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscriptScanParams) {
   return projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreTargetsSync(params.cfg, { env: params.env }),
     params.env,
@@ -45,11 +35,7 @@ export function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscri
 }
 
 export async function scanDoctorSessionTranscripts(
-  params: DoctorSessionTranscriptScanParams & {
-    title: string;
-    failureLabel: string;
-    onError?: (message: string, error: unknown) => void;
-  },
+  params: DoctorSessionTranscriptScanParams & { title: string; failureLabel: string },
   visit: (context: {
     reader: ReadOnlySqliteTranscriptReader;
     sessionId: string;
@@ -59,12 +45,9 @@ export async function scanDoctorSessionTranscripts(
   }) => boolean | void | Promise<boolean | void>,
 ): Promise<void> {
   const signal = resolveSqliteInspectionSignal();
-  const maintenance = getOpenClawDatabaseMaintenanceScope();
   signal?.throwIfAborted();
-  const reportError =
-    params.onError ??
-    ((message: string, error: unknown) =>
-      note(`${message}: ${formatErrorMessage(error).replace(/\s+/g, " ").trim()}`, params.title));
+  const reportError = (message: string, error: unknown) =>
+    note(`${message}: ${formatErrorMessage(error).replace(/\s+/g, " ").trim()}`, params.title);
   for (const candidate of listDoctorSessionTranscriptTargets(params)) {
     const scan = params.cleanScanIdentity
       ? beginUpdateDoctorHistoricalScan(candidate.sqlitePath, params.cleanScanIdentity(candidate))
@@ -81,14 +64,9 @@ export async function scanDoctorSessionTranscripts(
     };
     const databaseOptions = resolveTargetSqliteOptions(target, params.env);
     let database: DatabaseSync | undefined;
-    let source: SqliteReadOnlyDatabaseSource | undefined;
     try {
-      await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
-      signal?.throwIfAborted();
-      const opened = openSqliteReadOnlyDatabaseWithSource(target.sqlitePath);
-      database = opened.database;
-      source = opened.source;
-      const reader = new ReadOnlySqliteTranscriptReader(database, candidate.sqlitePath, source);
+      database = openNodeSqliteDatabase(target.sqlitePath, { readOnly: true });
+      const reader = new ReadOnlySqliteTranscriptReader(database);
       const sessionIds = params.selectSessionIds
         ? params.selectSessionIds(reader, (sessionId, error) =>
             reportTargetError(
@@ -99,7 +77,6 @@ export async function scanDoctorSessionTranscripts(
         : reader.sessionIds();
       for (const sessionId of sessionIds) {
         signal?.throwIfAborted();
-        maintenance?.assertReadAdmission();
         if (
           (await visit({
             reader,
@@ -115,8 +92,6 @@ export async function scanDoctorSessionTranscripts(
       }
     } catch (error) {
       signal?.throwIfAborted();
-      maintenance?.assertReadAdmission();
-      source?.assertCurrent();
       reportTargetError(
         `- ${params.failureLabel} for ${target.agentId} (${target.sqlitePath})`,
         error,
@@ -145,22 +120,17 @@ export async function checkDoctorSessionTranscriptsPending(
         : undefined;
       return scan?.reused
         ? []
-        : [
-            {
-              target: scan ? { ...candidate, sqlitePath: scan.databasePath } : candidate,
-              sourceStorePath: candidate.sqlitePath,
-            },
-          ];
+        : [scan ? { ...candidate, sqlitePath: scan.databasePath } : candidate];
     });
     return decideDoctorPendingFromLiveStores(
-      targets.map(({ target }) => target.sqlitePath),
+      targets.map((target) => target.sqlitePath),
       () => {
         let undecidable = false;
-        for (const { target, sourceStorePath } of targets) {
+        for (const target of targets) {
           let database: DatabaseSync | undefined;
           try {
-            database = openSqliteReadOnlyDatabase(target.sqlitePath);
-            const reader = new ReadOnlySqliteTranscriptReader(database, sourceStorePath);
+            database = openNodeSqliteDatabase(target.sqlitePath, { readOnly: true });
+            const reader = new ReadOnlySqliteTranscriptReader(database);
             const sessionIds = params.selectSessionIds
               ? params.selectSessionIds(reader, () => {
                   undecidable = true;

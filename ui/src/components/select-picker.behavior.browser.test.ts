@@ -336,6 +336,7 @@ describe("Picker", () => {
   );
 
   it("starts revealing a windowed selection before animation frames resume", async () => {
+    await import("./select-picker-window.tsx");
     const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
     try {
       const p = await mount({

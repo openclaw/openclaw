@@ -74,8 +74,12 @@ execution host reject stale work.
 When the completion turn cannot run or does not consume the result (the wake is
 refused, aborted, or the delivery path fails), OpenClaw appends the child's end
 state to the requester transcript once, as model-visible history, and settles the
-delivery. There is no retry. The entry names the child label, session, and run,
-and its status:
+delivery. While a requester turn is running, OpenClaw keeps the result owed and
+appends the entry after that turn ends, so the entry never lands in the middle of
+the turn's history and the prompt cache stays valid. Until the entry lands, a
+finished (not paused) child's result also appears in each turn's
+`Child results awaiting delivery` prompt context, which shows up to eight results. An owed result survives a Gateway restart. The entry names the child label, session, and run, and its
+status:
 
 - `completed`, with the child's result (at most 8,000 characters per child and
   32,000 per entry; a truncated result from a kept child says to ask the child for

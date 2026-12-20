@@ -33,6 +33,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import type { LegacyWorkerPromptRepair } from "./legacy-worker-prompt.js";
 import {
   hashSessionArchiveBytes,
   trackSqliteArchiveTemporaryFile,
@@ -42,8 +43,6 @@ import {
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdBatchInput,
-  LegacyWorkerPromptRepairSnapshot,
-  SqliteArchiveInspectionSource,
   SqliteArchiveOneShotWorkerData,
   SqliteArchiveSessionRequest,
   SqliteArchiveSessionResponse,
@@ -70,7 +69,11 @@ import {
 } from "./session-accessor.sqlite-delete-snapshot.js";
 import { isRecentHistoricalSessionId } from "./session-accessor.sqlite-history-recency.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
-import { iterateSessionColdRecords } from "./session-cold-storage-chunks.js";
+import {
+  iterateSessionColdRecords,
+  readVerifiedSessionColdChunks,
+} from "./session-cold-storage-chunks.js";
+import { decompressSessionColdArchive } from "./session-cold-storage-codec.js";
 import type { ColdPreparationReply } from "./session-cold-storage-prepare-process.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
@@ -102,7 +105,7 @@ function* readTranscriptArchiveRows(
     database.db,
     db
       .selectFrom("transcript_events")
-      .select(transcriptEventJsonSql(database.db).as("event_json"))
+      .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc"),
   );
@@ -415,7 +418,6 @@ async function runArchiveSessionRequest(
   port: NonNullable<typeof parentPort>,
   env: NodeJS.ProcessEnv,
   message: unknown,
-  inspect?: (sessionId: string) => LegacyWorkerPromptRepairSnapshot,
 ): Promise<boolean> {
   // SAFETY: only the paired scoped archive owner sends this private port's requests.
   const request = message as
@@ -425,29 +427,11 @@ async function runArchiveSessionRequest(
   if (request.type === "close") {
     return false;
   }
-  if (inspect) {
-    if (
-      request.type !== "archive-operation" ||
-      request.operation !== "legacy-worker-prompt-snapshot" ||
-      typeof request.sessionId !== "string"
-    ) {
-      throw new Error("SQLite inspection session only permits transcript inspection");
-    }
-    port.postMessage({
-      type: "legacy-prompt-snapshot",
-      sessionId: request.sessionId,
-      result: inspect(request.sessionId),
-    } satisfies SqliteArchiveSessionResponse);
-    return true;
-  }
   if (request.type === "cold-mutation") {
     const { runColdMutationWorkerPort } =
       await import("./session-accessor.sqlite-mutation-worker.runtime.js");
     await runColdMutationWorkerPort(request.port, request.data, request.operationId);
     return true;
-  }
-  if (request.operation === "legacy-worker-prompt-snapshot") {
-    throw new Error("Transcript inspection requires an admitted read source");
   }
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
@@ -498,11 +482,10 @@ async function runArchiveSessionRequest(
 async function runArchiveSession(
   port: NonNullable<typeof parentPort>,
   env: NodeJS.ProcessEnv,
-  inspect?: (sessionId: string) => LegacyWorkerPromptRepairSnapshot,
 ): Promise<void> {
   for await (const messages of on(port, "message")) {
     cancelWorkerIdleGc();
-    if (!(await runArchiveSessionRequest(port, env, messages.pop(), inspect))) {
+    if (!(await runArchiveSessionRequest(port, env, messages.pop()))) {
       break;
     }
     scheduleWorkerIdleGc();
@@ -577,52 +560,9 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         }
       });
     } else if (operation === "archive-session") {
-      if (Object.hasOwn(workerData, "inspection")) {
-        const input: unknown = workerData.inspection;
-        if (
-          !isRecord(input) ||
-          typeof input.location !== "string" ||
-          !isRecord(input.admission) ||
-          typeof input.admission.identity !== "string" ||
-          typeof input.admission.canonicalPath !== "string" ||
-          typeof input.sourceStorePath !== "string"
-        ) {
-          throw new Error("Invalid transcript inspection source");
-        }
-        const inspection: SqliteArchiveInspectionSource = {
-          location: input.location,
-          admission: {
-            identity: input.admission.identity,
-            canonicalPath: input.admission.canonicalPath,
-          },
-          sourceStorePath: input.sourceStorePath,
-        };
-        const { openNodeSqliteDatabase } = await import("../../infra/node-sqlite.js");
-        const { readLegacyWorkerPromptRepairSnapshot } =
-          await import("./session-cold-storage-read.worker.js");
-        const { isLegacyWorkerPromptUpdateCandidate, planLegacyWorkerPromptUpdates } =
-          await import("./legacy-worker-prompt-updates.js");
-        using database = openNodeSqliteDatabase(
-          inspection.location,
-          { readOnly: true },
-          inspection.admission.identity,
-        );
-        await runArchiveSession(port, {}, (sessionId) =>
-          runSqliteReadSnapshotSync(database, () =>
-            readLegacyWorkerPromptRepairSnapshot(
-              database,
-              sessionId,
-              inspection.sourceStorePath,
-              isLegacyWorkerPromptUpdateCandidate,
-              planLegacyWorkerPromptUpdates,
-            ),
-          ),
-        );
-      } else {
-        // SAFETY: the parent captures the state root before entering the scoped FIFO.
-        const data = workerData as { env: NodeJS.ProcessEnv };
-        await runArchiveSession(port, data.env);
-      }
+      // SAFETY: the parent captures the state root before entering the scoped FIFO.
+      const data = workerData as { env: NodeJS.ProcessEnv };
+      await runArchiveSession(port, data.env);
     } else if (operation === "materialize") {
       // SAFETY: the paired archive owner constructs this private typed boot payload.
       const data = workerData as Extract<
@@ -644,6 +584,58 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         { type: "published", results } satisfies TranscriptArchivePublishWorkerMessage,
         [],
       );
+      port.close();
+    } else if (operation === "legacy-worker-prompts") {
+      const { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } =
+        await import("../../infra/node-sqlite.js");
+      const { legacyWorkerPromptPlan, mayContainLegacyWorkerPrompt } =
+        await import("./legacy-worker-prompt.js");
+      const { appendSqliteTranscriptSnapshotDigestRow, createEmptySqliteTranscriptSnapshotDigest } =
+        await import("./session-accessor.sqlite-read.js");
+      const data = workerData as Extract<
+        SqliteArchiveOneShotWorkerData,
+        { operation: "legacy-worker-prompts" }
+      >;
+      const { snapshot, sourceStorePath } = data;
+      if (snapshot) {
+        assertDatabasePathIdentity(snapshot.canonicalPath, snapshot);
+      }
+      using db = openNodeSqliteDatabase(
+        snapshot?.canonicalPath ?? resolveImmutableSqliteFileUri(sourceStorePath),
+        { readOnly: true },
+      );
+      const results: LegacyWorkerPromptRepair[] = [];
+      for (const sessionId of data.sessionIds) {
+        const cold = readSessionColdTranscript(db, sessionId);
+        if (cold) {
+          let candidate = false;
+          for (const chunk of readVerifiedSessionColdChunks(db, sourceStorePath, cold)) {
+            if (mayContainLegacyWorkerPrompt(decompressSessionColdArchive(chunk.bytes))) {
+              candidate = true;
+              break;
+            }
+          }
+          if (!candidate) {
+            continue;
+          }
+        }
+        const plan = legacyWorkerPromptPlan();
+        let digest = createEmptySqliteTranscriptSnapshotDigest();
+        for (const { seq, event_json: eventJson } of readTranscriptArchiveRows(
+          { db, path: sourceStorePath },
+          sessionId,
+          cold,
+        )) {
+          const row = { seq, eventJson };
+          digest = appendSqliteTranscriptSnapshotDigestRow(digest, row);
+          plan.visit(row);
+        }
+        const { edits, preserved } = plan.finish();
+        if (edits.length || preserved) {
+          results.push({ sessionId, snapshot: digest, cold: Boolean(cold), edits, preserved });
+        }
+      }
+      port.postMessage({ type: "done", results }, []);
       port.close();
     } else if (operation === "cold-embed-snapshot") {
       const { openNodeSqliteDatabase, resolveExistingSqliteFileUri } =

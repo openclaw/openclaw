@@ -45,12 +45,6 @@ export type TranscriptEventReadOptions = {
   maxEventBytes?: number;
 };
 
-export type SqliteTranscriptSnapshotDigest = {
-  count: number;
-  lastSeq: number | null;
-  sha256: string;
-};
-
 export type CacheTtlProjectionPrefix = Readonly<{
   anchorIds: readonly string[];
   entries: readonly Readonly<Record<string, unknown>>[];
@@ -160,6 +154,7 @@ export type SqliteSessionArchivePruningDiagnostics = {
 export type SqliteSessionWriteDiagnostics = SqliteSessionReclamationDiagnostics & {
   artifactPreparation?: SqliteSessionArtifactPreparationDiagnostics;
   reclamationAdmission?: SqliteSessionReclamationAdmissionDiagnostics;
+  caller?: Error;
 };
 
 export type SessionTranscriptInstance = SessionEntrySummary & {

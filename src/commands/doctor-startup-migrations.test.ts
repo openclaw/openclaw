@@ -1,16 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntry, type TranscriptEvent } from "../config/sessions/session-accessor.js";
+import * as archive from "../config/sessions/session-accessor.sqlite-archive.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../cron/store.js";
-import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
-import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import * as stateEngine from "../state/openclaw-state-db-engine-input.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as retirement from "./doctor-retired-memory.js";
-import * as legacyPrompts from "./doctor-session-legacy-worker-prompts.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -66,7 +73,7 @@ it.each(["legacy-source", "archived-session"] as const)(
   },
 );
 
-it.each(["healthy", "planning", "backup", "apply", "legacy-planning"] as const)(
+it.each(["healthy", "planning", "backup", "apply"] as const)(
   "retires only the managed sweep with %s workspace retirement",
   async (failure) => {
     await withOpenClawTestState({ label: "retired-sweep" }, async (state) => {
@@ -88,25 +95,12 @@ it.each(["healthy", "planning", "backup", "apply", "legacy-planning"] as const)(
           authored,
         ],
       });
-      const memorySource = path.join(state.workspaceDir, "memory/.dreams/daily-ingestion.json");
-      if (failure === "legacy-planning") {
-        fs.mkdirSync(path.dirname(memorySource), { recursive: true });
-        fs.writeFileSync(memorySource, '{"version":1,"files":{}}');
-      }
-      const cfg = {
-        plugins: { enabled: false },
-        ...(failure === "legacy-planning"
-          ? { agents: { defaults: { workspace: state.workspaceDir } } }
-          : {}),
-      };
-      const plan = () => planDoctorStartupMigrations({ cfg, env: state.env });
+      const plan = () =>
+        planDoctorStartupMigrations({ cfg: { plugins: { enabled: false } }, env: state.env });
       const error = new Error("workspace unavailable");
       const planner = vi.spyOn(retirement, "planRetiredMemoryStartup");
       if (failure === "planning") {
         planner.mockRejectedValueOnce(error);
-      }
-      if (failure === "legacy-planning") {
-        vi.spyOn(legacyPrompts, "repairSessionLegacyWorkerPrompts").mockRejectedValueOnce(error);
       }
       const apply = vi.fn(async () => ({ changes: [], warnings: [] }));
       if (failure === "backup") {
@@ -131,16 +125,7 @@ it.each(["healthy", "planning", "backup", "apply", "legacy-planning"] as const)(
         });
       }
       const run = async () => {
-        const migrations = await plan();
-        if (failure === "legacy-planning") {
-          expect(migrations.find((owner) => owner.id === "retired-memory-state")?.pending).toBe(
-            "work",
-          );
-          expect(
-            migrations.find((owner) => owner.id === "session-legacy-worker-prompts"),
-          ).toMatchObject({ pending: "work", databasePaths: [] });
-        }
-        for (const migration of migrations) {
+        for (const migration of await plan()) {
           if (migration.pending === "work") {
             await migration.apply();
           }
@@ -152,9 +137,6 @@ it.each(["healthy", "planning", "backup", "apply", "legacy-planning"] as const)(
         await expect(run()).rejects.toBe(error);
       }
       expect(apply).not.toHaveBeenCalled();
-      if (failure === "legacy-planning") {
-        expect(fs.existsSync(memorySource)).toBe(false);
-      }
       expect((await loadCronJobsStore(store)).jobs).toEqual([
         expect.objectContaining({
           id: authored.id,
@@ -164,55 +146,6 @@ it.each(["healthy", "planning", "backup", "apply", "legacy-planning"] as const)(
         }),
       ]);
       expect((await plan()).every((owner) => owner.pending === "none")).toBe(true);
-    });
-  },
-);
-
-it.each(["cancel", "owner"] as const)(
-  "propagates %s loss during legacy startup planning instead of deferring it",
-  async (failure) => {
-    await withOpenClawTestState({ label: "startup-planning-stop" }, async (state) => {
-      const refusal = new Error("startup planning stopped");
-      const controller = new AbortController();
-      let valid = true;
-      const assertCurrent = () => {
-        if (!valid) {
-          throw refusal;
-        }
-      };
-      const maintenance = createOpenClawDatabaseMaintenanceScope({
-        assertOwnerCurrent: assertCurrent,
-        assertDatabaseAccess: assertCurrent,
-      });
-      const inspection = createSqliteReadOnlyWorkerScope({
-        signal: controller.signal,
-        deadlineOwnedByCaller: true,
-      });
-      const planner = vi
-        .spyOn(legacyPrompts, "repairSessionLegacyWorkerPrompts")
-        .mockImplementation(async () => {
-          if (failure === "cancel") {
-            controller.abort(refusal);
-          } else {
-            valid = false;
-          }
-          throw new Error("transcript inspection failed");
-        });
-      try {
-        await expect(
-          maintenance.run(() =>
-            inspection.run(() =>
-              planDoctorStartupMigrations({ cfg: { plugins: { enabled: false } }, env: state.env }),
-            ),
-          ),
-        ).rejects.toBe(refusal);
-        expect(planner).toHaveBeenCalledOnce();
-        expect(controller.signal.aborted).toBe(failure === "cancel");
-      } finally {
-        valid = true;
-        await inspection.close();
-        await maintenance.close();
-      }
     });
   },
 );
@@ -245,5 +178,129 @@ it("refuses retirement when the selected PostgreSQL store lacks its recovery anc
     });
     await expect(plan!.prepareBackup!()).rejects.toThrow(/anchor/iu);
     expect(fs.readFileSync(source, "utf8")).toBe(raw);
+  });
+});
+
+it("removes only verified worker updates and backs up the original history once", async () => {
+  await withOpenClawTestState({ label: "legacy-worker", layout: "state-only" }, async (state) => {
+    const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+    setRuntimeConfigSnapshot(cfg);
+    const scope = {
+      agentId: "main",
+      sessionId: "legacy-worker",
+      sessionKey: "agent:main:legacy-worker",
+      env: state.env,
+    };
+    const database = openOpenClawAgentDatabase(scope);
+    const plan = () => planDoctorStartupMigrations({ cfg, env: state.env });
+    const inspections = vi.spyOn(archive, "runSqliteTranscriptArchiveWorkerOperation");
+    await plan();
+    const prefix = "## Rules\nInitial rule.";
+    const renderedPrefix = "## Rules\nOld rule.";
+    const suffix = `\n\nSystem prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n${renderedPrefix}`;
+    const checkpoint = {
+      prefix,
+      renderedPrefix: prefix,
+      hash: sha256Hex(prefix),
+      routeKey: JSON.stringify([
+        "provider",
+        "model",
+        "api",
+        null,
+        false,
+        null,
+        "openclaw",
+        "direct",
+      ]),
+      historyId: null,
+      restart: true,
+    };
+    const canonical = `Explain this example:${suffix}`;
+    const metadata = { media: [{ path: "/attachment.png" }], unrelated: "keep" };
+    const message = {
+      role: "user",
+      content: [
+        { type: "text", text: canonical },
+        { type: "image", mimeType: "image/png", data: "a".repeat(2048) },
+        { type: "text", text: "More context." },
+      ],
+      __openclaw: { ...metadata, modelPromptProjection: { version: 1, text: canonical + suffix } },
+    };
+    const base = {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id: "pin",
+      parentId: null,
+      data: checkpoint,
+    };
+    const events: TranscriptEvent[] = [
+      { type: "session", version: 3, id: scope.sessionId, timestamp: "2026-12-12T12:00:00.000Z" },
+      base,
+      { type: "message", id: "user", parentId: "pin", message },
+      {
+        type: "message",
+        id: "reply",
+        parentId: "user",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "OK" }],
+          stopReason: "stop",
+          provider: "provider",
+          model: "model",
+          api: "api",
+          idempotencyKey: `worker-commit-${"a".repeat(43)}`,
+          __openclaw: { runId: "worker-turn" },
+        },
+      },
+      {
+        ...base,
+        id: "update",
+        parentId: "reply",
+        data: { ...checkpoint, restart: false, renderedPrefix },
+      },
+    ];
+    const other = { ...scope, sessionId: "ambiguous", sessionKey: "agent:main:ambiguous" };
+    runOpenClawAgentWriteTransaction((writer) => {
+      appendTranscriptEventsInTransaction(writer, scope, events);
+      appendTranscriptEventsInTransaction(writer, other, [
+        { type: "session", version: 3, id: other.sessionId, timestamp: "2026-12-12T12:00:00.000Z" },
+        ...events.slice(1, -1),
+        {
+          ...base,
+          id: "update",
+          parentId: "reply",
+          data: { ...checkpoint, restart: false, renderedPrefix: "## Rules\nDifferent rule." },
+        },
+      ]);
+    }, scope);
+    await waitForSessionTranscriptIndexReconcile(scope);
+    await waitForSessionTranscriptIndexReconcile(other);
+    const original = readTranscriptEventRows(database, scope.sessionId);
+    const unchanged = readTranscriptEventRows(database, other.sessionId);
+    await plan();
+    const repeated = await plan();
+    const inspectionsBeforeRepair = inspections.mock.calls.length;
+    for (const migration of repeated) {
+      if (migration.pending === "work") {
+        await migration.apply();
+      }
+    }
+    const repaired = readTranscriptEventRows(database, scope.sessionId).map((row) =>
+      JSON.parse(row.eventJson),
+    );
+    expect(repaired[2].message).toEqual({ ...message, __openclaw: metadata });
+    expect(inspectionsBeforeRepair).toBe(1);
+    expect(repaired.at(-1).data).toEqual({ ...checkpoint, restart: false });
+    expect(readTranscriptEventRows(database, other.sessionId)).toEqual(unchanged);
+    expect((await plan()).some((migration) => migration.pending === "work")).toBe(false);
+    const directory = path.dirname(database.path);
+    const backups = fs
+      .readdirSync(directory)
+      .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-"));
+    expect(backups).toHaveLength(1);
+    using db = openNodeSqliteDatabase(path.join(directory, backups[0]!, "database.sqlite"), {
+      readOnly: true,
+    });
+    expect(readTranscriptEventRows({ db }, scope.sessionId)).toEqual(original);
   });
 });

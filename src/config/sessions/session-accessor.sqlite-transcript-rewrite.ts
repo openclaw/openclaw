@@ -233,41 +233,32 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
 export function updateSqliteTranscriptEventJsonInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
-  updates: Iterable<{ seq: number; eventJson: string }>,
+  updates: ReadonlyArray<{ seq: number; eventJson: string | (() => string) }>,
   options: { indexUnchanged?: boolean } = {},
 ): void {
-  const iterator = updates[Symbol.iterator]();
-  try {
-    let row = iterator.next();
-    if (row.done) {
-      return;
-    }
-    return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
-      const priorWorkspace = preparePriorWorkspaceRewriteInTransaction(database, { sessionId });
-      const rebuildSynchronously =
-        !options.indexUnchanged &&
-        shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
-      const update = createTranscriptPayloadUpdater(database.db, sessionId);
-      while (!row.done) {
-        update({
-          seq: row.value.seq,
-          ...prepareTranscriptPayload(database.db, row.value.eventJson),
-        });
-        row = iterator.next();
-      }
-      const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
-      priorWorkspace?.commit(generation);
-      if (!options.indexUnchanged) {
-        reconcileRewrittenTranscriptIndex(database, sessionId, rebuildSynchronously);
-      }
-      recordTranscriptReplacementMutation(
-        database,
-        sessionId,
-        readTranscriptMutationStateInTransaction(database, sessionId).updatedAt,
-        { projectionReady: rebuildSynchronously, destructiveRewrite: true },
-      );
-    });
-  } finally {
-    iterator.return?.();
+  if (updates.length === 0) {
+    return;
   }
+  return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
+    const priorWorkspace = preparePriorWorkspaceRewriteInTransaction(database, { sessionId });
+    const rebuildSynchronously =
+      !options.indexUnchanged &&
+      shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
+    const update = createTranscriptPayloadUpdater(database.db, sessionId);
+    for (const row of updates) {
+      const eventJson = typeof row.eventJson === "string" ? row.eventJson : row.eventJson();
+      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, eventJson) });
+    }
+    const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
+    priorWorkspace?.commit(generation);
+    if (!options.indexUnchanged) {
+      reconcileRewrittenTranscriptIndex(database, sessionId, rebuildSynchronously);
+    }
+    recordTranscriptReplacementMutation(
+      database,
+      sessionId,
+      readTranscriptMutationStateInTransaction(database, sessionId).updatedAt,
+      { projectionReady: rebuildSynchronously, destructiveRewrite: true },
+    );
+  });
 }

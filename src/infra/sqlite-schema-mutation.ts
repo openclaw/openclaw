@@ -49,9 +49,6 @@ function changesSchema(sql: string): boolean {
   ) {
     return false;
   }
-  if (/^\s*(?:SELECT|WITH)\b/iu.test(sql) && !sql.includes(";")) {
-    return false;
-  }
   let remaining = normalizeSqlWhitespace(sql);
   while (remaining) {
     remaining = remaining.replace(/^[\s;]+/u, "");
@@ -171,9 +168,6 @@ function readTransactionControl(
     remaining = remaining.replace(sqlLeadingTrivia, "");
     if (!remaining) {
       break;
-    }
-    if (mode === "statement" && !transactionControlPrefix.test(remaining)) {
-      return undefined;
     }
     statements += 1;
     const end = remaining.includes(";") ? findSqlCharacter(remaining, ";") : -1;

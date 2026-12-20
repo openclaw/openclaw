@@ -27,7 +27,6 @@ import type {
   SessionTranscriptReadScope,
   SessionTranscriptEventRow,
   SessionTranscriptStats,
-  SqliteTranscriptSnapshotDigest,
   TranscriptEvent,
   TranscriptEventReadOptions,
 } from "./session-accessor.sqlite-contract.js";
@@ -74,7 +73,6 @@ import {
 } from "./transcript-payload.js";
 
 export { readTranscriptEventAtSeqInTransaction };
-export type { SqliteTranscriptSnapshotDigest } from "./session-accessor.sqlite-contract.js";
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
@@ -371,6 +369,12 @@ function visitTranscriptEventRows(
     }
   });
 }
+
+export type SqliteTranscriptSnapshotDigest = {
+  count: number;
+  lastSeq: number | null;
+  sha256: string;
+};
 
 const emptyTranscriptSnapshotDigest: SqliteTranscriptSnapshotDigest = {
   count: 0,
