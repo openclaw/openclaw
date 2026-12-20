@@ -4,7 +4,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { normalizeSidebarEntries } from "../app-navigation.ts";
 import { isRouteId, locationForRoute, routePageSpec, type RouteId } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,6 +13,7 @@ import {
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
 import * as toast from "../lib/toast.ts";
+import { normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import {
   createContext,

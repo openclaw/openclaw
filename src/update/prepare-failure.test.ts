@@ -115,7 +115,7 @@ it("removes a published package when staging its service fails", async () => {
     expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
-      message: "The update failed before anything changed. The current version is still running.",
+      message: "The update failed. No new version was activated.",
       record,
     });
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
@@ -326,7 +326,7 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
       }),
     ).toMatchObject({
       status: "failed",
-      message: "The update failed before anything changed. The current version is still running.",
+      message: "The update failed. No new version was activated.",
     });
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({
       status: "failed",

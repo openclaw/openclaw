@@ -2,6 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_CN_BASE_URL, QWEN_TOKEN_PLAN_GLOBAL_BASE_URL } from "./models.js";
 import { createQwenThinkingWrapper, wrapQwenProviderStream } from "./stream.js";
 
@@ -105,47 +106,65 @@ function readToolMessage(id = "call_1", reasoningContent?: string) {
 }
 
 describe("Qwen streams", () => {
-  it("applies the authored Qwen4 Cloud default before caller payload overrides", () => {
-    using lookup = vi.spyOn(QWEN_4_MAX_DEFAULT_THINKING_LEVELS, "get").mockReturnValue("low");
-    const cloud = createModel("proxy/physical");
-    const logical = "qwen4-max";
-    expect(
-      captureProviderPayload(
-        cloud,
-        undefined,
-        {},
-        {
-          onPayload: (payload) => {
-            expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "low" });
-            if (!payload || typeof payload !== "object") {
-              throw new Error("Expected Qwen payload");
-            }
-            Object.assign(payload, { enable_thinking: false });
+  it.each([
+    ["qwen", "qwen-token-plan", QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen-token-plan", "qwen", QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "applies the authored Qwen4 %s default before caller payload overrides",
+    (provider, other, defaults) => {
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      const selected = createModel("proxy/physical", { provider });
+      const logical = "qwen4-max";
+      expect(
+        captureProviderPayload(
+          selected,
+          undefined,
+          {},
+          {
+            onPayload: (payload) => {
+              expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+              if (!payload || typeof payload !== "object") {
+                throw new Error("Expected Qwen payload");
+              }
+              Object.assign(payload, { enable_thinking: false });
+            },
           },
-        },
-        logical,
-      ),
-    ).toEqual({ enable_thinking: false });
-    expect(captureProviderPayload(cloud, undefined, {}, {}, logical)).toEqual({
-      enable_thinking: true,
-      reasoning_effort: "low",
-    });
-    expect(captureProviderPayload(cloud, "medium", {}, {}, logical)).toEqual({
-      enable_thinking: true,
-      reasoning_effort: "high",
-    });
-    expect(
-      captureProviderPayload(cloud, undefined, {}, { reasoningEffort: "none" }, logical),
-    ).toEqual({ enable_thinking: false });
-    expect(captureProviderPayload(tokenPlanModel(logical), undefined)).toEqual({
-      enable_thinking: true,
-      reasoning_effort: "high",
-    });
-    lookup.mockReturnValue("off");
-    expect(captureProviderPayload(cloud, undefined, {}, {}, logical)).toEqual({
-      enable_thinking: false,
-    });
-  });
+          logical,
+        ),
+      ).toEqual({ enable_thinking: false });
+      expect(captureProviderPayload(selected, undefined, {}, {}, logical)).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      for (const level of ["medium", "high"] as const) {
+        expect(captureProviderPayload(selected, level, {}, {}, logical)).toEqual({
+          enable_thinking: true,
+          reasoning_effort: "high",
+        });
+      }
+      expect(
+        captureProviderPayload(selected, undefined, {}, { reasoningEffort: "none" }, logical),
+      ).toEqual({ enable_thinking: false });
+      for (const peer of [other, "bailian-token-plan"]) {
+        expect(captureProviderPayload(createModel(logical, { provider: peer }), undefined)).toEqual(
+          {
+            enable_thinking: true,
+            reasoning_effort: "high",
+          },
+        );
+      }
+      expect(captureProviderPayload(selected, undefined, {}, {}, " QWEN4-MAX ")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      lookup.mockReturnValue("off");
+      expect(captureProviderPayload(selected, undefined, {}, {}, logical)).toEqual({
+        enable_thinking: false,
+      });
+    },
+  );
   it("preserves Qwen4-Max effort tiers through both payload passes", () => {
     const model = tokenPlanModel("qwen4-max");
     for (const [level, effort] of [

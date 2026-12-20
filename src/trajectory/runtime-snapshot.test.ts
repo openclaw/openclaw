@@ -36,9 +36,10 @@ describe("prepared trajectory snapshots", () => {
   it("round-trips Unicode and order without changing the input or row and window limits", () => {
     const before = JSON.stringify(event);
     const encoded = records();
-    expect(
-      encoded.every(({ line }) => Buffer.byteLength(line) <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES),
-    ).toBe(true);
+    for (const { line, lineBytes } of encoded) {
+      expect(lineBytes).toBe(Buffer.byteLength(line));
+      expect(lineBytes).toBeLessThanOrEqual(TRAJECTORY_RUNTIME_EVENT_MAX_BYTES);
+    }
     expect(
       encoded.reduce((sum, { line }) => sum + Buffer.byteLength(line) + 1, 0),
     ).toBeLessThanOrEqual(TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES);

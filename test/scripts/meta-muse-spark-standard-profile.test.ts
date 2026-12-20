@@ -9,6 +9,7 @@ import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-p
 
 const profileId = "openclaw/meta-muse-spark-standard";
 const embeddedProfileId = "openclaw/meta-embedded-spark-standard";
+const embeddedMaxProfileId = "openclaw/meta-embedded-max-capable";
 const high = { requestedLevel: "high", level: "high", supported: true };
 const selectedHigh = { ...high, requestedProfileDefault: true };
 const off = { requestedLevel: "off", level: "off", supported: true };
@@ -100,14 +101,20 @@ it.each(models)(
   },
 );
 
-it.each(models)("selects the registered embedded Spark default for $modelId", ({ modelId }) => {
+it.each([
+  ...models.map(({ modelId }) => ({ modelId, expectedProfile: embeddedProfileId })),
+  ...["muse-spark-1.3", "muse-wonder-1.0"].map((modelId) => ({
+    modelId,
+    expectedProfile: embeddedMaxProfileId,
+  })),
+])("selects the registered embedded default for $modelId", ({ modelId, expectedProfile }) => {
   const route = { ...nativeRoute(modelId), runtime: "openclaw" };
   const preparedModelProfile = prepareCandidateModelProfile(route);
   expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
-    profileId: embeddedProfileId,
+    profileId: expectedProfile,
     selection: { source: "model" },
     origins: {
-      "/behavior/chat/defaults/reasoning/level": { profileId: embeddedProfileId, inherited: false },
+      "/behavior/chat/defaults/reasoning/level": { profileId: expectedProfile, inherited: false },
     },
   });
   const row = { provider: route.provider, id: modelId, reasoning: true, api: "openai-responses" };
@@ -124,6 +131,7 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
   expect(resolveThinkingSelection(prepared)).toStrictEqual(selectedHigh);
   for (const [named, expected] of [
     [embeddedProfileId, selectedHigh],
+    [embeddedMaxProfileId, selectedHigh],
     ["openclaw/base", high],
   ] as const) {
     const config = { agents: { defaults: { modelProfile: named } } };
@@ -144,6 +152,19 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
     supported: true,
   });
   const alternate = prepareThinkingProfileFixture({ ...route, runtime: "embedded", level: "low" });
+  const max = prepareThinkingProfileFixture({ ...route, runtime: "embedded", level: "max" });
+  expect(resolveThinkingSelection({ ...input, preparedModelProfile: max })).toStrictEqual(
+    expectedProfile === embeddedMaxProfileId
+      ? { requestedLevel: "max", level: "max", supported: true, requestedProfileDefault: true }
+      : high,
+  );
+  expect(
+    resolveThinkingSelection({
+      ...input,
+      preparedModelProfile: max,
+      catalog: [{ ...row, thinkingLevelMap: { max: null } }],
+    }),
+  ).toStrictEqual(high);
   const adapted = { ...input, preparedModelProfile: alternate };
   const compat = { reasoningEffortMap: { low: "medium" }, supportedReasoningEfforts: ["medium"] };
   expect(resolveThinkingSelection({ ...adapted, catalog: [{ ...row, compat }] })).toStrictEqual({
@@ -154,6 +175,7 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
   });
   for (const overrides of [
     { compat: { supportsReasoningEffort: false } },
+    { compat: { reasoningEffortMap: { low: "medium" }, supportedReasoningEfforts: ["low"] } },
     { compat: { supportedReasoningEfforts: ["medium"] } },
     { thinkingLevelMap: { low: null } },
     { api: "openai-completions" },
@@ -166,13 +188,8 @@ it.each(models)("selects the registered embedded Spark default for $modelId", ({
   }
 });
 
-it("keeps account-only, unknown and max-capable embedded rows on their existing fallback", () => {
-  for (const id of [
-    "muse-spark-1.3",
-    "muse-wonder-1.0",
-    "muse-wonder-full-1.0",
-    "muse-spark-1.2-preview",
-  ]) {
+it("keeps account-only and unknown embedded rows on their existing fallback", () => {
+  for (const id of ["muse-wonder-full-1.0", "muse-spark-1.2-preview"]) {
     const route = { ...nativeRoute(id), runtime: "openclaw" };
     expect(prepareCandidateModelProfile(route).modelProfile.resolved.profileId).toBe(
       "openclaw/base",

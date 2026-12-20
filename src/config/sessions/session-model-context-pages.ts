@@ -233,7 +233,8 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
 
 export function readModelContextNavigationRevision(
   database: EngineConnection,
-): number | "version-only" | undefined {
+  sessionId: string,
+): number | string | undefined {
   const revision = readSqliteDatabaseWriteRevision(database, { requireSettled: true });
   // A standalone worker can predate this database. An inherited revision still
   // counts, even without a relay, and an unsettled writer must block reuse.
@@ -245,7 +246,17 @@ export function readModelContextNavigationRevision(
   ) {
     return "version-only";
   }
-  return revision;
+  if (revision === undefined || isPostgresSqlConnection(database)) {
+    return revision;
+  }
+  // Page rewrites also publish the session scope. A different chat can commit
+  // during a long read without changing this snapshot's rows or page receipts.
+  const token = readSqliteDatabaseScopedWriteToken(database, [
+    sqliteSessionIdWriteScope(sessionId),
+  ]);
+  return revision === readSqliteDatabaseWriteRevision(database, { requireSettled: true })
+    ? (token ?? revision)
+    : undefined;
 }
 
 export function readModelContextNavigationPages(params: {
@@ -278,10 +289,10 @@ export function readModelContextNavigationPages(params: {
   const cache = navigationCache(database);
   const existing = cache.peek(sessionId);
   // Page receipts are live while SQL rows are pinned. Cache them together only
-  // if no write spanned the read snapshot and receipt collection.
+  // if no relevant write spanned the read snapshot and receipt collection.
   const receiptsMatchSnapshot = () =>
     navigationWriteRevision !== undefined &&
-    navigationWriteRevision === readModelContextNavigationRevision(database);
+    navigationWriteRevision === readModelContextNavigationRevision(database, sessionId);
   const cacheable =
     version.generation !== null &&
     maxEvents !== undefined &&

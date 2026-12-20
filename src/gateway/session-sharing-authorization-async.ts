@@ -179,7 +179,6 @@ export async function prepareSessionPrincipalRunAuthority(
       identity = await prepareUserProfileIdentity(params.profileId);
       const subject = operatorRoleSubject(identity.readCurrentProfile());
       admitted = await restoreSessionOperatorSource({
-        sessionPrincipal: params.sessionPrincipal,
         context: params.context,
         profileId: params.profileId,
         agentId: params.agentId,
@@ -197,10 +196,7 @@ export async function prepareSessionPrincipalRunAuthority(
       const facts = {
         kind: "person",
         operation: params.operation,
-        snapshot: {
-          profileId: params.profileId,
-          requesterBound: params.sessionPrincipal || recap ? undefined : true,
-        },
+        snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;
       admitted = decideOperatorAdmission(

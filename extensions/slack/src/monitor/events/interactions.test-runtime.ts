@@ -1,7 +1,8 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { createChannelInteractiveDispatcher } from "openclaw/plugin-sdk/plugin-runtime";
-import { beforeAll, beforeEach, vi } from "vitest";
+import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
+import { beforeAll, beforeEach, onTestFinished, vi } from "vitest";
 import type { SlackInteractiveHandlerContext } from "../../interactive-dispatch.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { createContext } from "./interactions.test-support.js";
@@ -11,6 +12,12 @@ const enqueueSessionEventMock = vi.hoisted(() =>
 );
 const captureSessionEventTargetMock = vi.hoisted(() =>
   vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>(),
+);
+const captureChannelInteractionTargetMock = vi.hoisted(() =>
+  vi.fn<ChannelInteractionBindingV1["captureChannelInteractionTargetV1"]>(),
+);
+const canReportRefusal = vi.hoisted(() =>
+  vi.fn<ChannelInteractionBindingV1["canReportChannelInteractionRefusalV1"]>(),
 );
 const ack = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const respond = vi
@@ -80,12 +87,16 @@ vi.mock("../../test-runtime.test-support.js", async (importOriginal) => {
   return {
     ...actual,
     installSlackTestRuntime: () =>
-      actual.installSlackTestRuntime({
-        system: {
-          captureSessionEventTarget: captureSessionEventTargetMock,
-          enqueueSessionEvent: enqueueSessionEventMock,
+      actual.installSlackInteractionTestRuntime(
+        {
+          system: {
+            captureSessionEventTarget: captureSessionEventTargetMock,
+            enqueueSessionEvent: enqueueSessionEventMock,
+          },
         },
-      }),
+        captureChannelInteractionTargetMock,
+        canReportRefusal,
+      ),
   };
 });
 
@@ -145,10 +156,10 @@ beforeEach(() => {
     accepted: Promise.resolve({ ok: true }),
     settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
   });
-  captureSessionEventTargetMock.mockReset();
-  captureSessionEventTargetMock.mockImplementation(
-    createPluginRuntimeMock().system.captureSessionEventTarget,
-  );
+  const { captureSessionEventTarget } = createPluginRuntimeMock().system;
+  captureSessionEventTargetMock.mockReset().mockImplementation(captureSessionEventTarget);
+  captureChannelInteractionTargetMock.mockReset().mockImplementation(captureSessionEventTarget);
+  canReportRefusal.mockReset().mockReturnValue(true);
   dispatchPluginInteractiveHandlerMock.mockClear();
   resolvePluginConversationBindingApprovalMock.mockClear();
   resolvePluginConversationBindingApprovalMock.mockResolvedValue({ status: "expired" });
@@ -172,9 +183,21 @@ beforeEach(() => {
   });
 });
 
-export function setupInteractions(options?: Parameters<typeof createContext>[0]) {
+export async function verifyInteractionSender() {
+  const ingress = await import("../ingress.js");
+  const authentication = vi
+    .spyOn(ingress, "resolveSlackSenderAuthentication")
+    .mockReturnValue("verified");
+  onTestFinished(() => authentication.mockRestore());
+}
+
+export function setupInteractions(
+  options?: Parameters<typeof createContext>[0],
+  beforeRegister?: () => void,
+) {
   const context = createContext(options);
   const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => false);
+  beforeRegister?.();
   // SAFETY: createContext supplies the listener registration, policy, routing, and runtime fields exercised by these handlers; unrelated monitor services stay absent.
   registerSlackInteractionEvents({ ctx: context.ctx as never, handleSlackMessage });
   return { ...context, handleSlackMessage };
@@ -184,6 +207,8 @@ export function getSlackInteractionMocks() {
   return {
     enqueueSessionEventMock,
     captureSessionEventTargetMock,
+    captureChannelInteractionTargetMock,
+    canReportRefusal,
     ack,
     respond,
     readSlackMessagesMock,

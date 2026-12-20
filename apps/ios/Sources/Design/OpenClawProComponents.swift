@@ -110,25 +110,35 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openClawFloatingHeaderVerticalToolbar: Bool?
+
+    var openClawHasVerticalToolbar: Bool {
+        if let override = self.openClawFloatingHeaderVerticalToolbar { return override }
+        if #available(iOS 27.1, *) { return self.toolbarVerticalEdge != nil }
+        return false
+    }
+}
+
 @available(iOS 27.1, *)
 private struct OpenClawVerticalToolbarGlyphScale: ViewModifier {
-    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
 
     func body(content: Content) -> some View {
         // Enlarge only the artwork inside its matching 52pt target. Follow
         // the system bar's actual axis instead of guessing from screen width.
         content.scaleEffect(
-            self.verticalEdge != nil && UIDevice.current.userInterfaceIdiom == .phone ? 1.3 : 1)
+            self.hasVerticalToolbar && UIDevice.current.userInterfaceIdiom == .phone ? 1.3 : 1)
     }
 }
 
 @available(iOS 27.1, *)
 private struct OpenClawToolbarHitTarget: ViewModifier {
-    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     let preservesIntrinsicWidth: Bool
 
     func body(content: Content) -> some View {
-        let isSideToolbar = self.verticalEdge != nil && UIDevice.current.userInterfaceIdiom == .phone
+        let isSideToolbar = self.hasVerticalToolbar && UIDevice.current.userInterfaceIdiom == .phone
         let size: CGFloat = isSideToolbar ? 52 : 44
         content.frame(
             minWidth: isSideToolbar || !self.preservesIntrinsicWidth ? size : nil,

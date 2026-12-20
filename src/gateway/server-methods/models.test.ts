@@ -29,6 +29,7 @@ import {
   thinkingLevels,
   withStatedRuntime,
 } from "./models-runtime.fixtures.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 const FILE_SECRETS: NonNullable<OpenClawConfig["secrets"]> = {
   providers: {
@@ -258,14 +259,10 @@ describe("models.list", () => {
       loadGatewayModelCatalog: catalogLoader([]),
     });
     await missing.request;
-    expect(missing.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("agent"),
-      }),
-    );
+    expectRpcError(missing.respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("agent"),
+    });
 
     const selected = requestModelsList({
       view: "configured",

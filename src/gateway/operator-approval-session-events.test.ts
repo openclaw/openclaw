@@ -4,7 +4,8 @@ import path from "node:path";
 import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -358,7 +359,7 @@ describe("operator approval session events", () => {
     const reviewer = createClient({ connId: "reviewer", scopes: ["operator.admin"] });
     const { runtime } = createRuntime({ clients: [reviewer], now: () => 5_000 });
     (await runtime.replay(SOURCE_SESSION_KEY, reviewer)).release();
-    const held = createDeferredCore();
+    const held = createTestCheckpoint();
     let releaseWriter: (() => void) | undefined;
     // oxlint-disable-next-line typescript/unbound-method -- call below preserves the intercepted port receiver.
     const onMessage = MessagePort.prototype.on;
@@ -397,10 +398,7 @@ describe("operator approval session events", () => {
     );
     let replay: ReturnType<typeof runtime.replay> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(held.promise, writing, "Writer did not reach its transaction"),
-        signal,
-      );
+      await held.waitBefore(writing, "Writer did not reach its transaction", signal);
       replay = runtime.replay(SOURCE_SESSION_KEY, reviewer);
       const prepared = await withinTest(replay, signal);
       expect(prepared.replay.approvals.map(({ id }) => id)).toEqual(["committed-before-writer"]);

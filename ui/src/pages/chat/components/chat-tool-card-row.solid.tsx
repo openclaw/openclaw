@@ -116,6 +116,13 @@ function ToolRowContent(props: {
         </span>
       </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
+        <Show when={props.view.target}>
+          {(machine) => (
+            <strong class="chat-tool-row__target" title={machine()}>
+              {machine()}
+            </strong>
+          )}
+        </Show>
         <span class="chat-tool-row__prompt">
           {t(
             props.outcome === "running"

@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { nextEventLoopTurn } from "../../../test/helpers/promise.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { firstMockArg } from "./adapters/child.test-support.js";
 import { encodeServiceChildMessage } from "./service-child-protocol.js";
@@ -24,33 +24,29 @@ it("does not launch after the relay closes during target preparation", async () 
   mockProcessPlatform("darwin");
   const stub = createWritableRelayChild();
   mocks.spawn.mockReturnValue(stub.child);
-  const preparing = createDeferredCore();
-  const release = createDeferredCore();
+  const preparingGate = createEnteredGate();
   const writes = vi.spyOn(stub.control, "write");
   const { adapter, ready } = await createServiceChildRelayAdapter({
     command: "synthetic-command",
     args: [],
     stdinMode: "pipe-closed",
     oomScoreWrapperSelected: false,
-    prepareTargetSpawn: async () => {
-      preparing.resolve();
-      await release.promise;
-    },
+    prepareTargetSpawn: preparingGate.wait,
   });
   const outcome = ready.catch((error: unknown) => error);
   try {
     const { emit } = relayPeer(stub);
     emit({ type: "prepared" });
-    await preparing.promise;
+    await preparingGate.entered;
     emit({ type: "closing", reason: "lineage-lost" });
     await nextEventLoopTurn();
-    release.resolve();
+    preparingGate.release();
     await nextEventLoopTurn();
     expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
       false,
     );
   } finally {
-    release.resolve();
+    preparingGate.release();
     closeStub(stub);
     stub.stdout.end();
     stub.stderr.end();

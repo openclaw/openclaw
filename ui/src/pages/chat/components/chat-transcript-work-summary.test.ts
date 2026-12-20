@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { wrapWebContent } from "../../../../../src/security/external-content.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
@@ -11,15 +11,13 @@ import { createChatThreadHarness } from "./chat-message-native.test-support.tsx"
 import * as textPreparation from "./chat-message-text-preparation.ts";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   resizeObservers,
   threadProps,
   transcriptDomState,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("keeps settled message preparation out of minute-boundary scroll updates", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(60_000);

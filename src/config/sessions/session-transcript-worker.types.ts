@@ -358,6 +358,14 @@ export type SessionHistoryWorkerInput =
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
   | {
+      kind: "cold-store-idle";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+      beforeMs: number;
+      cleanupIdleFingerprint?: string;
+      deferIdlePageReclamation: boolean;
+    }
+  | {
       kind: "session-maintenance-usage";
       database: { agentId: string; path: string };
       env: NodeJS.ProcessEnv;
@@ -511,6 +519,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       result: { event: TranscriptEvent } | undefined;
     };
     "cold-metadata": SessionColdMetadataWorkerResult;
+    "cold-store-idle": { kind: "cold-store-idle"; idle: boolean };
     "cold-storage-inventory": {
       kind: "cold-storage-inventory";
       hotTranscripts: number;
@@ -677,6 +686,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
+    isColdStoreIdle: CancellableSessionHistoryReader<"cold-store-idle", "idle">;
     readMaintenanceUsage: CancellableSessionHistoryReader<"session-maintenance-usage">;
     searchTranscripts: (
       params: SessionTranscriptSearchWorkerInput["params"],
