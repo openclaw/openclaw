@@ -416,7 +416,11 @@ export async function tryDispatchAcpReplyCore(
       expectedSessionId: transcriptSessionId,
       promptText: modelPromptText,
       transcriptPromptText,
-      media: media?.some((fact) => resolveMediaFactKind(fact) === "audio") ? media : undefined,
+      media:
+        !transcriptPromptText.trim() ||
+        media?.some((fact) => resolveMediaFactKind(fact) === "audio")
+          ? media
+          : undefined,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,

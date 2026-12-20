@@ -876,7 +876,9 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
-  it.each([true, false])("saves ACP audio on cancellation (recorder=%s)", async (record) => {
+  it.each(["recorded", "tiny", "reply"])("saves ACP media (%s)", async (kind) => {
+    const record = kind === "recorded";
+    const reply = kind === "reply";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const target = {
         agentId: "codex-acp",
@@ -899,13 +901,23 @@ describe("tryDispatchAcpReplyCore", () => {
       const canonical = record ? "Transcript:\nCompare the notes\n\nKeep this caption" : "";
       const rich = record
         ? "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse"
-        : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
-      const media = [
-        {
-          path: "/tmp/voice.ogg",
-          ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
-        },
-      ];
+        : reply
+          ? "[Audio]\nTranscript:\nQuoted speech"
+          : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
+      const media = reply
+        ? [{ path: "/tmp/photo.png", contentType: "image/png" }]
+        : [
+            {
+              path: "/tmp/voice.ogg",
+              ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
+            },
+          ];
+      const inbound = reply
+        ? [...media, { path: "/tmp/voice.ogg", contentType: "audio/ogg", source: "quote" }]
+        : media;
+      if (reply) {
+        acpAttachmentBuffers.set("/tmp/photo.png", ACP_PNG_IMAGE_BYTES);
+      }
       const controller = new AbortController();
       const recorder = record
         ? createUserTurnTranscriptRecorder({
@@ -940,7 +952,9 @@ describe("tryDispatchAcpReplyCore", () => {
       >("./dispatch-acp-transcript.runtime.js");
       transcriptMocks.persistAcpDispatchTranscript.mockImplementationOnce(async (input) => {
         expect(managerMocks.runTurn).toHaveBeenCalledOnce();
-        controller.abort();
+        if (!reply) {
+          controller.abort();
+        }
         await actualTranscript.persistAcpDispatchTranscript(
           input as Parameters<typeof actualTranscript.persistAcpDispatchTranscript>[0],
         );
@@ -953,7 +967,7 @@ describe("tryDispatchAcpReplyCore", () => {
       let dispatchedRun: ReplyDispatchRun | undefined;
       await runDispatch({
         bodyForAgent: rich,
-        ctxOverrides: { MediaUnderstandingTranscriptText: canonical, media },
+        ctxOverrides: { MediaUnderstandingTranscriptText: canonical, media: inbound },
         runId: "acp-cancel-during-transcript",
         cfg,
         abortSignal: controller.signal,
