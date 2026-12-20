@@ -158,8 +158,9 @@ function extractSamples(requests: Array<{ method: string; params: unknown }>) {
 
 describe("startControlUiInteractionTiming", () => {
   afterEach(() => {
-    setVisibility("visible");
+    Reflect.deleteProperty(document, "visibilityState");
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
