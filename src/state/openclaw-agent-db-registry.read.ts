@@ -16,6 +16,11 @@ import {
 } from "../infra/sqlite-schema-facts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { OpenClawRegisteredAgentDatabase } from "./openclaw-agent-db-contract.js";
+import {
+  hasAuthProbeDatabasePathCandidate,
+  isAuthProbeOwnedAgentDatabasePath,
+  isMissingAuthProbeRegistryPath,
+} from "./openclaw-agent-db.paths.js";
 import { getStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
@@ -123,6 +128,7 @@ export function readRegisteredAgentDatabaseRows(
   database: EngineConnection,
   pathname: string,
   artifactPreserving: boolean,
+  options?: { authProbeTempRoot?: string },
 ): OpenClawRegisteredAgentDatabase[] {
   if (isPostgresSqlConnection(database)) {
     if (artifactPreserving) {
@@ -149,11 +155,32 @@ export function readRegisteredAgentDatabaseRows(
       }
     }
   }
-  return readOpenClawAgentDatabaseRegistryRows(database, pathname).map((row) => ({
+  const rows = readOpenClawAgentDatabaseRegistryRows(database, pathname).map((row) => ({
     agentId: normalizeAgentId(row.agent_id),
     path: resolveOpenClawRegisteredAgentDatabasePath(pathname, row.path),
     schemaVersion: row.schema_version,
     lastSeenAt: row.last_seen_at,
     sizeBytes: row.size_bytes,
   }));
+  return options?.authProbeTempRoot !== undefined
+    ? filterDiscoveryRegisteredAgentDatabases(rows, options.authProbeTempRoot)
+    : rows;
+}
+
+export function filterDiscoveryRegisteredAgentDatabases(
+  rows: readonly OpenClawRegisteredAgentDatabase[],
+  activeTempRoot: string,
+): OpenClawRegisteredAgentDatabase[] {
+  return rows.filter((entry) => {
+    if (!hasAuthProbeDatabasePathCandidate(entry.path)) {
+      return true;
+    }
+    if (isAuthProbeOwnedAgentDatabasePath(entry.path)) {
+      return false;
+    }
+    if (!isMissingAuthProbeRegistryPath(entry.path, activeTempRoot)) {
+      return true;
+    }
+    return hasUnavailableMissingSqlitePath(entry.path);
+  });
 }

@@ -263,6 +263,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
               db,
               input.databasePath,
               command.purpose,
+              command.authProbeTempRoot,
             );
           },
           ...locationArgs,

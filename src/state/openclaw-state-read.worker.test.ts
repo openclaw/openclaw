@@ -19,6 +19,7 @@ import {
   publishSqliteDatabaseAdmission,
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
+import { resolveActiveAuthProbeTempRoot } from "./openclaw-agent-db.paths.js";
 import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
 import { getOpenClawStateFeatureSchemaSql } from "./openclaw-state-feature-schema.js";
 import type {
@@ -290,7 +291,9 @@ it.each(["runtime", "runtime-discovery"] as const)(
                 },
         },
       });
-      expect(mock.query).toHaveBeenCalledExactlyOnceWith(db, databasePath, false);
+      expect(mock.query).toHaveBeenCalledExactlyOnceWith(db, databasePath, false, {
+        authProbeTempRoot: resolveActiveAuthProbeTempRoot(),
+      });
       expect(readAtLocation.mock.calls[0]?.[8], "captured quarantine store admission").toBe(
         path.resolve("/fixture", "state", "openclaw-quarantine.sqlite"),
       );

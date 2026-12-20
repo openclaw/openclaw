@@ -37,6 +37,7 @@ import {
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
 } from "./openclaw-agent-db-registry-listing.js";
 import { readRegisteredAgentDatabaseRows } from "./openclaw-agent-db-registry.read.js";
+import { resolveActiveAuthProbeTempRoot } from "./openclaw-agent-db.paths.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db-contract.js";
 import {
   executeExistingOpenClawStateRead,
@@ -242,7 +243,9 @@ export function readAgentDatabaseDeletionSnapshot(
         db,
         () => ({
           retainedDeletions: readRetainedAgentDeletionsFromDatabase(db, statePath, purpose),
-          registeredAgentDatabases: readRegisteredAgentDatabaseRows(db, statePath, false),
+          registeredAgentDatabases: readRegisteredAgentDatabaseRows(db, statePath, false, {
+            authProbeTempRoot: resolveActiveAuthProbeTempRoot(env),
+          }),
         }),
         { operationLabel: "agentDeletionJournal.snapshot" },
       ),
@@ -271,6 +274,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
 } {
   const env = cloneEnvWithPlatformSemantics(inputOptions.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
+  const authProbeTempRoot = resolveActiveAuthProbeTempRoot(env);
   const options = {
     env,
     path: path.resolve(inputOptions.path ?? resolveOpenClawStateSqlitePath(env)),
@@ -286,7 +290,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
     assertReadCurrent();
     const reply = await executeExistingOpenClawStateRead(
       options,
-      { type: "agentDatabaseDeletion.snapshot", purpose },
+      { type: "agentDatabaseDeletion.snapshot", purpose, authProbeTempRoot },
       { context: readContext, current: true, signal },
     );
     assertReadCurrent();

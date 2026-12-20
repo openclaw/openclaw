@@ -7,6 +7,7 @@ import type {
   AgentDeletionJournalPurpose,
 } from "./agent-deletion-journal.types.js";
 import { readRegisteredAgentDatabaseRows } from "./openclaw-agent-db-registry.read.js";
+import { resolveActiveAuthProbeTempRoot } from "./openclaw-agent-db.paths.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
@@ -28,11 +29,13 @@ export function readAgentDatabaseDeletionWorkerSnapshot(
   database: EngineConnection,
   statePath: string,
   purpose: AgentDeletionJournalPurpose,
+  authProbeTempRoot?: string,
 ): AgentDatabaseDeletionWorkerSnapshot {
   return runSqliteReadSnapshotSync(
     database,
     () => {
       const deletedAgents: AgentDatabaseDeletionWorkerSnapshot["deletedAgents"] = [];
+      const activeTempRoot = authProbeTempRoot ?? resolveActiveAuthProbeTempRoot();
       return {
         retainedDeletions: readRetainedAgentDeletionsFromDatabase(
           database,
@@ -40,7 +43,9 @@ export function readAgentDatabaseDeletionWorkerSnapshot(
           purpose,
           deletedAgents,
         ),
-        registeredAgentDatabases: readRegisteredAgentDatabaseRows(database, statePath, false),
+        registeredAgentDatabases: readRegisteredAgentDatabaseRows(database, statePath, false, {
+          authProbeTempRoot: activeTempRoot,
+        }),
         deletedAgents,
       };
     },

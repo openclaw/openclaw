@@ -23,6 +23,7 @@ import {
   setOpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 import {
+  isAuthProbeOwnedAgentDatabasePath,
   isPersistentOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
 } from "./openclaw-agent-db.paths.js";
@@ -76,7 +77,10 @@ export function registerOpenClawAgentDatabase(
   },
   observer?: OpenClawAgentDatabaseRegistrationObserver,
 ): void {
-  if (!isPersistentOpenClawAgentDatabasePath(params.path, params.env)) {
+  if (
+    !isPersistentOpenClawAgentDatabasePath(params.path, params.env) ||
+    isAuthProbeOwnedAgentDatabasePath(params.path)
+  ) {
     if (params.admittedDb) {
       setOpenClawAgentDatabaseValidation({ ...params, db: params.admittedDb });
     }
