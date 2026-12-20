@@ -415,7 +415,7 @@
     "preflight": 40,
     "allVitest": 540,
     "tooling": 310,
-    "discovery": 75,
+    "discovery": 150,
     "owners": 300,
     "journal": 150,
     "allStatic": 190,

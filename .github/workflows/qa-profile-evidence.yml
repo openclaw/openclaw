@@ -1010,17 +1010,17 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == c429fa81bd16294d40b1dc2492ed2d6e2f53795e && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == bc2891467be41c827d76a48f43221d53ed10efff && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-combined"
           mkdir -m 0700 "$out" "$out/checks"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/combined-gate.py | cmp - "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/combined-gate.py scripts/qa/chaos-claw/combined-selectors.json | cmp - "$out/changed"
           git diff --check "$PARENT" HEAD
           qa=scripts/qa/chaos-claw
-          printf '%s\n' "52818219ed31f45553e3ed90c7b3c428e4a3b57ae3ae8e44671301ed09d09512  $qa/combined-resolutions.patch" "83896ec271551500f12a0201cddfa4ac06c5ad11343cf895fa2536baed479417  $qa/combined-gate.py" | sha256sum --check
+          printf '%s\n' "52818219ed31f45553e3ed90c7b3c428e4a3b57ae3ae8e44671301ed09d09512  $qa/combined-resolutions.patch" "f8a65655aa9befd210918a01d60dbdb27204b85c91f4c4968d7808537242c858  $qa/combined-gate.py" | sha256sum --check
           sha256sum .github/workflows/qa-profile-evidence.yml "$qa/combined-resolutions.patch" "$qa/combined-gate.py" > "$out/harness.sha256"
-          echo "7f2f3c5ef50817891244deac0777dc42c79554c62cf0107df4427ae58ac87a34  $qa/combined-selectors.json" | sha256sum --check
+          echo "c941568d7e36f07c2c01f01f28fdebcdc1e10542c0e06135ee4b693891293b2f  $qa/combined-selectors.json" | sha256sum --check
           cp "$qa/combined-selectors.json" "$RUNNER_TEMP/selectors.json"
           cp "$qa/combined-resolutions.patch" "$qa/combined-gate.py" "$RUNNER_TEMP/"
           cat > "$RUNNER_TEMP/cc-paths" <<'FILES'
@@ -1136,7 +1136,7 @@ jobs:
           test/qa-channel-message-tool-delivery.test.ts
           FILES
           mapfile -t paths < "$RUNNER_TEMP/cc-paths"
-          git archive --format=tar --output="$RUNNER_TEMP/framework.tar" c429fa81bd16294d40b1dc2492ed2d6e2f53795e -- "${paths[@]}"
+          git archive --format=tar --output="$RUNNER_TEMP/framework.tar" bc2891467be41c827d76a48f43221d53ed10efff -- "${paths[@]}"
           python3 -I -S - "$GITHUB_EVENT_PATH" "$RUNNER_TEMP" <<'PY'
           import base64,hashlib,json,lzma,pathlib,sys
           event=json.loads(pathlib.Path(sys.argv[1]).read_bytes())
@@ -1189,7 +1189,7 @@ jobs:
           test "$(git write-tree)" = e676058718b3d2e309cfd95151f25825adfd3353
           git diff --exit-code --quiet
           sha256sum --check "$out/inputs.sha256"
-          echo "83896ec271551500f12a0201cddfa4ac06c5ad11343cf895fa2536baed479417  $RUNNER_TEMP/combined-gate.py" | sha256sum --check
+          echo "f8a65655aa9befd210918a01d60dbdb27204b85c91f4c4968d7808537242c858  $RUNNER_TEMP/combined-gate.py" | sha256sum --check
           work=$(mktemp -d)
           OPENCLAW_BUN_CACHE_ROOT="$work/bun-cache" bash scripts/stage-openclaw-bun.sh "$RUNNER_TEMP/cc-lint-toolchain" linux x64
           corepack enable --install-directory "$work"

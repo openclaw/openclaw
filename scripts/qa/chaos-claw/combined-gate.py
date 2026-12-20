@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-MANIFEST_SHA = "7f2f3c5ef50817891244deac0777dc42c79554c62cf0107df4427ae58ac87a34"
+MANIFEST_SHA = "c941568d7e36f07c2c01f01f28fdebcdc1e10542c0e06135ee4b693891293b2f"
 HERE = Path(__file__).resolve()
 ROOT = Path.cwd().resolve()
 START = time.monotonic()
