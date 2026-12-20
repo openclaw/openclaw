@@ -13,7 +13,7 @@ import type {
   ForegroundSweep,
   RepositoryInventory,
 } from "./capacity-contract.js";
-import { WorktreePendingContentionError } from "./errors.js";
+import { WorktreePendingContentionError, WorktreeSlotLimitError } from "./errors.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { indexWorktreeEvictionDependencies } from "./gc-dependencies.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
@@ -28,7 +28,7 @@ import {
   readWorktreeCleanupState,
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
-import { worktreeCleanupProtection } from "./registry-retirement.js";
+import { workspaceByteLimitDeferral, worktreeCleanupProtection } from "./registry-retirement.js";
 import { worktreeForegroundSweep } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -46,7 +46,6 @@ const DEFAULT_WORKTREE_MAX_COUNT = 4096;
 const log = createSubsystemLogger("agents/worktrees");
 class WorktreeCountContention extends Error {}
 
-/** Admission serializes count changes; eviction retains only the selected checkout. */
 export function createWorktreeCapacityOwner({
   env,
   getConfig = getRuntimeConfig,
@@ -55,7 +54,6 @@ export function createWorktreeCapacityOwner({
   getConfig?: () => OpenClawConfig;
 }) {
   const configuredMaxCount = () => getConfig().worktreeMaxCount ?? DEFAULT_WORKTREE_MAX_COUNT;
-  // The creation/restore owner retains source custody through native settlement.
   async function admit(guard: WorktreeAllocationGuard): Promise<void> {
     const occupied = await readWorktreeSlotCount(env ?? process.env);
     guard.commitGuard();
@@ -88,7 +86,6 @@ export function createWorktreeCapacityOwner({
         await timeWorktreePreparationPhase("capacityReclamation", () =>
           makeRoom(params, activeSweep),
         );
-        // The allocation lease, not the sweep, grants a slot.
       }
     } finally {
       if (joined && --joined.users === 0) {
@@ -101,7 +98,6 @@ export function createWorktreeCapacityOwner({
     guard.signal?.throwIfAborted();
     guard.commitGuard?.();
     if (sweep.settled) {
-      // Share settlement and advisory inventory, never the leader's result or guard.
       await racePromiseWithAbortSignal(sweep.settled, guard.signal, (signal) => signal.reason);
       return;
     }
@@ -119,7 +115,6 @@ export function createWorktreeCapacityOwner({
     guard: WorktreeCapacityGuard,
     sweep: ForegroundSweep,
   ): Promise<void> {
-    // A pending creator can publish during planning; retain its wait/retry target.
     const pending = (await readPendingWorktrees(env ?? process.env)).find(
       ({ state }) => state === "pending",
     );
@@ -134,8 +129,6 @@ export function createWorktreeCapacityOwner({
       batch.occupied >= maxCount &&
       (await readWorktreeSlotCount(env ?? process.env)) >= maxCount
     ) {
-      // A concurrent creator that evicted our candidate now holds that slot pending:
-      // wait for it and retry instead of reporting the cap as exhausted.
       const contended =
         pending ??
         (await readPendingWorktrees(env ?? process.env)).find(({ state }) => state === "pending");
@@ -155,8 +148,9 @@ export function createWorktreeCapacityOwner({
       const nextStep = owners
         ? "Wait for active runs to finish or raise worktreeMaxCount in the Gateway configuration."
         : "Run openclaw worktrees gc to continue cleanup or raise worktreeMaxCount in the Gateway configuration.";
-      throw new Error(
+      throw new WorktreeSlotLimitError(
         `Managed worktree cap ${maxCount} reached${owners ? `; live owners: ${owners}` : ""}. ${nextStep}`,
+        owners ? "capacity-active-runs" : "capacity-cleanup",
       );
     }
   }
@@ -198,7 +192,9 @@ export function createWorktreeCapacityOwner({
           log.info(`Worktree eviction live-refused: ${record.id}; owner ${owner}`);
         }
       } else if (protection) {
-        progress.protect("limits", record.id, protection);
+        if (progress.start(record.id)) {
+          progress.protect("limits", record.id, protection);
+        }
       } else {
         idle.push(record);
       }
@@ -255,16 +251,11 @@ export function createWorktreeCapacityOwner({
         }
         break;
       }
-      // Allocation owns checkout and repository dependencies. An external checkout
-      // may keep its source or shared Git metadata inside this candidate.
-      // This is a dependency, not a failed attempt: revisit after a child retires.
       if (blocked(record.id)) {
         continue;
       }
       if (state.liveIds.has(record.id) && progress.start(record.id)) {
         try {
-          // Selection is advisory. The host claims removal atomically against run
-          // admission, then revalidates its claim immediately before worker writes.
           progress.result.eligibleCount += 1;
           attempted += 1;
           const disposition = await withWorktreeMutationLease(
@@ -293,7 +284,12 @@ export function createWorktreeCapacityOwner({
           }
         } catch (error) {
           guard.commitGuard?.();
-          progress.error("limits", error, record.id);
+          const byteLimit = workspaceByteLimitDeferral(error);
+          if (byteLimit) {
+            progress.protect("limits", record.id, byteLimit.reason);
+          } else {
+            progress.error("limits", error, record.id);
+          }
         }
       }
       state = await refresh();
@@ -379,7 +375,6 @@ export function createWorktreeCapacityOwner({
     const { records, progress, guard, checkpoint } = params;
     const result = progress.result;
     const maxCount = configuredMaxCount();
-    // Start at the cap; keep draining to the lower target across bounded batches.
     const target =
       maxCount < 32
         ? maxCount
@@ -389,7 +384,6 @@ export function createWorktreeCapacityOwner({
       result.limitsSatisfied = true;
       return;
     }
-    // Rank off the allocation lane; foreground creates may proceed between batches.
     const repositories = await prepareRepositories(
       records.filter((record) => record.removedAt === undefined),
       guard,

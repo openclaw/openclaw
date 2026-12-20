@@ -8,6 +8,7 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { readSqliteDatabaseWriteRevision } from "../../infra/sqlite-database-admission.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import {
   CONTENT_VERSION_KEY,
@@ -29,17 +30,18 @@ import type {
   AcpSessionRow,
 } from "./session-meta-read.types.js";
 
-/** Admission validates the marker before publishing metadata from the same statement. */
 export function prepareAcpSessionMetadataRead(
   command: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }>,
 ) {
   const keys = [...new Set(command.entries.flatMap((entry) => entry.keys))];
   let firstCohort: AcpSessionRow[] | undefined;
+  let firstCohortWriteRevision: number | undefined;
   let failed: { error: unknown } | undefined;
   return {
     readContentVersionRow(this: void, db: EngineConnection) {
       try {
         const database = getNodeSqliteKysely<Pick<DB, "acp_sessions" | "config_machine_state">>(db);
+        firstCohortWriteRevision = readSqliteDatabaseWriteRevision(db, { requireSettled: true });
         const rows = executeSqliteQuerySync(
           db,
           database
@@ -61,7 +63,6 @@ export function prepareAcpSessionMetadataRead(
             if (row.session_key === null) {
               return [];
             }
-            // A missing LEFT JOIN row makes all ACP fields nullable together.
             return [
               {
                 ...row,
@@ -85,8 +86,6 @@ export function prepareAcpSessionMetadataRead(
           ? { value_json: marker.content_version }
           : undefined;
       } catch (error) {
-        // A newer or malformed marker must keep its actionable refusal even if
-        // that version's ACP payload cannot be read by this build.
         failed = { error };
         return readStateSchemaContentVersionRow(db);
       }
@@ -95,7 +94,7 @@ export function prepareAcpSessionMetadataRead(
       if (failed) {
         throw failed.error;
       }
-      return readAcpSessionMetadata(db, command, keys, firstCohort);
+      return readAcpSessionMetadata(db, command, keys, firstCohort, firstCohortWriteRevision);
     },
   };
 }
@@ -128,7 +127,6 @@ function selectAcpResumeSessions(
   return rows
     .flatMap((row) => {
       const key = parseAcpDatabaseSessionKey(row.session_key);
-      // Point readers accept aliases; orphan metadata must not reattach through that coercion.
       return key?.agentId === agentId &&
         key.storeSessionKey === resolveSqliteSessionKey(key.storeSessionKey, agentId) &&
         !isInternalSessionEffectsKey(key.storeSessionKey) &&
@@ -166,9 +164,15 @@ function readAcpSessionMetadata(
   command: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }>,
   cohortKeys: readonly string[],
   firstCohort?: readonly AcpSessionRow[],
+  firstCohortWriteRevision?: number,
 ): Extract<AcpSessionReadResult, { type: "acpSessions.metadata" }> {
   const rows = new Map<string, AcpSessionRow>();
-  for (const row of selectAcpSessionRowsByKeys(db, cohortKeys, firstCohort)) {
+  for (const row of selectAcpSessionRowsByKeys(
+    db,
+    cohortKeys,
+    firstCohort,
+    firstCohortWriteRevision,
+  )) {
     rows.set(row.session_key, row);
   }
   return {

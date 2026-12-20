@@ -3,13 +3,11 @@ import type { ConfigWriteOptions } from "./io.types.js";
 type ConfigWriteAssertion = () => void;
 type AssertionRun = (checked: Set<ConfigWriteAssertion>) => void;
 
-// Provenance only; successful observations belong to one synchronous invocation.
 const composedAssertions = new WeakMap<ConfigWriteAssertion, AssertionRun>();
 
 function runAssertion(assertion: ConfigWriteAssertion, checked: Set<ConfigWriteAssertion>): void {
   const composed = composedAssertions.get(assertion);
   if (composed) {
-    // A retained guard must still expose a refusal latched after an earlier observation.
     composed(checked);
     return;
   }
@@ -19,7 +17,6 @@ function runAssertion(assertion: ConfigWriteAssertion, checked: Set<ConfigWriteA
   }
 }
 
-/** Compose live checks in order, sharing identical leaves only within this call. */
 export function composeConfigWriteAssertions(
   ...assertions: Array<ConfigWriteAssertion | undefined>
 ): ConfigWriteAssertion {
@@ -35,7 +32,6 @@ export function composeConfigWriteAssertions(
   return assertion;
 }
 
-/** Caller authority can narrow the captured destination, never replace it. */
 export function mergeConfigWriteOptions(
   prepared: ConfigWriteOptions,
   caller?: ConfigWriteOptions,
@@ -51,7 +47,6 @@ export function mergeConfigWriteOptions(
   return merged;
 }
 
-/** The physical writer retains lock authority after the caller's pre-commit work. */
 export function bindConfigWriteLockGuard(
   options: ConfigWriteOptions,
   sourceGuard: ConfigWriteAssertion | undefined,
@@ -72,7 +67,6 @@ export function bindConfigWriteLockGuard(
   };
 }
 
-/** Keep a refused operation terminal, even when another composition retained this guard. */
 export function createConfigWriteAuthorityGuard(
   ...assertions: Array<ConfigWriteAssertion | undefined>
 ): ConfigWriteAssertion {

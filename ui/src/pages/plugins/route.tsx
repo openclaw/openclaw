@@ -11,8 +11,6 @@ type PluginsSurface = "discovery" | "settings";
 function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: PluginsSurface) {
   return definePage({
     ...routePageSpec(routeId),
-    // Discovery consumes its inventory receipt once. Replaying the spent route before
-    // the new loader publishes would start a second inventory and overview read.
     gcTime: surface === "discovery" ? 0 : undefined,
     loaderDeps: (_context: ApplicationContext, location: RouteLocation) => {
       const routeLocation = pluginsRouteLocation(location);
@@ -36,7 +34,6 @@ function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: Plug
           gatewaySnapshot: { ...snapshot },
           generation: snapshot.pluginCapabilities?.generation,
           signal,
-          // Observe rejection now, even if navigation never adopts this page.
           result: snapshot.client.request<PluginListResult>("plugins.list", {}, { signal }).then(
             (value) => ({ value }),
             (error: unknown) => ({ error }),
@@ -48,7 +45,6 @@ function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: Plug
     component: async () => {
       const { PluginsPage } = await import("./plugins-page.tsx");
       if (surface === "settings") {
-        // Let module evaluation finish its task before replacing the previous page.
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 0);
         });

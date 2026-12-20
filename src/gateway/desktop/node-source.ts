@@ -19,7 +19,6 @@ type NodeDesktopSession = {
   active: Set<ActiveNodeDesktopStream>;
 };
 
-/** Combines node command policy, ticket redemption, and desktop session ownership. */
 export function createNodeDesktopService(params: {
   getConfig: () => OpenClawConfig;
   nodeRegistry: NodeRegistry;
@@ -169,8 +168,6 @@ export function createNodeDesktopService(params: {
             timeoutMs: 0,
             onProgress: () => {},
             signal,
-            // Pairing resolution yields before dispatch. Recheck this exact desktop
-            // owner and live command policy at the transport's final admission edge.
             isDispatchAuthorized: () =>
               !active.stopped &&
               sessions.get(request.nodeId) === session &&

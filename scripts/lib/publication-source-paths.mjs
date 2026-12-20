@@ -1,5 +1,3 @@
-// Acquisition includes the producer's committed runtime and policy inputs. The producer
-// remains responsible for verifying its executing bootstrap, fixed imports and YAML bytes.
 export const publicationSourceToolingPaths = new Set([
   "scripts/lib/publication-source-paths.mjs",
   "package.json",

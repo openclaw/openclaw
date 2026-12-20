@@ -1,5 +1,18 @@
-/** Provider transport implementations and transport-specific compatibility helpers. */
-export * from "./transports/anthropic-payload-policy.js";
+export {
+  applyAnthropicContextManagementToRequest,
+  applyAnthropicEphemeralCacheControlMarkers,
+  applyAnthropicPayloadPolicyToParams,
+  applyAnthropicRequestCacheControl,
+  buildAnthropicSystemBlocks,
+  isAnthropicServerToolClearingEnabled,
+  isDirectAnthropicModel,
+  logAnthropicContextEdits,
+  resolveAnthropicCacheOptions,
+  resolveAnthropicEphemeralCacheControl,
+  resolveAnthropicPayloadPolicy,
+  resolveAnthropicRequestBetaHeader,
+  supportsAnthropicServerSideFallback,
+} from "./transports/anthropic-payload-policy.js";
 export * from "./transports/anthropic-transport-stream.js";
 export { resolveCompletionTokenReservation } from "./transports/anthropic-transport-options.js";
 export * from "./transports/deepseek-text-filter.js";

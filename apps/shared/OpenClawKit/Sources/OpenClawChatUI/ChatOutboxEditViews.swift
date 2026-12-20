@@ -14,6 +14,11 @@ struct ChatOutboxMessageActions: View {
             } label: {
                 chatActionLabel("Try Again", systemImage: "arrow.clockwise")
             }
+            #if os(iOS)
+            .accessibilityHint(
+                    Text("Sends this message again. It may arrive twice if it already went through."),
+                    isEnabled: self.state == .failed(reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError))
+            #endif
         }
         if self.viewModel.canEditOutboxMessage(self.messageID) {
             Button {
@@ -29,7 +34,11 @@ struct ChatOutboxMessageActions: View {
             Button(role: .destructive) {
                 self.viewModel.deleteOutboxMessage(self.messageID)
             } label: {
+                #if os(iOS)
+                chatActionLabel(self.state.isFailed ? Text("Discard") : Text("Delete"), systemImage: "trash")
+                #else
                 chatActionLabel("Delete", systemImage: "trash")
+                #endif
             }
         }
     }

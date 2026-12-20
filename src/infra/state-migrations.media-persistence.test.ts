@@ -118,7 +118,7 @@ const media = (...entries: Record<string, unknown>[]) => ({
 const expectNoMigration = async (env: NodeJS.ProcessEnv) =>
   expect(await migrate({ env })).toEqual({ changes: [], warnings: [] });
 
-it.each([undefined, "full"] as const)("honors %s during pre-v17 media migration", async (mode) => {
+it.each(["quick", "full"] as const)("honors %s during pre-v17 media migration", async (mode) => {
   const message = { role: "user", content: "preserved", MediaPath: "/media/image.png" };
   const { env, databasePath: pathname } = fixture(
     { media: [event(message, { id: "kept", timestamp: 1 })] },
@@ -145,7 +145,7 @@ it.each([undefined, "full"] as const)("honors %s during pre-v17 media migration"
       __openclaw: { media: [{ path: message.MediaPath }] },
     });
     const requests = checks.mock.calls.filter(([file]) => file === pathname).map((call) => call[5]);
-    expect([...new Set(requests.map((check) => check?.check))]).toEqual([mode ?? "quick"]);
+    expect([...new Set(requests.map((check) => check?.check))]).toEqual([mode]);
     if (mode === "full") {
       expect(hostQueries.some((query) => /\bPRAGMA\s+quick_check\b/iu.test(query))).toBe(false);
     } else {
@@ -175,7 +175,6 @@ it("renews maintenance while a synchronous transcript scan outlasts its lease", 
     .mockImplementation((options, run) => originalLease({ ...options, leaseMs: 3_000 }, run));
   using prepareSpy = interceptStatements((_database, sql, statement) => {
     if (sql.includes('from "transcript_events"') && sql.includes('as "event_json"')) {
-      // Native payload hydration blocks the parent while its independent heartbeat renews.
       const delay = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 70);
       const all = statement.all.bind(statement);
       statement.all = () =>
@@ -338,7 +337,7 @@ it("cancels pending integrity before migrating the agent schema", async () => {
         });
       });
     });
-  const migration = withSqliteReadOnlyWorkerScope(() => migrate({ env }), {
+  const migration = withSqliteReadOnlyWorkerScope(() => migrate({ env, integrityCheck: "quick" }), {
     signal: controller.signal,
     deadlineOwnedByCaller: false,
   });
@@ -419,7 +418,6 @@ it("rewrites every active shape and trajectory snapshot, migrates mixed archives
   );
   {
     using database = openDatabase(databasePath);
-    // Individually safe timestamps must not overflow an aggregate migration fingerprint.
     database
       .prepare("UPDATE transcript_events SET created_at = ?")
       .run(Math.floor(Number.MAX_SAFE_INTEGER / 2) + 100);
@@ -549,7 +547,7 @@ it("rewrites every active shape and trajectory snapshot, migrates mixed archives
     using checks = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
     using reads = vi.spyOn(DatabaseSync.prototype, "prepare");
     await expectNoMigration(env);
-    expect(checks.mock.calls.filter(([pathname]) => pathname === databasePath)).toHaveLength(1);
+    expect(checks.mock.calls.filter(([pathname]) => pathname === databasePath)).toEqual([]);
     expect(
       reads.mock.calls.filter(
         ([query]) =>

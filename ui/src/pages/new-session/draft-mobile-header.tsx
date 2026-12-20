@@ -10,7 +10,6 @@ import {
 } from "./incognito-control-view.tsx";
 import type { NewSessionPageOwner, NewSessionPageProps } from "./new-session-page-owner.ts";
 
-/** Chat's phone header. Draft, incognito and search hold the session controls' place. */
 export function DraftMobileHeader(props: {
   page: () => NewSessionPageOwner;
   shell: NewSessionPageProps;

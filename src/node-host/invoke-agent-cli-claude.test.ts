@@ -140,7 +140,7 @@ function expectSuccessfulRun(result: RunResult | undefined) {
 async function invokeWithNativeAuth(
   source: string,
   inheritedEnv: Record<string, string>,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   setRuntimeConfigSnapshot({ tools: { exec: { security: "full", ask: "off" } } });
   const { executable, runArgv } = await nativeCliFixture(source);
@@ -166,8 +166,6 @@ async function invokeWithNativeAuth(
 }
 
 async function executableScript(source: string, version = "2.1.299"): Promise<string> {
-  // realpath: macOS tmpdir is a /var -> /private/var symlink and the approval
-  // plan canonicalizes argv[0]; raw mkdtemp paths pass on Linux but fail here.
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-")));
   tempDirs.push(dir);
   const file = path.join(dir, "claude-test.cjs");
@@ -182,11 +180,8 @@ async function executableScript(source: string, version = "2.1.299"): Promise<st
 async function nativeCliFixture(source: string) {
   const script = await executableScript(source);
   if (process.platform !== "win32") {
-    // Keep the installed runtime's loader paths; POSIX can approve the script itself.
     return { executable: script, runArgv: [process.execPath, script] };
   }
-  // Approval needs a distinct native CLI identity, but execution stays on the installed
-  // runtime so teardown never races a launched copy that Windows still has locked.
   const executable = path.join(path.dirname(script), "claude-test.exe");
   await fs.copyFile(process.execPath, executable);
   return { executable, runArgv: [process.execPath, script] };
@@ -202,7 +197,6 @@ function runCommand(
     client: client([]),
     frame: frame(request),
     request,
-    // Run synthetic scripts with this runtime without relying on platform script dispatch.
     argv: [process.execPath, executable, ...request.argv],
     cwd: undefined,
     env: process.env as Record<string, string>,
@@ -268,7 +262,6 @@ describe("Claude CLI node command", () => {
       const reply = invocationResult(calls);
       const progress = progressText(calls);
       expect(staged).toBe(1);
-      // The launch was admitted before staging; a later revoke applies to the next command.
       expect(existsSync(marker)).toBe(true);
       expect(reply?.ok).toBe(true);
       expect(progress).toBe("approved\n");
@@ -280,8 +273,6 @@ describe("Claude CLI node command", () => {
     { argv: ["--model"], error: "requires a value" },
     { argv: ["--mcp-config", "/tmp/mcp.json"], error: "unsupported Claude CLI argument" },
     { argv: ["--allowedTools", "Bash"], error: "unsupported Claude CLI argument" },
-    // Tool policy must arrive as one comma-joined value; the multi-token
-    // variadic form fails closed instead of parsing partially.
     { argv: ["--disallowedTools", "Bash", "Edit"], error: "unsupported Claude CLI argument" },
     {
       argv: ["-p", "--resume", "--dangerously-skip-permissions"],
@@ -439,23 +430,24 @@ process.stdout.write(JSON.stringify({
     },
   );
 
-  it("streams stdin-driven stdout and cleans up a node-local system prompt file", async () => {
+  it.each(["--session-id", "--resume"])("refreshes the prompt file with %s", async (flag) => {
     const executable = await executableScript(`
 const fs = require("node:fs");
-const promptFlag = process.argv.indexOf("--append-system-prompt-file");
-const promptPath = process.argv[promptFlag + 1];
+const argv = process.argv.slice(2);
+const promptPath = argv[argv.findIndex((arg) => arg.endsWith("system-prompt-file")) + 1];
 const systemPrompt = fs.readFileSync(promptPath, "utf8");
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
-  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input, argv }) + "\\n");
   process.stderr.write("node stderr\\nprompt=" + promptPath + "\\ncontent=" + systemPrompt);
 });`);
     const calls: Calls = [];
+    const argv = ["-p", flag, "node-session"];
     const result = await runCommand(
       executable,
-      { stdin: "hello from gateway", systemPrompt: "node system prompt" },
+      { argv, stdin: "hello from gateway", systemPrompt: "node system prompt" },
       { client: client(calls) },
     );
     expectSuccessfulRun(result);
@@ -466,14 +458,22 @@ process.stdin.on("end", () => {
     expect(result.stderr).toContain("content=node system prompt");
     const promptPath = result.stderr.match(/^prompt=(.+)$/mu)?.[1];
     expect(promptPath).toBeTruthy();
-    await expect(fs.stat(promptPath ?? "")).rejects.toThrow();
+    const parsed = JSON.parse(progress) as { argv: string[] };
+    expect(parsed.argv).toEqual([
+      ...argv,
+      "--system-prompt-file",
+      promptPath,
+      "--system-prompt-snapshot",
+      "off",
+    ]);
+    await expect(fs.stat(promptPath ?? "")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.for(["job-unavailable", "job-create-failed", "job-observation-failed"] as const)(
     "retains prompt artifacts and command success after %s certification",
     async (reason, { signal }) => {
       const executable = await executableScript(
-        'process.stderr.write(process.argv[process.argv.indexOf("--append-system-prompt-file") + 1]);',
+        'process.stderr.write(process.argv[process.argv.indexOf("--system-prompt-file") + 1]);',
       );
       const certification: ProcessExtinctionResult =
         reason === "job-unavailable"
@@ -581,7 +581,7 @@ await awaitRelease(${JSON.stringify(marker)}, "read");
 writeFileSync(${JSON.stringify(marker)}, readFileSync(process.argv[1], "utf8"));`;
         const executable = await executableScript(`
 const { spawn } = require("node:child_process");
-const prompt = process.argv[process.argv.indexOf("--append-system-prompt-file") + 1];
+const prompt = process.argv[process.argv.indexOf("--system-prompt-file") + 1];
 const child = spawn(process.execPath, ["--input-type=module", "-e",
   ${JSON.stringify(descendant)}, prompt
 ], { stdio: ["ignore", "ignore", "ignore", 3] });
@@ -597,7 +597,6 @@ process.stdout.write(JSON.stringify({ type: "result", result: prompt }) + "\\n")
             }
           });
           const spawning = observeSpawn();
-          // This test owns descendant lifetime; fixture startup does not advance command deadlines.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           try {
             const result = await withinTest(
@@ -616,7 +615,6 @@ process.stdout.write(JSON.stringify({ type: "result", result: prompt }) + "\\n")
 
             await expect(fs.readFile(promptPath, "utf8")).resolves.toBe("descendant-owned prompt");
             receipts.release(marker, "read");
-            // Removal follows certified descendant extinction, after its synchronous marker write.
             await withinTest(removed.promise, signal);
             expect(await fs.readFile(marker, "utf8")).toBe("descendant-owned prompt");
             await expect(fs.stat(promptPath)).rejects.toThrow();
@@ -657,7 +655,6 @@ process.stdout.write(Buffer.concat([
 
     const progress = progressText(calls);
     expect(progress.startsWith(`${"x".repeat(199_997)}�A`)).toBe(true);
-    // OUTPUT_CAP_BYTES + TERMINAL_EVENT_MAX_BYTES from invoke-agent-cli-claude.ts.
     expect(progressBytes).toBeLessThanOrEqual(200_000 + 1024 * 1024);
     expect(progress).toContain('"session_id":"tail-session"');
     expect(result.truncated).toBe(true);
@@ -689,7 +686,6 @@ process.stdout.write(Buffer.concat([
       }
       const run = await recorded.value;
       const exit = await run.wait();
-      // Preserve an observed native code; 124 is only the missing-code timeout fallback.
       expect(result).toMatchObject({
         exitCode: exit.exitCode ?? 124,
         timedOut: true,

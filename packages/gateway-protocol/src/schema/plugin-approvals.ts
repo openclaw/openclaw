@@ -4,21 +4,12 @@ import { ApprovalChannelReviewerSchema, ApprovalScopeSchema } from "./approvals.
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/**
- * Plugin approval schemas.
- *
- * These payloads cross from plugin/tool execution into reviewer-facing UI, so
- * title, description, decision set, and timeout limits are part of the public
- * gateway contract.
- */
 const MAX_PLUGIN_APPROVAL_TIMEOUT_MS = 600_000;
 const PLUGIN_APPROVAL_TITLE_MAX_LENGTH = 80;
 const PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH = 512;
 
 type SingleTypeSchema = TSchema & { type: string; enum?: readonly (string | null)[] };
 
-// A JSON Schema type array preserves concrete generated client types while
-// accepting explicit null as the same optional-metadata state as omission.
 function nullableMetadata<T extends SingleTypeSchema>(schema: T) {
   return Type.Unsafe<Static<T> | null>({
     ...schema,
@@ -27,7 +18,6 @@ function nullableMetadata<T extends SingleTypeSchema>(schema: T) {
   });
 }
 
-/** Approval request raised by a plugin before a sensitive tool action proceeds. */
 export const PluginApprovalRequestParamsSchema = closedObject({
   pluginId: Type.Optional(nullableMetadata(NonEmptyString)),
   title: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_TITLE_MAX_LENGTH }),
@@ -96,14 +86,11 @@ export const PluginApprovalRequestParamsSchema = closedObject({
   twoPhase: Type.Optional(Type.Boolean()),
 });
 
-/** Reviewer decision payload resolving one pending plugin approval request. */
 export const PluginApprovalResolveParamsSchema = closedObject({
   id: NonEmptyString,
   decision: NonEmptyString,
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
 });
 
-// Owner-local wire types derived directly from local schema consts so the
-// public plugin-sdk declaration graph never pulls in the ProtocolSchemas registry.
 export type PluginApprovalRequestParams = Static<typeof PluginApprovalRequestParamsSchema>;
 export type PluginApprovalResolveParams = Static<typeof PluginApprovalResolveParamsSchema>;

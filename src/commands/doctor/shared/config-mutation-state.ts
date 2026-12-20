@@ -3,24 +3,17 @@ import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolut
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
 export type DoctorConfigMutationState = {
-  /** Config currently used for command execution. */
   cfg: OpenClawConfig;
-  /** Best candidate config after pending doctor mutations. */
   candidate: OpenClawConfig;
-  /** True when candidate differs from the persisted/effective config path. */
   pendingChanges: boolean;
-  /** User-facing fix hints printed when preview mode leaves changes unapplied. */
   fixHints: string[];
 };
 
 export type DoctorConfigMutationResult = {
-  /** Candidate config after the mutation. */
   config: OpenClawConfig;
-  /** User-facing change lines; empty means no mutation should be applied. */
   changes: string[];
 };
 
-/** Apply a config mutation to doctor state, writing cfg only in repair mode. */
 export function applyDoctorConfigMutation(params: {
   state: DoctorConfigMutationState;
   mutation: DoctorConfigMutationResult;

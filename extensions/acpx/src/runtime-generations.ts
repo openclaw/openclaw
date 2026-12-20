@@ -1,4 +1,3 @@
-/** Runtime generations and physical-record cleanup custody for ACPX resets. */
 import type { AcpxRuntime as BaseAcpxRuntime } from "acpx/runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { AcpRuntimeError } from "../runtime-api.js";
@@ -10,8 +9,6 @@ import {
 
 export class AcpxGenerationRegistry {
   private readonly generations = new Map<string, AcpxGeneration>();
-  // The shared runtime can still hold a retired owner. Retain only resource
-  // isolation after ordinary close, not a private runtime or full record.
   private readonly isolatedSessionResources = new Set<string>();
   private readonly privateDelegates = new Set<BaseAcpxRuntime>();
   private readonly retiringDelegates = new WeakSet<BaseAcpxRuntime>();
@@ -36,7 +33,6 @@ export class AcpxGenerationRegistry {
   }
 
   fromCaptured(resource: string, captured: AcpxGeneration | undefined): AcpxGeneration {
-    // Handles may cross plugin instances, but process-local custody may not.
     return captured?.owner === this.generationOwner ? captured : this.currentGeneration(resource);
   }
 
@@ -59,7 +55,6 @@ export class AcpxGenerationRegistry {
       throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.");
     }
     if (!generation.delegate) {
-      // Reset successors need isolation from the prior runtime's queued work.
       generation.delegate =
         generation.afterReset || isolate ? this.createDelegate() : this.delegate;
       generation.nativeTools = nativeTools;
@@ -101,7 +96,6 @@ export class AcpxGenerationRegistry {
   }
 
   async runAdmission<T>(generation: AcpxGeneration, run: () => Promise<T>): Promise<T> {
-    // Queued callers already captured this generation; the first failure cannot retire it under them.
     generation.pendingAdmissions += 1;
     try {
       return await generation.ensureQueue.enqueue(generation.resource, async () => {
@@ -136,8 +130,6 @@ export class AcpxGenerationRegistry {
       return;
     }
     generation.provisionalOwner = undefined;
-    // Release only this admission's private clients. Logical close also cancels
-    // record-wide work and writes closed state to the store shared with siblings.
     if (
       generation.delegate === this.delegate ||
       this.isStopping ||
@@ -168,9 +160,7 @@ export class AcpxGenerationRegistry {
     try {
       await delegate.shutdown();
       this.privateDelegates.delete(delegate);
-    } catch {
-      // Retain failed cleanup for service shutdown.
-    }
+    } catch {}
   }
 
   retainGenerationOperation(
@@ -208,7 +198,6 @@ export class AcpxGenerationRegistry {
       generation.records.size === 0 &&
       this.isRegistered(generation)
     ) {
-      // Empty reads and failed admissions own no reset intent or persistent-state mutation.
       generation.retired = true;
       this.generations.delete(generation.resource);
     }

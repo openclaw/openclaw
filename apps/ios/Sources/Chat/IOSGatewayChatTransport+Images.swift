@@ -107,7 +107,7 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
         gatewayID: String) async throws -> (OpenClawChatMediaData, OpenClawChatImageVariant)
     {
         if let source = OpenClawChatInboundMedia.canonicalSource(artifactID) {
-            guard let media = try await self.sourceResourceLoader?.inboundImage(
+            guard let media = try await self.sourceResourceLoader?.inboundMedia(
                 source,
                 original: variant == .original,
                 compactThumbnail: variant == .thumbnail,

@@ -1,9 +1,12 @@
-// Normalizes cron result and notification payloads before custody, TTS, or transport.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
+import { matchDeliveryAudioDirectiveEnd } from "../../utils/directive-tags.js";
+import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
 
 type CronChannelTransform = {
   apply: (payload: ReplyPayload) => ReplyPayload | null;
@@ -105,15 +108,15 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   return { kind: "deliver", payload: payloads };
 }
 
-/**
- * Heads the first text payload with the job's name (id when unnamed) so an announced
- * result says which automation produced it. A payload without text stays unlabeled:
- * a label alone must never count as the delivered report.
- */
+/** Heads the first text payload with `[job name]` when `cron.labelResults` is on. */
 export function labelCronDeliveryPayloads(
   payloads: ReplyPayload[],
   job: { id: string; name?: string },
+  cfg: Pick<OpenClawConfig, "cron"> | undefined,
 ): ReplyPayload[] {
+  if (cfg?.cron?.labelResults !== true) {
+    return payloads;
+  }
   const index = payloads.findIndex(
     (payload) =>
       Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
@@ -123,9 +126,30 @@ export function labelCronDeliveryPayloads(
     return payloads;
   }
   const payload = payloads[index]!;
-  const directives = /^(?:\s*\[\[[^\]]*\]\])*/.exec(payload.text ?? "")?.[0] ?? "";
-  const body = (payload.text ?? "").slice(directives.length).trimStart();
-  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]\n${body}`;
+  const source = payload.text ?? "";
+  const codeRegions = findCodeRegions(source);
+  const readReply = createInlineReplyTagReader(source);
+  let offset = 0;
+  while (offset < source.length) {
+    const start = offset + (source.slice(offset).match(/^\s*/)?.[0].length ?? 0);
+    if (isInsideCode(start, codeRegions) || !source.startsWith("[[", start)) {
+      break;
+    }
+    const end = matchDeliveryAudioDirectiveEnd(source, start) ?? readReply(start)?.end;
+    if (end === undefined) {
+      break;
+    }
+    offset = end;
+  }
+  const rest = source.slice(offset);
+  const restTrimmed = rest.trimStart();
+  const contentStart = offset + (rest.length - restTrimmed.length);
+  const leadingCode = codeRegions.find(
+    (region) => region.block && region.start <= contentStart && contentStart < region.end,
+  );
+  const body = leadingCode ? source.slice(Math.max(offset, leadingCode.start)) : restTrimmed;
+  const separator = leadingCode && /^[\t ]/.test(body) ? "\n\n" : "\n";
+  const text = `${source.slice(0, offset)}[${normalizeOptionalString(job.name) ?? job.id}]${separator}${body}`;
   const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
   return payloads.map((entry, at) => {
     if (at === index) {
@@ -141,12 +165,6 @@ export function labelCronDeliveryPayloads(
   });
 }
 
-/**
- * Appends the Control UI run-inspection link to the last visible payload.
- * Callers invoke this only after silent-reply suppression so a link cannot turn
- * a silent or empty run into a visible announcement; the payload is replaced
- * rather than mutated because payload objects can be aliased by the caller.
- */
 export function appendCronRunInspectionLink(
   payloads: ReplyPayload[],
   inspectionUrl: string | undefined,
@@ -157,9 +175,6 @@ export function appendCronRunInspectionLink(
     return payloads;
   }
   const payload = payloads[index]!;
-  // These channels render Markdown links natively without replacing the reply
-  // with a card or competing with its existing interactive controls. Encode
-  // Markdown URL delimiters so configured origins/base paths stay one link.
   const link =
     channel === "telegram" || channel === "discord"
       ? `[Inspect run](${inspectionUrl.replace(/[()]/g, (char) => (char === "(" ? "%28" : "%29"))})`

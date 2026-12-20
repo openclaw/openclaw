@@ -80,7 +80,6 @@ export function installAuthorityProofKernel() {
   return { kernel: () => kernel, harness: () => harness };
 }
 
-/** Configure the provider of the pinned proof model, as a real Gateway's catalog would carry it. */
 export async function configureProofModelProvider() {
   const [{ refreshPreparedModelRuntimeSnapshots }, config] = await Promise.all([
     import("../agents/prepared-model-runtime.js"),
@@ -176,11 +175,9 @@ export function installAgentAuthorityProofFixture() {
 
   return async (options?: { imageCapable?: true }) => {
     const context = getContext();
-    // Pin the roster/model instead of relying on implicit-main migration or catalog defaults.
     testState.agentsConfig = { entries: { main: {} } };
     testState.agentConfig = { model: { primary: "anthropic/claude-opus-4-6" } };
     if (options?.imageCapable) {
-      // Keep catalog preparation and media writing real; only inference is mocked.
       await configureProofModelProvider();
     }
     await prepareGatewayReplyRuntimeForTest();
@@ -254,7 +251,6 @@ export function installAgentAuthorityProofFixture() {
       },
       stop: () =>
         dispatchGatewayMethodInProcessRaw("chat.abort", { sessionKey, runId }, dispatchOptions),
-      // Use the real RPC handler/commit guard. Null source proves ordinary-call compatibility.
       dispatch: (request: Record<string, unknown>, source: Caller | null = owner) => {
         const pending = dispatchGatewayMethodInProcessRaw(
           "agent",

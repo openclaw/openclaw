@@ -1,4 +1,3 @@
-// Pure `gateway run` flag checks, shared by run.ts and the pre-bootstrap config guard.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayAuthMode, GatewayTailscaleMode } from "../../config/config.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
@@ -34,7 +33,6 @@ export function refuseGatewayRunOption(runtime: RuntimeEnv, message: string): vo
   runtime.exit(1);
 }
 
-/** Returns the first invalid-flag error, checking only CLI values (config is not loaded yet). */
 export function findGatewayRunFlagError(opts: GatewayRunFlagOpts): string | undefined {
   const wsLog = opts.compact ? "compact" : toOptionString(opts.wsLog);
   if (wsLog !== undefined && wsLog !== "auto" && wsLog !== "compact" && wsLog !== "full") {

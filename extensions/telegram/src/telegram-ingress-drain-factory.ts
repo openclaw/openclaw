@@ -11,6 +11,7 @@ import { openTelegramIngressQueue } from "./telegram-ingress-spool.js";
 import { readTelegramWidgetQueryId, telegramWidgetApi } from "./widgets/widget-bot-api.js";
 
 type TelegramSpooledBot = {
+  nativeCommandNames?: ReadonlyMap<string, string>;
   handleUpdate: (update: never) => Promise<void>;
   api: {
     answerCallbackQuery: (callbackQueryId: string) => Promise<unknown>;
@@ -30,10 +31,6 @@ type CreateTelegramTransportIngressMonitorParams = {
   abortSignal?: AbortSignal;
 };
 
-/**
- * One monitor for polling + webhook: channel-owned append, shared claim →
- * dispatch with turnAdoptionLifecycle → complete at adoption.
- */
 export function createTelegramTransportIngressMonitor(
   params: CreateTelegramTransportIngressMonitorParams,
 ) {
@@ -47,16 +44,13 @@ export function createTelegramTransportIngressMonitor(
     getConfig: getRuntimeConfig,
     accountId: params.accountId,
     botInfo: params.botInfo,
+    nativeCommandNames: params.bot.nativeCommandNames,
     adoptionStallTimeoutMs,
     ...(params.pollIntervalMs === undefined ? {} : { pollIntervalMs: params.pollIntervalMs }),
     ...(params.onLog ? { onLog: params.onLog } : {}),
     ...(params.onError ? { onError: params.onError } : {}),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
-    // Core runs this after append commit and before dispatch, so callback acknowledgement
-    // cannot erase Telegram's redelivery path or wait behind the handler lane.
     onDurableAdmission: (update, context) => {
-      // A widget waits at most 15 seconds for an answer. Acknowledge receipt now; the agent's
-      // result reaches the widget later as a state edit.
       const widgetQueryId = readTelegramWidgetQueryId(update);
       if (widgetQueryId && context.isNew) {
         void telegramWidgetApi(params.bot.api)
@@ -75,8 +69,6 @@ export function createTelegramTransportIngressMonitor(
       void startTelegramCallbackQueryAnswer(params.bot, callbackQueryId, context.isNew);
     },
     dispatch: async (update) => {
-      // grammY returns void, so carry its middleware-owned outcome back to durable ingress.
-      // The spooled lifecycle remains on its existing frame for complete-at-adoption.
       const { result } = await runWithTelegramUpdateProcessingFrame(async () => {
         await params.bot.handleUpdate(update as never);
       });

@@ -43,7 +43,6 @@ export type DiscordMessagingActionOptions = {
   mediaAccess?: ChannelMessageActionContext["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
-  /** Originating invocation cancellation for REST work that has not been issued yet. */
   callerSignal?: AbortSignal;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   readContext?: {
@@ -140,8 +139,6 @@ async function resolveDiscordReadAncestry(params: {
   const ancestors: DiscordReadAncestor[] = [];
   const visited = new Set([params.channelId]);
   let parentId = params.parentId;
-  // Discord hierarchy is bounded at thread -> channel -> category. Preserve
-  // that bound so malformed metadata cannot expand authorization-time I/O.
   for (let depth = 0; parentId && depth < 2; depth++) {
     if (visited.has(parentId)) {
       return { ancestors, complete: false };
@@ -303,13 +300,12 @@ export function createDiscordMessagingActionContext(params: {
       cfg: params.cfg,
       accountId,
       extra: {
-        // Every messaging action keeps the caller's cancellation for its REST calls.
         ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
         ...extra,
       },
     });
   const resolvedReactionAccountId = accountId ?? resolveDefaultDiscordAccountId(params.cfg);
-  const isCurrentReadTarget = (channelId: string): boolean => {
+  const currentReadChannelId = ((): string | undefined => {
     const requesterAccountId = currentReadContext?.requesterAccountId?.trim();
     const currentChannelId = currentReadContext?.currentChannelId?.trim();
     if (
@@ -318,14 +314,15 @@ export function createDiscordMessagingActionContext(params: {
       !currentChannelId ||
       normalizeAccountId(requesterAccountId) !== normalizeAccountId(resolvedReactionAccountId)
     ) {
-      return false;
+      return undefined;
     }
     try {
-      return resolveDiscordChannelId(currentChannelId) === channelId;
+      return resolveDiscordChannelId(currentChannelId);
     } catch {
-      return false;
+      return undefined;
     }
-  };
+  })();
+  const isCurrentReadTarget = (channelId: string): boolean => currentReadChannelId === channelId;
   const reactionRuntimeOptions = createDiscordRuntimeAccountContext({
     cfg: params.cfg,
     accountId: resolvedReactionAccountId,
@@ -415,8 +412,6 @@ export function createDiscordMessagingActionContext(params: {
           channelSlug: target.channelSlug,
         }));
     if (!target.metadataKnown) {
-      // Without provider metadata, the target might be a guild channel, DM, or
-      // group DM. Every plausible scope must allow it before provider content reads.
       return (
         groupPolicy !== "disabled" &&
         directDmEnabled &&
@@ -437,6 +432,56 @@ export function createDiscordMessagingActionContext(params: {
     }
     return groupPolicy !== "disabled" && isDiscordGuildReadTargetVisible(guildInfo, target);
   };
+  const assertReadTargetAllowed: DiscordMessagingActionContext["assertReadTargetAllowed"] = async ({
+    guildId,
+    channelId,
+    requireGuildMetadata,
+  }) => {
+    const targetChannelId = resolveDiscordChannelId(channelId);
+    const target = await resolveReadTargetContext(targetChannelId);
+    if (requireGuildMetadata && (!guildId || !target.metadataKnown || target.guildId !== guildId)) {
+      throw new Error("Discord active thread parent metadata is unavailable.");
+    }
+    const currentConversation = isCurrentReadTarget(targetChannelId);
+    if (guildId && target.metadataKnown && target.guildId !== guildId) {
+      throw new Error("Discord read target channel is not allowed.");
+    }
+    const targetGuildId = guildId || target.guildId;
+    const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
+    const allowedWithoutGuild =
+      !targetGuildId &&
+      !target.metadataKnown &&
+      Object.values(guilds ?? {}).some((candidateGuildInfo) =>
+        isDiscordReadTargetAllowedInGuild({
+          groupPolicy,
+          guildInfo: candidateGuildInfo ?? null,
+          target,
+        }),
+      );
+    if (
+      (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
+      (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
+    ) {
+      return;
+    }
+    const allowed = targetGuildId
+      ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
+      : allowedWithoutGuild;
+    if (!allowed) {
+      throw new Error("Discord read target channel is not allowed.");
+    }
+  };
+  const describeSearchChannelTargetRequired = async (guildId: string): Promise<string> => {
+    const required =
+      "Discord message search requires channelId or channelIds so each read target can be authorized.";
+    if (currentReadChannelId) {
+      try {
+        await assertReadTargetAllowed({ guildId, channelId: currentReadChannelId });
+        return `${required} Retry with channelId "${currentReadChannelId}" to search this conversation.`;
+      } catch {}
+    }
+    return `${required} Retry with channelId or channelIds set to ids of channels this bot can read in this server.`;
+  };
   return {
     action: params.action,
     params: params.input,
@@ -452,47 +497,7 @@ export function createDiscordMessagingActionContext(params: {
           required: true,
         }),
       ),
-    assertReadTargetAllowed: async ({ guildId, channelId, requireGuildMetadata }) => {
-      const targetChannelId = resolveDiscordChannelId(channelId);
-      const target = await resolveReadTargetContext(targetChannelId);
-      if (
-        requireGuildMetadata &&
-        (!guildId || !target.metadataKnown || target.guildId !== guildId)
-      ) {
-        throw new Error("Discord active thread parent metadata is unavailable.");
-      }
-      const currentConversation = isCurrentReadTarget(targetChannelId);
-      if (guildId && target.metadataKnown && target.guildId !== guildId) {
-        throw new Error("Discord read target channel is not allowed.");
-      }
-      const targetGuildId = guildId || target.guildId;
-      const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
-      // Known non-guild targets must never borrow a guild wildcard or channel
-      // allowlist. Unknown metadata may use only the helper's fail-closed,
-      // stable-ID path while every plausible non-guild scope remains enabled.
-      const allowedWithoutGuild =
-        !targetGuildId &&
-        !target.metadataKnown &&
-        Object.values(guilds ?? {}).some((candidateGuildInfo) =>
-          isDiscordReadTargetAllowedInGuild({
-            groupPolicy,
-            guildInfo: candidateGuildInfo ?? null,
-            target,
-          }),
-        );
-      if (
-        (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
-        (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
-      ) {
-        return;
-      }
-      const allowed = targetGuildId
-        ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
-        : allowedWithoutGuild;
-      if (!allowed) {
-        throw new Error("Discord read target channel is not allowed.");
-      }
-    },
+    assertReadTargetAllowed,
     assertGuildReadTargetAllowed: async ({
       guildId,
       channelTargetRequiredMessage,
@@ -521,8 +526,7 @@ export function createDiscordMessagingActionContext(params: {
         !allowsAllDiscordGuildChannels(guildInfo.channels)
       ) {
         throw new Error(
-          channelTargetRequiredMessage ??
-            "Discord message search requires channelId or channelIds so each read target can be authorized.",
+          channelTargetRequiredMessage ?? (await describeSearchChannelTargetRequired(guildId)),
         );
       }
     },
@@ -594,7 +598,6 @@ export function createDiscordMessagingActionContext(params: {
             }
           }
         }
-        // Resolving a user through the send path can create a DM before read policy runs.
         return resolveDiscordChannelId(target);
       }
       try {

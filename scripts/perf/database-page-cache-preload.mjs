@@ -1,4 +1,3 @@
-// Optional baseline substitution for the maintenance benchmark and its child readers.
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";

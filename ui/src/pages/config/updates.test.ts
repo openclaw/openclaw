@@ -36,6 +36,24 @@ function renderUpdates(overrides: UpdatesViewOverrides = {}) {
   mountUpdates(createProps(overrides));
 }
 
+function renderHistoryEntry(
+  run: ReturnType<typeof createUpdateRunFixture>,
+  { current, full }: { current?: boolean; full?: boolean } = {},
+) {
+  mountUpdates({
+    ...createProps({
+      update: { updateRun: current ? run : null },
+      historyClient: { request: async () => ({ runs: [run] }) } as never,
+    }),
+    full,
+  });
+  return waitForSolid(() => {
+    const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`);
+    expect(entry).not.toBeNull();
+    return entry!;
+  });
+}
+
 function toggle(title: string) {
   return row(title).querySelector<HTMLInputElement>('input[role="switch"]')!;
 }
@@ -129,7 +147,6 @@ describe("renderUpdates", () => {
   ] as const)("names the %s state and its action", (status, update, title, action) => {
     renderUpdates({ update });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
-    // Up to date still offers a manual update (it may reinstall), just not as the lead action.
     const lead = button(action, now());
     expect(lead?.disabled).toBe(false);
     expect(lead?.classList.contains("primary")).toBe(status === "available");
@@ -347,13 +364,11 @@ describe("renderUpdates", () => {
     const request = vi.fn(() => (request.mock.calls.length === 1 ? failing : retried).promise);
     renderUpdates({ historyClient: { request } as never });
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
-    // Policy stays usable while the history read is pending.
     expect(toggle("Automatic updates")).toBeDefined();
     failing.reject(new Error("Request failed"));
     await waitForSolid(() =>
       expect(container.textContent).toContain("Couldn’t load recent updates."),
     );
-    // The typical-update estimate reads the same history; its failure stays in the timeline.
     expect(now().querySelector(".updates-event__title")?.textContent).toBe("2026.8.2 is available");
     expect(toggle("Automatic updates")).toBeDefined();
     button("Retry")!.click();
@@ -366,16 +381,7 @@ describe("renderUpdates", () => {
 
   it("lists the current failed run in the full history", async () => {
     const run = failedRun();
-    mountUpdates({
-      ...createProps({
-        update: { updateRun: run },
-        historyClient: { request: async () => ({ runs: [run] }) } as never,
-      }),
-      full: true,
-    });
-    await waitForSolid(() =>
-      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-    );
+    await renderHistoryEntry(run, { current: true, full: true });
     expect(container.textContent).not.toContain("No updates recorded yet.");
   });
 
@@ -402,17 +408,7 @@ describe("renderUpdates", () => {
           },
         ],
       });
-      mountUpdates({
-        ...createProps({
-          update: { updateRun: run },
-          historyClient: { request: async () => ({ runs: [run] }) } as never,
-        }),
-        full,
-      });
-      await waitForSolid(() =>
-        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-      );
-      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const entry = await renderHistoryEntry(run, { current: true, full });
       expect.soft(entry.querySelector(".updates-event__title")?.textContent).toContain(target);
       expect.soft(entry.textContent).toContain(message);
     },
@@ -442,17 +438,7 @@ describe("renderUpdates", () => {
           },
         ],
       });
-      mountUpdates({
-        ...createProps({
-          update: { updateRun: run },
-          historyClient: { request: async () => ({ runs: [run] }) } as never,
-        }),
-        full,
-      });
-      await waitForSolid(() =>
-        expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-      );
-      const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
+      const entry = await renderHistoryEntry(run, { current: true, full });
       const explanation = entry.querySelector(".updates-event__body")!;
       expect(explanation.textContent).toContain('Gateway "rescue" still uses this installation');
       expect(explanation.textContent).toMatch(/Stop that Gateway.*retry the update.*start it/);
@@ -468,6 +454,67 @@ describe("renderUpdates", () => {
       expect(details.open).toBe(false);
     },
   );
+
+  it.each([false, true])(
+    "keeps cleanup warnings and command output separate from a failure (full: %s)",
+    async (full) => {
+      const raw = "npm warn old package";
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        reason: "update-failed",
+        origin: { nextAction: raw },
+        steps: [
+          { step: "staging", status: "failed", failureFacts: [{ check: "npm", code: "ENOSPC" }] },
+          { step: "warning:cleanup", status: "completed", detail: "Temporary files remain." },
+        ],
+      });
+      const entry = await renderHistoryEntry(run, { current: true, full });
+      const summary = entry.querySelector("p.updates-event__body")?.textContent;
+      expect(summary).toContain("disk");
+      expect(summary).not.toMatch(/npm warn|ENOSPC|Temporary files/);
+      expect(entry.querySelector("aside")?.textContent).toContain("Temporary files remain.");
+      const output = entry.querySelector(".updates-output pre")?.textContent;
+      expect(output).toContain(raw);
+      expect(output).toContain("ENOSPC");
+    },
+  );
+
+  it("keeps a previous plugin retry in the recorded output when the restart also failed", async () => {
+    const message = "Retry plugin maintenance separately.";
+    const run = createUpdateRunFixture({
+      status: "failed",
+      phase: "finished",
+      reason: "post-update-failed",
+      steps: [
+        {
+          step: "plugins",
+          status: "failed",
+          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message }],
+        },
+        { step: "restarting", status: "failed" },
+      ],
+    });
+    const entry = await renderHistoryEntry(run, { current: false, full: true });
+    expect(entry.querySelector("aside")?.textContent).toContain("Plugin maintenance also failed.");
+    expect(entry.querySelector("aside")?.textContent).not.toContain(message);
+    expect(entry.querySelector(".updates-output pre")?.textContent).toContain(message);
+  });
+
+  it("keeps the full warning available on a successful update", async () => {
+    const detail = "openclaw: SECURITY WARNING: Node.js 26.12.1 …\nOther diagnostic";
+    const entry = await renderHistoryEntry(
+      createUpdateRunFixture({
+        status: "succeeded",
+        phase: "finished",
+        steps: [{ step: "warning:startup", status: "completed", detail }],
+      }),
+      { full: true },
+    );
+    expect(entry.querySelector("aside")?.textContent).toContain("Node.js security warning");
+    expect(entry.querySelector(".updates-output summary")?.textContent).toBe("Update output");
+    expect(entry.querySelector(".updates-output pre")?.textContent).toContain(detail);
+  });
 
   it("warns about a follow-up step that failed after core updated", async () => {
     const run = createUpdateRunFixture({
@@ -491,50 +538,48 @@ describe("renderUpdates", () => {
         },
       ],
     });
-    renderUpdates({
-      historyClient: { request: async () => ({ runs: [run] }) } as never,
-    });
-    await waitForSolid(() =>
-      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-    );
-    const entry = container.querySelector<HTMLElement>(`[data-run-id="${run.runId}"]`)!;
+    const entry = await renderHistoryEntry(run);
     expect(entry.dataset.tone).toBe("warn");
     expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
       "Updated to 2026.9.2, but some plugins need attention",
     );
-    expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
+    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(
+      "Run openclaw update plugins.",
+    );
     expect(entry.textContent!.split("Run openclaw update plugins.")).toHaveLength(2);
     expect(entry.textContent).toContain("discord: install failed");
-    // One recent attempt: the full history stays one link away.
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
-  it("leads a follow-up with its retry once and never its code", async () => {
-    const retry =
-      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
-    const run = createUpdateRunFixture({
-      status: "succeeded",
-      phase: "finished",
-      after: { version: "2026.9.2" },
-      steps: [
-        { step: "requested", status: "completed" },
-        {
-          step: "plugins",
-          status: "failed",
-          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
-        },
-      ],
-    });
-    renderUpdates({ historyClient: { request: async () => ({ runs: [run] }) } as never });
-    await waitForSolid(() =>
-      expect(container.querySelector(`[data-run-id="${run.runId}"]`)).not.toBeNull(),
-    );
-    const entry = container.querySelector(`[data-run-id="${run.runId}"]`)!;
-    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
-    expect(entry.textContent!.split(retry)).toHaveLength(2);
-    expect(entry.textContent).not.toContain("plugin-maintenance-retry");
-    expect(entry.querySelector(".updates-output")).toBeNull();
-  });
+  it.each(["succeeded", "skipped"] as const)(
+    "leads a follow-up with its retry once when the core update %s",
+    async (status) => {
+      const retry =
+        "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
+      const run = createUpdateRunFixture({
+        status,
+        reason: status === "skipped" ? "already-current" : null,
+        phase: "finished",
+        after: { version: "2026.9.2" },
+        steps: [
+          { step: "requested", status: "completed" },
+          {
+            step: "plugins",
+            status: "failed",
+            failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
+          },
+        ],
+      });
+      const entry = await renderHistoryEntry(run);
+      expect(entry.dataset.tone).toBe("warn");
+      expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
+      expect(entry.textContent!.split(retry)).toHaveLength(2);
+      expect(entry.textContent).not.toContain("plugin-maintenance-retry");
+      if (status === "succeeded") {
+        expect(entry.querySelector(".updates-output")).toBeNull();
+      }
+    },
+  );
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
     renderUpdates({
@@ -554,8 +599,6 @@ describe("renderUpdates", () => {
   });
 
   it("reports a configless extended-stable package install by the Gateway channel and gates auto-apply", () => {
-    // A direct `npm install -g openclaw@extended-stable` never writes update.channel;
-    // the Gateway still resolves and publishes extended-stable as the schedule channel.
     renderUpdates({
       configObject: { update: { auto: { enabled: true } } },
       update: {
@@ -578,14 +621,71 @@ describe("renderUpdates", () => {
     expect(row("Automatic updates").textContent).toContain("never installs them automatically");
   });
 
-  it("names an immutable install without a Git comparison", () => {
+  it("fills in the installed owner in place when the Gateway connects", () => {
+    renderUpdates({
+      connected: false,
+      canUpdate: false,
+      update: { updateSchedule: null, updateAvailable: null },
+    });
+    const installed = row("Installed as");
+    expect(installed.textContent).toContain("n/a");
+    expect(now().textContent).toContain("Reconnecting to the Gateway");
+    const owner = {
+      schemaVersion: 1,
+      owner: "macos-app",
+      displayName: "OpenClaw.app",
+      updateHint: "Update OpenClaw.app to update this Gateway.",
+    } as const;
     renderUpdates({
       update: {
-        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "immutable" } },
+        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "host", owner } },
         updateAvailable: null,
       },
     });
-    expect(text("Installed as")).toContain("Immutable release");
+    expect(row("Installed as")).toBe(installed);
+    expect(installed.textContent).toContain(owner.displayName);
+    expect(now().dataset.tone).toBe("quiet");
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe(
+      "Managed by OpenClaw.app",
+    );
+    expect(now().textContent).toContain(owner.updateHint);
+    expect(now().querySelector("button")).toBeNull();
+    expect(toggle("Automatic updates")).toBeNull();
+  });
+
+  it("explains host ownership without an owner record and keeps failures visible", () => {
+    const updateSchedule = {
+      channel: "stable",
+      autoEnabled: false,
+      install: { kind: "host" },
+    } as const;
+    renderUpdates({ update: { updateSchedule, updateAvailable: null } });
+    expect(text("Installed as")).toContain("Host-managed");
+    expect(now().textContent).toContain("Managed by your host");
+    expect(now().textContent).toContain(
+      "Update this Gateway through the app or host that runs it.",
+    );
+    renderUpdates({ update: { updateSchedule, updateStatusCheckBanner: checkFailure } });
+    expect(now().textContent).toBe(checkFailure.text);
+    expect(now().dataset.tone).toBe("warn");
+    renderUpdates({ update: { updateSchedule, updateRun: failedRun() } });
+    expect(now().dataset.tone).toBe("danger");
+    expect(button("Retry update")?.disabled).toBe(true);
+  });
+
+  it.each([
+    [undefined, "n/a"],
+    [{ kind: "unknown" }, "Unknown"],
+    [{ kind: "immutable" }, "Immutable release"],
+  ] as const)("keeps status unavailable for %j without an update", (install, label) => {
+    renderUpdates({
+      canUpdate: false,
+      update: {
+        updateSchedule: { channel: "stable", autoEnabled: false, install },
+        updateAvailable: null,
+      },
+    });
+    expect(text("Installed as")).toContain(label);
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(
       "Update status unavailable",
     );
@@ -754,6 +854,29 @@ describe("renderUpdates", () => {
     },
   );
 
+  it("shows the stop-before-repair sequence when the installed Gateway resumed on retained state", () => {
+    const run = createUpdateRunFixture({
+      status: "failed",
+      phase: "finished",
+      reason: "post-update-failed",
+      verification: {
+        rollbackOutcome: { status: "failed", reason: "not restored" },
+        recovery: { serviceRestartSafe: true, service: "healthy", version: "2026.12.1" },
+      },
+      origin: {
+        nextAction: "Keep the snapshots, then run `openclaw --profile work update repair`.",
+      },
+      steps: [{ step: "installed gateway recovery admission", status: "completed", exitCode: 0 }],
+    });
+    renderUpdates({ update: { updateRun: run, diagnosableUpdateFailureId: run.runId } });
+    expect(now().querySelector(".updates-event__body")?.textContent).toMatch(
+      /couldn’t restore.*resumed using the retained state/,
+    );
+    expect(now().querySelector('[role="alert"] > p')?.textContent).toMatch(
+      /Keep the recovery snapshots.*[Ss]top the Gateway through its service owner.*openclaw --profile work update repair/,
+    );
+  });
+
   it.each([
     { cause: "plugin-failed", primary: "Ask OpenClaw", text: "The discord plugin didn’t load" },
     { cause: "network", primary: "Retry update", text: "OpenClaw couldn’t download the update." },
@@ -773,7 +896,10 @@ describe("renderUpdates", () => {
           status: "failed",
           startedAtMs: 20_000,
           endedAtMs: 26_000,
-          failureFacts: [{ check: "plugins", code: "plugin-load-failed", pluginId: "discord" }],
+          failureFacts:
+            cause === "plugin-failed"
+              ? [{ check: "plugins", code: "plugin-load-failed", pluginId: "discord" }]
+              : [{ check: "npm", code: "ECONNRESET" }],
         },
       ],
     });
@@ -781,9 +907,7 @@ describe("renderUpdates", () => {
       update: { updateRun: run, diagnosableUpdateFailureId: run.runId },
     });
     expect(now().textContent).toContain(sentence);
-    expect(now().textContent).toContain(
-      "OpenClaw went back to 2026.8.1 before restarting. Your chats kept running.",
-    );
+    expect(now().textContent).toContain("OpenClaw went back to 2026.8.1.");
     const lead = now().querySelector<HTMLButtonElement>(".updates-actions .btn.primary");
     expect(lead?.textContent?.trim()).toBe(primary);
     expect(

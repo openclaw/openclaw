@@ -19,7 +19,6 @@ export type CodexHistoryReadResult<T> =
   | { status: "ok"; value: T }
   | { status: "rejected"; reason: CodexHistoryRejectionReason };
 
-/** Only an owning rejection site can supply a diagnostic; exception text is never evidence. */
 export class CodexHistoryRejection extends Error {
   constructor(readonly reason: CodexHistoryRejectionReason) {
     super(`Codex history rejected: ${reason}`);

@@ -215,14 +215,6 @@ async function createCancellationFixture(cfg: OpenClawConfig, stateDir: string) 
     warn,
     register,
     finishClaim,
-    abortRun: async (entry: RpcSourceRef) => {
-      const aborted = createDeferredCore();
-      entry.input.abortSignal.addEventListener("abort", () => aborted.resolve(), { once: true });
-      stopController.abort();
-      await aborted.promise;
-      await finishClaim(entry);
-      await settle();
-    },
     release: () => {
       for (const release of releases) {
         release();
@@ -425,7 +417,6 @@ describe("operator access cancellation", () => {
       });
       const restored = expectDefined(await occurrence.restore(), "scheduled sender authority");
       try {
-        // sessions_send admits the target turn with the sending run's in-process client.
         const client = createSyntheticPluginRuntimeClient({
           authenticatedUserProfile: occurrence.client.authenticatedUserProfile,
           operatorRoleActor: { kind: "operator", profileId: restored.authority.profileId },
@@ -438,7 +429,6 @@ describe("operator access cancellation", () => {
         const retained = await target.retain(undefined, client);
         retained.armCancellation();
         occurrence.retire();
-        // Retiring the source claim does not cancel the separately accepted turn.
         expect(retained.authority!.signal?.aborted).not.toBe(true);
         target.expectCurrent();
         const continuationClient = createSyntheticPluginRuntimeClient({
@@ -456,7 +446,6 @@ describe("operator access cancellation", () => {
           true,
         );
         const admittedChild = await beforeRevocation.retain(undefined, continuationClient);
-        // Revocation refuses the next start without canceling already-admitted work.
         const device = pairedOperator();
         persistDevices(
           f.stateDir,

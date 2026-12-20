@@ -30,7 +30,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Recovery publication requires POSIX permissions and directory fsync.
 describe.skipIf(process.platform === "win32")("port recovery admission", () => {
   it("sees a port started after successful preflight and prior admission", async () => {
     await withDoctorConfigPreflightHome(async (home) => {

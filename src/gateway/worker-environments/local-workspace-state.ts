@@ -24,6 +24,7 @@ import {
   type LocalWorkspaceSyncTarget as Direction,
 } from "./local-workspace-checkpoint.js";
 import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
+import { pendingWorkspaceFiles } from "./local-workspace-conflict-resolution.js";
 import {
   admitLocalWorkspaceSourcePaths,
   createLocalWorkspaceManifestReader,
@@ -40,8 +41,11 @@ import {
 import type { LocalWorkspaceStore, LocalWorkspaceProjection } from "./local-workspace-store.js";
 import type {
   LocalWorkspaceCapture,
+  LocalWorkspaceManifestAction,
   LocalWorkspacePreparedEntry,
+  LocalWorkspacePreparedUpdate,
   LocalWorkspaceManifestCheckpoint,
+  LocalWorkspaceManifestScan,
 } from "./local-workspace-store.types.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import {
@@ -49,10 +53,7 @@ import {
   captureWorkspaceManifestDocument,
   workspaceManifestPaths,
 } from "./workspace-manifest-worker.js";
-import {
-  parseWorkerWorkspaceManifest,
-  serializeWorkerWorkspaceManifest,
-} from "./workspace-manifest.js";
+import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { buildCacheInputPaths } from "./workspace-path-exclusions.js";
 import { isLocalWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
 import {
@@ -79,9 +80,8 @@ export function projectionOperations(
   reason: LocalWorkspacePauseReason = "reconcile",
   markPhase = quiescence?.markPhase,
 ) {
-  let checkpointPreparation: LocalWorkspacePreparedEntry[] | undefined;
   let checkpointObjects: Array<[string, string]> | undefined;
-  let oversizedFiles: Map<string, boolean> | undefined;
+  let oversizedFiles: LocalWorkspaceManifestScan["oversizedFiles"];
   let refreshStartedHere = false;
   const signal = store.signal;
   let row = initialRow;
@@ -97,7 +97,6 @@ export function projectionOperations(
     return row;
   };
   const current = () => selectCurrent(owner.assertCurrent);
-  // Subprocess input admission requires an undefined result.
   const assertCurrent = () => void current();
   const workerAuthority = bindLocalWorkspaceAuthority(owner, store.workerAuthority, selectCurrent);
   const update: LocalWorkspaceCheckpointUpdate = async (patch, manifest, publicationPack) => {
@@ -131,8 +130,6 @@ export function projectionOperations(
     }
     return document;
   };
-  // Full documents cross this boundary only for initial creation and old receipts,
-  // or when an archive/publication explicitly needs the complete inventory.
   const replaceBaseline = async (
     raw: string,
     ref: string,
@@ -179,13 +176,13 @@ export function projectionOperations(
   const capture = async (target: Direction, preserveDirectories?: ReadonlySet<string>) => {
     const root = sourcePath(target);
     await assertLocalWorkspaceDirectory(root);
-    // The trusted host index owns source admission; never inspect guest Git metadata.
     const paths = await canonicalPaths();
+    signal.throwIfAborted();
+    current();
     const snapshot = await captureWorkspaceManifestDocument({
       root,
       baseCommit: current().base_commit,
       includePaths: target === "projection" ? paths : undefined,
-      // Archived projections are checked against their retained receipt without a live index.
       gitIgnore:
         target === "canonical" && owner.worktree.removedAt === undefined
           ? await readLocalWorkspaceGitExclusions(owner.worktree.path, root, paths)
@@ -200,6 +197,7 @@ export function projectionOperations(
   const scan = async (
     target: Direction,
     source?: LocalWorkspaceCapture,
+    preparedEntries?: LocalWorkspacePreparedEntry[],
   ): Promise<LocalWorkspaceManifestCheckpoint> => {
     if (target === "projection") {
       await quiescence?.resume();
@@ -211,7 +209,11 @@ export function projectionOperations(
       target,
       canonicalRoot: owner.worktree.path,
       capture: source,
-      preparedEntries: target === "canonical" && !source ? checkpointPreparation : undefined,
+      omitOversizedFiles:
+        target === "canonical" && (reason === "checkpoint" || reason === "preparation")
+          ? true
+          : undefined,
+      preparedEntries,
     });
     current();
     if (snapshot.kind !== "scan") {
@@ -225,9 +227,8 @@ export function projectionOperations(
       ...checkpoint
     } = snapshot;
     checkpointObjects = existingObjects;
-    oversizedFiles = observedOversizedFiles && new Map(observedOversizedFiles);
+    oversizedFiles = observedOversizedFiles;
     if (observation) {
-      // Admit host paths and unchanged-file identities without materializing the tree here.
       row = await store.accept(observation, owner.workerAuthority);
     }
     inputPaths = Promise.resolve(snapshot.buildCacheInputs);
@@ -277,8 +278,6 @@ export function projectionOperations(
           log.warn(
             "Local workspace baseline conversion changed its reference; preserved source data and requesting full-scan baseline repair",
           );
-          // The existing full-scan repair accepts only the exact saved baseline;
-          // source data stays intact until that replacement is accepted.
           await repairBaseline();
         } else if (prepared.kind === "replace") {
           row = await store.accept(prepared.update, owner.workerAuthority);
@@ -294,8 +293,6 @@ export function projectionOperations(
         return;
       }
       const { target, refresh } = selectLocalWorkspaceCheckpoint(selected, selected.pending_ref);
-      // Reservation precedes staging. A crash before its Git effect leaves the
-      // source bytes untouched and resumes capture into this exact reserved ref.
       if (
         !(await hasWorkerWorkspaceResultRef({
           root: owner.worktree.path,
@@ -309,8 +306,6 @@ export function projectionOperations(
         }
         let snapshot = preparedSnapshot;
         if (!snapshot && (selected.checkpoint_json || owner.worktree.removedAt === undefined)) {
-          // No Git receipt owns these bytes yet. After interruption, recapture the
-          // still-owned source into the same reservation before staging its delta.
           snapshot = await scan(target);
           await update({ checkpoint_json: JSON.stringify(snapshot) });
         }
@@ -324,8 +319,6 @@ export function projectionOperations(
           );
         const legacy =
           baselineManifest && (await capture(target, new Set(baselineManifest.directories)));
-        // Eviction can retain an archive reservation after staging fails. The
-        // restored Git snapshot omits the accepted overlay, unlike the saved baseline.
         const stagingBase =
           baselineManifest && owner.worktree.removedAt !== undefined && owner.worktree.snapshotRef
             ? await captureLocalWorkspaceArchiveBaseline({
@@ -364,12 +357,7 @@ export function projectionOperations(
       if (checkpoint && checkpoint.previousRoot !== selected.baseline_ref) {
         throw new Error("Local workspace checkpoint no longer matches its baseline");
       }
-      // The Git result now owns the command's bytes. Canonical-only reconciliation
-      // can run beside later guest writes; command completion still awaits acceptance.
       await afterCapture?.();
-      // Fresh receipts have not changed guest files; prepare their immutable Git
-      // input while it runs. A resumed refresh may already have partially applied
-      // files, so recovery retains its freeze until settlement.
       if (!refresh || refreshStartedHere) {
         await quiescence?.resume();
       }
@@ -408,12 +396,16 @@ export function projectionOperations(
               current: snapshot.current,
               assertCurrent,
               workerAuthority,
-              freezeTarget: target === "projection" ? quiescence?.pause : undefined,
+              freezeTarget:
+                target === "projection" || checkpoint?.fileResolutions?.length
+                  ? quiescence?.pause
+                  : undefined,
               onPhase: markPhase,
             },
             current,
             update,
             replaceBaseline,
+            baselineDocument,
             checkpoint,
             target,
             refreshBaseCommit: refresh ? snapshot.current.baseCommit! : undefined,
@@ -443,9 +435,11 @@ export function projectionOperations(
       capture: target === "canonical" ? quiescence?.capture : undefined,
       ...options,
       settle,
-      scan,
+      scan: (direction, source) => scan(direction, source, options?.preparedEntries),
     });
-    // Public operation callbacks retain their frozen-workspace contract.
+    if (target === "canonical") {
+      store.omissions = oversizedFiles;
+    }
     await quiescence?.pause();
   };
   const reserveInitialWorkspace = async () => {
@@ -542,13 +536,18 @@ export function projectionOperations(
     current,
     workerAuthority,
     canonicalPaths,
-    prehash: async () => {
-      current();
-      checkpointPreparation = await prehashLocalWorkspaceCheckpoint(store, owner.worktree.path);
-    },
+    prehash: () => prehashLocalWorkspaceCheckpoint(store, owner, current()),
     capture,
+    inspectResult: () =>
+      readManifest({
+        kind: "scan",
+        target: "canonical",
+        canonicalRoot: owner.worktree.path,
+        omitOversizedFiles: true,
+      }),
     buildCacheInputs,
-    oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
+    oversizedFileIsCanonical: (entryPath: string) =>
+      oversizedFiles?.find(([file]) => file === entryPath)?.[1],
     baselineDocument,
     probeUnchanged,
     initialTemplateInputs,
@@ -565,13 +564,11 @@ export function projectionOperations(
         throw new Error("Workspace base refresh requires its own source result");
       }
       await settle();
-      // The host snapshot admits selected source and retained cache inputs, including unchanged files.
       const snapshot = await loadStagedWorkspaceManifest(owner.worktree.path, stagedResultRef);
       const incoming = buildCacheInputPaths(snapshot.current.entries.map((entry) => entry.path));
       const selected = current();
       const admitted = parseLocalWorkspaceSourcePaths(selected.source_paths_json);
       const sourcePaths = JSON.stringify([...new Set([...admitted, ...incoming])]);
-      // Admission and its pending fence settle together, including after a restart.
       await update({
         pending_ref: stagedResultRef,
         pending_target: "canonical",
@@ -594,8 +591,6 @@ export function projectionOperations(
         return;
       }
       if (!selected.pending_target) {
-        // A failed restore may have applied the overlay before its checkout was
-        // rolled back. Retain and replay the same accepted receipt on retry.
         const receipt = await loadStagedWorkspaceManifest(
           owner.worktree.repoRoot,
           selected.pending_ref,
@@ -644,8 +639,6 @@ export function projectionOperations(
       }
       const { base: archiveBase, accepted } = archive.overlay;
       const resultRef = workerWorkspaceResultRef(randomUUID());
-      // Keep accepted directory membership until the receipt owns it. Recovery
-      // must not mistake derived children for deletion after interrupted staging.
       await update({
         pending_ref: resultRef,
         pending_target: "canonical",
@@ -675,48 +668,27 @@ export function projectionOperations(
       ) {
         throw new Error("Local sandbox has pending edits; restore its worktree before cleanup");
       }
-      const baseline = selected.baseline_ref ? await baselineDocument() : undefined;
-      let accepted = baseline
-        ? { raw: baseline.rawManifest, ref: baseline.manifestRef }
-        : undefined;
-      if (selected.pending_ref) {
-        if (!retireSnapshot || owner.worktree.removedAt === undefined) {
-          throw new Error("Archive receipt still owns its restore data");
-        }
-        if (selected.pending_target) {
-          const receipt = await loadStagedWorkspaceManifest(
-            owner.worktree.repoRoot,
-            selected.pending_ref,
-            undefined,
-            await buildCacheInputs(),
-          );
-          current();
-          if (
-            receipt.baseManifestRef !== baseline?.manifestRef &&
-            receipt.currentManifestRef !== baseline?.manifestRef
-          ) {
-            throw new Error("Archive retention receipt changed");
-          }
-          accepted = {
-            raw: receipt.currentManifestRaw,
-            ref: receipt.currentManifestRef,
-          };
-        }
+      const { removedAt, path: checkoutPath, repoRoot, snapshotRef } = owner.worktree;
+      if (selected.pending_ref && (!retireSnapshot || removedAt === undefined)) {
+        throw new Error("Archive receipt still owns its restore data");
       }
-      if (accepted) {
-        // Authenticate the retained bytes, then compare eligible content under
-        // today's exclusions without changing the immutable receipt identity.
-        const acceptedManifest = parseWorkerWorkspaceManifest(
-          accepted.raw,
-          accepted.ref,
-          await buildCacheInputs(),
-        );
-        const actual = await capture("canonical", new Set(acceptedManifest.directories));
-        if (actual.rawManifest !== serializeWorkerWorkspaceManifest(acceptedManifest)) {
-          throw new Error(
-            "Local sandbox has unaccepted edits; restore its worktree before cleanup",
-          );
+      let accepted: LocalWorkspacePreparedUpdate | undefined;
+      if (selected.baseline_ref || (selected.pending_ref && selected.pending_target)) {
+        await assertLocalWorkspaceDirectory(selected.projection_path);
+        const action: LocalWorkspaceManifestAction = {
+          kind: "expire",
+          worktree: { removedAt, path: checkoutPath, repoRoot, snapshotRef },
+          checkReceipt: Boolean(selected.pending_target),
+        };
+        let checked = await readManifest(action, assertCurrent);
+        if (checked.kind === "replace") {
+          row = await store.accept(checked.update, owner.workerAuthority);
+          checked = await readManifest(action, assertCurrent);
         }
+        if (checked.kind !== "expire") {
+          throw new Error("Local workspace expiration check is missing");
+        }
+        accepted = checked.accepted;
       }
       const { readLocalWorkspaceRuntimes } =
         await import("../../agents/sandbox/local-workspace-quiescence.js");
@@ -726,15 +698,10 @@ export function projectionOperations(
       const parent = path.dirname(selected.projection_path);
       await assertLocalWorkspaceDirectory(parent);
       current();
-      // Once expiry starts, an older restore must not find a usable Git snapshot
-      // after its accepted overlay has been retired.
       await retireSnapshot?.(assertCurrent);
       current();
       if (selected.pending_ref && accepted) {
-        await replaceBaseline(accepted.raw, accepted.ref, {
-          pending_target: null,
-          checkpoint_json: null,
-        });
+        row = await store.accept(accepted, owner.workerAuthority);
         await cleanupAccepted();
       }
       await nativeWorktreeFilesystem.remove(parent, {
@@ -743,6 +710,50 @@ export function projectionOperations(
         workerAuthority,
       });
       await store.delete(current(), owner.workerAuthority);
+    },
+    pendingFileConflict: async () => {
+      const selected = current();
+      if (
+        !selected.pending_ref ||
+        selected.pending_target !== "canonical" ||
+        !selected.checkpoint_json ||
+        selected.journal_json ||
+        selected.rejectedResult
+      ) {
+        return undefined;
+      }
+      // SAFETY: Only the projection owner writes checkpoint metadata.
+      const checkpoint = JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
+      if (checkpoint.previousRoot !== selected.baseline_ref) {
+        throw new Error("Local workspace checkpoint no longer matches its baseline");
+      }
+      const pending = await pendingWorkspaceFiles(
+        owner.worktree.path,
+        selected.projection_path,
+        selected.pending_ref,
+        checkpoint,
+      );
+      if (!pending) {
+        return undefined;
+      }
+      return {
+        ...pending,
+        reserve: async (file: string, sha256: string, mode: number) => {
+          if (current().revision !== selected.revision || !pending.paths.includes(file)) {
+            throw new LocalWorkspaceConflictError();
+          }
+          const resolutions = (checkpoint.fileResolutions ?? []).filter(
+            (item) => item.path !== file,
+          );
+          resolutions.push({ path: file, sha256, mode });
+          await update({
+            checkpoint_json: JSON.stringify({
+              ...checkpoint,
+              fileResolutions: resolutions,
+            }),
+          });
+        },
+      };
     },
     rememberPaused: (value: string | null) => update({ paused_runtimes_json: value }),
   };

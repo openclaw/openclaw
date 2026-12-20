@@ -16,13 +16,10 @@ func gatewayErrorDetails(_ error: ErrorShape?) -> [String: OpenClawProtocol.AnyC
     return details
 }
 
-/// A route lease became stale before its request touched the channel. Unlike
-/// a socket cancellation, this proves the payload was never dispatched.
 public enum GatewayNodeSessionRequestError: Error, Sendable {
     case routeChangedBeforeDispatch
 }
 
-/// A live socket was lost with an RPC pending. The server may have accepted it.
 public struct GatewayRequestSocketLost: LocalizedError, Sendable {
     public let errorDescription: String? = "Gateway connection lost before the response arrived."
 }
@@ -68,12 +65,11 @@ public enum GatewayConnectRecoveryNextStep: String, Sendable {
     case reviewAuthConfiguration = "review_auth_configuration"
 }
 
-/// Structured websocket connect-auth rejection surfaced before the channel is usable.
 public struct GatewayConnectAuthError: LocalizedError, Sendable {
     public let message: String
     public let detailCodeRaw: String?
     public let recommendedNextStepRaw: String?
-    public let canRetryWithDeviceToken: Bool
+    public internal(set) var canRetryWithDeviceToken: Bool
     public let requestId: String?
     public let detailsReason: String?
     public let ownerRaw: String?
@@ -151,8 +147,6 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     }
 
     public func isProtocolMismatch(supportedProtocols: ClosedRange<Int>) -> Bool {
-        // Published protocol-3 gateways only send INVALID_REQUEST + expectedProtocol.
-        // Compare the advertised role range: node clients still accept protocol 3.
         self.detail == .protocolMismatch ||
             (self.detailCode == "INVALID_REQUEST" &&
                 self.expectedProtocol.map { !supportedProtocols.contains($0) } == true)
@@ -184,7 +178,6 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
     }
 }
 
-/// Structured error surfaced when the gateway responds with `{ ok: false }`.
 public struct GatewayMissingScopeErrorDetails: Equatable, Sendable {
     public let missingScope: String
     public let requiredScopes: [String]
@@ -220,7 +213,6 @@ public struct GatewayResponseError: LocalizedError, @unchecked Sendable {
         self.details["reason"]?.stringValue?.trimmedNonEmpty
     }
 
-    /// The startup admission contract proves this exact request was not dispatched.
     public var isRetryableStartupAdmissionRefusal: Bool {
         self.method == "chat.send" && self.code == "UNAVAILABLE" && self.retryable == true &&
             self.detailsReason == "startup-sidecars" && self.details["method"]?.stringValue == self.method
@@ -240,7 +232,6 @@ public struct GatewayResponseError: LocalizedError, @unchecked Sendable {
             requiredScopes: requiredScopes)
     }
 
-    /// Structured missing scope with a fallback for gateways predating error details.
     public var missingScope: String? {
         if let structured = self.missingScopeDetails { return structured.missingScope }
         guard self.code == "FORBIDDEN" || self.code == "INVALID_REQUEST" else { return nil }
@@ -263,8 +254,6 @@ public struct GatewayResponseError: LocalizedError, @unchecked Sendable {
     }
 }
 
-/// The caller owns the pending turn until admission or cancellation. Each RPC keeps
-/// its ordinary deadline; only a method-bound startup refusal permits another attempt.
 public func withGatewayStartupAdmission<T>(
     method: String,
     isolation _: isolated (any Actor)? = #isolation,

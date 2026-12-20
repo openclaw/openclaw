@@ -1,6 +1,7 @@
-import "./agent-runner-execution.test-support.js"; // Register mocks before eager runtime imports.
+import "./agent-runner-execution.test-support.js";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareCliPromptImagePayload } from "../../agents/cli-runner/helpers.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
@@ -32,8 +33,6 @@ const {
   setupAgentRunnerExecutionTestState,
 } = await import("./agent-runner-execution.test-support.js");
 const state = await setupAgentRunnerExecutionTestState();
-// Placement admission reaches CLI runtime selection through Gateway session utilities. A static
-// import would evaluate that graph before the harness mocks register, binding real CLI detection.
 const { installSessionPlacementAdmissionProvider } =
   await import("../../agents/session-placement-admission.js");
 
@@ -105,8 +104,6 @@ describe("executeAgentTurn: CLI session routing", () => {
   );
 
   async function runSlackCliTurn(sessionCtx: Record<string, unknown>) {
-    // Mirrors Slack's adapter contract: a thread-originated turn requires its
-    // thread and upgrades the reply mode; standalone turns anchor on the message.
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -184,7 +181,6 @@ describe("executeAgentTurn: CLI session routing", () => {
       state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
       await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
     }
-    // Identical runs differ only in native input origin; authority readers keep the human turn.
     const [humanParams, retryParams] = state.runCliAgentMock.mock.calls.map(([p]) => p);
     expect(humanParams?.promptOrigin).toBeUndefined();
     expect(retryParams).toMatchObject({
@@ -325,12 +321,7 @@ describe("executeAgentTurn: CLI session routing", () => {
       suppressNextUserMessagePersistence: false,
       persistAssistantTranscript: true,
       storePath,
-      sessionTarget: {
-        agentId: "main",
-        sessionId: "session",
-        sessionKey: "main",
-        storePath,
-      },
+      sessionTarget: mainSessionTarget("session", "main", storePath),
     });
     const call = requireMockCall(state.runCliAgentMock, 0, "CLI runtime");
     const callParams = requireRecord(call[0], "CLI runtime");

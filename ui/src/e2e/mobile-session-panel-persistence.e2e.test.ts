@@ -17,7 +17,6 @@ const firstSession = "agent:main:panel-first";
 const secondSession = "agent:main:panel-second";
 const transcript = "The workspace notes are ready for review.";
 
-// Both sessions saved an open Files panel, as a desktop visit leaves them.
 const savedOpenFiles = {
   columns: [
     {
@@ -33,9 +32,6 @@ const savedOpenFiles = {
   open: true,
 };
 
-// A closed mobile sheet keeps its panel mounted below the viewport, so the host
-// region's open state is the shown fact there; desktop shows the panel itself.
-// Parked session panes stay in the DOM, so only the active pane counts.
 async function filesShown(page: Page, mobile: boolean): Promise<boolean> {
   const pane = page.locator(".chat-pane-cache__pane--active");
   const shown = mobile
@@ -44,7 +40,6 @@ async function filesShown(page: Page, mobile: boolean): Promise<boolean> {
   return (await shown.count()) > 0;
 }
 
-/** Waits out sheet motion, then requires the settled state to hold. */
 async function expectFilesSettled(page: Page, mobile: boolean, shown: boolean): Promise<void> {
   await expect.poll(() => filesShown(page, mobile), { timeout: 5_000 }).toBe(shown);
   await page.waitForTimeout(750);
@@ -96,7 +91,6 @@ suite.define(() => {
           await expectFilesSettled(page, mobile, restored);
 
           if (mobile) {
-            // A sheet opened in one session stays behind when the user moves on.
             await openChatSidePanelType(page, "Files");
             await page.locator('[data-panel-slot="workspace"]:visible').waitFor();
             await expectFilesSettled(page, mobile, true);
@@ -104,7 +98,6 @@ suite.define(() => {
           await navigateToControlUiSession(page, secondSession);
           await active.getByText(transcript).waitFor();
           await expectFilesSettled(page, mobile, restored);
-          // Returning reuses the first session's retained pane.
           await navigateToControlUiSession(page, firstSession);
           await active.getByText(transcript).waitFor();
           await expectFilesSettled(page, mobile, restored);

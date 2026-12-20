@@ -159,7 +159,6 @@ export function useCodexCommandTestState(options: {
     options.onSetup(tempDir);
   });
   afterAll(async () => {
-    // Cases release their databases; the file owns the retained worker code.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
   });
@@ -274,7 +273,6 @@ function mockCommands<K extends keyof CodexCommandFunctions>(
   },
 ) {
   for (const key of keys) {
-    // Capture before spying; select the current async fixture on every invocation.
     const implementation = new Proxy(source[key], {
       apply(target, _thisArg, args) {
         const fixture = commandFixture.getStore() ?? defaultCommandFixture;
@@ -321,7 +319,6 @@ function ensureCodexCommandMocks(): void {
 
 function installCodexCommandMocks(deps: CodexCommandDeps): CodexCommandHost {
   ensureCodexCommandMocks();
-  // Direct command-handler fixtures install once per test, outside a dispatch scope.
   if (!commandFixture.getStore()) {
     defaultCommandFixture = deps;
   }
@@ -483,7 +480,6 @@ export function dispatchCodexCommandForTest(
   ctx: Parameters<typeof dispatchCodexCommand>[0],
   options: Omit<Parameters<typeof dispatchCodexCommand>[1], "deps"> & { deps: CodexCommandDeps },
 ) {
-  // Keep each fixture selected through awaits, including overlapping dispatches.
   return commandFixture.run(options.deps, () =>
     dispatchCodexCommand(ctx, { ...options, deps: installCodexCommandMocks(options.deps) }),
   );
@@ -498,7 +494,6 @@ export function holdCodexThreadQueue(threadId: string) {
   const observer = vi
     .spyOn(threadOwnership, "withExclusiveCodexAppServerThread")
     .mockImplementation((params) => {
-      // The real owner enqueues synchronously, after session adoption has settled.
       const pending = withExclusiveThread(params);
       queued.resolve(params);
       return pending;

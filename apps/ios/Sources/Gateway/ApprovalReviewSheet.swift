@@ -114,6 +114,7 @@ struct ApprovalReviewSheet: View {
         return Form {
             Section {
                 self.request
+                ApprovalScopeDetails(prompt: self.prompt)
             } header: {
                 HStack {
                     Text(self.isExec ? "Command" : "Request")
@@ -173,6 +174,12 @@ struct ApprovalReviewSheet: View {
                     Text(verbatim: description)
                         .font(OpenClawType.subhead)
                         .foregroundStyle(.secondary)
+                }
+                if let detail = self.prompt.detailText, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(OpenClawType.mono)
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .accessibilityIdentifier("approval-review-arguments")
                 }
             }
             .textSelection(.enabled)

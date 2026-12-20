@@ -1,10 +1,13 @@
-// Preserve fixture setup before production consumers.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
-import { appendTranscriptMessage } from "../../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  readLatestSessionTranscriptReport,
+} from "../../../config/sessions/session-accessor.js";
+import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
@@ -14,6 +17,7 @@ import { setTestEnvValue, withEnvAsync } from "../../../test-utils/env.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
+import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   announcementFixture,
   completeRegistered,
@@ -37,6 +41,7 @@ import {
   prepareSubagentSessionCleanupRevocation,
   replaceSubagentRunAfterSteerCore,
   resumeSubagentRun,
+  retireSubagentObligations,
 } from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -526,7 +531,6 @@ it("refuses an old registered wake after its descendant read outlives a successo
         const result = await nativeReads.readCompactSubagentRuns(context);
         if (!held && currentRun(run.runId)?.cleanupCompletedAt !== undefined) {
           held = true;
-          // The actual read has released its broker slot before successor registration.
           ready.resolve();
           await release.promise;
         }
@@ -671,3 +675,55 @@ it.for(["current", "successor", "revoked", "source switched"] as const)(
     }
   },
 );
+
+it("withdraws a history reply when Stop occurs during requester lookup", async () => {
+  const run = await registerCompletion("history-lookup-stop");
+  await updateRun(run.runId, (entry) => {
+    entry.execution = {
+      ...entry.execution,
+      status: "terminal",
+      endedAt: Date.now(),
+      outcome: { status: "ok" },
+    };
+    entry.delivery = { status: "pending", generation: 1 };
+    entry.requesterSettleWake = { status: "pending", attemptCount: 0, rearmGeneration: 1 };
+    entry.completion = { required: true, resultText: "withdrawn result", capturedAt: Date.now() };
+  });
+  const entered = createDeferred();
+  const release = createDeferred();
+  const originalRead = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+  let held = false;
+  const read = vi
+    .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
+    .mockImplementation(async (scope) => {
+      const result = await originalRead(scope);
+      if (!held && scope.sessionKey === "agent:main:main") {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return result;
+    });
+  const settling = settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! });
+  try {
+    await entered.promise;
+    await retireSubagentObligations(currentRun(run.runId)!, () => {}, { requesterNotified: true });
+    release.resolve();
+    expect(await settling).toBe(false);
+    const report = await readLatestSessionTranscriptReport(
+      {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        sessionId: "synthetic-requester-session",
+        storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+      },
+      ["subagent-completion", "subagent-completion-notice"],
+    );
+    expect(report).toMatchObject({ ok: true, value: undefined });
+    expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("pending");
+  } finally {
+    release.resolve();
+    await settling.catch(() => {});
+    read.mockRestore();
+  }
+});

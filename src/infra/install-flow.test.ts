@@ -1,13 +1,9 @@
-// Covers install archive extraction and existing install path resolution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { resolveExistingInstallPath, withExtractedArchiveRoot } from "./install-flow.js";
 
@@ -44,7 +40,7 @@ describe("withExtractedArchiveRoot", () => {
           content: await fs.readFile(path.join(rootDir, "data.txt"), "utf8"),
         }));
         const originalOpen = fs.open;
-        const opening = createDeferred();
+        const opening = createTestCheckpoint();
         const release = createDeferred();
         let workspace = "";
         const originalMkdir = fs.mkdir;
@@ -75,11 +71,7 @@ describe("withExtractedArchiveRoot", () => {
           settled = true;
         });
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(opening.promise, extracting, "extraction never reached open"),
-            signal,
-          );
-          // Expire the deadline only after extraction owns the pending filesystem operation.
+          await opening.waitBefore(extracting, "extraction never reached open", signal);
           await vi.advanceTimersByTimeAsync(50);
           expect(settled).toBe(false);
           expect(onExtracted).not.toHaveBeenCalled();
@@ -143,7 +135,6 @@ describe("withExtractedArchiveRoot", () => {
       const archivePath = path.join(fixtureRoot, "plugin.zip");
       const zip = new JSZip();
       zip.file("package.json", '{"name":"example-plugin"}');
-      // Without the requested marker, the resolver would choose this child instead.
       zip.file("assets/note.txt", "asset");
       await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
       let workspace = "";

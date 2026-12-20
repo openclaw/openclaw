@@ -108,6 +108,13 @@ suite.define(() => {
           }
         }
         expect(await historyReads()).toHaveLength(baseline + 1);
+        if (scene === "status unavailable") {
+          await gateway.rejectDeferred(
+            "sessions.describe",
+            { code: "UNAVAILABLE", message: "Status unavailable" },
+            { match: { key: sessionKey } },
+          );
+        }
         expect(await result.count()).toBe(0);
         await tick();
         expect(await historyReads()).toHaveLength(baseline + 1);
@@ -139,7 +146,6 @@ suite.define(() => {
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.waitFor();
       await pauseVirtualClock(page);
-      // Only the next authoritative snapshots change; no terminal event reaches this page.
       await gateway.setMethodResponse("chat.history", completed);
       await gateway.setMethodResponse("chat.startup", completed);
       await gateway.setSessionsListResponse({ ts: 2, count: 1, sessions: [idle] });

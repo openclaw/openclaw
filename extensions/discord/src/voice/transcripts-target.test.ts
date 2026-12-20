@@ -237,8 +237,6 @@ defineDiscordVoiceTests(
         const captureNotes = vi.fn();
         const capturing = startTranscripts(manager, captureNotes, "queued-capture", "1002");
         await entered.promise;
-        // The external join follows target resolution, after its owner continuation
-        // enqueues autoJoin but before that queue's deferred reconciliation runs.
         const manual = target.promise.then(async () => {
           await Promise.resolve();
           return await manager.join({ guildId: "g1", channelId: "1003" });
@@ -298,7 +296,6 @@ defineDiscordVoiceTests(
           await receiveRecordedSpeech(manager, "newer manual conversation remains recordable");
           expect(notes).toHaveBeenCalledOnce();
           if (transition === "none" && whenOccupied !== true) {
-            // Ordinary configured autoJoin retains its independent conversation policy.
             await manager.autoJoin();
             expect(manager.status()).toMatchObject([{ channelId: "1002" }]);
             expect(joinVoiceChannelMock).toHaveBeenCalledTimes(2);
@@ -336,7 +333,6 @@ defineDiscordVoiceTests(
             type: invalid === "text" ? ChannelType.GuildText : ChannelType.GuildVoice,
           };
         });
-        // Operator authorization does not validate a Discord channel's recording capability.
         expect(
           await discordVoiceTranscriptsSourceProvider.accessControl!.authorize({
             action: "start",
@@ -475,7 +471,6 @@ defineDiscordVoiceTests(
         try {
           await readyEntered.promise;
           release.resolve();
-          // The capture cannot commit while the newer transport is still being admitted.
           expect(await discordVoiceTranscriptsSourceProvider.status!(source)).toMatchObject([
             { active: false, sessionId: "pending-target" },
           ]);

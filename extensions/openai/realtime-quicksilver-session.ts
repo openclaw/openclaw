@@ -1,4 +1,3 @@
-// Native GPT-Live browser sessions: WebRTC offer broker plus gateway-owned sideband control.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -68,8 +67,6 @@ type OpenAIQuicksilverSessionRequest = {
       gaSession?: Record<string, unknown> & { model: string };
       gaSideband?: never;
     })
-  // Stable GA hosts bind a full bridge. Keep that broker-only mode separate
-  // from the public negotiated request, which requires command binding.
   | (Omit<RealtimeVoiceBrowserSessionCreateRequest, "clientControl" | "gatewayControl"> & {
       clientControl: { owner: "gateway" };
       gatewayControl: RealtimeVoiceGatewayControl;
@@ -220,7 +217,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
         if (!control?.bindControl) {
           throw new Error("Native realtime Gateway control requires the host control binding");
         }
-        // Keep the negotiated callbacks separate from legacy delegation lifecycle callbacks.
         nativeControl = { ...control, bindControl: control.bindControl };
       }
       if (!isGptLive) {
@@ -331,8 +327,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       respondRealtimeOffer(res, 401, "Invalid or expired realtime session token");
       return true;
     }
-    // Offer credentials are single-use so a captured browser request cannot join twice.
-    // In-flight creation now owns the reservation through late allocation/retirement.
     reserveOpenAIQuicksilverSession(token, {
       ownerConnId:
         offer.request.clientControl?.owner === "gateway" ? offer.request.ownerConnId : undefined,
@@ -342,8 +336,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
     const requestController = new AbortController();
     let browserDisconnected = false;
     const completion = createDeferred<void>();
-    // HTTP error delivery and cancellation have separate outcomes. Observe the
-    // cleanup rejection even when no cancel/cleanup caller joins this token.
     void completion.promise.catch(() => undefined);
     inFlightOffers.set(token, { controller: requestController, completed: completion.promise });
     const abortFromBrowser = () => {
@@ -364,7 +356,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       if (terminalReported) {
         return;
       }
-      // Disposal, buffered startup failure, and callback reentrancy share one terminal outcome.
       terminalReported = true;
       try {
         try {
@@ -390,7 +381,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       const sdp = await readRequestBodyWithLimit(req, {
         maxBytes: OPENAI_QUICKSILVER_MAX_SDP_BYTES,
         timeoutMs: 15_000,
-        // Defer destruction so the rejection below reaches the browser before the close.
         destroyOnLimit: false,
       });
       try {
@@ -586,7 +576,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           onSessionClosed: (reason) => {
             providerFinalized = true;
             if (session) {
-              // The provider already finalized this allocation; do not create a new cleanup obligation.
               session.dispose = undefined;
               const error =
                 reason === "content" || reason === "connection_lost"
@@ -660,8 +649,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       if (activeSessions.get(token) !== session) {
         throw new Error("OpenAI GPT-Live sideband failed during startup");
       }
-      // Lifecycle-only hosts need readiness too. The call was configured at creation,
-      // so attaching its sideband needs no new session.started.
       offer.request.gatewayControl?.onReady?.();
       if (lifecycleSignal.aborted || activeSessions.get(token) !== session) {
         throw new Error("OpenAI GPT-Live session closed during readiness notification");
@@ -680,14 +667,10 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           : error instanceof Error
             ? error
             : new Error("OpenAI realtime session failed");
-      // Host notification failures cannot skip the allocated call's cleanup owner.
-      // GPT-Live disposal already owns its terminal outcome.
       if (offer.request.gaSideband || !session) {
         reportTerminal(publicSessionError);
       }
       if (session && activeSessions.get(token) === session) {
-        // Startup already has a visible failure; a failed retirement keeps its
-        // own retry obligation rather than preventing the HTTP error response.
         await activeSessionLease
           .close(session, "detach", publicSessionError)
           .catch(() => undefined);
@@ -703,8 +686,6 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
     } finally {
       responseDeliveryWaiter?.cancel();
       detachBrowserAbort();
-      // Join the original retirement, including one started reentrantly by the
-      // bridge. Calling close again here would reset a failed attempt's retry budget.
       const [retirement] = await Promise.allSettled([session?.initialRetirement]);
       inFlightOffers.delete(token);
       if (!session) {

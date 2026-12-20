@@ -31,7 +31,6 @@ export function createLifecycleMonitorSetup(params: LifecycleMonitorSetupParams)
     webhookSecret: params.webhookSecret ?? "supersecret", // pragma: allowlist secret
     dmPolicy: params.dmPolicy,
     ...(allowFrom ? { allowFrom } : {}),
-    // Preserve the resolver's absent-key branch.
     ...(params.mediaMaxMb === undefined ? {} : { mediaMaxMb: params.mediaMaxMb }),
   };
   const account: ResolvedZaloAccount = {

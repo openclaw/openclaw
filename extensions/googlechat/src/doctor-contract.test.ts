@@ -1,4 +1,3 @@
-// Googlechat tests cover doctor contract plugin behavior.
 import { describe, expect, it } from "vitest";
 import { legacyConfigRules, normalizeCompatibilityConfig } from "./doctor-contract.js";
 import { collectGoogleChatMutableAllowlistWarnings } from "./doctor.js";
@@ -79,8 +78,6 @@ describe("googlechat doctor contract", () => {
     expect(googlechat.streaming).toEqual({ chunkMode: "newline" });
     expect(googlechat.chunkMode).toBeUndefined();
     const work = (googlechat.accounts as Record<string, Record<string, unknown>>).work;
-    // Google Chat's account merge replaces root streaming wholesale, so the
-    // migrated account object carries the inherited root chunk mode.
     expect(work?.streaming).toEqual({ chunkMode: "newline", block: { enabled: true } });
     expect(work?.blockStreaming).toBeUndefined();
 

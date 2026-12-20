@@ -9,7 +9,6 @@ import { navigateToModelProvider } from "../../model-providers/navigation.ts";
 import { navigateToSpeechSettings } from "../voice-api-key-navigation.ts";
 import { voiceApiKeyMessage, VoiceApiKeyNotice } from "../voice-api-key-notice.tsx";
 
-/** A recording the selected provider can't transcribe because its sign-in doesn't cover voice. */
 export function RecordingApiKeyNotice(props: { provider: string; agentId?: string }) {
   const app = useOptionalApplication();
   return (

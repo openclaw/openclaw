@@ -15,12 +15,8 @@ import {
   SOURCE_DESCRIPTOR_MAX_BYTES,
 } from "./source-descriptors.js";
 
-// Backslash or any C0 control character.
 const UNSAFE_NAME_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
-/** Stamps descriptors for one pass (a scan or its cache check), guarding each
- * parent directory once instead of once per descriptor. Stamps only detect
- * change; every descriptor read is still guarded on its own. */
 export function sourceDescriptorStamper(root: string): (relative: string) => string {
   let files: PublicationFiles | undefined;
   const guarded = new Map<string, boolean>();
@@ -45,7 +41,6 @@ export function sourceDescriptorStamper(root: string): (relative: string) => str
   };
 }
 
-/** Read only a bounded, regular sidecar in the caller-selected scope. */
 export function readSourceDescriptor(root: string, relative: string): string {
   if (!/^artifacts\/sources\/[a-f0-9]{64}\.json$/.test(relative)) {
     throw new Error("Invalid source descriptor path.");
@@ -73,7 +68,6 @@ export function readSourceDescriptor(root: string, relative: string): string {
 const compileRecord = () => Compile(Envelope);
 let recordValidator: ReturnType<typeof compileRecord> | undefined;
 
-/** Hydrate known evidence fields; callers must authorize scope before invoking. */
 export function hydrateMetadata(value: unknown, read: (path: string) => string): Envelope {
   const metadata = mapMetadataEvidence(value, (evidence) => expandEvidence(evidence, read));
   if (!(recordValidator ??= compileRecord()).Check(metadata)) {
@@ -82,7 +76,6 @@ export function hydrateMetadata(value: unknown, read: (path: string) => string):
   return metadata;
 }
 
-/** Encode evidence with immutable origins while preserving body and unrelated YAML. */
 export function encodeRecordEvidence(
   record: LoadedRecord,
   read: (path: string) => string,
@@ -110,8 +103,6 @@ export function encodeRecordEvidence(
     );
   const stored = mapMetadataEvidence(record.metadata, (value) => {
     const evidence = expandEvidence(value, checkedRead);
-    // Historical inline citations may exceed the descriptor limit. Only an
-    // exact citation from the fenced record can retain its original representation.
     if (!evidence.source && inherited?.has(canonicalEvidenceJson(evidence))) {
       return evidence;
     }
@@ -122,11 +113,9 @@ export function encodeRecordEvidence(
     descriptors[compact.source.path] = compact.source.raw;
     return mode === "expanded" ? { ...evidence, source: compact.source.id } : compact.citation;
   });
-  // Equivalent expanded/compact inputs normalize to one current association.
   if (Array.isArray(stored.evidence)) {
     stored.evidence = [...new Map(stored.evidence.map((e) => [JSON.stringify(e), e])).values()];
   }
-  // Parse the author's document rather than reconstructing its unknown metadata.
   const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(record.raw);
   if (!match) {
     throw new Error("Expected closed frontmatter.");
@@ -143,7 +132,6 @@ export function encodeRecordEvidence(
     }
   }
   const raw = "---\n" + doc.toString() + "---\n" + record.body;
-  // Prove that the stored bytes and API readback are the same semantic record.
   const metadata = hydrateMetadata(
     parseYaml(doc.toString()),
     (path) => descriptors[path] ?? checkedRead(path),
@@ -155,7 +143,6 @@ export function encodeRecordEvidence(
   };
 }
 
-/** Resolve all dependencies in a record, including annotation-only citations. */
 export function recordSourceDependencies(
   record: LoadedRecord,
   read: (path: string) => string,

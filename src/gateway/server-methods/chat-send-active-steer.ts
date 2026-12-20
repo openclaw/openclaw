@@ -16,7 +16,6 @@ import type {
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
-/** Completes only the existing input owner. No reply-dispatch or retry path is reachable. */
 export async function finishActiveSteerInput(
   setup: { admission: AdmittedChatSend; session: PreparedChatSendSession },
   params: {
@@ -48,14 +47,12 @@ export async function finishActiveSteerInput(
         params.assertCurrent();
         attempt = await withCurrentUserTurnInput(recorder, params.begin);
       } catch {
-        // Preparation rejects before handing off a native attempt. Nothing was delivered.
         result.reason = "active-steer-preparation-failed";
       }
       if (attempt) {
         try {
           const nativeOutcome = await attempt.outcome;
           if (nativeOutcome.status === "failed") {
-            // The injection owner proved refusal before acceptance (or withdrawal).
             result.reason = "active-steer-source-rejected";
           } else {
             const outcome = await finalizeReplyMessageInjectionAttempt({
@@ -74,7 +71,6 @@ export async function finishActiveSteerInput(
             }
           }
         } catch {
-          // An exceptional handed-off outcome cannot prove safe replay. Keep known acceptance.
           if (result.status !== "accepted") {
             result.status = "indeterminate";
           }
@@ -115,8 +111,6 @@ export async function finishActiveSteerInput(
       if (recorder.isPendingInputConsumed?.()) {
         recorder.releasePendingInput?.();
       } else {
-        // Native outcome and transcript placement are independent. Retire custody,
-        // preserving the fingerprinted source and completion for exact retries.
         recorder.finishPendingInput?.("cancelled", "failed");
       }
       try {

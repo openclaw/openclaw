@@ -181,7 +181,6 @@ describe("Talk client Gateway control owner", () => {
       if (outcome === "cancelled") {
         await nextEventLoopTurn();
         owner.control.onTranscript?.("user", "cancel", true);
-        // A later explicit tool call drains the same control FIFO after the late ASR event.
         cancelToolCall("call-next-cancel");
         await vi.waitFor(() =>
           expect(bridge.submitToolResult).toHaveBeenCalledWith(
@@ -595,8 +594,6 @@ describe("Talk client Gateway control owner", () => {
         runAgentConsult,
         flushTranscript,
       });
-      // Another completion observer may close the owner between an async
-      // preparation helper returning and its caller admitting the actual run.
       void flush.promise.then(() => {
         queueMicrotask(() => {
           closed = true;
@@ -825,7 +822,6 @@ describe("Talk client reusable Gateway consults", () => {
         } else {
           void owner.close({ preserveRuns });
         }
-        // Close captures the current replacement before asynchronous teardown yields.
         authorityCurrent = false;
         expect(() => owner.assertOpen()).toThrow("closed");
         expect(() => owner.control.bindBridge(bridge)).toThrow("closed");

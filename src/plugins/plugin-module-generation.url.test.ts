@@ -8,7 +8,6 @@ const { fixture, host } = createPluginModuleGenerationTestHarness();
 describe("plugin module URL identity", () => {
   it.each(
     ["mjs", "ts"].flatMap((extension) =>
-      // Windows import() requires file URLs; a raw drive path is a c: URL.
       ["relative", "absolute", "absolute-encoded", "file"]
         .filter((form) => form !== "absolute" || process.platform !== "win32")
         .map((form) => ({ extension, form })),

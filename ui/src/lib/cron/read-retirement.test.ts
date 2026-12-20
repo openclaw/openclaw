@@ -32,6 +32,7 @@ function runEntry(jobId: string, ts: number) {
 }
 
 describe("cron controller", () => {
+  const nextPage = { cronJobsTotal: 2, cronJobsHasMore: true, cronJobsNextOffset: 1 };
   it("retains the accepted page when the latest queued search fails", async () => {
     const retained = createCronJob("retained", "Retained");
     const superseded = createDeferred<CronJobsListResult>();
@@ -43,9 +44,7 @@ describe("cron controller", () => {
     const state = createStateWithRequest(request, {
       cronJobs: [retained],
       cronJobsSnapshotRevision: "accepted",
-      cronJobsTotal: 2,
-      cronJobsHasMore: true,
-      cronJobsNextOffset: 1,
+      ...nextPage,
       cronJobsQuery: "old",
     });
     const pending = loadCronJobsPage(state, { tableFilters: true });
@@ -77,9 +76,7 @@ describe("cron controller", () => {
     const state = createStateWithRequest(request, {
       cronJobs: [createCronJob("private-job", "Private job")],
       cronJobsSnapshotRevision: "private-snapshot",
-      cronJobsTotal: 2,
-      cronJobsHasMore: true,
-      cronJobsNextOffset: 1,
+      ...nextPage,
     });
     const read = loadCronJobsPage(state, { append: true });
     await loadCronJobsPage(state);
@@ -155,22 +152,16 @@ describe("cron controller", () => {
 
   it.each([true, false])("reloads with the latest table-filter mode %s", async (tableFilters) => {
     const first = createDeferred<CronJobsListResult>();
-    const payloads: unknown[] = [];
-    const request = vi.fn(async (method: string, payload?: unknown) => {
-      if (method !== "cron.list") {
-        return {};
-      }
-      payloads.push(payload);
-      return payloads.length === 1 ? first.promise : cronJobsListResponse();
-    });
+    const list = vi
+      .fn(async (_payload?: unknown) => cronJobsListResponse())
+      .mockReturnValueOnce(first.promise);
+    const request = createMethodRequest({}, { "cron.list": list });
     const state = createStateWithRequest(
       request,
       tableFilters
         ? {
             cronJobsSnapshotRevision: "revision-a",
-            cronJobsTotal: 2,
-            cronJobsHasMore: true,
-            cronJobsNextOffset: 1,
+            ...nextPage,
           }
         : { cronJobsScheduleKindFilter: "cron", cronJobsLastStatusFilter: "unknown" },
     );
@@ -183,11 +174,18 @@ describe("cron controller", () => {
     }
     first.resolve(cronJobsListResponse());
     await pending;
-    expect(payloads[0]).toMatchObject({ offset: 0, scheduleKind: "all", lastRunStatus: "all" });
+    expect(list.mock.calls[0]?.[0]).toMatchObject({
+      offset: 0,
+      scheduleKind: "all",
+      lastRunStatus: "all",
+    });
     if (tableFilters) {
-      expect(payloads[1]).toMatchObject({ offset: 0, scheduleKind: "cron", lastRunStatus: "all" });
+      expect(list.mock.calls[1]?.[0]).toMatchObject({
+        offset: 0,
+        scheduleKind: "cron",
+        lastRunStatus: "all",
+      });
     }
-    // Returning to the original query reuses its complete admitted inventory.
     expect(request).toHaveBeenCalledTimes(tableFilters ? 2 : 1);
     expect(state).toMatchObject({
       cronJobsReloadPending: false,

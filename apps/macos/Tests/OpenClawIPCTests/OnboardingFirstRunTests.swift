@@ -85,11 +85,11 @@ struct OnboardingFirstRunTests {
         let superseded = DashboardManager.failureCopy(error: CancellationError(), joinedClaw: true)
         #expect(superseded.title == "Reconnecting to the Gateway")
         #expect(!superseded.message.contains("CancellationError"))
-        #expect(!superseded.detail.contains("Reset Remote Tunnel"))
-        #expect(superseded.detail.contains("OpenClaw ID"))
+        #expect(superseded.detail?.contains("Reset Remote Tunnel") == false)
+        #expect(superseded.detail?.contains("OpenClaw ID") == true)
         let failed = DashboardManager.failureCopy(error: URLError(.timedOut), joinedClaw: false)
         #expect(failed.title == "Dashboard unavailable")
-        #expect(failed.detail.contains("Reset Remote Tunnel"))
+        #expect(failed.detail?.contains("Reset Remote Tunnel") == true)
     }
 
     @Test func `joining a claw commits the primary before completing setup and opening the dashboard`() async throws {

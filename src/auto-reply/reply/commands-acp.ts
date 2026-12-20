@@ -11,7 +11,6 @@ import type {
 type AcpActionHandler = (
   params: HandleCommandsParams,
   tokens: string[],
-  // The argument text after the action, with line breaks and spacing intact.
   text: string,
 ) => Promise<CommandHandlerResult> | CommandHandlerResult;
 
@@ -66,8 +65,6 @@ export const handleAcpCommand: CommandHandler = async (params, _allowTextCommand
     if (scopeBlock) {
       return scopeBlock;
     }
-    // Command auth maps internal operator.admin scope to owner identity, so this
-    // second gate rejects external non-owners without blocking Gateway admins.
     const nonOwner = rejectNonOwnerCommand(params, "/acp");
     if (nonOwner) {
       return nonOwner;

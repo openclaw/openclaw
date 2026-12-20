@@ -1,14 +1,9 @@
-/**
- * Test fetch resolver that bypasses mocked global fetch when Browser tests need
- * a real HTTP client.
- */
 import { createRequire } from "node:module";
 
 type FetchLike = ((input: string | URL, init?: RequestInit) => Promise<Response>) & {
   mock?: unknown;
 };
 
-/** Fetch shape used by Browser integration test helpers. */
 type BrowserTestFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 function isUsableFetch(value: unknown): value is FetchLike {
@@ -21,14 +16,10 @@ function loadBrowserTestUndici(): typeof import("undici") {
   vitest?.doUnmock?.("undici/index.js");
   try {
     delete require.cache[require.resolve("undici/index.js")];
-  } catch {
-    // Best-effort cache bust for shared-thread test workers.
-  }
-  // Match the runtime dispatcher owner: Bun's bare undici shim has no private pool lifecycle.
+  } catch {}
   return require("undici/index.js") as typeof import("undici");
 }
 
-/** Owns the real HTTP client's connections until the test closes them. */
 export function createBrowserTestClient() {
   const undici = loadBrowserTestUndici();
   const dispatcher = new undici.Agent();
@@ -36,7 +27,6 @@ export function createBrowserTestClient() {
   return { fetch, close: () => dispatcher.close() };
 }
 
-/** Returns undici fetch when usable, falling back to an unmocked global fetch. */
 export function getBrowserTestFetch(): BrowserTestFetch {
   const { fetch } = loadBrowserTestUndici();
   if (isUsableFetch(fetch)) {

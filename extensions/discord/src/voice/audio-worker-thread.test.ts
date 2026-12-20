@@ -49,7 +49,6 @@ it("runs and closes the tracked worker", async () => {
     worker.on("message", (event) => {
       events.push(event);
       if (event.type === "log") {
-        // Node Worker has no browser targetOrigin.
         // oxlint-disable-next-line unicorn/require-post-message-target-origin
         worker.postMessage({ type: "stop" });
       }

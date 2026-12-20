@@ -1,7 +1,9 @@
-// Control UI tests cover the Custodian page's phone header against a mocked Gateway.
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
@@ -70,6 +72,139 @@ async function expectInViewport(page: Page, locator: Locator) {
 }
 
 suite.define(() => {
+  it("keeps the literal operation visible after Skip retires its controls", async () => {
+    await suite.withPage(phone, async ({ page }) => {
+      const question = "Apply this operation: set config agents.defaults.userTimezone to UTC?";
+      const gateway = await install(page, { deferredMethods: ["openclaw.chat"] });
+      await page.goto(suite.server.baseUrl + "custodian");
+      await gateway.waitForRequest("openclaw.chat");
+      await gateway.resolveDeferred("openclaw.chat", {
+        sessionId: "custodian-retired-approval",
+        reply: question,
+        action: "none",
+        question: {
+          id: "operation-approval",
+          header: "Apply change",
+          question,
+          options: [
+            { label: "Yes", reply: "yes" },
+            { label: "No", reply: "no" },
+          ],
+          isOther: true,
+        },
+      });
+      const card = page.locator(".custodian__option-card");
+      await gateway.deferNext("openclaw.chat", { message: "no" });
+      await card.getByRole("button", { name: "Skip for now", exact: true }).click();
+      await expect.poll(async () => (await gateway.getRequests("openclaw.chat")).length).toBe(2);
+      expect((await gateway.getRequests("openclaw.chat")).at(-1)?.params).toMatchObject({
+        message: "no",
+        sessionId: "custodian-retired-approval",
+      });
+      await gateway.resolveDeferred("openclaw.chat", {
+        sessionId: "custodian-retired-approval",
+        reply: "Skipped. No change was made.",
+        action: "none",
+      });
+      const skipped = page.getByText("Skipped. No change was made.", { exact: true });
+      await skipped.waitFor();
+      const frame = await takeControlUiScreenshotFrame(
+        page,
+        page.locator(".custodian-surface"),
+        [skipped],
+        { scrollTo: skipped, animations: "disabled" },
+      );
+      await writeFile(join(suite.artifactDir, "approval-skipped-phone.png"), frame.png);
+      expect(await card.locator(".option-card__question").textContent()).toBe(question);
+      expect(await card.getByRole("radio", { name: "Yes", exact: true }).isDisabled()).toBe(true);
+      expect(await card.getByRole("radio", { name: "No", exact: true }).isDisabled()).toBe(true);
+      expect(
+        await card.getByRole("button", { name: "Skip for now", exact: true }).isDisabled(),
+      ).toBe(true);
+    });
+  });
+
+  it.each([
+    [390, 160, 0],
+    [390, 17_000, 0],
+    [820, 17_000, 0],
+    [1280, 17_000, 0],
+    [390, 160, 80],
+  ])(
+    "keeps exact approval text readable at %i px with %i characters and %i spaces",
+    async (width, length, padding) => {
+      await suite.withPage({ ...phone, viewport: { width, height: 844 } }, async ({ page }) => {
+        const question = `Apply this operation: set messages.responsePrefix to A  B${padding ? " ".repeat(padding) + "C" : ""}\n${"x".repeat(length)}?`;
+        const gateway = await install(page, {
+          methodResponses: {
+            "openclaw.chat": {
+              sessionId: "custodian-exact-approval",
+              reply: `Review the complete value before applying it.\n\n${question}`,
+              action: "none",
+              question: {
+                id: "operation-approval",
+                header: "Apply change?",
+                question,
+                options: [
+                  { label: "Yes", reply: "yes" },
+                  { label: "No", reply: "no" },
+                ],
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "custodian");
+        const card = page.locator(".custodian__option-card");
+        const text = card.locator(".option-card__question");
+        await text.waitFor();
+        if (length === 160 && padding === 0) {
+          const chip = card.locator(".option-card__chip");
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".custodian-surface"),
+            [chip],
+            { scrollTo: chip, animations: "disabled" },
+          );
+          await writeFile(join(suite.artifactDir, "approval-value-phone.png"), frame.png);
+        }
+        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- Rendered text exposes collapsed whitespace in the approval value.
+        expect(await text.innerText()).toBe(question);
+        expect(
+          await text.evaluate((element) => {
+            const bounds = element.getBoundingClientRect();
+            const ink = document.createRange();
+            ink.selectNodeContents(element);
+            const fragments = Array.from(ink.getClientRects());
+            return (
+              fragments.length > 0 &&
+              fragments.every(
+                (fragment) =>
+                  fragment.left >= bounds.left - 1 && fragment.right <= bounds.right + 1,
+              ) &&
+              bounds.left >= 0 &&
+              bounds.right <= window.innerWidth &&
+              document.documentElement.scrollWidth <= window.innerWidth
+            );
+          }),
+        ).toBe(true);
+        const yes = card.getByRole("radio", { name: "Yes", exact: true });
+        const no = card.getByRole("radio", { name: "No", exact: true });
+        await no.scrollIntoViewIfNeeded();
+        await expectInViewport(page, yes);
+        await expectInViewport(page, no);
+        const prior = (await gateway.getRequests("openclaw.chat")).length;
+        await no.click();
+        await expect
+          .poll(async () => (await gateway.getRequests("openclaw.chat")).length)
+          .toBe(prior + 1);
+        expect((await gateway.getRequests("openclaw.chat")).at(-1)?.params).toMatchObject({
+          message: "no",
+          sessionId: "custodian-exact-approval",
+        });
+      });
+    },
+  );
+
   it("reveals the completed New agent welcome above the composer after loading history", async () => {
     await suite.withPage(phone, async ({ page }) => {
       const gateway = await install(page, {

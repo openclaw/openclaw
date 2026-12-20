@@ -43,7 +43,6 @@ export const talkRealtimeConfigProjectionCases: Array<{
   },
 ];
 
-/** Runs public wire/privacy cases inside the owning handler suite's isolated harness. */
 export function defineRealtimeConfigProjectionTests(
   requestConfig: (
     config: OpenClawConfig,
@@ -129,7 +128,6 @@ export function defineRealtimeConfigProjectionTests(
   };
   it.each(fixtures.cases)("projects the Android startup wire contract: $id", async (fixture) => {
     const response = await requestConfig(fixture.source, false);
-    // This same public payload drives the Android manager's socket/startup test.
     expect(response.config).toMatchObject(fixture.config);
     expect(response.config?.clientHints).toEqual(fixture.config.clientHints);
     if (fixture.id === "opaque-model") {

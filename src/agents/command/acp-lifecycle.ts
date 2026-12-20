@@ -1,4 +1,3 @@
-// ACP result and event projection does not need the embedded or CLI execution runtime.
 import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -181,22 +180,16 @@ function emitAcpToolExecutionEvent(
   const activeTool = toolCallId ? params.toolTracker.active.get(toolCallId) : undefined;
   const terminalOutcome = resolveAcpToolTerminalOutcome(event.status);
   const toolName = acpAuditToolName(event.kind);
-  // ACP runtimes may replay terminal updates. Keep the closed identity until the run ends so a
-  // late progress/terminal pair cannot reopen one invocation as a second durable audit action.
   if (toolCallId && !activeTool) {
     if (params.toolTracker.terminalToolCallIds.has(toolCallId)) {
       return;
     }
-    // Never evict an open identity: once this run reaches its bound, ignore new identities until
-    // lifecycle cleanup releases the complete set. Other runs own independent trackers.
     const trackedIdentities =
       params.toolTracker.active.size + params.toolTracker.terminalToolCallIds.size;
     if (trackedIdentities >= MAX_TRACKED_ACP_TOOLS) {
       return;
     }
   }
-  // Without an identity, wait for a terminal event so every observed action closes immediately.
-  // Opening on progress would leave an unmatched audit action if the runtime omits its result.
   const startsUnidentifiedTool = toolCallId === undefined && terminalOutcome !== undefined;
   if (!activeTool && (toolCallId !== undefined || startsUnidentifiedTool)) {
     emitTrustedDiagnosticEvent({

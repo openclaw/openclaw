@@ -1,4 +1,14 @@
 import path from "node:path";
+import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
+
+export function instructionPathKey(value: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(value)) {
+    return path.posix.normalize(value);
+  }
+  return normalizeWindowsPathForComparison(
+    value.replace(/^([\\/]{2})\.(?=[\\/](?:[a-z]:|UNC)[\\/])/iu, "$1?"),
+  );
+}
 
 type CodexRemoteWorkspacePathParams = {
   value: string;
@@ -6,7 +16,6 @@ type CodexRemoteWorkspacePathParams = {
   remoteWorkspaceRoot?: string;
 };
 
-/** Projects a gateway workspace path into the remote Codex execution workspace. */
 export function mapCodexAppServerRemoteWorkspacePath(
   params: CodexRemoteWorkspacePathParams,
 ): string {
@@ -32,7 +41,6 @@ export function mapCodexAppServerRemoteWorkspacePath(
   return `${remoteRoot}${remoteRoot.endsWith("/") ? "" : "/"}${suffix}`;
 }
 
-/** Maps a remote workspace artifact back into the corresponding gateway workspace. */
 export function mapCodexAppServerLocalWorkspacePath(
   params: CodexRemoteWorkspacePathParams,
 ): string {
@@ -82,7 +90,6 @@ function normalizeWorkspaceMatchPath(value: string): string {
   return normalized.length > 1 ? normalized.replace(/[\\/]+$/u, "") : normalized;
 }
 
-/** Keeps remote URLs and opaque managed media references out of workspace path mapping. */
 export function isCodexPassThroughMediaSource(value: string): boolean {
   return /^(?:https?|mxc|buffer|media):\/\//iu.test(value) || /^data:/iu.test(value);
 }

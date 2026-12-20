@@ -169,6 +169,65 @@ describe("OpenRouter provider catalog", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it.each(["reasoning", "reasoning_effort"])(
+    "preserves OpenRouter's wire format and advertised limits with %s",
+    async (parameter) => {
+      const nano = "mistralai/nemochonk-nano-95b-a7b-preview";
+      const flash = "mistralai/nemochonk-flash-422b-a24b-preview";
+      catalogFetch([
+        { id: nano, supported_parameters: [parameter, "tools"] },
+        textRow(flash, "text->text", {
+          reasoning: { mandatory: true, supported_efforts: ["low", "high"] },
+          supported_parameters: ["reasoning"],
+        }),
+      ]);
+      const catalog = await buildOpenrouterLiveProvider({});
+      expect(catalogModel(catalog, nano)).toMatchObject({
+        input: ["text", "image"],
+        compat: { thinkingLevels: ["low", "high", "max"], supportsTools: true },
+      });
+      const request = buildOpenAICompletionsParams(
+        requestModel(catalog, nano),
+        { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
+        { reasoning: "high" },
+      );
+      expect(request).toMatchObject({ model: nano, reasoning: { effort: "high" } });
+      expect(request).not.toHaveProperty("reasoning_effort");
+      const restricted = catalogModel(catalog, flash);
+      expect(restricted).toMatchObject({
+        input: ["text"],
+        compat: { supportedReasoningEfforts: ["low", "high"], supportsTools: false },
+      });
+      expect(restricted.compat?.thinkingLevels).toBeUndefined();
+    },
+  );
+
+  it.each(["mistralai/mistral-5-nano", "mistralai/mistral-5-flash"])(
+    "uses the advertised efforts and routed ID for %s",
+    async (id) => {
+      catalogFetch([
+        textRow(id, "text+image->text", {
+          supported_parameters: ["tools", "reasoning", "reasoning_effort"],
+          reasoning: {
+            mandatory: true,
+            default_effort: "high",
+            supported_efforts: ["max", "high", "low"],
+          },
+        }),
+      ]);
+      const catalog = await buildOpenrouterLiveProvider({});
+      const { profile } = await thinkingProfile(catalog, id);
+      expect(profile?.levels.map((level) => level.id)).toEqual(["low", "high", "max"]);
+      expect(profile?.defaultLevel).toBe("high");
+      const payload = buildOpenAICompletionsParams(
+        requestModel(catalog, id),
+        { messages: [{ role: "user", timestamp: 1, content: "Hello" }] },
+        { reasoning: "max" },
+      );
+      expect(payload).toMatchObject({ model: id, reasoning: { effort: "max" } });
+    },
+  );
+
   it("carries Grok reasoning capabilities from discovery through selection and requests", async () => {
     const id = "x-ai/grok-4.6";
     const efforts = ["xhigh", "high", "medium", "low"];

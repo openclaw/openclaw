@@ -1,15 +1,15 @@
 import { VITEST_SUBCOMMANDS } from "./vitest-cli-mode.mts";
 
-function nativeHelpRequested(args: string[], parseCLI: typeof import("vitest/node").parseCLI) {
+export function nativeHelpRequested(
+  args: string[],
+  parseCLI: typeof import("vitest/node").parseCLI,
+) {
   const controls: string[] = [];
   for (const [index, original] of args.entries()) {
     if (original === "--") {
       break;
     }
-    // CAC treats every prefix except exactly two dashes as a short-option group.
     const arg = original.replace(/^---+/u, "-");
-    // Project only help onto native watch's boolean/short-alias grammar.
-    // parseCLI(help) prints and skips validation; only the real child may do that.
     const projected = arg.startsWith("--")
       ? arg.replace(
           /^--(no-)?(help|h)(?=[.=]|$)/u,
@@ -38,7 +38,6 @@ function nativeHelpRequested(args: string[], parseCLI: typeof import("vitest/nod
   );
 }
 
-/** Validate admission without printing help/version or taking the real child's error ownership. */
 export function parseVitestExecutionArgs(
   args: string[],
   parseCLI: typeof import("vitest/node").parseCLI,
@@ -47,8 +46,6 @@ export function parseVitestExecutionArgs(
     if (nativeHelpRequested(args, parseCLI)) {
       return null;
     }
-    // The silent run prefix lets native operand parsing expose the original first
-    // positional; dotted booleans must not consume a real command such as run.
     const probe = parseCLI(["vitest", "run", ...args], { allowUnknownOptions: true });
     const command = probe.filter[0];
     const namedCommand = command !== undefined && VITEST_SUBCOMMANDS.has(command);
@@ -59,7 +56,6 @@ export function parseVitestExecutionArgs(
     ) {
       return null;
     }
-    // Unlike --run --version, a named run with --version executes tests.
     const parsed = parseCLI(["vitest", ...(namedCommand ? [] : ["run"]), ...args]);
     const { options, filter } = parsed;
     if (
@@ -72,8 +68,6 @@ export function parseVitestExecutionArgs(
     }
     return parsed;
   } catch {
-    // Repeated help is truthy to CAC but the projection rejects repeated scalars.
-    // That and native invalid input must reach the real child without preparing builds.
     return null;
   }
 }

@@ -23,14 +23,11 @@ OpenClaw connects to Discord as a bot over the official Discord gateway. DMs and
 
 - [Discord setup](/channels/discord/setup) — install the app, invite the bot, pair it, and prepare a guild workspace.
 - [Discord access control](/channels/discord/access-control) — DM policy, guild allowlists, mention gating, role routing, and action gates.
-- [Discord message behavior](/channels/discord/messaging) — runtime model, reply tags, link previews, ack reactions, and mention aliases.
-- [Discord threads and sessions](/channels/discord/threads-and-sessions) — forum threads, history limits, subagent threads, and ACP bindings.
-- [Discord components and approvals](/channels/discord/rich-messages) — components v2 containers, interactions, and exec approvals.
-- [Discord events and operations](/channels/discord/events) — reaction and presence wakes, bot presence, proxying, and PluralKit.
+- [Discord messaging](/channels/discord/messaging) — runtime model, replies, previews, ack reactions, components, approvals, forum threads, sessions, ACP bindings, reaction and presence wakes, bot presence, proxying, and PluralKit.
 - [Discord voice channels](/channels/discord/voice-channels) — realtime voice conversations, auto-join, and voice message attachments.
 - [Discord voice transcripts and meeting notes](/channels/discord/voice-transcripts) — continuous capture, transcript storage, and automatic notes.
 - [Follow users in Discord voice](/channels/discord/voice-follow) — make the bot join, move, and leave voice channels with selected users.
-- [Discord troubleshooting](/channels/discord/troubleshooting) — blocked messages, intent errors, gateway timeouts, bot loops, and STT drops.
+- [Discord troubleshooting](/channels/troubleshooting#discord) — blocked messages, intent errors, gateway timeouts, bot loops, and STT drops.
 
 ## Where each section moved
 
@@ -39,8 +36,8 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="quick-setup" />[Quick setup](/channels/discord/setup#quick-setup)
 - <a id="recommended%3A-set-up-a-guild-workspace" />[Recommended: Set up a guild workspace](/channels/discord/setup#recommended%3A-set-up-a-guild-workspace)
 - <a id="runtime-model" />[Runtime model](/channels/discord/messaging#runtime-model)
-- <a id="forum-channels" />[Forum channels](/channels/discord/threads-and-sessions#forum-channels)
-- <a id="interactive-components" />[Interactive components](/channels/discord/rich-messages#interactive-components)
+- <a id="forum-channels" />[Forum channels](/channels/discord/messaging#forum-channels)
+- <a id="interactive-components" />[Interactive components](/channels/discord/messaging#interactive-components)
 - <a id="access-control-and-routing" />[Access control and routing](/channels/discord/access-control#access-control-and-routing)
 - <a id="guild-channel-maps-are-allowlists" />[Guild channel maps are allowlists](/channels/discord/access-control#guild-channel-maps-are-allowlists)
 - <a id="applying-access-policy-changes" />[Applying access-policy changes](/channels/discord/access-control#applying-access-policy-changes)
@@ -48,14 +45,14 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="native-commands-and-command-auth" />[Native commands and command auth](/channels/discord/access-control#native-commands-and-command-auth)
 - <a id="feature-details" />[Feature details](/channels/discord/messaging#message-behavior)
 - <a id="tools-and-action-gates" />[Tools and action gates](/channels/discord/access-control#tools-and-action-gates)
-- <a id="components-v2-ui" />[Components v2 UI](/channels/discord/rich-messages#components-v2-ui)
+- <a id="components-v2-ui" />[Components v2 UI](/channels/discord/messaging#components-v2-ui)
 - <a id="voice" />[Voice](/channels/discord/voice-channels#voice)
 - <a id="voice-channels" />[Voice channels](/channels/discord/voice-channels#voice-channels)
 - <a id="capture-voice-transcripts" />[Capture voice transcripts](/channels/discord/voice-transcripts#capture-voice-transcripts)
 - <a id="meeting-notes" />[Meeting notes](/channels/discord/voice-transcripts#meeting-notes)
 - <a id="follow-users-in-voice" />[Follow users in voice](/channels/discord/voice-follow#follow-users-in-voice)
 - <a id="voice-messages" />[Voice messages](/channels/discord/voice-channels#voice-messages)
-- <a id="troubleshooting" />[Troubleshooting](/channels/discord/troubleshooting#troubleshooting)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting#discord)
 - <a id="recommended-set-up-a-guild-workspace" />[Recommended: Set up a guild workspace](/channels/discord/setup#recommended-set-up-a-guild-workspace)
 - <a id="create-a-discord-application-and-bot" />[Create a Discord application and bot](/channels/discord/setup#create-a-discord-application-and-bot)
 - <a id="enable-privileged-intents" />[Enable privileged intents](/channels/discord/setup#enable-privileged-intents)
@@ -87,28 +84,28 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="reply-tags-and-native-replies" />[Reply tags and native replies](/channels/discord/messaging#reply-tags-and-native-replies)
 - <a id="link-previews" />[Link previews](/channels/discord/messaging#link-previews)
 - <a id="live-stream-preview" />[Live stream preview](/channels/discord/messaging#live-stream-preview)
-- <a id="history-context-and-thread-behavior" />[History, context, and thread behavior](/channels/discord/threads-and-sessions#history-context-and-thread-behavior)
-- <a id="thread-bound-sessions-for-subagents" />[Thread-bound sessions for subagents](/channels/discord/threads-and-sessions#thread-bound-sessions-for-subagents)
-- <a id="persistent-acp-channel-bindings" />[Persistent ACP channel bindings](/channels/discord/threads-and-sessions#persistent-acp-channel-bindings)
-- <a id="reaction-notifications" />[Reaction notifications](/channels/discord/events#reaction-notifications)
-- <a id="online-presence-events" />[Online presence events](/channels/discord/events#online-presence-events)
+- <a id="history-context-and-thread-behavior" />[History, context, and thread behavior](/channels/discord/sessions-and-events#history-context-and-thread-behavior)
+- <a id="thread-bound-sessions-for-subagents" />[Thread-bound sessions for subagents](/channels/discord/sessions-and-events#thread-bound-sessions-for-subagents)
+- <a id="persistent-acp-channel-bindings" />[Persistent ACP channel bindings](/channels/discord/sessions-and-events#persistent-acp-channel-bindings)
+- <a id="reaction-notifications" />[Reaction notifications](/channels/discord/sessions-and-events#reaction-notifications)
+- <a id="online-presence-events" />[Online presence events](/channels/discord/sessions-and-events#online-presence-events)
 - <a id="ack-reactions" />[Ack reactions](/channels/discord/messaging#ack-reactions)
-- <a id="config-writes" />[Config writes](/channels/discord/events#config-writes)
-- <a id="gateway-proxy" />[Gateway proxy](/channels/discord/events#gateway-proxy)
-- <a id="pluralkit-support" />[PluralKit support](/channels/discord/events#pluralkit-support)
+- <a id="config-writes" />[Config writes](/channels/discord/sessions-and-events#config-writes)
+- <a id="gateway-proxy" />[Gateway proxy](/channels/discord/sessions-and-events#gateway-proxy)
+- <a id="pluralkit-support" />[PluralKit support](/channels/discord/sessions-and-events#pluralkit-support)
 - <a id="outbound-mention-aliases" />[Outbound mention aliases](/channels/discord/messaging#outbound-mention-aliases)
-- <a id="presence-configuration" />[Presence configuration](/channels/discord/events#presence-configuration)
-- <a id="approvals-in-discord" />[Approvals in Discord](/channels/discord/rich-messages#approvals-in-discord)
-- <a id="used-disallowed-intents-or-bot-sees-no-guild-messages" />[Used disallowed intents or bot sees no guild messages](/channels/discord/troubleshooting#used-disallowed-intents-or-bot-sees-no-guild-messages)
-- <a id="guild-messages-blocked-unexpectedly" />[Guild messages blocked unexpectedly](/channels/discord/troubleshooting#guild-messages-blocked-unexpectedly)
-- <a id="require-mention-false-but-still-blocked" />[Require mention false but still blocked](/channels/discord/troubleshooting#require-mention-false-but-still-blocked)
-- <a id="long-running-discord-turns-or-duplicate-replies" />[Long-running Discord turns or duplicate replies](/channels/discord/troubleshooting#long-running-discord-turns-or-duplicate-replies)
-- <a id="gateway-metadata-lookup-timeout-warnings" />[Gateway metadata lookup timeout warnings](/channels/discord/troubleshooting#gateway-metadata-lookup-timeout-warnings)
-- <a id="gateway-ready-timeout-restarts" />[Gateway READY timeout restarts](/channels/discord/troubleshooting#gateway-ready-timeout-restarts)
-- <a id="permissions-audit-mismatches" />[Permissions audit mismatches](/channels/discord/troubleshooting#permissions-audit-mismatches)
-- <a id="dm-and-pairing-issues" />[DM and pairing issues](/channels/discord/troubleshooting#dm-and-pairing-issues)
-- <a id="bot-to-bot-loops" />[Bot to bot loops](/channels/discord/troubleshooting#bot-to-bot-loops)
-- <a id="voice-stt-drops-with-decryptionfailed" />[Voice STT drops with DecryptionFailed(...)](/channels/discord/troubleshooting#voice-stt-drops-with-decryptionfailed)
+- <a id="presence-configuration" />[Presence configuration](/channels/discord/sessions-and-events#presence-configuration)
+- <a id="approvals-in-discord" />[Approvals in Discord](/channels/discord/messaging#approvals-in-discord)
+- <a id="used-disallowed-intents-or-bot-sees-no-guild-messages" />[Used disallowed intents or bot sees no guild messages](/channels/troubleshooting#used-disallowed-intents-or-bot-sees-no-guild-messages)
+- <a id="guild-messages-blocked-unexpectedly" />[Guild messages blocked unexpectedly](/channels/troubleshooting#guild-messages-blocked-unexpectedly)
+- <a id="require-mention-false-but-still-blocked" />[Require mention false but still blocked](/channels/troubleshooting#guild-messages-blocked-unexpectedly)
+- <a id="long-running-discord-turns-or-duplicate-replies" />[Long-running Discord turns or duplicate replies](/channels/troubleshooting#long-running-discord-turns-or-duplicate-replies)
+- <a id="gateway-metadata-lookup-timeout-warnings" />[Gateway metadata lookup timeout warnings](/channels/troubleshooting#gateway-metadata-lookup-timeout-warnings)
+- <a id="gateway-ready-timeout-restarts" />[Gateway READY timeout restarts](/channels/troubleshooting#gateway-ready-timeout-restarts)
+- <a id="permissions-audit-mismatches" />[Permissions audit mismatches](/channels/troubleshooting#permissions-audit-mismatches)
+- <a id="dm-and-pairing-issues" />[DM and pairing issues](/channels/troubleshooting#dm-and-pairing-issues)
+- <a id="bot-to-bot-loops" />[Bot to bot loops](/channels/troubleshooting#bot-to-bot-loops)
+- <a id="voice-stt-drops-with-decryptionfailed" />[Voice STT drops with DecryptionFailed(...)](/channels/troubleshooting#voice-stt-drops-with-decryptionfailed)
 
 ## Configuration reference
 
