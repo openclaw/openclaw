@@ -1295,6 +1295,47 @@ describe("tui session actions", () => {
     }
   });
 
+  it("reports when an automatic history retry stops retrying", async () => {
+    vi.useFakeTimers();
+    try {
+      const loadHistoryBackend = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history read timed out; retry shortly",
+            retryable: true,
+          }),
+        )
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history is unavailable",
+            retryable: false,
+          }),
+        );
+      const onHistoryRetryFailed = vi.fn();
+      const { loadHistory, state } = createHarness({
+        backend: { loadHistory: loadHistoryBackend },
+        context: { onHistoryRetryFailed },
+      });
+
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      expect(onHistoryRetryFailed).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
+      expect(state.historyLoaded).toBe(false);
+      expect(onHistoryRetryFailed).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
+      expect(onHistoryRetryFailed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("marks a startup load superseded by a session switch instead of failed", async () => {
     const historyA = createDeferred<unknown>();
     const loadHistoryBackend = vi

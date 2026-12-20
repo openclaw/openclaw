@@ -74,6 +74,7 @@ type SessionActionContext = {
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: () => void;
   onHistoryLoaded?: () => void;
+  onHistoryRetryFailed?: () => void;
   flushEditorSubmit?: () => void;
 };
 
@@ -98,6 +99,7 @@ export function createSessionActions(context: SessionActionContext) {
     rememberSessionKey,
     onSessionSelection,
     onHistoryLoaded,
+    onHistoryRetryFailed,
   } = context;
   let historyLoadGeneration = 0;
   let historyRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -681,7 +683,11 @@ export function createSessionActions(context: SessionActionContext) {
         historyRetryTimer = setTimeout(() => {
           historyRetryTimer = null;
           if (!state.historyLoaded) {
-            void loadHistory({ preserveBtw });
+            void loadHistory({ preserveBtw }).then((result) => {
+              if (!result.loaded && !result.retrying && !result.superseded) {
+                onHistoryRetryFailed?.();
+              }
+            });
           }
         }, delayMs);
         historyRetryTimer.unref?.();

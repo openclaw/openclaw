@@ -1111,6 +1111,11 @@ async function runTuiUnlocked(
         setConnectionStatus(readyStatus, 4000);
       }
     },
+    onHistoryRetryFailed: () => {
+      if (state.connectionStatus.startsWith("session history unavailable")) {
+        setConnectionStatus("session history unavailable");
+      }
+    },
   });
   const {
     refreshAgents,
