@@ -242,6 +242,42 @@ describe("message tool discovery cache stability", () => {
     expect(buildMessageToolDescription(["read"], false)).not.toContain("threadId");
   });
 
+  it("exposes threadId for allowed controls independently of delivery support", () => {
+    const controls = {
+      ...channel("slack", [
+        "thread-close",
+        "thread-reopen",
+        "topic-edit",
+        "topic-create",
+        "thread-list",
+        "send",
+      ]),
+      acceptsThreadId: false,
+    };
+    const other = { ...channel("whatsapp", ["send"]), acceptsThreadId: false };
+    const fields = (
+      allow: string[],
+      currentChannelProvider = controls.id,
+      allowAcrossProviders = true,
+    ) =>
+      discover({
+        cfg: {
+          bindings: [{ agentId: "main", match: { channel: controls.id } }],
+          tools: { message: { actions: { allow }, crossContext: { allowAcrossProviders } } },
+        },
+        currentChannelProvider,
+        agentId: "main",
+        preparedMessageToolCatalog: catalog([controls, other]),
+      }).properties;
+    for (const action of ["thread-close", "thread-reopen", "topic-edit"]) {
+      expect(fields([action])).toHaveProperty("threadId");
+      expect(fields([action], other.id)).toHaveProperty("threadId");
+      expect(fields([action], other.id, false)).not.toHaveProperty("threadId");
+    }
+    expect(fields(["topic-create", "thread-list", "send"])).not.toHaveProperty("threadId");
+    expect(fields(["send"], other.id)).not.toHaveProperty("threadId");
+  });
+
   it("keeps threadId for permitted cross-channel sends without importing foreign fields", async () => {
     const flat = { ...channel("whatsapp", ["send", "react"]), acceptsThreadId: false };
     const slack = {

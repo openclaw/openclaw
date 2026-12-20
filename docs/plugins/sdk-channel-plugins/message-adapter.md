@@ -90,8 +90,9 @@ advertise thread support.
 
 Set `capabilities.threads` to `false` when a send can only address a conversation.
 OpenClaw rejects an explicit `threadId` for these channels before delivery,
-including previews. The message tool omits the field when no selected channel
-accepts it. A native `reply` action takes a message ID and can coexist with
+including previews. A channel can still use `threadId` for actions such as
+closing or reopening a topic. The message tool keeps the field when a permitted
+action needs it. A native `reply` takes a message ID and can coexist with
 threaded sends. Set `threading.acceptsThreadId: false` when the channel
 supports native replies but cannot deliver a send or poll with a separate
 thread ID. Keep account partitions and chat IDs out of thread receipts.

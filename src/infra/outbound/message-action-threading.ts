@@ -1,7 +1,7 @@
 import { readToolStringParam } from "../../agents/tools/common.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import {
-  assertDeliveryThreadId,
+  applyMessageThreadId,
   type DeliveryChannel,
 } from "../../channels/plugins/thread-actions.js";
 import type {
@@ -31,7 +31,7 @@ export function resolveAndApplyOutboundThreadId(
     replyToIsExplicit?: boolean;
   },
 ): string | undefined {
-  const threadId = readToolStringParam(actionParams, "threadId");
+  let threadId = readToolStringParam(actionParams, "threadId");
   if (!threadId && suppressesImplicitThreading(actionParams)) {
     return undefined;
   }
@@ -47,15 +47,13 @@ export function resolveAndApplyOutboundThreadId(
   if (plugin && inherited !== undefined) {
     // Inheritance can run after explicit input validation. Check it before
     // the resolved ID can select another account or reach a preview or send.
-    assertDeliveryThreadId(plugin, inherited);
-    actionParams.threadId = inherited;
+    threadId = applyMessageThreadId(actionParams, inherited, true, plugin);
   }
-  const resolvedThreadId = threadId ?? inherited;
-  if (replyToId && resolvedThreadId) {
+  if (replyToId && threadId) {
     const canonicalReplyToId = context.resolveReplyTransport?.({
       cfg: context.cfg,
       accountId: context.accountId,
-      threadId: resolvedThreadId,
+      threadId,
       replyToId,
       replyToIsExplicit: context.replyToIsExplicit,
     })?.replyToId;
@@ -63,7 +61,7 @@ export function resolveAndApplyOutboundThreadId(
       actionParams.replyTo = canonicalReplyToId;
     }
   }
-  return resolvedThreadId ?? undefined;
+  return threadId;
 }
 
 export function resolveActionDeliveryThread(

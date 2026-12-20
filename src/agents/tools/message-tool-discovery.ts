@@ -17,7 +17,10 @@ import {
   runMessageActionDiscovery,
   runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
-import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import {
+  isBoundThreadControl,
+  resolveChannelMessageActionFacts,
+} from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
 import { acceptsDeliveryThreadId } from "../../channels/plugins/thread-actions.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
@@ -495,6 +498,10 @@ function* resolveMessageToolSchemaActionsSteps(
   const channels = resolveMessageToolDiscoveryChannels(params);
   const allowed = resolveAllowedMessageActions(params);
   const allowedAction = (action: string) => !allowed || allowed.includes(action);
+  // A plugin can require IDs for topic controls while rejecting separate IDs on sends.
+  const usesControlId = (action: string) =>
+    isBoundThreadControl(action) &&
+    resolveChannelMessageActionFacts(action)?.threadTarget !== "parent";
   const allowAcrossProviders =
     !currentChannel ||
     resolveEffectiveMessageToolsConfig(params)?.crossContext?.allowAcrossProviders !== false;
@@ -507,6 +514,7 @@ function* resolveMessageToolSchemaActionsSteps(
     )) {
       available = true;
       actions.add(action);
+      includeThreadId ||= allowedAction(action) && usesControlId(action);
     }
   }
   for (const plugin of channels) {
@@ -523,8 +531,8 @@ function* resolveMessageToolSchemaActionsSteps(
       available = true;
       actions.add(action);
       includeThreadId ||=
-        threaded &&
         allowedAction(action) &&
+        (threaded || usesControlId(action)) &&
         (allowAcrossProviders || !resolveChannelMessageActionFacts(action)?.crossContext);
     }
   }

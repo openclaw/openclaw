@@ -45,6 +45,9 @@ export function assertDeliveryThreadId(plugin: DeliveryChannel, threadId: unknow
   }
 }
 
+const unresolvedThreadMessage =
+  "Select a thread that belongs to this recipient. To send to the conversation, omit threadId.";
+
 export function applyMessageThreadId(
   args: Record<string, unknown>,
   id: unknown,
@@ -52,7 +55,7 @@ export function applyMessageThreadId(
   plugin?: DeliveryChannel,
 ) {
   if (id == null) {
-    throw new Error("The channel could not resolve a thread ID for this recipient.");
+    throw new Error(unresolvedThreadMessage);
   }
   if (delivery && plugin) {
     assertDeliveryThreadId(plugin, id);
@@ -61,10 +64,14 @@ export function applyMessageThreadId(
     if (!Number.isSafeInteger(id)) {
       throw new Error("Pass threadId as a string or safe integer.");
     }
-    args.threadId = String(id);
-  } else if (typeof id === "string") {
-    args.threadId = delivery ? id.trim() : id;
+    id = String(id);
   }
+  if (typeof id !== "string") {
+    return undefined;
+  }
+  const threadId = delivery ? id.trim() : id;
+  args.threadId = threadId;
+  return threadId;
 }
 
 export function prepareActionThreadId(
@@ -128,7 +135,7 @@ export function resolveTransportThreadId<T extends string | number>(
     applyMessageThreadId(args, select(to), true, plugin);
   }
   if (typeof args.threadId !== "string") {
-    throw new Error("The channel could not resolve a thread ID for this recipient.");
+    throw new Error(unresolvedThreadMessage);
   }
   return args.threadId;
 }

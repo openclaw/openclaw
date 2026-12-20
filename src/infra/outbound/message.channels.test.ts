@@ -430,6 +430,50 @@ describe("sendMessage replyToId threading", () => {
   );
 
   it.each(["send", "poll"] as const)(
+    "normalizes the inherited ID before preparing a direct %s",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const channel = "threadchat";
+      const sendText = vi.fn(async () => ({ channel, messageId: "m1" }));
+      const poll = vi.fn(async () => ({ messageId: "p1" }));
+      const inherit = vi.fn(() => " 77 ");
+      const select = vi.fn(() => undefined);
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: channel,
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        messaging: { normalizeTarget: (raw) => raw, targetResolver: { looksLikeId: () => true } },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          resolveAutoThreadId: inherit,
+          deliveryThreadIds: { [action]: select },
+        },
+        outbound: { deliveryMode: "direct", sendText, sendPoll: poll },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+      await expect(
+        runMessageAction({
+          cfg: {},
+          action,
+          params: {
+            channel,
+            target: "room",
+            ...(action === "send"
+              ? { message: "hello" }
+              : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+          },
+        }),
+      ).resolves.toMatchObject({ kind: action, handledBy: "core" });
+      expect(select).toHaveBeenCalledOnce();
+      expect(inherit).toHaveBeenCalledOnce();
+      expect(action === "send" ? sendText : poll).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
     "keeps a scoped selection through the %s fallback",
     async (action) => {
       const { runMessageAction } = await import("./message-action-runner.js");
