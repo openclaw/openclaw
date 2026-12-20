@@ -287,8 +287,8 @@ export const runFailed = (run: ScribeRun) => schedulerFailed(run) || run.report?
 
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
-export function finalReport(messages: readonly unknown[]) {
-  const reply = messages.findLast(
+export const reportedDone = (messages: readonly unknown[]) =>
+  messages.some(
     (message) =>
       isRecord(message) &&
       message.role === "assistant" &&
@@ -298,10 +298,9 @@ export function finalReport(messages: readonly unknown[]) {
       message.phase !== "commentary" &&
       (!isRecord(message.openclawDeliveryMirror) ||
         message.openclawDeliveryMirror.kind !== "message-tool-source-reply" ||
-        message.openclawDeliveryMirror.final === true),
+        message.openclawDeliveryMirror.final === true) &&
+      statusFromText(messageText(message))?.state === "done",
   );
-  return reply === undefined ? undefined : statusFromText(messageText(reply));
-}
 
 function deriveStatus(input: {
   latest?: ScribeRun;

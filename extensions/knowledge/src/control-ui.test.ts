@@ -352,7 +352,14 @@ it("waits through a restart for the resumed import's final report without sendin
   expect(settled).toBe(false);
   sessions.main.status = "done";
   await expect(result).rejects.toThrow("couldn’t finish copying memories");
-  sessions.main.messages.push(reply("done"));
+  sessions.main.messages.push(
+    reply("done"),
+    { role: "user", content: "Thanks" },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "You're welcome." }],
+    },
+  );
   await expect(run()).resolves.toBeUndefined();
   expect(calls.map(([method]) => method)).not.toContain("chat.send");
 });

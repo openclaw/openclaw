@@ -18,9 +18,9 @@ import {
   type ScribeSetup,
 } from "./scribes-catalog.js";
 import {
-  finalReport,
   hasScribeSetup,
   jobConversationKey,
+  reportedDone,
   type ScribeJob,
   type ScribeSnapshot,
 } from "./scribes-state.js";
@@ -253,9 +253,9 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         const { messages } = await host.request<{ messages?: unknown[] }>("chat.history", {
           sessionKey: key,
           agentId: id,
-          limit: 20,
+          limit: 100,
         });
-        if (session.status !== "done" || finalReport(messages ?? [])?.state !== "done") {
+        if (!reportedDone(messages ?? [])) {
           throw failure(id, "importIncomplete");
         }
         return;
