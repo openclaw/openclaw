@@ -624,7 +624,8 @@ export function createModelSetup(
       onIconError: iconLoader.invalidate,
       onOpenChat: () =>
         routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
-      onOpenModels: () => firstRun.continueSetup("utility"),
+      onOpenModels: () =>
+        routeData()?.firstRun === true ? firstRun.continueSetup("utility") : props.onClose?.(),
       onSuccessClose: () => {
         if (routeData()?.firstRun === true) {
           state.activationState = { phase: "idle" };

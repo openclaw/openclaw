@@ -47,7 +47,7 @@ it("reviews and answers the saved browser's proposal only after explicit admin a
       ? {
           sessionId: "legacy-browser",
           action: "none",
-          reply: "Set timezone to Europe/Rome?",
+          reply: "Change city to New  York?\nThis updates the plugin.",
           proposalId: "live-decision",
         }
       : { sessionId: "legacy-browser", action: "none", reply: "Denied. No change." };
@@ -63,7 +63,9 @@ it("reviews and answers the saved browser's proposal only after explicit admin a
   expect(request.mock.calls.some(([method]) => method === "openclaw.chat")).toBe(false);
   button("Check for a pending change")!.click();
   await waitForSolid(() =>
-    expect(view.container.textContent).toContain("Set timezone to Europe/Rome?"),
+    expect(
+      view.container.querySelector("[role=status].system-history__transcript")?.textContent,
+    ).toBe("Change city to New  York?\nThis updates the plugin."),
   );
   await waitForSolid(() => expect(button("Load more")).toBeDefined());
   button("Load more")!.click();

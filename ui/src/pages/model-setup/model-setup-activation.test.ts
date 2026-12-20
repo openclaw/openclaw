@@ -555,10 +555,12 @@ function createUtilityContext() {
 describe("ModelSetupPage utility roles", () => {
   useFirstRunFixtures("synthetic-utility-device-key");
 
-  it("opens the assistant after utility activation outside first run", async () => {
+  it("closes embedded discovery after utility activation", async () => {
     const { context, request, mount } = createUtilityContext();
     request.mockResolvedValue(activatedUtility);
     const { page } = await mount({ candidates: [utility] }, false);
+    const close = vi.fn();
+    page.onClose = close;
     expect(page.textContent).toContain("Setup & utility");
     expect(page.textContent).toContain("Use for setup");
     expect(request).not.toHaveBeenCalled();
@@ -567,9 +569,9 @@ describe("ModelSetupPage utility roles", () => {
     const success = page.querySelector(".model-setup-success")!;
     expect(success.textContent).not.toMatch(/start chatting|Active model/u);
     modalButton(page, "Back to Models")!.click();
-    await expectModels(context);
+    await waitForFast(() => expect(close).toHaveBeenCalledOnce());
     expect(request.mock.calls[0]?.[1]).toMatchObject(utilitySelection);
-    expect(context.navigate).not.toHaveBeenCalledWith("chat");
+    expect(context.navigate).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

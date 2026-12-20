@@ -137,7 +137,13 @@ function PendingSetupChange(props: {
   return (
     <SettingsSection title={t("systemHistory.pendingTitle")}>
       <Show when={error()}>{(message) => <p role="alert">{message()}</p>}</Show>
-      <Show when={result()}>{(reply) => <p role="status">{reply().reply}</p>}</Show>
+      <Show when={result()}>
+        {(reply) => (
+          <p role="status" class="system-history__transcript">
+            {reply().reply}
+          </p>
+        )}
+      </Show>
       <Show
         when={result()?.proposalId}
         fallback={
