@@ -9,10 +9,10 @@ index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e
 +      observeBeforeClose?.();
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94375ee3c8
+index 0000000000000000000000000000000000000000..bef55a72eef9fe91f3b04e304973164ed27d2640
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,880 @@
+@@ -0,0 +1,901 @@
 +import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 +import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 +import { findSessionControllerOperationByRunId, resolveActiveReplyOperationForSessionId } from "../sessions/session-controller.queries.js";
@@ -237,11 +237,11 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +  return retainedA && first.id !== retainedA ? "a_replaced" : "exact";
 +}
 +function choose(receipt: string) {
-+  // Both schedules were attempted. Neither prior observation proved settlement.
-+  const history = ["finish-predecessor","restart-now"].map((id) => ({
++  // Three observed cuts and no proved transition. The failed control is not a cut.
++  const history = ["finish-predecessor","restart-now","finish-predecessor"].map((id) => ({
 +    id, group: "schedule", state: "two-accepted",
 +  }));
-+  const input: DecisionInput = { seed, step: 2, remaining: 1, state: "two-accepted", history, witnesses: [],
++  const input: DecisionInput = { seed, step: history.length, remaining: 1, state: "two-accepted", history, witnesses: [],
 +    supports: [{ fact: "checkpoint", members: ["prefix"], receipt }],
 +    menu: armIds.map((id) => ({ id, group: "schedule", cost: 1, safe: true, observes: "checkpoint" })) };
 +  const live = rankForward(input);
@@ -252,7 +252,10 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +  need(live.chosen === expected[0]!.id && live.chosen === without.chosen &&
 +    live.ranks.every((r,i) => r.id === expected[i]?.id && r.operandTries === expected[i]?.tries &&
 +      r.classTries === history.length && r.transitions === 0 && r.tie === expected[i]?.tie), "decision_check");
-+  return { chosen: expected[0]!.id, ranks: live.ranks, receipt, priorAttempts: history.map((entry) => entry.id),
++  // This is a score comparison only: remove the per-operand count from
++  // the ordering, not the prefix requirement or any actual trial.
++  const tieOnly = [...expected].sort((a,b) => a.tie.localeCompare(b.tie))[0]!.id;
++  return { tieOnly, chosen: expected[0]!.id, ranks: live.ranks, receipt, priorAttempts: history.map((entry) => entry.id),
 +    eligibleArms: 2, qualifiedArmsWithoutPrefix: 0,
 +    frozenMenuWinnerChanged: false };
 +}
@@ -532,6 +535,7 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +    const at = (stage: string) => { report.stage = stage; };
 +    let outerRoot = "", gatewayHome = "";
 +    let primary: Gate | undefined;
++    let settlementPart = "settlement";
 +    const owned = () => withOpenClawTestState(kernelGatewayTestStateOptions("queue-pair-" + tag),async (state) => {
 +      outerRoot = state.root;
 +      const p = packet(tag), entered = createDeferred<void>(), arrival = createDeferred<ServerResponse>();
@@ -734,17 +738,33 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +        let previous = "", reads = 0;
 +        while (performance.now() < end) {
 +          signal.throwIfAborted();
-+          // Follow the stock queued-input case: wait on the exact run before
-+          // reading history. A queued input can return pending immediately.
-+          // Mixed A no longer has an owner here: probe it, never wait it out.
-+          const windowMs = Math.min(2_000, Math.max(0, Math.floor(end - performance.now())));
-+          const statuses = await Promise.all(p.runs.map(async (runId,i) => {
-+            const timeoutMs = retainedA && i === 0 ? 0 : windowMs;
-+            const w = obj(await fixture.client.request("agent.wait",{ runId, timeoutMs },{signal,timeoutMs:5_000}));
++          // The stock restart case observes exact-run waits before history.
++          // Never add a second in-flight RPC to an unresolved wait. A pending
++          // input is not a transcript witness; leave history alone as it drains.
++          const statuses: ReturnType<typeof normalizedWait>[] = [];
++          for (const [i,runId] of p.runs.entries()) {
++            if (performance.now() >= end) { break; }
++            settlementPart = i === 0 ? "wait_a_rpc" : "wait_b_rpc";
++            const timeoutMs = retainedA && i === 0 ? 0 :
++              Math.min(5_000, Math.max(0, Math.floor(end - performance.now())));
++            const w = obj(await fixture.client.request("agent.wait",{ runId, timeoutMs },{signal,timeoutMs:10_000}));
 +            need(w.runId === runId,"wait_binding");
-+            return normalizedWait(w);
-+          }));
++            statuses.push(normalizedWait(w));
++          }
++          if (statuses.length !== aliases.length || performance.now() >= end) { break; }
++          reads++;
++          const pending = statuses.some((w,i) => !(retainedA && i === 0) &&
++            (w.outcome === "pending" || w.outcome === "unknown"));
++          if (pending) {
++            delete result.lastRead; delete result.dispositions;
++            previous = "";
++            settlementPart = "settlement_pause";
++            await sleep(500,undefined,{signal});
++            continue;
++          }
++          settlementPart = "history_rpc";
 +          const h = obj(await fixture.client.request("chat.history",{ ...target,inputRunIds:p.runs },{signal,timeoutMs:8_000}));
++          settlementPart = "settlement_snapshot";
 +          need(h.sessionId === physical,"physical_changed");
 +          const receipts: Receipt[] = Array.isArray(h.inputReceipts) ? h.inputReceipts.map((v) => ({
 +            run:str(obj(v).runId),state:str(obj(v).state),consumed:str(obj(v).consumedByEventId),
@@ -769,13 +789,13 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +          });
 +          if (dispositions.some((r)=>r.cause !== "none")) { throw new Gate("terminal_cause"); }
 +          const inactive = obj(h.sessionInfo).hasActiveRun === false && !h.inFlightRun;
++          settlementPart = "settlement_compare";
 +          const proof = readAbort?.();
 +          if (proof) { result.interruption = proof; }
 +          const accounted = retainedA ? boundAbort(pre,retainedA,proof) && settled(dispositions,true) :
 +            !proof && settled(dispositions);
 +          const fingerprint = seal([s.nodes,receipts,s.rows,dispositions,proof]);
 +          // Late reads may explain a cutoff, but cannot qualify a trial.
-+          reads++;
 +          if (performance.now() >= end) { break; }
 +          if (inactive && accounted && fingerprint === previous) {
 +            delete result.lastRead;
@@ -801,6 +821,7 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +            return { verdict, arm, logical };
 +          }
 +          previous = inactive && accounted ? fingerprint : "";
++          settlementPart = "settlement_pause";
 +          await sleep(inactive && accounted ? 125 : 500,undefined,{signal});
 +        }
 +        result.settlementReads = Math.min(255, reads);
@@ -809,7 +830,7 @@ index 0000000000000000000000000000000000000000..9cbb2b215f1867180a1d72808f271d94
 +        throw new Gate("settlement_window");
 +      } catch (err) {
 +        result.stoppedAt=report.stage;
-+        primary=err instanceof Gate ? err : new Gate(report.stage);
++        primary=err instanceof Gate ? err : new Gate(report.stage === "settlement" ? settlementPart : report.stage);
 +        const rootUnattributed = primary.message === "provider_wait_timeout" && report.stage === "provider_witness" &&
 +          result.rootAckMatched === true && result.currentPromptMatched === false && result.matchedResponseOpen === null &&
 +          typeof result.providerRequestCount === "number" && result.providerRequestCount > 0;
