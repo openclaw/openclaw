@@ -458,13 +458,19 @@ describe("registered Discord metadata reads", () => {
   );
 
   it.each([
-    { messages: true, threads: true },
-    { messages: true, threads: false },
-    { messages: false, threads: true },
+    { messages: true, threads: true, allow: undefined },
+    { messages: true, threads: false, allow: undefined },
+    { messages: false, threads: true, allow: undefined },
+    { messages: true, threads: false, allow: ["read"] },
+    { messages: false, threads: true, allow: ["thread-list"] },
+    { messages: true, threads: true, allow: ["read", "thread-list"] },
   ])(
-    "keeps Discord cursors specific to enabled actions (messages=$messages, threads=$threads)",
-    ({ messages, threads }) => {
-      fixture.discord.actions = { messages, threads };
+    "keeps Discord cursors specific to enabled actions (messages=$messages, threads=$threads, allow=$allow)",
+    ({ messages, threads, allow }) => {
+      fixture.discord.actions = allow ? { messages: true, threads: true } : { messages, threads };
+      if (allow) {
+        fixture.cfg.tools = { message: { actions: { allow } } };
+      }
       const { parameters } = createMessageTool({
         config: fixture.cfg,
         agentAccountId: "default",
@@ -492,9 +498,9 @@ describe("registered Discord metadata reads", () => {
       } else {
         expect(parameters).not.toHaveProperty(help, expect.stringContaining("nextBefore"));
       }
-      if (messages && threads) {
+      if (messages) {
         expect(parameters).toHaveProperty(help, expect.stringMatching(/Discord read.*message ID/));
-      } else if (!messages) {
+      } else {
         expect(parameters).not.toHaveProperty(help, expect.stringContaining("Discord read"));
       }
       expect(fixture.requests).toEqual([]);

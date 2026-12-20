@@ -14,6 +14,8 @@ const defaultScenario = {
   omitOverwrites: false,
   partialOverwrite: false,
   owner: false,
+  timeoutUntil: null as string | null,
+  grantManager: false,
   guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
   memberStatus: 200,
@@ -117,7 +119,9 @@ beforeAll(async () => {
               ? [{ id: "sender-1", type: 1, allow: "0" }]
               : sibling || scenario.denyView
                 ? [{ id: "sender-1", type: 1, allow: "0", deny: ViewChannel.toString() }]
-                : [],
+                : scenario.grantManager
+                  ? [{ id: "sender-1", type: 1, allow: ManageThreads.toString(), deny: "0" }]
+                  : [],
         };
       }
       if (isGet && request.path?.endsWith(Routes.guild("G1"))) {
@@ -128,7 +132,11 @@ beforeAll(async () => {
         };
       }
       if (isGet && request.path?.endsWith(Routes.guildMember("G1", "sender-1"))) {
-        return { user: { id: "sender-1" }, roles: [] };
+        return {
+          user: { id: "sender-1" },
+          roles: [],
+          communication_disabled_until: scenario.timeoutUntil,
+        };
       }
       return {
         id: request.path?.endsWith(Routes.channel("1701")) ? "1701" : "T1",
@@ -341,11 +349,42 @@ describe("registered Discord thread-list visibility", () => {
       scenario.type = ChannelType.PrivateThread;
       scenario.omitOverwrites = true;
       scenario.owner = role === "owner";
+      scenario.timeoutUntil = new Date(Date.now() + 60_000).toISOString();
       scenario.guildPermissions = scenario.owner ? 0n : PermissionFlagsBits.Administrator;
       expect((await listThreads()).details).toMatchObject({ complete: true, returnedCount: 2 });
       expect(membershipLookups()).toHaveLength(0);
     },
   );
+
+  it.each([
+    { status: 404, grantManager: false },
+    { status: 200, grantManager: false },
+    { status: 404, grantManager: true },
+  ])(
+    "checks private membership during a timeout (HTTP $status, overwrite=$grantManager)",
+    async ({ status, grantManager }) => {
+      scenario.type = ChannelType.PrivateThread;
+      scenario.memberStatus = status;
+      scenario.guildPermissions = grantManager ? ViewChannel : ViewChannel | ManageThreads;
+      scenario.grantManager = grantManager;
+      scenario.timeoutUntil = new Date(Date.now() + 60_000).toISOString();
+      const ids = (status === 200 ? ["1701", "1700"] : ["1700"]).map((id) => ({ id }));
+      expect((await listThreads()).details).toMatchObject({
+        complete: true,
+        returnedCount: ids.length,
+        threads: { threads: ids, members: ids },
+      });
+      expect(membershipLookups()).toHaveLength(1);
+    },
+  );
+
+  it("restores manager access after a timeout expires", async () => {
+    scenario.type = ChannelType.PrivateThread;
+    scenario.guildPermissions = ViewChannel | ManageThreads;
+    scenario.timeoutUntil = new Date(Date.now() - 1000).toISOString();
+    expect((await listThreads()).details).toMatchObject({ complete: true, returnedCount: 2 });
+    expect(membershipLookups()).toHaveLength(0);
+  });
 
   it("rejects an unrelated 404 during membership lookup", async () => {
     scenario.type = ChannelType.PrivateThread;
@@ -431,6 +470,14 @@ describe("registered Discord channel-edit thread permissions", () => {
       expect(loopback.requests).toHaveLength(0);
     },
   );
+
+  it("applies a timeout before authorizing an archive without overwrites", async () => {
+    scenario.guildPermissions = ViewChannel | ManageThreads;
+    scenario.omitOverwrites = true;
+    scenario.timeoutUntil = new Date(Date.now() + 60_000).toISOString();
+    await expect(control("thread-archive")).rejects.toThrow(/required permissions/);
+    expect(patchRequests()).toHaveLength(0);
+  });
 
   it("requires one explicit, accessible native thread", async () => {
     await expect(control("thread-reopen", { threadId: "1702" })).rejects.toThrow(/one explicit/);

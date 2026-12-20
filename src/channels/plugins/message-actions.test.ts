@@ -545,6 +545,42 @@ it("keeps cross-channel schema account-neutral", async () => {
   expect(properties).not.toHaveProperty("emoji");
 });
 
+it("combines only visible help for the same plain string field within one plugin", async () => {
+  const cursor = Type.Optional(Type.String({ description: "Read cursor." }));
+  const other = Type.Optional(Type.String({ description: "List cursor." }));
+  const filter = Type.String({ description: "Stable filter.", pattern: "^abc" });
+  const outside = Type.String({ description: "Separate plugin." });
+  activate(
+    discoveryPlugin("demo", () => ({
+      actions: ["read", "thread-list", "send"],
+      schema: [
+        { actions: ["read"], properties: { cursor, filter } },
+        { actions: ["send"], properties: { cursor: outside } },
+        { actions: ["thread-list"], properties: { cursor: other, filter: other } },
+      ],
+    })),
+    discoveryPlugin("other", () => ({
+      actions: ["read"],
+      schema: { actions: ["read"], visibility: "all-configured", properties: { cursor: outside } },
+    })),
+  );
+  const fields = await schemaProperties({
+    channel: "demo",
+    advertisedActions: ["read", "thread-list"],
+  });
+  expect(fields.cursor).toMatchObject({ type: "string", description: "Read cursor. List cursor." });
+  expect(Type.IsOptional(fields.cursor)).toBe(true);
+  expect(fields.filter).toMatchObject({
+    type: "string",
+    description: "Stable filter.",
+    pattern: "^abc",
+  });
+  expect(cursor).toHaveProperty("description", "Read cursor.");
+  expect(
+    (await schemaProperties({ channel: "demo", advertisedActions: ["thread-list"] })).cursor,
+  ).toEqual(other);
+});
+
 it("makes required and serialized properties optional", async () => {
   activateDiscovery({
     actions: ["send"],

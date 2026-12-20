@@ -376,17 +376,40 @@ export function* listCrossChannelSchemaSupportedMessageActionsSteps(
   return resolved.actions.filter((action) => !schemaBlockedActions.has(action));
 }
 
+const MAX_COMBINED_FIELD_HELP_LENGTH = 512;
+
+function plainStringHelp(schema: TSchema) {
+  return "type" in schema &&
+    schema.type === "string" &&
+    "description" in schema &&
+    typeof schema.description === "string" &&
+    Object.keys(schema).every((key) => key === "type" || key === "description")
+    ? schema.description
+    : undefined;
+}
+
 function mergeToolSchemaProperties(
   target: Record<string, TSchema>,
   source: Record<string, TSchema> | undefined,
+  scoped: Set<string> | undefined,
 ) {
-  if (!source) {
-    return;
-  }
-  for (const [name, schema] of Object.entries(source)) {
+  for (const [name, schema] of Object.entries(source ?? {})) {
     if (name in target) {
+      if (scoped?.has(name)) {
+        const first = plainStringHelp(target[name]);
+        const next = plainStringHelp(schema);
+        if (
+          first &&
+          next &&
+          first !== next &&
+          first.length + next.length < MAX_COMBINED_FIELD_HELP_LENGTH
+        ) {
+          target[name] = Type.Optional(Type.String({ description: first + " " + next }));
+        }
+      }
       continue;
     }
+    scoped?.add(name);
     target[name] = Type.IsOptional(schema) ? schema : Type.Optional(schema);
   }
 }
@@ -430,6 +453,7 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
       context: contextForPlugin(pluginId),
       includeSchema: true,
     };
+    const scopedFields = new Set<string>();
     for (const contribution of discovered.schemaContributions) {
       const visibility = contribution.visibility ?? "current-channel";
       const declaredActions = contribution.actions;
@@ -441,7 +465,11 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
         continue;
       }
       if (!currentChannel || visibility === "all-configured" || pluginId === currentChannel) {
-        mergeToolSchemaProperties(properties, contribution.properties);
+        mergeToolSchemaProperties(
+          properties,
+          contribution.properties,
+          declaredActions?.length ? scopedFields : undefined,
+        );
       }
     }
   }
