@@ -5,6 +5,7 @@ import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import {
   listConfiguredSessionStoreAgentIds,
   resolveConfiguredAgentDatabaseCandidatePaths,
+  resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -102,10 +103,7 @@ export async function assertOpenClawDatabasesReady(
         ? {
             agentAdmissionConfig: options.config,
             configuredAgentDatabaseTargets: [],
-            configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-              options.config,
-              { env: options.env },
-            ),
+            ...resolveConfiguredAgentDatabaseCandidates(options.config, { env: options.env }),
           }
         : {}),
       ...(options.operation === "gateway-startup"
