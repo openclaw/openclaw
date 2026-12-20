@@ -405,7 +405,7 @@ internal fun WearUiState.reconcileReplyHistory(transcript: WearTranscript): Wear
   val recoveredTerminal = pending?.let { transcript.terminalFor(it.runId) }
   val retirePending =
     pending != null && !pending.retryable && !sending && pendingAbortRunId == null && !hasActiveStream &&
-      transcript.consumedRunId == pending.runId &&
+      transcript.resolvedInputRunId == pending.runId &&
       (transcript.completedRunId != null || transcript.abortedRunId != null || transcript.failedRunId != null)
   val pendingTerminal = (pendingReply?.terminalAwaitingHistory ?: recoveredTerminal)?.takeIf { !hasActiveStream }
   val completion =

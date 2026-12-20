@@ -565,10 +565,12 @@ private fun projectHistory(
       inputRunId != null &&
       source["inputReceipts"].asArrayOrNull().orEmpty().any { element ->
         val receipt = element as? JsonObject ?: return@any false
-        receipt.stringOrNull("runId") == inputRunId && receipt.stringOrNull("state") == "consumed"
+        receipt.stringOrNull("runId") == inputRunId &&
+          (receipt.stringOrNull("state") == "consumed" ||
+            (receipt.stringOrNull("state") == "pending" && receipt["cancelled"].booleanPrimitiveOrNull() == true))
       }
     ) {
-      put("consumedRunId", inputRunId)
+      put("resolvedInputRunId", inputRunId)
     }
     val sessionInfo = source["sessionInfo"] as? JsonObject
     if (sessionInfo != null && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {

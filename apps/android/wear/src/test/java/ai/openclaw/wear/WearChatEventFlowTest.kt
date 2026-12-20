@@ -1551,7 +1551,7 @@ class WearChatEventFlowTest {
         flow.idle()
         assertNotNull("A different terminal alone cannot settle an unconsumed input", flow.state.pendingReply)
 
-        flow.historyConsumedRunId = ownRun
+        flow.historyResolvedInputRunId = ownRun
         flow.historyGate = CompletableDeferred()
         flow.vm.refresh()
         flow.idle()
@@ -4262,7 +4262,7 @@ class WearChatEventFlowTest {
     var historyRun: JsonObject? = null
     var historyTerminal: Pair<String, String>? = null
     var supportsInputReceipts = false
-    var historyConsumedRunId: String? = null
+    var historyResolvedInputRunId: String? = null
     var historyGate: CompletableDeferred<Unit>? = null
     var historyFails = false
     var sendGate: CompletableDeferred<Unit>? = null
@@ -4681,7 +4681,7 @@ class WearChatEventFlowTest {
                 put("messages", Json.parseToJsonElement(historyMessages))
                 historyRun?.let { put("inFlightRun", it) }
                 historyTerminal?.let { (field, id) -> put(field, id) }
-                historyConsumedRunId?.takeIf { it == request.params["inputRunId"]?.jsonPrimitive?.content }?.let { put("consumedRunId", it) }
+                historyResolvedInputRunId?.takeIf { it == request.params["inputRunId"]?.jsonPrimitive?.content }?.let { put("resolvedInputRunId", it) }
               }
             historyGate?.await()
             snapshot
