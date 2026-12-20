@@ -1,4 +1,5 @@
 import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
@@ -8,6 +9,7 @@ import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtim
 import type { CoreConfig } from "../types.js";
 import {
   createMatrixPlannedEvents,
+  isMatrixMissingAttachmentPlan,
   loadMatrixDeliveryPlan,
   persistMatrixDeliveryPlan,
   resolveMatrixDurableDeliveryIdentity,
@@ -203,6 +205,9 @@ export async function sendMessageMatrix(
             wireEventType: wireEventType!,
           })
         : null;
+      if (storedPlan && isMatrixMissingAttachmentPlan(storedPlan) && !opts.mediaUrl) {
+        throw new Error("Matrix missing-attachment delivery plan requires an attachment retry");
+      }
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
@@ -352,6 +357,7 @@ export async function sendMessageMatrix(
                   wireEventType: dispatch.eventType,
                   events: plannedEvents,
                   dispatch,
+                  partialDelivery: storedPlan?.partialDelivery,
                 });
                 await opts.onPlatformSendDispatch?.();
               }
@@ -383,16 +389,35 @@ export async function sendMessageMatrix(
         });
       }
 
+      const receipt = createMatrixSendReceipt({
+        roomId,
+        events: acceptedEvents,
+        threadId,
+      });
+      const content = acceptedContents.join("\n");
+      if (storedPlan && isMatrixMissingAttachmentPlan(storedPlan)) {
+        const error = new Error(
+          `Matrix attachment was not delivered (file not found); accepted events: ${receipt.platformMessageIds.join(", ")}`,
+        );
+        if (acceptedEvents.length === 0) {
+          throw error;
+        }
+        throw createChannelPartialDeliveryError(error, {
+          visibleReplySent: true,
+          continueDelivery: true,
+          messageIds: receipt.platformMessageIds,
+          receipt,
+          content,
+          ...(threadId ? { threadId } : {}),
+          ...(receipt.replyToId ? { replyToId: receipt.replyToId } : {}),
+        });
+      }
       return {
         messageId: lastMessageId || "unknown",
         roomId,
         primaryMessageId: acceptedEvents[0]?.messageId ?? (lastMessageId || "unknown"),
-        receipt: createMatrixSendReceipt({
-          roomId,
-          events: acceptedEvents,
-          threadId,
-        }),
-        content: acceptedContents.join("\n"),
+        receipt,
+        content,
       };
     },
   );

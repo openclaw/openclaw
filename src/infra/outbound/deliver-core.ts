@@ -4,6 +4,11 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
+import {
+  createAcceptedChannelDeliveryResult,
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "../../channels/turn/delivery-result.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -513,20 +518,96 @@ export async function deliverOutboundPayloadsCore(
           consumeReplyTo: applyReplyToConsumption,
         });
         const sendMedia = deliveryHandler.sendFormattedMedia ?? deliveryHandler.sendMedia;
+        let partialError: unknown;
+        let partialReplyToId: string | undefined;
+        let partialThreadId: string | undefined;
+        const partialContents: string[] = [];
+        const throwAggregatePartial = (cause: unknown): never => {
+          const accepted = createAcceptedChannelDeliveryResult({
+            results: results.slice(beforeCount),
+            content: partialContents.join("\n"),
+          });
+          accepted.receipt.parts = accepted.receipt.parts.map((part, index) => ({
+            ...part,
+            index,
+          }));
+          throw createChannelPartialDeliveryError(cause, {
+            ...accepted,
+            ...(partialReplyToId ? { replyToId: partialReplyToId } : {}),
+            ...(preparedTarget.threadId != null || partialThreadId
+              ? { threadId: String(preparedTarget.threadId ?? partialThreadId) }
+              : {}),
+          });
+        };
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          const delivery = await sendMedia(
-            unit.caption ?? "",
-            unit.mediaUrl,
-            withPreparedTarget(unit.overrides),
-          );
+          let delivery: OutboundDeliveryResult;
+          try {
+            delivery = await sendMedia(
+              unit.caption ?? "",
+              unit.mediaUrl,
+              withPreparedTarget(unit.overrides),
+            );
+          } catch (error) {
+            if (!isChannelPartialDeliveryError(error) || !error.deliveryResult.continueDelivery) {
+              if (partialError !== undefined) {
+                throwAggregatePartial(error);
+              }
+              throw error;
+            }
+            partialError ??= error;
+            const { deliveryResult } = error;
+            partialReplyToId ??= deliveryResult.replyToId;
+            partialThreadId ??= deliveryResult.threadId;
+            if (deliveryResult.content) {
+              partialContents.push(deliveryResult.content);
+            }
+            const acceptedIds = [
+              ...new Set(
+                normalizePlatformIds([
+                  ...(deliveryResult.messageIds ?? []),
+                  ...(deliveryResult.receipt?.platformMessageIds ?? []),
+                ]),
+              ),
+            ];
+            const recordedIds = new Set(
+              results.slice(beforeCount).flatMap((result) => Array.from(resultPlatformIds(result))),
+            );
+            const unrecordedIds = acceptedIds.filter((id) => !recordedIds.has(id));
+            const receiptCoversAccepted =
+              deliveryResult.receipt !== undefined &&
+              acceptedIds.every((id) => deliveryResult.receipt!.platformMessageIds.includes(id));
+            if (receiptCoversAccepted && unrecordedIds.length === acceptedIds.length) {
+              await recordIdentifiedDeliveryResult({
+                channel,
+                messageId: unrecordedIds.at(-1)!,
+                receipt: deliveryResult.receipt,
+              });
+            } else {
+              for (const messageId of unrecordedIds) {
+                await recordIdentifiedDeliveryResult({ channel, messageId });
+              }
+            }
+            adoptSuccessfulResultsSince(resultIndex);
+            const partialIds = results
+              .slice(resultIndex)
+              .flatMap((result) => Array.from(resultPlatformIds(result)));
+            if (partialIds.length > 0) {
+              mediaMessageIds.first ??= partialIds[0];
+              mediaMessageIds.last = partialIds.at(-1);
+            }
+            continue;
+          }
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
           }
+        }
+        if (partialError !== undefined) {
+          throwAggregatePartial(partialError);
         }
       }
 

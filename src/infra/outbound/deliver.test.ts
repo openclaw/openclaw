@@ -11,6 +11,10 @@ import type {
   ChannelMessageSendTextContext,
 } from "../../channels/message/types.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "../../channels/turn/partial-delivery-error.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import * as mediaCapabilityModule from "../../media/read-capability.js";
@@ -34,7 +38,11 @@ import { resolvePreferredOpenClawTmpDir } from "../tmp-openclaw-dir.js";
 import * as channelResolution from "./channel-resolution.js";
 import { deliverOutboundPayloadsCore } from "./deliver-core.js";
 import { prepareOutboundPayloadBatch } from "./deliver-prepare.js";
-import { countPhysicalOutboundSends, PlatformMessageNotDispatchedError } from "./deliver-types.js";
+import {
+  countPhysicalOutboundSends,
+  OutboundDeliveryError,
+  PlatformMessageNotDispatchedError,
+} from "./deliver-types.js";
 import { matrixOutboundForTest } from "./deliver.matrix.test-support.js";
 import {
   registerOutboundImageProjectionTests,
@@ -2996,6 +3004,112 @@ describe("deliverOutboundPayloads", () => {
       expect.objectContaining({ messageId: "mx-2", success: true }),
       expect.any(Object),
     );
+  });
+
+  it("continues plain multi-media delivery after a partial part and aggregates accepted ids", async () => {
+    const sendText = vi.fn().mockResolvedValue({ channel: "matrix", messageId: "mx-text" });
+    const partialReceipt = createMessageReceiptFromOutboundResults({
+      results: [
+        { channel: "matrix", messageId: "mx-answer" },
+        { channel: "matrix", messageId: "mx-notice" },
+      ],
+    });
+    const sendMedia = vi
+      .fn()
+      .mockImplementationOnce(async (ctx: Parameters<OutboundMediaSender>[0]) => {
+        for (const messageId of ["mx-answer", "mx-notice"]) {
+          await ctx.onDeliveryResult?.({
+            channel: "matrix",
+            messageId,
+            receipt: createMessageReceiptFromOutboundResults({
+              results: [{ channel: "matrix", messageId }],
+            }),
+          });
+        }
+        throw createChannelPartialDeliveryError(new Error("attachment was not delivered"), {
+          visibleReplySent: true,
+          continueDelivery: true,
+          messageIds: ["mx-answer", "mx-notice"],
+          receipt: partialReceipt,
+          content: "answer\nnotice",
+        });
+      })
+      .mockResolvedValueOnce({
+        channel: "matrix",
+        messageId: "mx-pdf-2",
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ channel: "matrix", messageId: "mx-pdf-2" }],
+        }),
+      });
+    setTestOutbound({ sendText, sendMedia });
+
+    const delivery = deliverMatrix({
+      to: "!room:1",
+      payloads: [
+        {
+          text: "answer",
+          mediaUrls: ["https://example.com/one.pdf", "https://example.com/two.pdf"],
+        },
+      ],
+      skipQueue: true,
+    });
+    const error = await delivery.catch((caught: unknown) => caught);
+
+    expect(sendMedia.mock.calls.map(([ctx]) => ctx.mediaUrl)).toEqual([
+      "https://example.com/one.pdf",
+      "https://example.com/two.pdf",
+    ]);
+    expect(error).toBeInstanceOf(OutboundDeliveryError);
+    const cause = (error as OutboundDeliveryError).cause;
+    expect(isChannelPartialDeliveryError(cause)).toBe(true);
+    if (isChannelPartialDeliveryError(cause)) {
+      expect(cause.deliveryResult.messageIds).toEqual(["mx-answer", "mx-notice", "mx-pdf-2"]);
+      expect(cause.deliveryResult.receipt?.platformMessageIds).toEqual([
+        "mx-answer",
+        "mx-notice",
+        "mx-pdf-2",
+      ]);
+      expect(
+        cause.deliveryResult.receipt?.parts.map((part) => [part.platformMessageId, part.index]),
+      ).toEqual([
+        ["mx-answer", 0],
+        ["mx-notice", 1],
+        ["mx-pdf-2", 2],
+      ]);
+    }
+    expect((error as OutboundDeliveryError).results.map((result) => result.messageId)).toEqual([
+      "mx-answer",
+      "mx-notice",
+      "mx-pdf-2",
+    ]);
+  });
+
+  it("stops plain multi-media delivery after a partial part that is not recoverable", async () => {
+    const sendText = vi.fn().mockResolvedValue({ channel: "matrix", messageId: "mx-text" });
+    const sendMedia = vi
+      .fn()
+      .mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new Error("delivery recording failed"), {
+          visibleReplySent: true,
+          messageIds: ["mx-1"],
+        }),
+      )
+      .mockResolvedValueOnce({ channel: "matrix", messageId: "mx-2" });
+    setTestOutbound({ sendText, sendMedia });
+
+    await expect(
+      deliverMatrix({
+        to: "!room:1",
+        payloads: [
+          {
+            text: "answer",
+            mediaUrls: ["https://example.com/one.pdf", "https://example.com/two.pdf"],
+          },
+        ],
+        skipQueue: true,
+      }),
+    ).rejects.toThrow("delivery recording failed");
+    expect(sendMedia).toHaveBeenCalledOnce();
   });
 
   it.each(["caption", "   "])("handles a missing media sender with fallback %j", async (text) => {

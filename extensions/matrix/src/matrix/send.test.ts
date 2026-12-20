@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -12,7 +14,9 @@ import { getMatrixRuntime, setMatrixRuntime } from "../runtime.js";
 import { installMatrixTestRuntime, resetMatrixTestStores } from "../test-runtime.js";
 import type { CoreConfig } from "../types.js";
 import {
+  createMatrixPlannedEvents,
   loadMatrixDeliveryPlan,
+  persistMatrixDeliveryPlan,
   reconcileMatrixUnknownSend,
   resolveMatrixDurableDeliveryIdentity,
 } from "./delivery-plan.js";
@@ -344,6 +348,107 @@ describe("sendMessageMatrix durable delivery", () => {
     expect(result.messageId).toBe("$event-1");
     expect(dispatch).toHaveBeenCalledOnce();
     expect(sendMessage.mock.calls[0]?.[2]).toMatch(/^oc_/);
+  });
+
+  it("settles only captioned retries of a stored partial-delivery plan as partial", async () => {
+    const deliveryIdentity = resolveMatrixDurableDeliveryIdentity({
+      queueId: "queue-partial-retry",
+      partIndex: 0,
+      partCount: 2,
+    });
+    if (!deliveryIdentity) {
+      throw new Error("expected durable Matrix identity");
+    }
+    const plannedEvents = createMatrixPlannedEvents({
+      identity: deliveryIdentity,
+      events: ["answer", "[File not found.]"].map((body) => ({
+        receiptKind: "text" as const,
+        content: { msgtype: "m.text", body },
+      })),
+    });
+    plannedEvents.forEach((event, index) => {
+      event.transactionId = `oc_${createHash("sha256")
+        .update(deliveryIdentity.queueId)
+        .update("\0")
+        .update(String(deliveryIdentity.partIndex))
+        .update("\0")
+        .update(String(index))
+        .update("\0missing-attachment")
+        .digest("base64url")}`;
+    });
+    const target = {
+      identity: deliveryIdentity,
+      accountId: "default",
+      roomId: "!room:example",
+      transactionScopeId: "scope-1",
+      wireEventType: "m.room.message" as const,
+    };
+    const plan = await persistMatrixDeliveryPlan({
+      ...target,
+      events: plannedEvents,
+      dispatch: {
+        roomId: target.roomId,
+        eventType: target.wireEventType,
+        transactionId: plannedEvents[0]!.transactionId,
+        requestPath: `/_matrix/client/v3/rooms/${encodeURIComponent(target.roomId)}/send/m.room.message/${plannedEvents[0]!.transactionId}`,
+      },
+      partialDelivery: "missing-attachment",
+    });
+    await getMatrixRuntime()
+      .state.openBlobStore<Record<string, never>>({
+        namespace: "outbound-delivery-plans",
+        maxEntries: 10_000,
+        maxBytesPerEntry: 8 * 1024 * 1024,
+        maxBytesPerNamespace: 256 * 1024 * 1024,
+        overflowPolicy: "reject-new",
+        defaultTtlMs: 24 * 60 * 60 * 1000,
+      })
+      .register(
+        `${createHash("sha256").update(deliveryIdentity.queueId).digest("hex")}.0`,
+        new TextEncoder().encode(JSON.stringify(plan)),
+        {},
+      );
+    mockDurableSend((transactionId) => `$${transactionId}`);
+    const onDeliveryResult = vi.fn();
+    const retryOpts = {
+      accountId: "default",
+      deliveryQueueId: deliveryIdentity.queueId,
+      deliveryPartIndex: deliveryIdentity.partIndex,
+      deliveryPartCount: deliveryIdentity.partCount,
+      onDeliveryResult,
+    };
+
+    await expect(send("answer", retryOpts)).rejects.toThrow(
+      "Matrix missing-attachment delivery plan requires an attachment retry",
+    );
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(onDeliveryResult).not.toHaveBeenCalled();
+
+    const error: unknown = await send("answer", {
+      ...retryOpts,
+      mediaUrl: "https://example.com/missing.pdf",
+    }).catch((caught: unknown) => caught);
+
+    const acceptedIds = plannedEvents.map((event) => `$${event.transactionId}`);
+    expect(isChannelPartialDeliveryError(error)).toBe(true);
+    if (!isChannelPartialDeliveryError(error)) {
+      throw new Error("expected typed partial-delivery error");
+    }
+    expect(error).toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      message: `Matrix attachment was not delivered (file not found); accepted events: ${acceptedIds.join(", ")}`,
+      deliveryResult: {
+        visibleReplySent: true,
+        messageIds: acceptedIds,
+        content: "answer\n[File not found.]",
+        receipt: { platformMessageIds: acceptedIds },
+      },
+    });
+    expect(onDeliveryResult.mock.calls.map(([result]) => result.messageId)).toEqual(acceptedIds);
+    expect(
+      sendMessage.mock.calls.map((call) => [requireRecord(call[1], "content").body, call[2]]),
+    ).toEqual(plannedEvents.map((event) => [event.content.body, event.transactionId]));
+    await expect(loadMatrixDeliveryPlan(target)).resolves.toEqual(plan);
   });
 
   it("recovers actual media reply relations after losing the overflow response", async () => {

@@ -3,6 +3,10 @@ import type {
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import {
   createMessageReceiptFromOutboundResults,
   createReplyToFanout,
   resolveOutboundSendDep,
@@ -214,17 +218,67 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       });
     if (urls.length > 0) {
       const sentResults: Awaited<ReturnType<typeof sendMessageMatrix>>[] = [];
-      await sendPayloadMediaSequence({
-        text: payloadText,
-        mediaUrls: urls,
-        send: ({ text, mediaUrl, index }) => sendPart(text, index, mediaUrl),
-        onResult: (result) => {
-          sentResults.push(result);
-        },
-      });
+      let partialError: unknown;
+      const sendSequencePart = async (text: string, index: number, mediaUrl: string) => {
+        try {
+          return await sendPart(text, index, mediaUrl);
+        } catch (error) {
+          if (!isChannelPartialDeliveryError(error) || !error.deliveryResult.continueDelivery) {
+            throw error;
+          }
+          partialError ??= error;
+          const { deliveryResult } = error;
+          const messageIds =
+            deliveryResult.messageIds ?? deliveryResult.receipt?.platformMessageIds ?? [];
+          return {
+            messageId: messageIds.at(-1) ?? "unknown",
+            roomId: "",
+            primaryMessageId: deliveryResult.receipt?.primaryPlatformMessageId ?? messageIds[0],
+            receipt:
+              deliveryResult.receipt ??
+              createMessageReceiptFromOutboundResults({
+                results: messageIds.map((messageId) => ({ channel: "matrix", messageId })),
+              }),
+            content: deliveryResult.content ?? "",
+          };
+        }
+      };
+      const aggregateReceipt = () => {
+        const receipt = createMessageReceiptFromOutboundResults({ results: sentResults });
+        receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+        return receipt;
+      };
+      const throwPartial = (cause: unknown): never => {
+        const receipt = aggregateReceipt();
+        throw createChannelPartialDeliveryError(cause, {
+          visibleReplySent: true,
+          messageIds: receipt.platformMessageIds,
+          receipt,
+          content: sentResults.map((result) => result.content).join("\n"),
+          ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+          ...(receipt.replyToId ? { replyToId: receipt.replyToId } : {}),
+        });
+      };
+      try {
+        await sendPayloadMediaSequence({
+          text: payloadText,
+          mediaUrls: urls,
+          send: ({ text, mediaUrl, index }) => sendSequencePart(text, index, mediaUrl),
+          onResult: (result) => {
+            sentResults.push(result);
+          },
+        });
+      } catch (error) {
+        if (partialError === undefined || sentResults.length === 0) {
+          throw error;
+        }
+        throwPartial(error);
+      }
+      if (partialError !== undefined) {
+        throwPartial(partialError);
+      }
       const lastResult = sentResults.at(-1)!;
-      const receipt = createMessageReceiptFromOutboundResults({ results: sentResults });
-      receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+      const receipt = aggregateReceipt();
       return attachChannelToResult(
         "matrix",
         toMatrixOutboundResult({
