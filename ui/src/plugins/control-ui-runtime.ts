@@ -664,6 +664,14 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         return;
       }
       entries.delete(id);
+      if (this.landing?.page === entry.signal) {
+        const next = this.owners.get(owner.descriptor.pluginId)?.contributions.pages.get(id);
+        if (next) {
+          this.landing.page = next.signal;
+        } else {
+          this.landing.failure.abort();
+        }
+      }
       if (kind === "replacements") {
         for (const [surface, selectedId] of owner.selections) {
           if (selectedId === id) {
@@ -763,7 +771,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.landing = { page: landing.signal, failure };
       void offer({
         ...landing,
-        signal: AbortSignal.any([landing.signal, failure.signal]),
+        signal: failure.signal,
       }).catch((error: unknown) => this.reportError("host", error));
     }
   }

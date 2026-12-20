@@ -304,7 +304,7 @@ it.each(["missing", "failed", "disposed", "saved", "native", "late-empty"])(
         controlUiTabs: [{ pluginId: "review", id: "page", placement: "route:workboard" }],
       });
     }
-    const offer = vi.fn(async () => {});
+    const offer = vi.fn(async (_page: { signal: AbortSignal }) => {});
     const runtime = new ControlUiPluginRuntime(() => context, offer);
     runtimes.push(runtime);
     initializeWith((host) => {
@@ -337,6 +337,13 @@ it.each(["missing", "failed", "disposed", "saved", "native", "late-empty"])(
     revision = "reload";
     await runtime.refresh();
     expect(offer).toHaveBeenCalledTimes(offered ? 1 : 0);
+    if (offered) {
+      const landing = offer.mock.calls[0]![0];
+      expect(landing.signal.aborted).toBe(false);
+      const reloaded = runtime.registrations("pages")[0]!;
+      runtime.reportError("review", new Error("Page failed"), reloaded.signal);
+      expect(landing.signal.aborted).toBe(true);
+    }
   },
 );
 
