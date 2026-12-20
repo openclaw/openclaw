@@ -1,8 +1,16 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { ProviderPlugin, ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-import { wrapProviderPayloadHook } from "openclaw/plugin-sdk/provider-stream-shared";
-import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  mapAssistantMessageStream,
+  transformProviderStreamMessages,
+  wrapProviderPayloadHook,
+} from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  asOptionalObjectRecord,
+  safeParseJsonRecord,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyNvidiaConnectionConfig, NVIDIA_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
@@ -13,6 +21,28 @@ import {
 } from "./provider-catalog.js";
 
 const PROVIDER_ID = "nvidia";
+const DEGRADED_FUNCTION_ERROR_CODE = "OPENCLAW_NVIDIA_DEGRADED_FUNCTION";
+
+function normalizeNvidiaFailure(message: AssistantMessage): void {
+  if (
+    message.stopReason !== "error" ||
+    message.provider !== PROVIDER_ID ||
+    (message.errorCode !== undefined && message.errorCode !== "400") ||
+    message.errorType?.trim().toLowerCase() === "invalid_request_error"
+  ) {
+    return;
+  }
+  const body = message.errorMessage?.match(
+    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
+  )?.[1];
+  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  if (
+    typeof detail === "string" &&
+    /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
+  ) {
+    message.errorCode = DEGRADED_FUNCTION_ERROR_CODE;
+  }
+}
 
 function wrapNvidiaUltra(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const underlying = ctx.streamFn;
@@ -69,6 +99,23 @@ function wrapNvidiaUltra(ctx: ProviderWrapStreamFnContext): StreamFn | undefined
   return Object.assign(wrapped, { preservesGenericCompatibility: true });
 }
 
+function wrapNvidiaStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
+  const underlying = wrapNvidiaUltra(ctx);
+  if (!underlying || ctx.provider !== PROVIDER_ID) {
+    return underlying;
+  }
+  const wrapped: StreamFn = (model, context, options) =>
+    mapAssistantMessageStream(underlying(model, context, options), (stream) =>
+      transformProviderStreamMessages(stream, normalizeNvidiaFailure, { includeError: true }),
+    );
+  const resolveRequestOutputTokens: ProviderPlugin["resolveRequestOutputTokens"] =
+    underlying === ctx.streamFn ? (_model, _options, limit) => limit : undefined;
+  return Object.assign(wrapped, {
+    preservesGenericCompatibility: true,
+    resolveRequestOutputTokens,
+  });
+}
+
 export default defineSingleProviderPluginEntry({
   id: PROVIDER_ID,
   name: "NVIDIA Provider",
@@ -78,40 +125,15 @@ export default defineSingleProviderPluginEntry({
     label: "NVIDIA",
     docsPath: "/providers/nvidia",
     preserveLiteralProviderPrefix: true,
-    classifyFailoverReason: ({
-      provider,
-      status,
-      code,
-      errorType,
-      errorMessage,
-      originalErrorMessage,
-    }) => {
-      if (
-        provider !== PROVIDER_ID ||
-        status !== 400 ||
-        (code !== undefined && code !== "400") ||
-        errorType?.trim().toLowerCase() === "invalid_request_error"
-      ) {
-        return undefined;
-      }
-      const body = (originalErrorMessage ?? errorMessage).match(
-        /^400(?::\s*|\s+)(\{[\s\S]*\})$/,
-      )?.[1];
-      if (!body) {
-        return undefined;
-      }
-      try {
-        const detail = asOptionalObjectRecord(JSON.parse(body))?.detail;
-        return typeof detail === "string" &&
-          /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
-          ? "server_error"
-          : undefined;
-      } catch {
-        return undefined;
-      }
-    },
-    wrapStreamFn: wrapNvidiaUltra,
-    wrapSimpleCompletionStreamFn: wrapNvidiaUltra,
+    classifyFailoverReason: ({ provider, status, code, errorType }) =>
+      provider === PROVIDER_ID &&
+      status === 400 &&
+      code === DEGRADED_FUNCTION_ERROR_CODE &&
+      errorType?.trim().toLowerCase() !== "invalid_request_error"
+        ? "server_error"
+        : undefined,
+    wrapStreamFn: wrapNvidiaStream,
+    wrapSimpleCompletionStreamFn: wrapNvidiaStream,
     manifestAuth: {
       defaultModel: NVIDIA_DEFAULT_MODEL_REF,
       applyConfig: applyNvidiaConnectionConfig,

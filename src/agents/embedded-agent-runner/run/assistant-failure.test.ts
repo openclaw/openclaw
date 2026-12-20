@@ -1,6 +1,9 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
+import {
+  createTransportAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+} from "@openclaw/ai/transports";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
@@ -1040,15 +1043,17 @@ describe("assistant failure fallback guards", () => {
   const degradedMessage =
     "Function id '00000000-0000-4000-8000-000000000001': DEGRADED function cannot be invoked";
   it.each([
-    ["nvidia", { detail: degradedMessage }, true],
+    ["nvidia", { detail: degradedMessage }, true, false],
+    ["nvidia", { detail: degradedMessage }, true, true],
     [
       "nvidia",
       { detail: "Invalid schema for function 'lookup': parameters must be an object" },
       false,
+      false,
     ],
-    ["nvidia", { detail: `Invalid value "${degradedMessage}" for parameter 'mode'` }, false],
-    ["nvidia", { error: { code: "unknown_parameter", detail: degradedMessage } }, false],
-    ["nvidia", { error: { type: "invalid_request_error", detail: degradedMessage } }, false],
+    ["nvidia", { detail: `Invalid value "${degradedMessage}" for parameter 'mode'` }, false, false],
+    ["nvidia", { error: { code: "unknown_parameter", detail: degradedMessage } }, false, false],
+    ["nvidia", { error: { type: "invalid_request_error", detail: degradedMessage } }, false, false],
     [
       "nvidia",
       {
@@ -1058,67 +1063,124 @@ describe("assistant failure fallback guards", () => {
         },
       },
       false,
+      false,
     ],
-    ["openai", { detail: degradedMessage }, false],
-  ] as const)("handles %s HTTP 400: %j", async (provider, body, shouldFallback) => {
-    const { default: plugin } = await loadBundledPluginFacade<{
-      default: OpenClawPluginDefinition;
-    }>({ pluginId: "nvidia", artifactBasename: "index.js" });
-    const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
-    plugin.register?.(api);
-    const server = http.createServer((request, response) => {
-      request.resume();
-      response.writeHead(400, { "content-type": "application/problem+json" });
-      response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
-    });
-    try {
-      const model = makeProviderModelFixture<"openai-completions">({
-        provider,
-        id: "nvidia/nemotron-3-ultra-550b-a55b",
-        api: "openai-completions",
-        baseUrl: await listenLoopback(server),
+    ["openai", { detail: degradedMessage }, false, false],
+  ] as const)(
+    "handles %s HTTP 400: %j (fallback=%s, simple=%s)",
+    async (provider, body, shouldFallback, simple) => {
+      const { default: plugin } = await loadBundledPluginFacade<{
+        default: OpenClawPluginDefinition;
+      }>({ pluginId: "nvidia", artifactBasename: "index.js" });
+      const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
+      plugin.register?.(api);
+      const server = http.createServer((request, response) => {
+        request.resume();
+        response.writeHead(400, {
+          "content-type": "application/problem+json",
+          ...(simple ? { "retry-after": "1" } : {}),
+        });
+        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
       });
-      const stream = createOpenAICompletionsTransportStreamFn();
-      const assistant = await (
-        await stream(
+      try {
+        const model = makeProviderModelFixture<"openai-completions">({
+          provider,
+          id: simple
+            ? "nvidia/nemotron-3.5-lightning-30b-a3b"
+            : "nvidia/nemotron-3-ultra-550b-a55b",
+          api: "openai-completions",
+          baseUrl: await listenLoopback(server),
+        });
+        const owner = providers.find((candidate) => candidate.id === provider);
+        const base = createTransportAwareStreamFnForModel(model);
+        assert(base);
+        const wrapContext = {
+          provider,
+          modelId: model.id,
+          model,
+          sourceApi: model.api,
+          streamFn: base,
+        };
+        const wrapped = owner?.wrapStreamFn?.(wrapContext);
+        const stream = simple
+          ? (owner?.wrapSimpleCompletionStreamFn?.(wrapContext) ?? base)
+          : (wrapped ?? base);
+        if (simple) {
+          const reserve =
+            !wrapped || wrapped === base
+              ? base.resolveOutputTokens
+              : resolveWrappedOutputReservation(
+                  base.resolveOutputTokens,
+                  wrapped.resolveRequestOutputTokens,
+                );
+          expect(await reserve?.(model, { maxTokens: 8 })).toEqual(
+            await base.resolveOutputTokens?.(model, { maxTokens: 8 }),
+          );
+        }
+        const response = await stream(
           model,
           { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
           { apiKey: "synthetic-key" },
-        )
-      ).result();
-      const input = makeAssistantFailureInput(assistant);
-      input.providerOwner = providers.find((candidate) => candidate.id === provider);
-      const run = vi.fn(async (current: string) => {
-        if (current === "google") {
-          return "Fallback answered";
+        );
+        let assistant: AssistantMessage | undefined;
+        if (simple) {
+          assistant = await response.result();
+          expect(assistant.retryAfterMs).toBe(1_000);
+        } else {
+          let eventCode: string | undefined;
+          for await (const event of response) {
+            if (event.type === "error") {
+              assistant = event.error;
+              eventCode = event.error.errorCode;
+            }
+          }
+          expect((await response.result()).errorCode).toBe(eventCode);
         }
-        await handleEmbeddedAssistantFailure(input);
-        throw new Error("Expected the failed request to leave the current model");
-      });
-      const result = await runWithModelFallback({
-        cfg: createModelFallbackConfig(`${provider}/${model.id}`, ["google/fallback-model"]),
-        provider,
-        model: model.id,
-        skipAuthProfileRuntime: true,
-        run,
-      }).catch((error: unknown) => error);
-      if (shouldFallback) {
-        expect(result).toMatchObject({ outcome: "completed", result: "Fallback answered" });
-        expect(
-          input.providerOwner?.classifyFailoverReason?.({
+        assert(assistant);
+        const input = makeAssistantFailureInput(assistant);
+        input.providerOwner = owner;
+        const run = vi.fn(async (current: string) => {
+          if (current === "google") {
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected the failed request to leave the current model");
+        });
+        const result = await runWithModelFallback({
+          cfg: createModelFallbackConfig(`${provider}/${model.id}`, ["google/fallback-model"]),
+          provider,
+          model: model.id,
+          skipAuthProfileRuntime: true,
+          run,
+        }).catch((error: unknown) => error);
+        if (shouldFallback) {
+          expect(result).toMatchObject({
+            outcome: "completed",
+            result: "Fallback answered",
+            attempts: [{ provider, reason: "server_error", status: 400 }],
+          });
+          expect(
+            input.providerOwner?.classifyFailoverReason?.({
+              status: 400,
+              code: assistant.errorCode,
+              errorType: assistant.errorType,
+              errorMessage: assistant.errorMessage ?? "",
+            }),
+          ).toBeUndefined();
+        } else {
+          expect(result).toBeInstanceOf(FailoverError);
+          expect(result).toMatchObject({
+            reason: "format",
             status: 400,
-            errorMessage: assistant.errorMessage ?? "",
-          }),
-        ).toBeUndefined();
-      } else {
-        expect(result).toBeInstanceOf(FailoverError);
-        expect(result).toMatchObject({ reason: "format", status: 400 });
-        expect(run).toHaveBeenCalledOnce();
+            code: "error" in body && "code" in body.error ? body.error.code : "400",
+          });
+          expect(run).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await closeHttpServer(server);
       }
-    } finally {
-      await closeHttpServer(server);
-    }
-  });
+    },
+  );
 
   it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(
     "surfaces llama.cpp cache repair once without empty-error retries: %s",

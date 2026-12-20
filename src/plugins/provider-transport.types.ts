@@ -54,7 +54,6 @@ export type ProviderFailoverErrorContext = {
   provider?: string;
   modelId?: string;
   errorMessage: string;
-  originalErrorMessage?: string;
   status?: number;
   code?: string;
   responseErrorCode?: string;
