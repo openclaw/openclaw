@@ -1,5 +1,3 @@
-// Which local profile a new member invite binds to: none, an owner-selected existing
-// person, or a placeholder the Gateway creates so the invitee can be mentioned before joining.
 import type { InviteRecord } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
@@ -8,7 +6,6 @@ import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 
 const log = createSubsystemLogger("gateway/openclaw-id");
 
-/** An owner-signed InviteCap, its proof key, and the unsigned local profile choice. */
 export type InviteRegistration = {
   cap: unknown;
   proofKey: Uint8Array;
@@ -16,7 +13,6 @@ export type InviteRegistration = {
   placeholder?: true;
 };
 
-/** A registered invite names its placeholder so the owner can mention it at once. */
 export type InviteRegistrationResult =
   | (AuthorityAccepted & { profileId?: string })
   | AuthorityRefusal;
@@ -48,7 +44,6 @@ export async function selectInviteProfile(
       detail: "a placeholder invite must be addressed to an email",
     };
   }
-  // Another unconsumed invite to this email already holds a placeholder; mentions follow it.
   const reuseProfileIds = Object.entries(current.authority.invites).flatMap(([id, other]) => {
     const report = current.invite_reports?.[id]?.existingProfile;
     return other.status !== "consumed" &&
@@ -66,25 +61,21 @@ export async function selectInviteProfile(
   return { id: profile.id, displayName: profile.displayName, placeholder: true };
 }
 
-// Placeholder profiles that an unconsumed invite still binds.
 function heldPlaceholders(record: StoredClaw | undefined): Set<string> {
-  return new Set(
-    Object.entries(record?.authority?.invites ?? {}).flatMap(([id, invite]) => {
+  return new Set([
+    ...(record?.client_trust?.invites ?? []).flatMap((i) =>
+      i.kind === "member" && i.placeholder && i.profileId ? [i.profileId] : [],
+    ),
+    ...Object.entries(record?.authority?.invites ?? {}).flatMap(([id, invite]) => {
       const report = record?.invite_reports?.[id]?.existingProfile;
       return invite.status !== "consumed" && report?.placeholder ? [report.id] : [];
     }),
-  );
+  ]);
 }
 
-/**
- * After a committed write, deletes placeholders whose last invite ended (denied, expired,
- * revoked or swept). Approval links its placeholder first, so the delete skips it. Their
- * session access and mentions stay keyed to an ID nobody can sign in as. A failed delete
- * leaves an inert, labelled placeholder, which is logged rather than retried.
- */
 export async function deleteEndedInvitePlaceholders(
   previous: StoredClaw | undefined,
-  next: StoredClaw,
+  next: StoredClaw | undefined,
   profiles: OpenClawIdMemberProfiles,
 ): Promise<void> {
   const held = heldPlaceholders(next);

@@ -21,13 +21,10 @@ import { getUpdateRun } from "./update-run-ledger.js";
 import type { UpdateRunResult } from "./update-run-result.js";
 
 export const CONTROL_PLANE_UPDATE_SENTINEL_META_ENV = "OPENCLAW_CONTROL_PLANE_UPDATE_SENTINEL_META";
-// Internal helper/orchestrator correlation; never persisted as an operator setting.
 export const UPDATE_RUN_ID_ENV = "OPENCLAW_UPDATE_RUN_ID";
 export const CONTROL_PLANE_UPDATE_HANDOFF_STARTED_REASON = "managed-service-handoff-started";
 const CONTROL_PLANE_UPDATE_RESTART_HEALTH_PENDING_REASON = "restart-health-pending";
 
-// The detached helper must retain an explicit unsafe verdict without relying on
-// a notification that another process may consume. Ordinary CLI failures stay 1.
 export const MANAGED_SERVICE_UPDATE_UNSAFE_EXIT_CODE = 79;
 
 export function resolveManagedServiceUpdateFailureExitCode(result: UpdateRunResult): number {

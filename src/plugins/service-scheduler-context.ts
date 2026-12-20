@@ -44,7 +44,6 @@ export function createPluginServiceSchedulerRunner(owner: {
               ? getPluginRecordRegistry(owner.registry, owner.record)
               : owner.registry;
             const run = () => withPluginHttpRouteRegistry(registry, work, owner.lease);
-            // The lifecycle owner joins scheduled work before disposal can finish.
             const invoke = () =>
               authority
                 ? authority.run(run)

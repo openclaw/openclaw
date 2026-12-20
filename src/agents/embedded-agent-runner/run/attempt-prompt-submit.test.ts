@@ -14,7 +14,6 @@ import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
-import { readBtwTranscriptMessages } from "../../btw-transcript.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -22,7 +21,6 @@ import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js"
 import {
   createAssistant,
   createAssistantResultStream,
-  createOverflowAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
@@ -36,7 +34,7 @@ import {
   completePromptCacheObservation,
 } from "../prompt-cache-observability.js";
 import { getEmbeddedRunAttachment } from "../run-state.js";
-import { getActiveEmbeddedRunSnapshot } from "../runs.js";
+import { getActiveEmbeddedRunPrompt } from "../runs.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   createEmbeddedRunHandle,
@@ -78,14 +76,10 @@ function dispatchSession(session: Submission["activeSession"]) {
   return session.agent.streamFn({} as never, { messages: session.messages } as never, {} as never);
 }
 
-function collectRequests(requests: Context["messages"][], text: string, overflow = false) {
+function collectRequests(requests: Context["messages"][], text: string) {
   streamMocks.streamSimple.mockImplementation((model, context) => {
     requests.push(structuredClone(context.messages));
-    return createAssistantResultStream(
-      overflow && requests.length === 1
-        ? createOverflowAssistant(model)
-        : createAssistant(model, text),
-    );
+    return createAssistantResultStream(createAssistant(model, text));
   });
 }
 
@@ -112,6 +106,56 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it("records the first request's preparation waits before invoking the stream", async () => {
+    const { session } = await createTestSession({ sessionManager: SessionManager.inMemory() });
+    const waits: string[] = [];
+    const requests: string[][] = [];
+    streamMocks.streamSimple.mockImplementation((model) => {
+      requests.push([...waits]);
+      return createAssistantResultStream(createAssistant(model, "done"));
+    });
+    const transformContext = session.agent.transformContext;
+    await submitSession(session, {
+      beforePrompt: async () => {},
+      recordPrepWait: (name) => waits.push(name),
+      prepareRequestTokenPressure: () => ({ systemTokens: 0, toolTokens: 0 }),
+      compactBeforeRequest: async () => {},
+      startProviderRequestPreparation: () => waits.push("provider-entry"),
+    });
+
+    expect(requests).toEqual([
+      [
+        "model-dispatch.before-prompt",
+        "model-dispatch.prompt-preflight",
+        "model-dispatch.prompt-submission",
+        "model-dispatch.agent-loop-context",
+        "model-dispatch.stream-history-transform",
+        "model-dispatch.transcript-persistence",
+        "model-dispatch.token-pressure",
+        "provider-entry",
+      ],
+    ]);
+    expect(session.agent.transformContext).toBe(transformContext);
+  });
+
+  it("withholds the model prompt when a scheduled notice cannot be handed off", async () => {
+    const input = createBaseInput();
+    const failure = new Error("Notice inbox is busy");
+    const promptActiveSession = vi.fn(async () => {});
+    await expect(
+      submitEmbeddedAttemptPrompt({
+        ...input,
+        beforePrompt: async () => {
+          throw failure;
+        },
+        activeSession: createSession().activeSession,
+        promptActiveSession,
+      }),
+    ).rejects.toBe(failure);
+    expect(promptActiveSession).not.toHaveBeenCalled();
+    expect(input.onFinalPromptText).not.toHaveBeenCalled();
+  });
+
   it.each(["pending", "blocked", "empty", "persisted-key", "persisted-no-key"] as const)(
     "does not reclassify suppressed canonical user state as a runtime control: %s",
     async (state) => {
@@ -199,7 +243,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
             });
           };
           await request();
-          // A denied tool does not enter its source wrapper; foreground appends may still land.
           revision += 1;
           await request();
           active = false;
@@ -337,12 +380,12 @@ describe("submitEmbeddedAttemptPrompt", () => {
     ["skipped-prepared", false],
     ["raw-probe", false],
     ["settled-finalization", false],
-  ])("preserves the pre-turn BTW snapshot boundary: %s", async (scenario, excludeCurrentUser) => {
-    await withOpenClawTestState({ label: "btw-current-user" }, async (state) => {
+  ])("keeps the pre-turn transcript boundary: %s", async (scenario, excludeCurrentUser) => {
+    await withOpenClawTestState({ label: "prompt-boundary" }, async (state) => {
       const target = {
         agentId: "main",
         sessionId,
-        sessionKey: `agent:main:btw-current-user-${scenario}`,
+        sessionKey: `agent:main:prompt-boundary-${scenario}`,
         storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
       };
       await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
@@ -355,7 +398,7 @@ describe("submitEmbeddedAttemptPrompt", () => {
       const currentUser = userMessage(
         "Current main task, not prior conversation",
         2,
-        "btw-current-user:user",
+        "prompt-boundary:user",
       );
       const appended = sessionManager.appendMessageWithTranscriptAnchor(currentUser);
       if (!appended.anchor) {
@@ -371,13 +414,13 @@ describe("submitEmbeddedAttemptPrompt", () => {
       const input = createBaseInput();
       const isRawModelRun = scenario === "raw-probe";
       const isFinalization = scenario === "settled-finalization";
-      const runId = "btw-current-user";
+      const runId = "prompt-boundary";
       const handle = createEmbeddedRunHandle({ runId });
       const admission = prepareSystemAgentRunAdmission(
         {},
         runId,
         target.agentId,
-        "btw-snapshot-test",
+        "prompt-boundary-test",
       );
       try {
         const attempt = {
@@ -407,12 +450,10 @@ describe("submitEmbeddedAttemptPrompt", () => {
           sessionManager,
           setActiveSessionSystemPrompt: vi.fn(),
         });
-        const expectedSnapshotMessages = isFinalization ? [currentUser] : [];
-        expect(activeSession.messages).toEqual(expectedSnapshotMessages);
+        expect(activeSession.messages).toEqual(isFinalization ? [currentUser] : []);
         expect(sessionManager.getLeafId()).toBe(appended.entryId);
         const persistedBefore = loadTranscriptEventsSync(target);
-        const sessionFile = path.join(path.dirname(target.storePath), `${sessionId}.jsonl`);
-        setActiveEmbeddedRun(sessionId, handle, target.sessionKey, sessionFile);
+        setActiveEmbeddedRun(sessionId, handle, target.sessionKey, target.sessionKey);
         const assembly = await prepareEmbeddedAttemptPromptAssembly({
           attempt,
           activeSession,
@@ -433,24 +474,12 @@ describe("submitEmbeddedAttemptPrompt", () => {
           attempt,
           registration: getEmbeddedRunAttachment(handle),
           activeSession,
-          transcriptLeafId: assembly.transcriptLeafId,
           transcriptPrompt: currentUser.content,
           modelPrompt: currentUser.content,
           promptActiveSession: async () => undefined,
         });
-        const snapshot = getActiveEmbeddedRunSnapshot(sessionFile);
-        if (!snapshot) {
-          throw new Error("Expected the submitted main-run snapshot");
-        }
-        expect(snapshot.messages).toEqual(expectedSnapshotMessages);
-        expect(snapshot.inFlightPrompt).toBe(currentUser.content);
-        const messages = await readBtwTranscriptMessages({
-          ...target,
-          sessionFile: target.sessionKey,
-          snapshotLeafId: snapshot.transcriptLeafId,
-        });
-        expect(messages).toEqual(excludeCurrentUser ? [] : [currentUser]);
-        expect(snapshot.transcriptLeafId).toBe(
+        expect(getActiveEmbeddedRunPrompt(target.sessionKey)).toBe(currentUser.content);
+        expect(assembly.transcriptLeafId).toBe(
           excludeCurrentUser ? beforeCurrentUserLeaf : sessionManager.getLeafId(),
         );
         expect(loadTranscriptEventsSync(target)).toEqual(persistedBefore);
@@ -628,7 +657,6 @@ describe("embedded provider dispatch admission", () => {
           return waitForPersistence();
         });
         streamMocks.streamSimple.mockImplementation((model) => {
-          // The unfixed path reaches the provider instead of the persistence wait.
           dispatchBoundary.resolve();
           return createAssistantResultStream(createAssistant(model, "done"));
         });
@@ -645,7 +673,6 @@ describe("embedded provider dispatch admission", () => {
           attempt: { sessionId, userTurnTranscriptRecorder: recorder },
         });
         try {
-          // The actual user append starts admission; the test never calls the waiter.
           await Promise.race([dispatchBoundary.promise, submitting]);
           expect(recorder.getAdmissionReceipt()).toMatchObject({ sessionId });
           expect(streamMocks.streamSimple).not.toHaveBeenCalled();

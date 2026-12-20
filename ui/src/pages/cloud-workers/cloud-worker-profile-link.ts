@@ -4,7 +4,6 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
 import { configTargetIdFromHash } from "../config/route-data.ts";
 
-/** Consume a field link once its editor is available; later config reads must not undo Cancel. */
 export function createCloudWorkerProfileLink(
   context: Pick<ApplicationContext, "router" | "replace" | "navigate">,
   reveal: () => boolean,

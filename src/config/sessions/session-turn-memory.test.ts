@@ -12,19 +12,11 @@ import { appendPreparedTranscriptEvent } from "./session-transcript-event.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 
-// The public turn path must neither open SQLite nor allocate worker capacity for memory sessions.
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory turn opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory turn allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory turn opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory turn allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-turn";
 const sessionId = "session-1";
@@ -231,7 +223,6 @@ describe("memory actor transcript turn binding", () => {
             message,
             preparation: {
               async prepareMessage() {
-                // The real owner settles the preceding turn after this input was prepared.
                 await expect(
                   actor.completeTurn(
                     {

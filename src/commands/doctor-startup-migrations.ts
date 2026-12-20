@@ -14,17 +14,17 @@ export type DoctorStartupMigration = {
   pending: "work" | "none" | "undecidable";
   databasePaths: readonly string[];
   fileTargets?: readonly { path: string; engine: "file" }[];
+  prepareBackup?: () => Promise<DoctorStartupMigrationResult>;
   apply: () => Promise<DoctorStartupMigrationResult>;
 };
 
-/** Prepare the existing Doctor data owners; the caller owns backup and rollback. */
 export async function planDoctorStartupMigrations(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
 }): Promise<readonly DoctorStartupMigration[]> {
   const { cfg, env } = params;
   if (resolveStateDir(env) !== resolveStateDir(process.env)) {
-    return ["cron-payloads"].map((id): DoctorStartupMigration => ({
+    return ["cron-payloads", "session-legacy-worker-prompts"].map((id): DoctorStartupMigration => ({
       id,
       pending: "undecidable",
       databasePaths: [],
@@ -47,6 +47,23 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
+  const failedMigration = (id: string, error: unknown): DoctorStartupMigration => ({
+    id,
+    pending: "work",
+    databasePaths: [],
+    apply: async () => {
+      throw error;
+    },
+  });
+  const [workerPrompts, workspace] = await Promise.all([
+    import("./doctor-session-legacy-worker-prompts.js")
+      .then(({ planLegacyWorkerPrompts }) => planLegacyWorkerPrompts(params))
+      .catch((error: unknown) => failedMigration("session-legacy-worker-prompts", error)),
+    import("./doctor-retired-memory.js")
+      .then(({ planRetiredMemoryStartup }) => planRetiredMemoryStartup(cfg, env))
+      .catch((error: unknown) => failedMigration("retired-memory-state", error)),
+  ]);
+  let deferred: DoctorStartupMigration | undefined;
   return [
     {
       id: "cron-payloads",
@@ -65,14 +82,27 @@ export async function planDoctorStartupMigrations(params: {
           storePath,
           readOnly: true,
         });
-        return current
-          ? applyLegacyCronStoreRepair({
-              cfg,
-              state: current,
-              recoverQuarantinedScheduleJobs: true,
-            })
-          : { changes: [], warnings: [] };
+        if (!current) {
+          return { changes: [], warnings: [] };
+        }
+        let backup: DoctorStartupMigrationResult | undefined;
+        try {
+          backup = await workspace?.prepareBackup?.();
+        } catch (error) {
+          deferred = failedMigration("retired-memory-state", error);
+        }
+        const result = await applyLegacyCronStoreRepair({
+          cfg,
+          state: current,
+          recoverQuarantinedScheduleJobs: true,
+        });
+        return {
+          changes: [...(backup?.changes ?? []), ...result.changes],
+          warnings: result.warnings,
+        };
       },
     },
+    ...(workspace ? [{ ...workspace, apply: () => (deferred ?? workspace).apply() }] : []),
+    workerPrompts,
   ];
 }

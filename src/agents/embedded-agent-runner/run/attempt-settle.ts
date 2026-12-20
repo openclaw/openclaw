@@ -27,7 +27,10 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { SessionTranscriptMessageCommittedError } from "../../sessions/session-manager-message-error.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
-import { runWithInFlightExecWork } from "../../tool-search-scheduling.js";
+import {
+  runOutsideInFlightExecWork,
+  runWithInFlightExecWork,
+} from "../../tool-search-scheduling.js";
 import { log } from "../logger.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { joinWithRunLivenessDeadline, RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
@@ -65,7 +68,7 @@ export async function runEmbeddedAttemptSettledPhase(
 ): Promise<EmbeddedRunAttemptWithReceiptEvidence> {
   const signal = input.preparedStreamRuntime.timeout.oneShotStopSignal;
   if (!signal) {
-    return runSettledPhase(input);
+    return runOutsideInFlightExecWork(() => runSettledPhase(input));
   }
   const execution: OneShotExecution = { work: new AsyncWorkScope(), signal };
   const requestOwners = captureExecRequestOwners(input.attempt);
@@ -169,7 +172,6 @@ async function runSettledPhase(
       promptState,
     );
 
-    // Only a failure-free run-budget terminal may publish buffered text.
     const isFailureFreeRunBudgetTimeout = (): boolean => {
       const terminal = readTerminal();
       return terminal.timedOutByRunBudget && !terminal.failed;
@@ -177,8 +179,6 @@ async function runSettledPhase(
     const runBudgetTimeoutTerminal = isFailureFreeRunBudgetTimeout();
     const drainPendingEventsBounded = (afterRunBudgetTimeout: boolean) =>
       joinWithRunLivenessDeadline({
-        // Partial-reply callbacks cannot mutate the buffer and may be stalled
-        // on transport; timeout salvage needs only the serialized event chain.
         joinWork: afterRunBudgetTimeout
           ? () => waitForPendingEvents({ includePartialReplies: false })
           : waitForPendingEvents,
@@ -194,12 +194,9 @@ async function runSettledPhase(
     if (!runBudgetTimeoutTerminal) {
       await drainPendingEventsBounded(false);
     }
-    // A timeout may already have aborted the signal, or fire during the first
-    // join. Re-read ownership before draining without racing that signal.
     if (runBudgetTimeoutTerminal || isFailureFreeRunBudgetTimeout()) {
       await drainPendingEventsBounded(true);
     }
-    // Ownership can change during the drain; publish only after the final read.
     if (isFailureFreeRunBudgetTimeout()) {
       subscription.flushPartialAssistantText();
     }
@@ -217,8 +214,6 @@ async function runSettledPhase(
                 `(entry=${beforeAgentFinalizeRevisionEntryId})`,
             );
           }
-          // Keep persistence append-only while excluding the rejected draft and
-          // every trailing descendant from the hidden retry's active branch.
           await sessionManager.appendLeafControlAsync({
             targetId: rejectedEntry.parentId,
             appendParentId: rejectedEntry.parentId,
@@ -243,8 +238,6 @@ async function runSettledPhase(
         promptErrorSource: settleTerminal.promptErrorSource,
         yieldAborted: promptState.yieldAborted,
       };
-      // Its bounded flush and compaction waits log their own timeouts; a long stall here
-      // without one is the transcript capture.
       markReplyRunStep(attempt.replyOperation, "stream-settle");
       try {
         settledStream = await settleEmbeddedAttemptStream({
@@ -275,16 +268,12 @@ async function runSettledPhase(
           },
         });
       } catch (error) {
-        // Settlement mutates this shared state before some failures. Publish it so
-        // outer teardown keeps the recorded prompt error and attribution.
         setFailure(streamSettleState.promptError, streamSettleState.promptErrorSource);
         throw error;
       }
     } finally {
       if (rewoundBeforeAgentFinalizeRevision) {
         await input.sessionLock.withOwnedTranscriptWrite(() => {
-          // Settlement classifies the completed attempt from its original
-          // in-memory messages. Later work always sees the rewound branch.
           activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
             sessionManager.buildSessionContext().messages,
             { preserveSignedThinking: activeSession.preserveSignedThinkingBeforeCompaction },
@@ -292,8 +281,6 @@ async function runSettledPhase(
         });
       }
     }
-    // Publish settled fields before after-turn hooks: those hooks may throw, and
-    // outer teardown still needs the completed stream snapshot and usage state.
     setFailure(settledStream.promptError, settledStream.promptErrorSource);
     if (settledStream.timedOutDuringCompaction) {
       markTimedOutDuringCompaction();
@@ -348,7 +335,6 @@ async function runSettledPhase(
         : undefined,
     });
 
-    // Keep dedupe stable without exposing the run ID when note metadata is redacted.
     const imageFailureNoteKey =
       sessionRuntimeState.currentTurnImageFailureCount > 0
         ? `${FAILED_PROMPT_MEDIA_NOTE_SOURCE}:${sha256Hex(attempt.runId)}`
@@ -439,8 +425,6 @@ async function runSettledPhase(
     const attachment = preparedStreamRuntime.stream.registration;
     const deferredLifecycleOwner = preparedStreamRuntime.stream.deferredLifecycleOwner;
     clearAttemptTimeoutTimers();
-    // Every release belongs to this owner; one broken callback must not strand
-    // the active run or mask the prompt failure that caused teardown.
     const cleanups: Array<readonly [string, () => void]> = [
       ["unsubscribe", unsubscribe],
       ["backend detach", () => attempt.replyOperation?.detachBackend(queueHandle)],

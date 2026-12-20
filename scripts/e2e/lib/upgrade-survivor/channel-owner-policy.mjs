@@ -30,8 +30,6 @@ try {
       auth: { mode: "token", token: "upgrade-survivor-token" },
     };
     fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-    // The published driver owns this schema. Supply an existing policy specimen
-    // in its generic machine-state table; never create a candidate database here.
     db.prepare(
       "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
     ).run("operator.channelPolicy", JSON.stringify(policy), 1710000000000);

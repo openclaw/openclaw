@@ -1,8 +1,3 @@
-/**
- * User-facing tool display formatter.
- *
- * Builds labels and compact details from tool metadata without affecting execution semantics.
- */
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -50,7 +45,6 @@ const DETAIL_LABEL_OVERRIDES: Record<string, string> = {
   maxChars: "max chars",
 };
 
-/** Resolves the display model for a tool invocation. */
 export function resolveToolDisplay(params: {
   name?: string;
   args?: unknown;
@@ -112,7 +106,6 @@ export function resolveToolDisplay(params: {
   };
 }
 
-/** Formats detail text for display. */
 export function formatToolDetail(display: ToolDisplay): string | undefined {
   return display.detail || undefined;
 }
@@ -127,18 +120,11 @@ export function inferToolMetaFromArgsCore(
   );
 }
 
-/**
- * Shell-family tools render their command as the whole line instead of
- * "Label: detail". Backends spell the same tool differently — the Claude CLI
- * sends "Bash" where embedded runs send "bash"/"exec" — so every caller must
- * compare the normalized name or the shell line silently loses its detail.
- */
 export function isShellToolDisplayName(name: string | undefined): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(name);
   return normalized === "bash" || normalized === "exec" || normalized === "shell";
 }
 
-/** Provider-defined tool names are not enough: namespaced tools can carry executable commands. */
 export function isCommandBearingToolCall(name: string | undefined, args?: unknown): boolean {
   if (isShellToolDisplayName(name)) {
     return true;
@@ -146,7 +132,6 @@ export function isCommandBearingToolCall(name: string | undefined, args?: unknow
   return normalizeOptionalString(asOptionalObjectRecord(args)?.command) !== undefined;
 }
 
-/** Builds the compact one-line summary shown in transcripts and logs. */
 export function formatToolSummary(display: ToolDisplay): string {
   const detail = formatToolDetail(display);
   if (detail && isShellToolDisplayName(display.name)) {

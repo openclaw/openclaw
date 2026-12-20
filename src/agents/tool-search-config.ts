@@ -6,7 +6,6 @@ import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
 import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
 
-/** A session lists one tool set; an isolated cron run or a sessionless call has none to share. */
 export function listsFixedToolSet(sessionKey?: string): boolean {
   return Boolean(sessionKey) && !isCronRunSessionKey(sessionKey);
 }
@@ -45,7 +44,6 @@ function clampToolSearchLimits(
   return { searchDefaultLimit, maxSearchLimit };
 }
 
-/** Serialize the prepared settings without sharing mutable data with the runtime. */
 export function copyToolSearchConfig(
   config: ToolSearchConfig,
 ): AgentToolSurfacePresentation["toolSearch"] {
@@ -77,7 +75,6 @@ function freezeToolSearchConfig(
   return Object.freeze(snapshot);
 }
 
-/** Apply the same limit cap when prepared settings enter through the SDK or worker transport. */
 export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSearchConfig {
   const snapshot = copyToolSearchConfig(config);
   const { maxSearchLimit, searchDefaultLimit } = snapshot;
@@ -89,7 +86,6 @@ export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSea
   ) {
     throw new RangeError("Prepared Tool Search limits must be positive integers.");
   }
-  // SDK and worker payloads remain caller-owned after construction.
   Object.assign(snapshot, clampToolSearchLimits(maxSearchLimit, searchDefaultLimit));
   return freezeToolSearchConfig(snapshot);
 }

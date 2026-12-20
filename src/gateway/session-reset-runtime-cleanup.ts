@@ -24,7 +24,6 @@ export async function ensureSessionRuntimeCleanup(params: {
   target: GatewaySessionStoreTarget;
   sessionId?: string;
   sessionLifecycleRevision?: string;
-  /** Why the chat's work stops; a reset unless the chat is deleted. */
   cause?: "deleted";
   assertCurrent?: () => void;
 }) {
@@ -79,12 +78,7 @@ export async function ensureSessionRuntimeCleanup(params: {
     }
     throw error;
   }
-  // Parent admissions are already drained. Reject stale or incomplete child cleanup
-  // before discarding queues or interrupting a newly accepted reply operation.
   assertCurrent();
-  // Process scopes may use the requested alias, canonical key, or session id.
-  // Clear only completed records so reset/delete cannot erase another scope's
-  // output or hide a background process whose owner has not confirmed exit.
   clearFinishedSessionsForScopes([...queueKeys, params.key]);
   clearSessionResetRuntimeState(queueKeys, {
     cause: params.cause ?? "reset",
@@ -116,8 +110,6 @@ export async function ensureSessionRuntimeCleanup(params: {
       );
     }
   };
-  // The controller mutation already joined the actual turn and effect producers.
-  // Retire resources only after that settlement, before admitting a successor.
   await retireSessionMcpRuntime({
     sessionId,
     reason: "gateway-session-cleanup",

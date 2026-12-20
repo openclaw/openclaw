@@ -1,22 +1,26 @@
-/** Transactional LaunchAgent installation, staging, rollback, and removal. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
+import { readLaunchAgentGatewayForRemoval } from "./launchd-gateway-ownership.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
 import {
   bootstrapLaunchAgentOrThrow,
+  compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
   probeLaunchAgentState,
+  readLoadedLaunchAgentState,
   resolveLaunchAgentGuiDomain,
+  waitForLaunchAgentStart,
 } from "./launchd-runtime.js";
 import {
   captureLaunchAgentInstallFiles,
@@ -36,16 +40,43 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 
-async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Promise<void> {
+export async function uninstallLaunchAgent(
+  args: GatewayServiceManageArgs,
+  kind: "gateway" | "node" = "gateway",
+): Promise<void> {
+  const { env } = args;
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
-  const plistPath = resolveLaunchAgentPlistPath(env);
-  const probe = await probeLaunchAgentState(`${domain}/${label}`);
-  if (probe.state !== "not-loaded") {
+  const { loaded, environmentFiles } =
+    kind === "gateway"
+      ? await readLaunchAgentGatewayForRemoval(env)
+      : { loaded: await readLoadedLaunchAgentState(env), environmentFiles: undefined };
+  if (environmentFiles) {
+    await fs.access(path.dirname(environmentFiles.envFile), fs.constants.W_OK);
+  }
+  if (loaded.loadState.status === "loaded") {
     await bootoutLaunchAgent(`${domain}/${label}`);
+    await waitForLaunchAgentUnloaded(
+      `${domain}/${label}`,
+      loaded.runtime?.pid === undefined ? [] : [loaded.runtime.pid],
+    );
   }
 
+  await removeLaunchAgentPlist(args, label);
+  if (environmentFiles) {
+    const contents = await fs.readFile(environmentFiles.envFile, "utf8");
+    if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
+      await fs.unlink(environmentFiles.envFile);
+    }
+    await fs.unlink(environmentFiles.wrapper);
+    await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
+  }
+  await clearLaunchAgentOperatorDisable(env);
+}
+
+async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {
+  const plistPath = resolveLaunchAgentPlistPath(env);
   try {
     await fs.lstat(plistPath);
   } catch (error) {
@@ -58,8 +89,6 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
 
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
   const trashDir = path.posix.join(home, ".Trash");
-  // A fixed name would replace an earlier Trash item, which macOS refuses without Full Disk
-  // Access unless this helper put that item there; a new name only adds to the Trash.
   const dest = path.join(trashDir, `${label}-${Date.now()}.plist`);
   try {
     const { trashed } = await removeBootedOutLaunchAgentPlist(plistPath, dest);
@@ -80,11 +109,6 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
     }
     throw createLaunchAgentRemovalError(error);
   }
-}
-
-export async function uninstallLaunchAgent(args: GatewayServiceManageArgs): Promise<void> {
-  await removeLaunchAgent(args);
-  await clearLaunchAgentOperatorDisable(args.env);
 }
 
 function createLaunchAgentRemovalError(error: unknown): Error {
@@ -133,25 +157,34 @@ async function bootoutLaunchAgent(serviceTarget: string): Promise<void> {
 
 export async function installLaunchAgent(
   args: GatewayServiceInstallArgs,
+  launcherRepair?: {
+    files: Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
+    stage: () => Promise<void>;
+    commitPin: () => void;
+  },
 ): Promise<{ plistPath: string }> {
   const targetPlistPath = resolveLaunchAgentPlistPath(args.env);
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
-  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap } =
+  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepIdle } =
     await withGatewayServiceInstallationRecovery(
       async () => {
         await assertExternalLaunchAgentMutation(args.env, "install");
         const captured = args.definitionTransaction
           ? { kind: "transaction" as const, hooks: args.definitionTransaction }
-          : { kind: "local" as const, files: await captureLaunchAgentInstallFiles(args.env) };
+          : {
+              kind: "local" as const,
+              files: launcherRepair?.files ?? (await captureLaunchAgentInstallFiles(args.env)),
+            };
         const previous =
           captured.kind === "local"
             ? captured.files.originals.get(targetPlistPath)!.snapshot
             : await readExistingLaunchAgentPlist(targetPlistPath);
-        const wasEnabled = args.preserveAutoStart
-          ? await isLaunchAgentEnabled({ env: args.env })
-          : undefined;
+        const wasEnabled =
+          args.preserveAutoStart || launcherRepair
+            ? await isLaunchAgentEnabled({ env: args.env })
+            : undefined;
         const probe = await probeLaunchAgentState(serviceTarget);
         if (probe.state === "unknown") {
           throw new Error(
@@ -159,46 +192,57 @@ export async function installLaunchAgent(
           );
         }
         const wasLoaded = probe.state !== "not-loaded";
+        if (launcherRepair && wasLoaded && compareLaunchAgentDefinitionSync(args.env) !== "match") {
+          throw new Error(
+            "Could not verify that the running Gateway matches its saved service settings. Inspect them with openclaw gateway status --deep. To use the saved settings, run openclaw gateway stop and retry the install.",
+          );
+        }
         const wasRestorable = wasLoaded && previous !== null;
-        let customRunAtLoad = false;
+        let needsKickstart = false;
         if (
           wasRestorable &&
           captured.kind === "local" &&
           args.env.OPENCLAW_SERVICE_KIND !== NODE_SERVICE_KIND
         ) {
-          // A forced install can also repair an unparseable plist with the install defaults.
           const plist = await decodeLaunchdPlistMetadata(previous.contents).catch(
             ignoreNonCleanupCommandError,
           );
           const keys = launchAgentStartupPolicyKeys(plist ?? undefined);
           captured.files.hooks.preservePolicy = keys;
-          customRunAtLoad = keys.includes("RunAtLoad");
+          needsKickstart = launcherRepair
+            ? plist?.RunAtLoad !== true && plist?.KeepAlive !== true
+            : keys.includes("RunAtLoad");
         }
         if (wasLoaded && !wasRestorable) {
           args.warn?.(
             `LaunchAgent ${serviceTarget} plist is missing; replacing the registration without a previous definition to restore.`,
           );
         }
+        const wasIdle = needsKickstart && probe.state === "stopped" && probe.idle;
         return {
           publication: captured,
+          keepIdle: wasIdle,
           previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
-          startAfterBootstrap: probe.state === "running" && customRunAtLoad,
+          startAfterBootstrap: launcherRepair
+            ? !wasLoaded || (needsKickstart && !wasIdle)
+            : probe.state === "running" && needsKickstart,
         };
       },
       async () => false,
     );
   const bootstrap = async (
-    plistPath: string,
-    actionHint: string,
-    replacedJob?: typeof previousJob,
+    action: "install" | "restore",
+    preserveAutoStart = args.preserveAutoStart,
   ) => {
+    const installing = action === "install";
+    const replacedJob = installing ? previousJob : null;
     await bootstrapLaunchAgentOrThrow({
       domain,
       serviceTarget,
-      plistPath,
-      actionHint,
+      plistPath: targetPlistPath,
+      actionHint: installing ? "openclaw gateway install --force" : "openclaw gateway start",
       retryPendingTeardown: true,
       replacement: replacedJob?.programArguments && {
         previousArguments: replacedJob.programArguments,
@@ -206,11 +250,10 @@ export async function installLaunchAgent(
         install: args,
       },
       assertCurrent: assertGatewayServiceUpdateCurrent,
-      preserveAutoStart: args.preserveAutoStart,
+      preserveAutoStart,
       preservedEnabled: enabled,
     });
-    if (startAfterBootstrap) {
-      // A plain kickstart resumes a demand-only job without replacing an already-running process.
+    if (startAfterBootstrap && (installing || previousJob?.state === "running")) {
       assertGatewayServiceUpdateCurrent();
       const kick = await execLaunchctl(["kickstart", serviceTarget]);
       if (kick.code !== 0) {
@@ -218,35 +261,55 @@ export async function installLaunchAgent(
       }
     }
   };
-  let activationAttempted = false;
+  let activation: "untouched" | "bootout" | "bootstrap" = "untouched";
   const install = async () => {
-    const published = await writeLaunchAgentPlist(
-      args,
-      publication.kind === "local" ? publication.files : undefined,
-    );
+    let stdoutPath: string | undefined;
+    if (launcherRepair) {
+      const { prepareLaunchAgentGatewayPort } = await import("./launchd-lifecycle.js");
+      await prepareLaunchAgentGatewayPort(args.env, serviceTarget);
+      await launcherRepair.stage();
+    } else {
+      const published = await writeLaunchAgentPlist(
+        args,
+        publication.kind === "local" ? publication.files : undefined,
+      );
+      stdoutPath = published.stdoutPath;
+    }
     await (publication.kind === "local"
       ? publication.files.assertCurrent()
       : publication.hooks.beforeWrite());
-    // Recheck immediately before activation; another supervisor can appear during publication.
     await assertNoSystemLaunchDaemonOwnership(label);
     assertGatewayServiceUpdateCurrent();
-    activationAttempted = true;
     if (previousJob) {
+      activation = "bootout";
       await bootoutLaunchAgent(serviceTarget);
     }
-    await bootstrap(published.plistPath, "openclaw gateway install --force", previousJob);
+    activation = "bootstrap";
+    await bootstrap("install");
     assertGatewayServiceUpdateCurrent();
-    return published;
+    if (launcherRepair) {
+      const installed = await waitForLaunchAgentStart(
+        serviceTarget,
+        assertGatewayServiceUpdateCurrent,
+      );
+      const keptIdle =
+        keepIdle && installed.state === "stopped" && installed.idle && installed.runs === 0;
+      if (installed.state !== "running" && !keptIdle) {
+        throw new Error(
+          "The repaired Gateway did not start. Run openclaw gateway status --deep to inspect it.",
+        );
+      }
+    }
+    return { plistPath: targetPlistPath, stdoutPath };
   };
-  const { plistPath, stdoutPath } =
-    publication.kind === "transaction"
-      ? await install()
-      : await withGatewayServiceInstallationRecovery(install, async () => {
+  const { plistPath, stdoutPath } = await (publication.kind === "transaction"
+    ? install()
+    : withGatewayServiceInstallationRecovery(
+        install,
+        async () => {
           const files = publication.files;
-          // A booted-out process that never exits, or a failing hook, never skips restoring the
-          // previous agent; its error is thrown once that recovery is done.
           let failure: { error: unknown } | undefined;
-          if (activationAttempted) {
+          if (activation !== "untouched") {
             await files.assertCurrent();
             const current = await probeLaunchAgentState(serviceTarget);
             if (current.state === "unknown") {
@@ -255,12 +318,12 @@ export async function installLaunchAgent(
               );
             }
             if (current.state !== "not-loaded") {
+              if (launcherRepair && activation === "bootout") {
+                return files.restore();
+              }
               await files.assertCurrent();
               await bootoutLaunchAgent(serviceTarget);
             }
-            // bootout can return while a booted-out job's processes, the replacement's or the
-            // previous agent's, are still exiting, and the hook may change files they run from,
-            // so it runs only once they are gone.
             const pids = [
               previousJob?.runtime.pid,
               current.state === "running" ? current.runtime.pid : 0,
@@ -282,23 +345,38 @@ export async function installLaunchAgent(
               (error: unknown) => ({ error }),
             );
           }
+          const restoreDisable =
+            Boolean(launcherRepair) && enabled === false && activation === "bootstrap";
+          if (restoreDisable) {
+            assertGatewayServiceUpdateCurrent();
+            const disabled = await execLaunchctl(["disable", serviceTarget]);
+            if (disabled.code !== 0) {
+              failure ??= {
+                error: new Error(
+                  `launchctl disable failed: ${formatLaunchctlResultDetail(disabled)}`,
+                ),
+              };
+            }
+          }
           const restored = await files.restore();
-          if (activationAttempted && restoreLoaded) {
+          if (activation !== "untouched" && restoreLoaded) {
             await files.assertCurrent();
             await assertNoSystemLaunchDaemonOwnership(label);
-            await bootstrap(targetPlistPath, "openclaw gateway start");
+            await bootstrap("restore", args.preserveAutoStart || restoreDisable);
           }
           if (failure) {
             throw failure.error;
           }
-          return restored || activationAttempted;
-        });
+          return restored || activation !== "untouched";
+        },
+        launcherRepair?.commitPin,
+      ));
   if (!args.preserveAutoStart && !isUpdateOwnedGatewayServiceCommand()) {
     await clearLaunchAgentOperatorDisable(args.env);
   }
   writeFormattedLines(args.stdout, [
     { label: "Installed LaunchAgent", value: plistPath },
-    { label: "Logs", value: stdoutPath },
+    ...(stdoutPath !== undefined ? [{ label: "Logs", value: stdoutPath }] : []),
   ]);
   return { plistPath };
 }

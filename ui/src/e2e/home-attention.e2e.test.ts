@@ -52,7 +52,6 @@ const scrollTo = (scroller: Locator, fraction: number) =>
     el.scrollTop = (el.scrollHeight - el.clientHeight) * ratio;
   }, fraction);
 
-// Sample real mask pixels: correct observer attributes do not rule out a hard clip.
 async function expectClearEdge(scroller: Locator) {
   const page = scroller.page();
   await scroller.evaluate((element) => {
@@ -72,7 +71,6 @@ async function expectClearEdge(scroller: Locator) {
     const height = image.get_height();
     const pixels = image.get_raw_pixels();
     const sample = (y: number) => pixels[(y * width + Math.floor(width / 2)) * 4]!;
-    // Skip the rounded outer pixel, which can include the parent border.
     for (const edge of ["top", "bottom"]) {
       const ramp = Array.from({ length: 36 }, (_, y) =>
         sample(edge === "top" ? y + 1 : height - 2 - y),
@@ -234,7 +232,6 @@ suite.define(() => {
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.waitFor();
         if (width > 768) {
-          // Expand the capped list so the compact header still leaves a real scroll range.
           await page.getByRole("button", { name: "Show more", exact: true }).click();
           await page.setViewportSize({ width, height: 500 });
           const sidebar = page.locator(".sidebar-shell__body");

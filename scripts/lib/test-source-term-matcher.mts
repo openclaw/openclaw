@@ -1,13 +1,8 @@
 type SourceTerm = { text: string; index: number; reference: boolean };
 
-// Out-of-range reads are NaN, which String.fromCharCode maps to NUL.
 const isReferenceCharacter = (code: number) => /[\w.@+/-]/u.test(String.fromCharCode(code));
 
-/** Match literal terms and complete source tokens without rescanning once per term. */
 export function createSourceTermMatcher(terms: readonly string[]) {
-  // String.includes and the source-token contract operate on UTF-16 code units.
-  // Dense rows cover only the ASCII units terms use, so each node costs at most
-  // 129 columns however diverse the paths are. Other units take sparse edges.
   const symbols = new Uint8Array(128);
   let width = 1;
   let maxNodes = 1;
@@ -20,7 +15,6 @@ export function createSourceTermMatcher(terms: readonly string[]) {
       }
     }
   }
-  // Each code unit adds at most one node; rows past the last node stay untouched.
   const transitions = new Int32Array(maxNodes * width);
   const wide: (Map<number, number> | undefined)[] = [];
   const outputs: SourceTerm[][] = [[]];
@@ -66,8 +60,6 @@ export function createSourceTermMatcher(terms: readonly string[]) {
       }
     }
   };
-  // Breadth-first order completes each failure row before its children use it,
-  // so the scan below takes one table load per ASCII code unit.
   const queue = [0];
   for (const node of queue) {
     for (let symbol = 1; symbol < width; symbol++) {
@@ -121,7 +113,6 @@ export function createSourceTermMatcher(terms: readonly string[]) {
         }
       }
     }
-    // Most scanned files match nothing; skip projecting every requested term.
     if (matched === 0) {
       return { matches: [], references: [] };
     }

@@ -174,8 +174,6 @@ function sessionFixture(
   const sessionStore = { main: initialEntry };
   admit(owner, admittedEntry ?? undefined);
   return {
-    initialEntry,
-    sessionStore,
     start: (
       defaults: Parameters<typeof prepare>[1] = {},
       queued = createRun(),
@@ -249,7 +247,6 @@ it.each([
     queued.run.traceAuthorized = enqueuedOwner;
     bindCommandOwnerAuthority(queued.run, { isCurrent: () => enqueuedOwner });
     state.admitReply.mockImplementation(async ({ captureRunSelection }) => {
-      // The actual admission owner invokes this fence again after waiting for a direct command.
       setRuntimeConfigSnapshot(admittedConfig, admittedConfig);
       captureRunSelection();
       setRuntimeConfigSnapshot(laterConfig, laterConfig);
@@ -267,7 +264,6 @@ it.each([
       expect(execution.run.config).toEqual(admittedConfig);
       const owner = getCommandOwnerAuthority(execution.run);
       expect(owner?.isCurrent()).toBe(admittedOwner);
-      // The owner decision is fixed at admission; a later config change does not flip it.
       setRuntimeConfigSnapshot({ commands: { ownerAllowFrom: [] } });
       expect(owner?.isCurrent()).toBe(admittedOwner);
       expect(queued.run).toMatchObject({
@@ -632,7 +628,6 @@ it.each([
     });
     const admittedEntry = makeEntry({ cyberAccessProgram: saved });
     state.admitReply.mockImplementation(async ({ captureRunSelection }) => {
-      // The preference committed before this source entered the queue, so no queue refresh saw it.
       captureRunSelection();
       return { status: "owned", operation: replyOperation, sessionEntry: admittedEntry };
     });
@@ -681,7 +676,6 @@ it("takes only the scheduled fallback policy selected at admission", async () =>
   const queued = createRun();
   queued.run.scheduledAutomation = enqueued;
   const ordinary = createRun();
-  // Settings writers replace the waiting source's policy; an ordinary run must not gain one.
   for (const source of [queued, ordinary]) {
     state.admitReply.mockImplementationOnce(async ({ captureRunSelection }) => {
       source.run.scheduledAutomation = atAdmission;
@@ -702,7 +696,6 @@ it("takes only the scheduled fallback policy selected at admission", async () =>
     )
   ).queued;
   expect(run.scheduledAutomation?.modelFallbackPolicy).toBe(atAdmission.modelFallbackPolicy);
-  // The occurrence's job and authority keep the bindings the turn was enqueued with.
   expect(run.scheduledAutomation?.job).toBe(enqueued.job);
   expect(run.scheduledAutomation?.assertCurrent).toBe(enqueued.assertCurrent);
   expect((await admitted(prepare(ordinary))).queued.run.scheduledAutomation).toBeUndefined();

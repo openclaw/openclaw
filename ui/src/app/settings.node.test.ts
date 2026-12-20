@@ -21,11 +21,11 @@ import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { backgroundPreferenceStorageKey, saveBackgroundPreference } from "./settings-background.ts";
 import {
   loadGatewaySessionSelection,
-  loadLocalUserIdentity,
   loadSettings,
   loadUiPreferences,
   patchSettings,
   persistSessionToken,
+  readSettingsForGateway,
   resolvePageGatewaySettings,
   saveSettings,
 } from "./settings.ts";
@@ -188,7 +188,6 @@ describe("gateway settings and layout persistence", () => {
     try {
       expect(loadSettings().gatewayUrl).toBe("ws://[::1]:18789");
     } finally {
-      // Drop the development fact before the shared persistence cleanup.
       vi.unstubAllGlobals();
     }
   });
@@ -350,7 +349,6 @@ describe("gateway settings and layout persistence", () => {
     expect(loadSettings().navWidth).toBe(258);
     expect(readStored()).not.toHaveProperty("navCollapsed");
 
-    // Corrupt the persisted list; load falls back to the default rail.
     writeStored({
       ...readStored(),
       railShortcuts: "route:tasks",
@@ -413,7 +411,6 @@ describe("gateway settings and layout persistence", () => {
   it("preserves an older browser-panel preference through external opt-in, reload, and opt-out", () => {
     setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
     const gatewayUrl = "wss://gateway.example";
-    // Pre-change browser settings have no external-link field.
     const retained = { openLinksInControlUiBrowser: true, navWidth: 312 };
     writeStored({ gatewayUrl, ...retained }, gatewayUrl);
     expect(loadSettings().openLinksExternally).not.toBe(true);
@@ -587,27 +584,16 @@ describe("gateway settings and layout persistence", () => {
     }
   });
 
+  it("rejects non-object settings instead of caching them as a gateway record", () => {
+    const gatewayUrl = expectedGatewayUrl("");
+    localStorage.setItem(`openclaw.control.settings.v1:${gatewayUrl}`, "[]");
+    expect(readSettingsForGateway(localStorage, gatewayUrl)).toBeNull();
+  });
+
   it("normalizes persisted text scale to the nearest supported stop", () => {
     writeStored({ gatewayUrl: expectedGatewayUrl(""), textScale: 123 });
     expect(loadSettings().textScale).toBe(125);
   });
-
-  it.each([
-    [
-      { name: "Buns", avatar: "🦞" },
-      { name: "Buns", avatar: "🦞" },
-    ],
-    [
-      { name: "  ", avatar: "https://example.com/avatar.png" },
-      { name: null, avatar: null },
-    ],
-  ])(
-    "normalizes local user identity independently from Gateway settings: %j",
-    (stored, expected) => {
-      localStorage.setItem("openclaw.control.user.v1", JSON.stringify(stored));
-      expect(loadLocalUserIdentity()).toEqual(expected);
-    },
-  );
 
   it("falls back to claw when persisted custom theme palettes are invalid", () => {
     writeStored({

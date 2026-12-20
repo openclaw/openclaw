@@ -1,6 +1,5 @@
 import { afterEach, vi } from "vitest";
 
-// The canonical executor still owns real SQL, admission, and settlement; only reply delivery changes.
 const delivery = vi.hoisted(() => ({
   afterResult: undefined as ((result: unknown) => void | Promise<void>) | undefined,
   releaseFailure: undefined as Error | undefined,

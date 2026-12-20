@@ -8,9 +8,6 @@ async function resize(file: File, maxBytes: number): Promise<File> {
     if (!context || bitmap.width < 1 || bitmap.height < 1) {
       throw new Error("Image cannot be resized");
     }
-    // Bound the working canvas to 64 MiB of RGBA pixels. Start near the
-    // requested byte ratio, then measure real encodings rather than guessing
-    // from dimensions or relying on PNG's ignored quality argument.
     let scale = Math.min(
       1,
       4096 / Math.max(bitmap.width, bitmap.height),
@@ -46,5 +43,4 @@ function onMessage({ data }: MessageEvent<ChatAttachmentImageRequest>) {
   );
 }
 
-// The dedicated worker accepts one job; onMessage detaches before decoding it.
 globalThis.addEventListener("message", onMessage);

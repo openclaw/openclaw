@@ -43,8 +43,6 @@ export async function restoreSubagentRunMetadata(
         draft.killReconciliation?.suppressTaskDelivery === true &&
         draft.killReconciliation.taskCancellationAccepted !== true;
       if (interruptedShutdown) {
-        // Older shutdowns recorded interruption as a quiet kill. Restore the owed outcome;
-        // requester recovery still admits delivery under its current authority.
         draft.endedReason = SUBAGENT_ENDED_REASON_ERROR;
         draft.killReconciliation = undefined;
         draft.suppressAnnounceReason = undefined;
@@ -61,7 +59,6 @@ export async function restoreSubagentRunMetadata(
       const unfinishedCollector =
         draft.collect && draft.execution.status === "terminal" && !draft.collectorCompletion;
       if (unfinishedCollector) {
-        // Shutdown can retire execution before its collector result publishes.
         draft.completion = draft.completion ? { ...draft.completion } : undefined;
         updateSwarmCollectorCompletion(draft, cfg, { entry: undefined });
       }
@@ -76,7 +73,6 @@ export async function restoreSubagentRunMetadata(
     }
     return { value: undefined, postimages };
   };
-  // Retained rows keep text in SQLite; only changed metadata needs a full write payload.
   const runIds = [...plan(runs).postimages.keys()];
   if (runIds.length > 0) {
     await mutateSubagentRuns(runIds, plan, { runs, context, assertCurrent });

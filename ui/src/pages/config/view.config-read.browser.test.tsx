@@ -268,7 +268,6 @@ it.each(["includeSections", "excludeSections"] as const)(
       expect(document.activeElement).toBe(field);
       expect([field.selectionStart, field.selectionEnd]).toEqual([1, 4]);
 
-      // Disabling a native field may blur it; identity and its draft must survive.
       renderConfigInto({ ...props, loading: true }, container);
       expect(field.disabled).toBe(true);
       renderConfigInto({ ...props, loading: false }, container);

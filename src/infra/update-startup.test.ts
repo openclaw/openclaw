@@ -1,13 +1,10 @@
-// Covers startup update check and auto-update behavior.
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { UpdateCheckResult } from "./update-check.js";
 import {
@@ -231,7 +228,6 @@ describe("update-startup", () => {
   afterAll(closeUpdateFixtureDatabases);
 
   it("does not campaign or record a run for an unwritable package and rechecks discovery", async () => {
-    // Module reset in beforeEach requires the current mocked module instance.
     const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
     const writable = vi.mocked(canWriteUpdatePackage);
     writable.mockResolvedValueOnce(false).mockResolvedValue(true);
@@ -274,10 +270,7 @@ describe("update-startup", () => {
     const second = getUpdateEffectiveChannel();
     const channels = Promise.all([first, second]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, channels, "install discovery did not start"),
-        signal,
-      );
+      await waitForGate(entered.promise, channels, "install discovery did not start", signal);
       expect(checkUpdateStatus).toHaveBeenCalledTimes(1);
       probe.resolve(status);
 
@@ -295,7 +288,8 @@ describe("update-startup", () => {
     mockNpmChannelTag(tag, version);
   }
 
-  function mockPackageInstallStatus(root = "/opt/openclaw") {
+  function mockPackageInstallStatus() {
+    const root = "/opt/openclaw";
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue(root);
     const status = {
       root,
@@ -360,7 +354,6 @@ describe("update-startup", () => {
         >[0],
       ) => {
         if (!schedule.campaign) {
-          // The observer outlives the campaign job publishing its terminal schedule.
           sentinels.push(runOutsideAsyncWorkScope(() => readRestartSentinel()));
         }
       },
@@ -518,7 +511,7 @@ describe("update-startup", () => {
   }) => {
     vi.useRealTimers();
     mockPackageInstallStatus();
-    const selectorSeen = createDeferred();
+    const selectorSeen = createTestCheckpoint();
     const selectorClosed = createDeferred<boolean>();
     const requests: string[] = [];
     const server = createServer((request, response) => {
@@ -526,8 +519,6 @@ describe("update-startup", () => {
       if (request.url === "/openclaw/extended-stable") {
         response.on("close", () => selectorClosed.resolve(response.writableEnded));
         response.setHeader("content-type", "application/json");
-        // Keep the selector body unfinished. Normal response completion must
-        // never be mistaken for cancellation of the active registry fetch.
         response.write('{"version":"');
         selectorSeen.resolve();
         return;
@@ -549,10 +540,7 @@ describe("update-startup", () => {
         cfg: { update: { channel: "extended-stable" } },
         signal: controller.signal,
       });
-      await withinTest(
-        awaitGateBeforeSettlement(selectorSeen.promise, checking, "selector request did not start"),
-        signal,
-      );
+      await selectorSeen.waitBefore(checking, "selector request did not start", signal);
       controller.abort();
       await expect(withinTest(checking, signal)).rejects.toMatchObject({ name: "AbortError" });
       expect(await withinTest(selectorClosed.promise, signal)).toBe(false);
@@ -704,13 +692,11 @@ describe("update-startup", () => {
 
     await checkAutomatically(autoConfig("dev"));
 
-    expect(checkUpdateStatus).toHaveBeenCalledWith(
-      expect.objectContaining({
-        fetchGit: true,
-        includeRegistry: false,
-        useDetachedDevUpstream: true,
-      }),
-    );
+    expectPartialCall(checkUpdateStatus, {
+      fetchGit: true,
+      includeRegistry: false,
+      useDetachedDevUpstream: true,
+    });
     expect(resolveNpmChannelTag).not.toHaveBeenCalled();
     expect(getUpdateAvailable()).toMatchObject({
       upstreamSha: "upstream-sha",
@@ -727,12 +713,10 @@ describe("update-startup", () => {
     expect(runAutoUpdate).not.toHaveBeenCalled();
 
     await clock.advanceBy(60_000);
-    expect(runAutoUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "dev",
-        devTarget: { mode: "tracked", upstreamRef: "origin/main", upstreamSha: "upstream-sha" },
-      }),
-    );
+    expectPartialCall(runAutoUpdate, {
+      channel: "dev",
+      devTarget: { mode: "tracked", upstreamRef: "origin/main", upstreamSha: "upstream-sha" },
+    });
   });
 
   it("records an already-current dev campaign without restarting or triage", async () => {
@@ -834,12 +818,10 @@ describe("update-startup", () => {
     expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
     expect(runAutoUpdate).not.toHaveBeenCalled();
     await clock.advanceBy(60_000);
-    expect(runAutoUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "dev",
-        devTarget: expect.objectContaining({ upstreamSha: "upstream-two" }),
-      }),
-    );
+    expectPartialCall(runAutoUpdate, {
+      channel: "dev",
+      devTarget: expect.objectContaining({ upstreamSha: "upstream-two" }),
+    });
   });
 
   it("joins failed initialization and manual discovery before start", async ({ signal }) => {
@@ -1382,7 +1364,6 @@ describe("update-startup", () => {
       await clock.advanceBy(0);
       expect(refreshCatalog).toHaveBeenCalledTimes(1);
       if (adoption === "failed") {
-        // A failed adoption retries with the stored catalog, not after a full TTL.
         expect(info).toHaveBeenCalledWith("remote model catalog check failed", {
           error: expect.stringContaining("SyntaxError"),
         });

@@ -73,7 +73,6 @@ const SEEDANCE: ModelInput = {
   minPromptLength: 3,
 };
 
-// Each family owns both routing and the input contract used for capability discovery.
 const KIE_VIDEO_FAMILIES: readonly ModelFamily[] = [
   {
     textModel: "kling-2.6/text-to-video",
@@ -126,7 +125,6 @@ const KIE_VIDEO_FAMILIES: readonly ModelFamily[] = [
 ];
 
 const DEFAULT_KIE_VIDEO_MODEL = "kling-2.6/text-to-video";
-// An id outside the family table goes out with the generic Market body; Kie answers.
 const GENERIC_INPUT: ModelInput = { maxPromptLength: Number.POSITIVE_INFINITY };
 
 function findKieVideoFamily(model: string): ModelFamily {
@@ -147,6 +145,7 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
     supportedDurationSeconds: input?.durations ?? [],
     aspectRatios: input?.aspectRatios ?? [],
     resolutions: input?.resolutions ?? [],
+    supportsDuration: Boolean(input?.durations?.length),
     supportsAspectRatio: Boolean(input?.aspectRatios),
     supportsResolution: Boolean(input?.resolutions),
     supportsAudio: Boolean(input?.audioField),
@@ -159,13 +158,17 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
 function kieVideoCapabilities(family: ModelFamily): VideoGenerationProviderCapabilities {
   return {
     generate: modeCapabilities(family.text),
-    imageToVideo: { ...modeCapabilities(family.image), enabled: true, maxInputImages: 1 },
+    imageToVideo: {
+      ...modeCapabilities(family.image),
+      enabled: true,
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    },
     videoToVideo: { enabled: false },
   };
 }
 
 const BASE_URL = "https://api.kie.ai";
-// The File Upload quickstart documents a separate host from Market jobs.
 const UPLOAD_BASE_URL = "https://kieai.redpandaai.co";
 const DEFAULT_TIMEOUT_MS = 600_000;
 const POLL_INTERVAL_MS = 5_000;

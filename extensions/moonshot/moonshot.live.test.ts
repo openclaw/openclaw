@@ -1,6 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-// Moonshot tests cover moonshot plugin behavior.
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   streamSimple,
@@ -18,7 +18,6 @@ import {
   makeTextToolResult,
   makeUserMessage,
 } from "../test-support/message-fixtures.test-support.js";
-import { RED_H264_VIDEO_BASE64 as KIMI_K3_LIVE_RED_VIDEO_BASE64 } from "../test-support/native-video-fixture.test-support.js";
 import plugin from "./index.js";
 import { buildMoonshotProvider, MOONSHOT_CN_BASE_URL } from "./provider-catalog.js";
 import { createKimiWebSearchProvider } from "./src/kimi-web-search-provider.js";
@@ -120,7 +119,6 @@ function resolveMoonshotModels(
   modelId: string,
 ): [Model<"openai-completions">, Model<"openai-completions">] {
   const provider = buildMoonshotProvider();
-  // K2.6 still has a documented replay contract outside the recommended model catalog.
   const model =
     modelId === "kimi-k2.6"
       ? {
@@ -215,6 +213,10 @@ async function proveK3NativeVideoRegion(baseUrl: string, apiKey: string) {
   if (!model?.input.includes("video" as never) || !wrapped) {
     throw new Error("registered Moonshot provider did not prepare K3 native video");
   }
+  const video = await readFile(
+    new URL("../../test/fixtures/media/red-h264.mp4", import.meta.url),
+    "base64",
+  );
   const context: ProviderContext = {
     messages: [
       {
@@ -224,7 +226,7 @@ async function proveK3NativeVideoRegion(baseUrl: string, apiKey: string) {
             type: "text",
             text: "What single color fills this video? Reply with exactly RED, BLUE, or GREEN.",
           },
-          { type: "video", mimeType: "video/mp4", data: KIMI_K3_LIVE_RED_VIDEO_BASE64 },
+          { type: "video", mimeType: "video/mp4", data: video },
         ],
         timestamp: Date.now(),
       },
@@ -273,7 +275,6 @@ describeModelLive("moonshot typed union branches live", () => {
       ],
     };
 
-    // The SDK facade installs the production host before the managed transport reuses it.
     for (const route of ["plugin", "managed"] as const) {
       const wrappedStream = provider.wrapStreamFn?.({
         provider: "moonshot",

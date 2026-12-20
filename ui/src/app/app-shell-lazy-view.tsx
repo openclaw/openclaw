@@ -38,7 +38,6 @@ export interface ShellLazyOverlayHost
   handleCommandPaletteSlashCommand(command: string): void;
 }
 
-/** Optional dialogs share shell intent; Solid owns each component import. */
 export function ShellLazyOverlays(props: {
   host: ShellLazyOverlayHost;
   revision: number;
@@ -91,7 +90,7 @@ export function ShellLazyOverlays(props: {
             }
           />
         </Loading>
-        {/* Keep the same input mounted while the component loads and composition settles. */}
+        {}
         <Show when={props.host.commandPaletteLoading.active()}>
           <CommandPaletteLoading
             state={props.host.commandPaletteLoading}

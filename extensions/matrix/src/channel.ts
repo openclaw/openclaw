@@ -89,7 +89,6 @@ const loadMatrixChannelRuntime = createLazyRuntimeNamedExport(
   "matrixChannelRuntime",
 );
 
-// Share the import across account starts; the monitor pulls in the reply pipeline.
 const loadMatrixMonitorModule = createLazyRuntimeModule(() =>
   import("./matrix/monitor/index.js").catch((error: unknown) => {
     loadMatrixMonitorModule.clear();
@@ -126,7 +125,6 @@ function resolveMatrixGroupScope(params: ChannelGroupContext, useMonitorToolPoli
   const tree = buildMatrixRoomScopeTree(rooms);
   const roomId = normalizeMatrixResolvableTarget(params.groupId ?? "");
   const groupChannel = normalizeMatrixResolvableTarget(params.groupChannel ?? "");
-  // Core may fall back to the display name; only recover the same room ID's casing.
   const aliases =
     roomId && groupChannel.toLowerCase() === roomId.toLowerCase() ? [groupChannel] : [];
   return {
@@ -286,7 +284,6 @@ function matchesMatrixToolContextRoom(params: {
     ? resolveMatrixTargetIdentity(toolContext.currentChannelId)
     : null;
   const target = resolveMatrixTargetIdentity(params.target);
-  // A Matrix user target can select a different DM room; only verified room IDs may share threads.
   return (
     currentTarget?.kind === "room" && target?.kind === "room" && currentTarget.id === target.id
   );
@@ -420,7 +417,6 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         supportsCurrentConversationBinding: true,
         bindingStore: "adapter",
         defaultTopLevelPlacement,
-        // Released synchronous runtime setters dispatch here through 2026-12-31.
         setIdleTimeoutBySessionKey: ({ targetSessionKey, accountId, idleTimeoutMs }) =>
           setMatrixThreadBindingIdleTimeoutBySessionKey({
             targetSessionKey,

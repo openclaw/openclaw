@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { updateRepairParentMessageSchema } from "./update-repair-protocol.js";
 
-// The released post-activation launcher omits authority and context.phase.
 const releasedStart = {
   type: "start",
   runId: "released-update-run",

@@ -10,7 +10,6 @@ type RealtimeTalkCameraOwnerOptions = {
   onReleased?: () => void;
 };
 
-// Owns camera tracks and their ended listeners; release detaches listeners before stopping tracks.
 export class RealtimeTalkCameraOwner {
   stream: MediaStream | null = null;
   video: HTMLVideoElement | null = null;
@@ -87,9 +86,7 @@ export class RealtimeTalkCameraOwner {
         this.options.setDeviceId(previousDeviceId);
         try {
           await this.setEnabled(true);
-        } catch {
-          // Keep the original switch failure as the actionable error.
-        }
+        } catch {}
       }
       throw error;
     }

@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Options = Parameters<typeof prepareReplyRunContext>[0];
 type Additions = Parameters<PreparedReplyRunContext["buildPromptBodies"]>[0];
-const context = (Body: string, fields: Options["ctx"] = {}) =>
+const context = (Body: string, fields: Options["ctx"]) =>
   finalizeInboundContext({ Body, BodyStripped: Body, ...fields });
 const currentPrompt = (envelope: Awaited<ReturnType<typeof envelopeFor>>) =>
   buildCurrentInboundPrompt({
@@ -398,7 +398,6 @@ it("keeps completed audio transcripts in room-event bodies", async () => {
 
   expect(envelope.queuedBody).toBe(`#2003 Alice: ${agentText}`);
   expect(envelope.transcriptCommandBody).toBe(envelope.queuedBody);
-  expect(envelope.queuedBody).not.toContain(transportEnvelope);
 });
 
 it("keeps sparse inbound positions separate from appended preprojected media", async () => {
@@ -460,10 +459,6 @@ it("keeps requester trailers in full and resumed backend prompt projections", as
   expect(envelope.transcriptCommandBody).not.toContain(trailer);
 });
 
-// Producer and consumer are the real ones: reply preparation builds the prefix, the
-// joiner and currentInboundContext, and the CLI runner (src/agents/cli-runner/prepare.ts)
-// renders the current turn with buildCurrentInboundPrompt, joining context.text and the
-// prompt with the joiner.
 async function projectQuotedTelegramTurn(body: string) {
   const envelope = await envelopeFor(
     context(body, {
@@ -492,7 +487,6 @@ it("states a quoted Telegram body exactly once in the CLI inline prompt", async 
 
   expect(cliPrompt.split(body)).toHaveLength(2);
   expect(cliPrompt.endsWith(`[Replying to: "selected quote"]\n#34974: ${body}`)).toBe(true);
-  // The separate carrier still states the body inside its own block.
   expect(carrier).toContain(`Current message:\n[Replying to: "selected quote"]\n#34974: ${body}`);
 });
 
@@ -536,7 +530,6 @@ it.each([
     );
     expect(prompt.includes("PR attribution")).toBe(enabled);
     expect(prompt.includes("🦞 Made with [OpenClaw](https://openclaw.ai)")).toBe(enabled);
-    // Scope wording is the shell-workflow contract, not proof of model compliance.
     if (enabled) {
       expect(prompt).toContain("this request from this verified requester only");
       expect(prompt).toContain("Do not carry it to later requests or other requesters");

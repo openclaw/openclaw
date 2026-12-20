@@ -104,11 +104,11 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { upsertSessionUpstreamLink } from "../../sessions/session-upstream-links.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 
-// One teardown owns drainage and deletion so a failed drain retains the fixture root.
 const tempDirs = createTempDirTracker();
 const storedImageId = "stored-image.png";
 const canonicalImageId = "canonical-image.png";
@@ -152,7 +152,11 @@ async function appendEditorMessage(
   mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
   const media = await Promise.all(
     files.map(async ({ name, bytes }) => {
-      const contentType = name.endsWith(".png") ? "image/png" : "application/pdf";
+      const contentType = name.endsWith(".png")
+        ? "image/png"
+        : name.endsWith(".mp4")
+          ? "video/mp4"
+          : "application/pdf";
       const saved = await saveMediaBuffer(bytes, contentType, "inbound", bytes.length, name);
       return { url: `media://inbound/${saved.id}`, contentType, fileName: name };
     }),
@@ -247,7 +251,6 @@ beforeEach(async () => {
         __openclaw: {
           media: [
             { path: storedImagePath, contentType: "image/png" },
-            // Duplicate ref proves dedupe: the response must carry this image once.
             { path: storedImagePath, contentType: "image/png" },
             { path: `${storedImagePath}.missing`, contentType: "image/png" },
             ...[
@@ -369,6 +372,22 @@ async function archiveSourceSession(storePath?: string): Promise<void> {
 }
 
 describe("session message-cut methods", () => {
+  it.each([
+    ["sessions.rewind", "user-entry", "unavailable"],
+    ["sessions.branches.switch", "off-path-entry", "available"],
+  ] as const)("clears displaced run usage on %s", async (method, id, state) => {
+    await patchSessionEntryCore(sourceScope, () => ({
+      usageReport: { state },
+      ...(state === "available" ? { inputTokens: 120, cacheRead: 50 } : {}),
+    }));
+    expect((await readEntry())?.usageReport).toEqual({ state });
+    expectCutReply(await invoke(method, id), expect.any(Object));
+    const entry = expectDefined(await readEntry(), "selected session");
+    expect(entry.usageReport).toBeUndefined();
+    expect(entry.inputTokens).toBeUndefined();
+    expect(entry.cacheRead).toBeUndefined();
+  });
+
   it("rejects a disallowed agent fork without restricting existing-session rewind", async () => {
     const { options } = await restrictedOperator(
       "restricted-fork-creator@example.com",
@@ -531,9 +550,105 @@ describe("session message-cut methods", () => {
     }
   });
 
+  it("restores a 6 MiB recording in browser editors without widening ordinary audio or native app limits", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    bytes.write("RIFF");
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write("WAVEfmt ", 8);
+    const store = async (name: string) => {
+      const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", bytes.length, name);
+      return { url: `media://inbound/${saved.id}`, contentType: "audio/wav", fileName: name };
+    };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "long-recording",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({
+        text: "",
+        media: [{ ...(await store("long.wav")), nativeAudio: true }, await store("ordinary.wav")],
+      }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const native = await invoke("sessions.fork", "long-recording", {
+      client: editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" }),
+    });
+    expectReplyFields(native, { editorAttachmentsIncomplete: true });
+    expect(native.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "long-recording", {
+        client: { ...editorWarningClient(), browserOrigin: { origin: "http://localhost" } },
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      expect(payload.editorAttachmentsIncomplete).toBe(true);
+      expect(payload.editorAttachments?.map((file) => [file.type, file.fileName])).toEqual([
+        ["native-audio", "long.wav"],
+      ]);
+      expect(Buffer.from(payload.editorAttachments?.[0]?.data ?? "", "base64").equals(bytes)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("preserves recording intent but not display captions through fork and rewind", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const data = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA";
+    const bytes = Buffer.from(data, "base64");
+    const mimeType = "audio/wav";
+    const fileName = "recording.wav";
+    const storeWav = async () => {
+      const saved = await saveMediaBuffer(bytes, mimeType, "inbound", bytes.length, fileName);
+      return { url: `media://inbound/${saved.id}`, contentType: mimeType, fileName };
+    };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "recording-entry",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({
+        text: "",
+        media: [
+          { ...(await storeWav()), nativeAudio: true, audioCaption: "Display only" },
+          await storeWav(),
+        ],
+      }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const wav = { mimeType, fileName, data };
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "recording-entry", { client: editorWarningClient() });
+      expectCutReply(reply, {
+        ...(method === "sessions.fork" ? { sessionKey: expect.any(String) } : {}),
+        editorAttachments: [{ ...wav, type: "native-audio" }, wav],
+      });
+    }
+  });
+
+  it.each([{ send: "never", receive: "ask" }, undefined] as const)(
+    "forks with an independent copy of communication preferences %j",
+    async (communication) => {
+      if (communication) {
+        await patchSessionEntryCore(sourceScope, () => ({ communication }));
+      }
+      const fork = await invoke("sessions.fork", "user-entry");
+      expectReplyFields(fork, { sessionKey: expect.any(String) });
+      const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
+      const source = await readEntry();
+      const forkEntry = await readEntry(forkKey ?? "");
+      expect(forkEntry).toBeDefined();
+      expect(source?.communication).toEqual(communication);
+      expect(forkEntry?.communication).toEqual(communication);
+      if (communication) {
+        expect(forkEntry?.communication).not.toBe(source?.communication);
+      }
+    },
+  );
+
   it("restores editor text and deduplicated inbound media for rewind and fork", async () => {
     await patchSessionEntryCore(sourceScope, () => ({
       sandboxMode: "off",
+      usageReport: { state: "unavailable" },
       nativeRuntimeConsent: "native-fixture",
     }));
     const profileId = "profile-fork-creator";
@@ -564,6 +679,8 @@ describe("session message-cut methods", () => {
     const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
     expect(forkKey).toBeTruthy();
     const forkEntry = await readEntry(forkKey ?? "");
+    expect(forkEntry).not.toHaveProperty("usageReport");
+    expect((await readEntry())?.usageReport).toEqual({ state: "unavailable" });
     expect(forkEntry).not.toHaveProperty("sandboxMode");
     expect(forkEntry).not.toHaveProperty("nativeRuntimeConsent");
     expect(forkEntry).toMatchObject({
@@ -590,6 +707,39 @@ describe("session message-cut methods", () => {
     async (method) => {
       const respond = await invoke(method, "user-entry", { client: editorWarningClient() });
       expectReplyFields(respond, { ...editorReply, editorAttachmentsIncomplete: true });
+    },
+  );
+
+  it.each([
+    { mediaMaxMb: 8, videoMiB: 6, videoFirst: true, fits: true },
+    { mediaMaxMb: 3, videoMiB: 4, videoFirst: true, fits: true },
+    { mediaMaxMb: 20, videoMiB: 16, videoFirst: true, fits: false },
+    { mediaMaxMb: 20, videoMiB: 16, videoFirst: false, fits: false },
+  ])(
+    "restores stored video and PDF within the frame budget ($mediaMaxMb MiB upload limit, video first: $videoFirst)",
+    async ({ mediaMaxMb, videoMiB, videoFirst, fits }) => {
+      const video = { name: "clip.mp4", bytes: Buffer.alloc(videoMiB * 1024 * 1024) };
+      video.bytes.write("ftypisom", 4);
+      const pdf = { name: "brief.pdf", bytes: Buffer.alloc(2688 * 1024, 65) };
+      await appendEditorMessage(videoFirst ? [video, pdf] : [pdf, video]);
+      const client = editorWarningClient();
+      client.connect.caps?.push(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO);
+      const reply = await invoke("sessions.rewind", "editor-entry", {
+        client,
+        context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb } } }),
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      const expected = fits ? [video, pdf] : [pdf];
+      expect(Boolean(payload.editorAttachmentsIncomplete)).toBe(!fits);
+      expect(payload.editorAttachments?.map((file) => file.fileName)).toEqual(
+        expected.map((file) => file.name),
+      );
+      for (const [index, file] of expected.entries()) {
+        const restored = payload.editorAttachments?.[index];
+        expect(
+          restored && "data" in restored && Buffer.from(restored.data, "base64").equals(file.bytes),
+        ).toBe(true);
+      }
     },
   );
 
@@ -813,8 +963,6 @@ describe("upstream session message-cut methods", () => {
     ).toBe(true);
   });
   it("lists empty branches for externally owned conversations", async () => {
-    // Listing is read-only: "no local branches" is the truthful steady state,
-    // not an error to latch into the UI.
     const listed = await invoke("sessions.branches.list");
     expectCutReply(listed, { branches: [] });
   });

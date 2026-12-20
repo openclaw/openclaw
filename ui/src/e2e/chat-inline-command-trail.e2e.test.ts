@@ -29,7 +29,6 @@ async function toggleInline(pane: Locator, enabled: boolean) {
   });
   await option.click();
   await expect.poll(() => option.getAttribute("aria-checked")).toBe(String(enabled));
-  // Escape in the composer stops a live run; close the menu through its trigger.
   await trigger.click();
 }
 
@@ -328,7 +327,6 @@ suite.define(() => {
         const first = command(pane, firstCommand);
         const firstRow = first.locator(".chat-tool-row");
         await firstRow.waitFor();
-        // Full verbosity must not turn opt-in inline previews into expanded cards.
         expect(await firstRow.getAttribute("aria-expanded")).toBe("false");
         await tool("first", {
           phase: "update",
@@ -592,7 +590,6 @@ suite.define(() => {
             __openclaw: { id: "call-recovery-running", runId },
           },
         ];
-        // Full progress snapshots retain tool starts/results and the latest item per ID.
         const replay = events.filter(
           ({ stream, data }) =>
             stream === "tool" ||
@@ -634,7 +631,6 @@ suite.define(() => {
         const stop = pane.getByRole("button", { name: "Stop", exact: true });
         await stop.waitFor();
         await expectTrail();
-        // Disclosure maps are page-local; the browser's inline preference persists.
         expect(await firstRow.getAttribute("aria-expanded")).toBe("false");
         expect(await recordSummary.getAttribute("aria-expanded")).toBe("false");
         expect(await runningRow.getAttribute("aria-expanded")).toBe("false");
@@ -651,17 +647,19 @@ suite.define(() => {
           sessionInfo: { ...row, hasActiveRun: false, activeRunIds: [], status: "killed" },
           inFlightRun: null,
         });
-        await gateway.setMethodResponse("chat.abort", { ok: true, aborted: true, runIds: [runId] });
+        await gateway.setMethodResponse("sessions.abort", {
+          ok: true,
+          status: "aborted",
+          abortedRunId: runId,
+        });
         await stop.click();
-        const abort = await gateway.waitForRequest("chat.abort");
-        expect(abort.params).toEqual({ sessionKey, runId, userInitiated: true });
+        const abort = await gateway.waitForRequest("sessions.abort");
+        expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
         await stop.waitFor({ state: "detached" });
         expect(await pane.locator(".chat-tool-row--running").count()).toBe(0);
         await running.getByText("interrupted", { exact: true }).waitFor();
         expect(await running.getByText("Completed", { exact: true }).count()).toBe(0);
         expect(await running.getByText(newestOutput, { exact: true }).count()).toBe(0);
-        // A native result owns retained output. This interrupted call has no
-        // durable result, while the earlier completed command still has one.
         await firstRow.click();
         await expect
           .poll(() => first.locator(".chat-tool-msg-body").textContent())

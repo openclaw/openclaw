@@ -1,4 +1,3 @@
-// Irc tests cover protocol plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseIrcLine, parseIrcPrefix, sanitizeIrcTarget } from "./protocol.js";
 

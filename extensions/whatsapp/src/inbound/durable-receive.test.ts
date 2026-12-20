@@ -8,8 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deserializeWhatsAppDurableInboundMessage,
   serializeWhatsAppDurableInboundMessage,
+  WhatsAppIngressPermanentError,
 } from "./durable-payload.js";
-import { createWhatsAppIngressMonitor, type WhatsAppIngressAdmission } from "./durable-receive.js";
+import {
+  createWhatsAppIngressMonitor,
+  type WhatsAppIngressAdmission,
+  type WhatsAppIngressMetadata,
+} from "./durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
@@ -33,7 +38,7 @@ let queue: ReturnType<typeof createQueue>;
 const monitors: ReturnType<typeof createWhatsAppIngressMonitor>[] = [];
 const releaseHeldDispatches: Array<() => void> = [];
 function createQueue() {
-  return createChannelIngressQueueForTests<Payload>({
+  return createChannelIngressQueueForTests<Payload, WhatsAppIngressMetadata>({
     channelId: "whatsapp",
     accountId: "acct",
     stateDir,
@@ -102,10 +107,30 @@ describe("WhatsApp durable receive", () => {
       (await queue.listPending({ limit: "all" })).some((row) => row.id === eventId("msg-1")),
     ).toBe(true);
   });
+  it("removes saved context on permanent failure but keeps the receipt and diagnostics", async () => {
+    const id = eventId("ask");
+    const metadata = {
+      trace: "keep",
+      groupHistory: {
+        group: {
+          entries: [{ sender: "Alice", senderIds: ["alice"], parts: [{ body: "Thursday" }] }],
+        },
+      },
+      groupHistoryIngressIds: [id],
+    };
+    await queue.enqueue(id, payload("ask"), { laneKey: JID, metadata });
+    await monitor(() => {
+      throw new WhatsAppIngressPermanentError("invalid-payload", "bad event");
+    }).waitForIdle();
+    const [failed] = await queue.listFailed!();
+    expect(failed).toMatchObject({ id, payload: payload("ask"), reason: "invalid-payload" });
+    expect(failed?.metadata).toEqual({ trace: "keep" });
+  });
   it("retains individual same-lane claims until idempotent adoption", async () => {
     const ids = ["msg-4a", "msg-4b"] as const;
     await enqueue(ids[0], 1);
     await enqueue(ids[1], 2);
+    const reads = vi.spyOn(queue, "listUnsettled");
     const dispatched: string[] = [];
     const adoptions: Array<() => void | Promise<void>> = [];
     const active = monitor(async (inbound, lifecycle) => {
@@ -115,6 +140,7 @@ describe("WhatsApp durable receive", () => {
     });
     await active.waitForIdle();
     expect(dispatched).toEqual(ids);
+    expect(reads).not.toHaveBeenCalledWith(expect.objectContaining({ laneKey: JID }));
     expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual(
       ids.map(eventId).toSorted(),
     );
@@ -129,6 +155,44 @@ describe("WhatsApp durable receive", () => {
       await completed(ids.slice(index, index + 1));
     }
     expect(dispatched).toEqual(ids);
+  });
+  it("restores an edited quote without replaying ambient history", async () => {
+    const snapshot = {
+      entries: [],
+      replyTarget: { messageId: "note", senderIds: ["111@s.whatsapp.net"], body: "Friday" },
+    };
+    let abandon: (() => void | Promise<void>) | undefined;
+    const active = monitor(async (_inbound, lifecycle) => {
+      await lifecycle.groupHistory!.capture("group", snapshot);
+      abandon = lifecycle.onAbandoned;
+      return { kind: "deferred" };
+    });
+    await active.admit({
+      message: { ...message("ask"), key: { remoteJid: "123@g.us", id: "ask" } },
+      receivedAt: Date.now(),
+    });
+    await active.waitForIdle();
+    expect((await queue.listClaims())[0]?.metadata?.groupHistory?.group).toEqual(snapshot);
+    expect(abandon).toBeDefined();
+    await abandon!();
+    await active.stop();
+    currentTime = Date.now() + 10_000;
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(currentTime);
+    queue = createQueue();
+    const recovered: unknown[] = [];
+    const replay = monitor(async (_inbound, lifecycle) => {
+      recovered.push(lifecycle.groupHistory!.read("group"));
+      await lifecycle.onAdopted();
+      return { kind: "completed" };
+    });
+    try {
+      await replay.waitForIdle();
+      expect(recovered).toEqual([snapshot]);
+      expect(await queue.listClaims()).toEqual([]);
+    } finally {
+      await replay.stop();
+    }
   });
   it("orders debounced messages before adopting claims and marking read", async () => {
     const bodies: string[] = [];

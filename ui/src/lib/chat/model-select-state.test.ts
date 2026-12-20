@@ -377,7 +377,6 @@ it.each<[Partial<ModelCatalogEntry> | null, string, boolean | undefined]>([
 ])(
   "requires current runtime access before showing Ultrafast (%j, %s)",
   (fields, id, ultrafastSupported) => {
-    // Runtime alternatives are complete projections, not overlays on the base route.
     const input = fastRoute({
       agentRuntime: runtime(),
       serviceTiers: ["priority", "ultrafast"],

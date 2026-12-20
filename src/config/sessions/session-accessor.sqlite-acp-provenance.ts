@@ -56,7 +56,6 @@ export function readLegacyAcpMigrationContextInDatabase(
   };
 }
 
-/** Native ACP maintenance and offline import; runtime reads use the source worker. */
 export function readLegacyAcpMigrationContext(scope: SessionEntryReadScope) {
   const resolved = resolveSqliteScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly(
@@ -81,7 +80,6 @@ function writeSources(
   );
 }
 
-/** Repair retries may carry the same source again, but cannot restamp its consumed identity. */
 export function recordLegacyAcpMigrationSources(
   database: EngineConnection,
   sessionKey: string,
@@ -109,7 +107,6 @@ export function recordLegacyAcpMigrationSources(
   writeSources(database, sessionKey, [...merged.values()]);
 }
 
-/** The entry writer persists this projection together with its new lifecycle. */
 function retainLegacyAcpMigrationSourcesJson(
   value: string | null | undefined,
   entry: SessionEntry | undefined,
@@ -141,7 +138,6 @@ export function prepareLegacyAcpMigrationSourcesForEntryWrite(
   ) {
     return {};
   }
-  // Full snapshots carry provenance; partial legacy snapshots need one column read.
   const value =
     previousRow && "legacy_acp_migration_json" in previousRow
       ? previousRow.legacy_acp_migration_json

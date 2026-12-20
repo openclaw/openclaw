@@ -4,7 +4,11 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ConsoleMessage, Dialog, Frame, Page } from "playwright-core";
-import { currentBrowserObservationSource } from "./cdp-observation-source.js";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
+import {
+  currentBrowserObservationSource,
+  currentBrowserObservationTargetId,
+} from "./cdp-observation-source.js";
 import { saveBrowserDownload } from "./pw-download-capture.js";
 import {
   MAX_CONSOLE_MESSAGES,
@@ -23,9 +27,8 @@ import {
   type RoleRefsCacheEntry,
   BrowserObservedDialogBlockedError,
 } from "./pw-session-contracts.js";
+import { cachedPageTargetId } from "./pw-session-page-target.js";
 
-// Best-effort cache to make role refs stable even if Playwright returns a different Page object
-// for the same CDP target across requests.
 const roleRefsByTarget = new Map<string, RoleRefsCacheEntry>();
 const MAX_ROLE_REFS_CACHE = 50;
 const MAX_OBSERVED_PAGE_TEXT_CHARS = 2_048;
@@ -79,8 +82,6 @@ export function storeRoleRefsForTarget(opts: {
   }
   bindRoleRefsTarget(opts.page, opts.cdpUrl, targetId);
   const key = targetKey(opts.cdpUrl, targetId);
-  // A selector cannot preserve frame identity across replacement Page objects.
-  // Frame-scoped refs remain local and require a fresh snapshot after reconnect.
   if (opts.frameSelector) {
     roleRefsByTarget.delete(key);
     return;
@@ -91,7 +92,6 @@ export function storeRoleRefsForTarget(opts: {
 
 function clearRoleRefs(state: PageState): void {
   if (state.roleRefsTargetKey) {
-    // A delayed event from an older wrapper may evict newer refs; a snapshot repairs it.
     roleRefsByTarget.delete(state.roleRefsTargetKey);
   }
   state.roleRefs = undefined;
@@ -151,7 +151,21 @@ export function ensurePageState(page: Page): PageState {
   };
   pageStates.set(page, state);
 
+  const privateEntry = () => {
+    const requests = getOptionalBrowserStateRuntime()?.loginRequests;
+    if (!requests?.size) {
+      return false;
+    }
+    const targetId = cachedPageTargetId(page) ?? currentBrowserObservationTargetId();
+    return !targetId || requests.has(targetId);
+  };
   page.on("console", (msg: ConsoleMessage) => {
+    for (const arg of msg.args()) {
+      void arg.dispose().catch(() => {});
+    }
+    if (privateEntry()) {
+      return;
+    }
     const location = msg.location();
     const entry: ObservedEntry<BrowserConsoleMessage> = {
       type: truncateObservedPageText(msg.type()),
@@ -164,12 +178,11 @@ export function ensurePageState(page: Page): PageState {
     if (state.console.length > MAX_CONSOLE_MESSAGES) {
       state.console.shift();
     }
-    // The text log owns no remote values; Playwright retains every argument handle otherwise.
-    for (const arg of msg.args()) {
-      void arg.dispose().catch(() => {});
-    }
   });
   page.on("pageerror", (err: Error) => {
+    if (privateEntry()) {
+      return;
+    }
     state.errors.push({
       message: truncateObservedPageText(err.message || String(err)),
       name: err.name ? truncateObservedPageText(err.name) : undefined,
@@ -184,15 +197,15 @@ export function ensurePageState(page: Page): PageState {
   page.on("dialog", (dialog: Dialog) => {
     state.nextObservedDialogId += 1;
     const type = dialog.type();
-    const defaultValue = dialog.defaultValue();
+    const privateDialog = privateEntry();
     const pending: PendingObservedDialog = {
       id: `d${state.nextObservedDialogId}`,
       type,
-      message: dialog.message(),
+      message: privateDialog ? "" : dialog.message(),
       openedAt: new Date().toISOString(),
       dialog,
       observationSource: currentBrowserObservationSource("dialog"),
-      ...(type === "prompt" ? { defaultValue } : {}),
+      ...(!privateDialog && type === "prompt" ? { defaultValue: dialog.defaultValue() } : {}),
     };
     state.pendingDialogs.push(pending);
 
@@ -291,8 +304,6 @@ export function markObservedDialogsHandledRemotelyForPage(
   dialogs: readonly BrowserObservedDialogRecord[],
 ): RetainedBrowserObservedState {
   const state = ensurePageState(page);
-  // A late action completion owns only the dialogs that interrupted it. A newer
-  // dialog may already be pending while the earlier action's guard settles.
   const ids = new Set(dialogs.map((dialog) => dialog.id));
   const pending = state.pendingDialogs.filter((dialog) => ids.has(dialog.id));
   state.pendingDialogs = state.pendingDialogs.filter((dialog) => !ids.has(dialog.id));

@@ -1,14 +1,3 @@
-/**
- * Pricing preparation and agent tool results on a 44-plugin synthetic generation.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-config-rederivation-measure.mjs
- *   --owner CHECKOUT --fixture-root SCRATCH --iterations 1000
- * Run five serial A1/B/A2 rounds. For tool results, select --flow middleware.
- * Acceptance: unchanged output, zero warm loader and config-key calls, lower warm CPU and
- * allocations, and no >20% cold regression. Cold includes preparation and the first result.
- * Run with --counts separately for a short call-count sample without profiling the timed runs.
- * Uses Node 26 cumulative allocation (including collected objects). For attribution,
- * run a separate --cpu-prof process. This is in-memory owner proof, not Gateway latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -155,7 +144,6 @@ try {
     finalizePluginMetadataSnapshot(snapshot);
     let sequence = 0;
     const pricing = async () => {
-      // A new enclosing config forces an actual build while sharing the plugin policy input.
       const context = await prepareModelPricingContext({
         ...config,
         messages: { ackReaction: String(sequence++) },
@@ -213,7 +201,6 @@ try {
       );
     }
     if (values.flow !== "pricing") {
-      // The first result uses the registry just published by the preparation owner.
       const cold = await measure(
         "middleware",
         async () => {
@@ -239,7 +226,6 @@ try {
           return;
         }
         const inspector = new Session();
-        // A short window keeps recompiled function counters from being lost to V8 GC.
         const count = Math.min(iterations, 100);
         inspector.connect();
         try {

@@ -53,11 +53,15 @@ A one-shot reminder can receive the event even if it must wait for its active
 hours. If another reminder can run before that window opens, it can receive the
 notice instead. When both one-shots must wait, the one whose window opens first
 can receive the notice even if it was due later. A reminder with an empty window
-(equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
-is skipped as a receiver if none of its scheduled hours and minutes fall inside
-that window.
-For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
-09:00–17:00 UTC window. It does not take the notice away from a later reminder.
+(equal start and end) cannot. OpenClaw skips recurring reminders whose schedules
+miss their active hours. When the schedule and active hours use different time
+zones, OpenClaw checks up to 366 upcoming active windows for a scheduled run.
+This can cover several years for monthly reminders. It accounts for seasonal
+clock changes, scheduled seconds and the reminder’s stagger delay.
+For interval reminders, OpenClaw checks both the original
+schedule and the next run. It can still assign the event to a reminder if only
+the original schedule fits. If a delay shifts every later run outside the
+window, the event can wait indefinitely.
 If a cron reminder’s next run is outside its active hours, another reminder can
 receive the notice while the first one is still outside its active hours, even
 if the first reminder skips several scheduled runs. This also works

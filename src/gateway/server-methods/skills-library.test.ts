@@ -133,7 +133,6 @@ describe("skill library retained support files", () => {
       opened.create = async (relativePath, data, options) => {
         creatingImage = relativePath.endsWith("pixel.png");
         try {
-          // Keep the byte/string and streaming overloads intact in this pass-through.
           if (typeof data === "string" || Buffer.isBuffer(data)) {
             await create(relativePath, data, options);
           } else {
@@ -160,7 +159,6 @@ describe("skill library retained support files", () => {
       .toMatchObject({ code: "FORBIDDEN", details: { code: "UPLOADS_DISABLED" } });
     expect(roots).toHaveBeenCalled();
     expect(admissionReached).toBe(true);
-    // A later denial and cleanup must not hide an earlier successful file creation.
     expect(imageCreated).toBe(false);
     const files = (await listDirectoryTreeStrict(root)).map((walkEntry) => walkEntry.dirent);
     expect(files.filter((entry) => entry.isFile() && entry.name === "pixel.png")).toEqual([]);
