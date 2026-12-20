@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-/** Exercise candidate recovery only after the intact published updater has settled. */
 export async function provePublishedDriverScopedRestore({
   packageRoot,
   state,
@@ -37,7 +36,6 @@ export async function provePublishedDriverScopedRestore({
     const database = new DatabaseSync(pathname);
     try {
       database.exec(schema);
-      // Model a store that has not used pending input; its AUTOINCREMENT table needs full backups.
       database.exec("DROP TABLE session_pending_inputs;");
       database.exec("PRAGMA user_version = 26;");
       database
@@ -55,7 +53,6 @@ export async function provePublishedDriverScopedRestore({
         ANALYZE;
       `);
       if (agentId === agents[1]) {
-        // Preserve v26 admission, then fail the real v27 CREATE TABLE in its transaction.
         database.exec(
           "CREATE TABLE context_engine_turn_outbox_sequence_migration (blocked INTEGER);",
         );

@@ -20,11 +20,7 @@ openclaw-question-page {
   place-items: center;
   gap: 18px;
   overflow: hidden auto;
-  /* The app wrapper owns physical safe areas for both document routes. */
   padding: 32px 22px 24px;
   background: var(--bg);
   color: var(--text);
 }
-
-/* Only the shared page frame lives here; detailed approval styles load with
- * the lazy page chunk (see approval-page.ts). */

@@ -1,5 +1,3 @@
-/** Shared model-auth facade for runtime, Plugin SDK, and test import boundaries. */
-
 export {
   ensureAuthProfileStore,
   ensureAuthProfileStoreAsync,

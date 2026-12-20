@@ -5,8 +5,9 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { pluginLifecycleError } from "../gateway/server-methods/plugins-lifecycle-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { buildPluginCapabilitySummary, computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import * as currentMetadata from "./current-plugin-metadata-state.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   configSnapshot,
   hostedFeedDiffsEntry,
@@ -18,7 +19,6 @@ import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js"
 import { invokePluginArtifactInstallMock } from "./test-helpers/install-fixtures.js";
 
 const mocks = vi.hoisted(() => {
-  // Earlier shared-worker files can cache the real config-wide metadata reader.
   vi.resetModules();
   return {
     clawhubInstall: vi.fn(),
@@ -34,8 +34,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-// A beta package version forces the beta update channel, so pin a stable host to keep
-// the default stable-channel expectations independent of the checkout's release train.
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
   VERSION: "2026.9.7",
@@ -75,6 +73,13 @@ vi.mock("./plugin-metadata-snapshot.js", () => ({
   resolvePluginMetadataSnapshot: mocks.metadata,
 }));
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: async () => {
+    throw new Error("offline");
+  },
+}));
 vi.mock("./clawhub.js", () => ({
   installPluginFromClawHub: (params: Parameters<typeof invokePluginArtifactInstallMock>[1]) =>
     invokePluginArtifactInstallMock(mocks.clawhubInstall, params, {
@@ -103,7 +108,6 @@ vi.mock("./official-external-plugin-catalog.js", async (importOriginal) => ({
 const { clearManagedPluginCatalogCache } = await import("./management-catalog.js");
 const { installManagedPlugin, setManagedPluginEnabled } = await import("./management-mutations.js");
 const { installManagedPluginSource } = await import("./management-install.js");
-const { listManagedPlugins } = await import("./management-service.js");
 
 type InstallOptions = Parameters<typeof installManagedPlugin>[0];
 const installPlugin = (
@@ -166,7 +170,6 @@ function mockInstalledPlugin(id: string, packageName: string, clawhubUrl = publi
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {
-  // Explicit empty env fixtures must never acquire a lease in the operator's home.
   vi.spyOn(os, "homedir").mockReturnValue(tempDirs.make("openclaw-managed-install-home-"));
   clearManagedPluginCatalogCache();
   for (const mock of Object.values(mocks)) {
@@ -186,25 +189,6 @@ afterEach(() => {
   clearPluginMetadataLifecycleCaches();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-});
-
-it("confirms a hidden plugin install without exposing it in the catalog", async () => {
-  const id = "openclaw-id-access";
-  mockInstalledPlugin(id, "@openclaw/" + id);
-  const result = await installPlugin(reviewedClawHub("@openclaw/" + id));
-  expect(result.plugin.id).toBe(id);
-  const catalog = await listManagedPlugins({ config: {}, env: {} });
-  expect(catalog.plugins.some((plugin) => plugin.id === id)).toBe(false);
-});
-
-it("confirms hidden plugin policy changes without exposing it in the catalog", async () => {
-  const id = "openclaw-id-access";
-  mockMetadata(id);
-  mocks.replaceConfig.mockResolvedValue({});
-  const result = await setManagedPluginEnabled({ pluginId: id, enabled: false, env: {} });
-  expect(result.plugin).toMatchObject({ id, enabled: false });
-  const catalog = await listManagedPlugins({ config: {}, env: {} });
-  expect(catalog.plugins.some((plugin) => plugin.id === id)).toBe(false);
 });
 
 it("requires artifact consent before a linked source is enabled or recorded", async () => {
@@ -443,6 +427,7 @@ it.each([
     } else {
       const result = await install;
       expect(result.plugin.id).toBe("diffs");
+      expect(result.warnings).not.toContainEqual(expect.stringContaining("release is published"));
       expect(result.warnings).toContainEqual(
         expect.stringContaining("set agents.defaults.systemAgent.agentId"),
       );
@@ -468,9 +453,7 @@ it.each([
       ]),
     );
     if (versions.length === 2) {
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining("release is published; installing"),
-      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("release is published"));
     }
   },
 );

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
-import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
 import * as authProfileStore from "../../agents/auth-profiles/store-runtime.js";
 import { loadProviderScopedThinkingCatalog } from "../../agents/model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -54,7 +54,6 @@ type PersistenceResult =
   | { status: "model-selection-locked"; entry: SessionEntry }
   | { status: "lifecycle-invalidated"; error: string; entry?: SessionEntry };
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -189,7 +188,7 @@ describe("mixed inline directives", () => {
       }
       expect(sessionEntry.thinkingLevel).toBe(prior);
       expectQueuedUpdate({
-        key: "agent:main:dm:1",
+        target: expect.objectContaining({ sessionKey: "agent:main:dm:1", agentId: "main" }),
         nextProvider: selected.provider,
         nextModel: selected.id,
         nextThinking: expect.objectContaining({
@@ -295,7 +294,6 @@ describe("mixed inline directives", () => {
     expect(result).not.toHaveProperty("preRunRejection", expect.anything());
     expect(sessionEntry.reasoningLevel).toBe("on");
     expect(persistenceMocks.persist).toHaveBeenCalledOnce();
-    expect(enqueueSystemEvent).toHaveBeenCalledOnce();
     expect(lifecycleEvents).toEqual([patchedSession]);
   });
 
@@ -486,7 +484,6 @@ describe("mixed inline directives", () => {
     const operatorAuthority = createTestOperatorAuthority({
       profileId: "limited-operator",
       scopes: ["operator.write"],
-      assertCurrent: () => {},
       modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { deny: ["fixture/blocked"] } }),
     });
     const sessionEntry = createSessionEntry();

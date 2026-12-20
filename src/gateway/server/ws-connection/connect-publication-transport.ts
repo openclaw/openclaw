@@ -39,7 +39,6 @@ export function rejectPublicationTransportAdmission(
   context.handler.close(1008, message);
 }
 
-/** Closed device lane: no human fallback, presence, UI capabilities, or session snapshot. */
 export async function attachPublicationTransport(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
@@ -59,9 +58,9 @@ export async function attachPublicationTransport(
     context.markHandshakeFailure("publication-transport-authority-changed");
     context.sendHandshakeErrorResponse(
       ErrorCodes.FORBIDDEN,
-      "publication transport authority changed",
+      "Publication transport admission failed. Reconnect and try again.",
     );
-    handler.close(1008, "publication transport authority changed");
+    handler.close(1008, "Publication transport admission failed. Reconnect and try again.");
     return;
   }
   const receiver = handler.prepareAuthenticatedReceive("operator");

@@ -18,8 +18,8 @@ import {
   type MailboxMessage,
   type SignedStatement,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createOwnerApproval, type OwnerApproval } from "./owner-approval.ts";
 import type { OpenClawIdPeopleLink, OpenClawIdRecoveryUse } from "./types.ts";
 
@@ -52,7 +52,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Emulates only remote mailbox I/O: the browser approver and both sides' cryptography are real.
 const macNode = {
   peer_key: formatIrohEndpointKey(new Uint8Array(32).fill(9)),
   description: {
@@ -166,7 +165,6 @@ async function setup(
           throw new Error("seq conflict");
         }
         submitted = params.statement as SignedStatement<"MembershipChange">;
-        // The claw lists the approving device D; it is the only owner it accepts.
         const owners = (key: string) => (key === cert.body.device_pub ? cert.body.caps : undefined);
         expect(
           (await verifyOwnerStatement(submitted, { root_pub: rootPub }, { now: ts, owners })).ok,
@@ -200,7 +198,6 @@ async function setup(
       if (params.operation === "receive") {
         reads += 1;
         if (!queue.length) {
-          // A long poll: answers only when new mail arrives.
           await new Promise<void>((resolve) => {
             wake = resolve;
           });
@@ -255,7 +252,6 @@ async function setup(
   return {
     client,
     mockClient,
-    /** Answers the pending long poll with no new mail. */
     poke: () => wake?.(),
     reads: () => reads,
     removeMember: () => {
@@ -265,6 +261,7 @@ async function setup(
     operations,
     read: () => ({ submitted, handoff }),
     id: start.request_id,
+    peerKey: start.peer_key,
     kitUsed,
     memberDeviceAdded,
     async replacement(offset = 1) {
@@ -294,7 +291,6 @@ async function setup(
       const cursor = String(deliveredBatches + 1);
       queue.push(replacement);
       wake?.();
-      // The next poll acknowledges this batch only after every message has been handled.
       await vi.waitFor(() =>
         expect(mockClient.request).toHaveBeenCalledWith(
           "openclawId.authority",
@@ -423,9 +419,13 @@ describe("local original-D SAS approval", () => {
     });
     await owner.decide(f.id, true, null, owner.read().requests[0]!.code);
     expect(f.read().submitted?.body.target.op).toBe("add_member_device");
-    expect(owner.read().requests[0]).toMatchObject({ uncertain: true, busy: true });
+    expect(owner.read().requests[0]).toMatchObject({
+      uncertain: true,
+      busy: true,
+      memberDevice: { accountId: "alice", peerKey: f.peerKey },
+    });
     expect(owner.read().requests[0]?.error).toContain("member’s devices in Access");
-    expect(owner.read().requests[0]?.error).not.toContain("Your devices");
+    expect(owner.read().requests[0]?.error).not.toContain("Signed-in devices");
   });
   it("never presents a claim for a nonmember", async () => {
     const f = await setup(false, "member", undefined, "stranger");
@@ -633,12 +633,9 @@ describe("local original-D SAS approval", () => {
 
 describe("owner approval across transport failures", () => {
   const unavailable = () =>
-    new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "Owner-device mail could not be delivered",
+    gatewayRequestError("UNAVAILABLE", "Owner-device mail could not be delivered", {
       retryable: true,
     });
-  // The claw lists N once the submitted change applied, as the Gateway reports after admission.
   const admitOnSubmit = (f: Awaited<ReturnType<typeof setup>>) => {
     const original = f.request.getMockImplementation()!;
     f.request.mockImplementation(async (...args) => {
@@ -654,10 +651,8 @@ describe("owner approval across transport failures", () => {
       }
       return result;
     });
-    return original;
   };
 
-  // The first sealed send fails as the connection drops; the claw has already applied the change.
   const dropFirstSealed = (f: Awaited<ReturnType<typeof setup>>, onContext = () => {}) => {
     admitOnSubmit(f);
     const admitted = f.request.getMockImplementation()!;
@@ -769,10 +764,10 @@ describe("owner approval across transport failures", () => {
     const original = f.request.getMockImplementation()!;
     f.request.mockImplementation(async (...args) => {
       if (args[1].operation === "receive") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Only an active owner device can use device mail",
-        });
+        throw gatewayRequestError(
+          "INVALID_REQUEST",
+          "Only an active owner device can use device mail",
+        );
       }
       return original(...args);
     });

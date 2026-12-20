@@ -8,16 +8,33 @@ import { getRuntimeConfig } from "../config/io.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { resolveApprovalSourceStreamKey } from "./approval-session-audience.js";
 import { normalizeControlUiBasePath } from "./control-ui-shared.js";
+import {
+  canSubscribeOperatorApprovals,
+  participationExecApprovalRecipient,
+} from "./exec-approval-delivery.js";
 import type {
   ExecApprovalManager,
   OperatorApprovalLifecycleEvent,
 } from "./exec-approval-manager.js";
+import {
+  approvalSnapshotForReleasedClient,
+  revealParticipationApprovalDetail,
+  supportsApprovalReviewEvidence,
+} from "./exec-approval-participation-detail.js";
+import {
+  canObserveParticipationExecApproval,
+  canResolveParticipationExecApproval,
+  participationApprovalTurnActor,
+} from "./exec-approval-participation.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
 import {
   canAccessOperatorApproval,
   canReviewOperatorApproval,
 } from "./operator-approval-authorization.js";
-import { matchesOperatorApprovalReviewerBinding } from "./operator-approval-reviewer-binding.js";
+import {
+  matchesOperatorApprovalReviewerBinding,
+  type OperatorApprovalExecSelection,
+} from "./operator-approval-reviewer-binding.js";
 import { projectOperatorApprovalSnapshot } from "./operator-approval-snapshot.js";
 import {
   listPendingOperatorApprovals,
@@ -36,13 +53,17 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 
 const MAX_SESSION_APPROVAL_REPLAY = 1_000;
 const MAX_IDLE_REPLAY_SCOPES = 64;
+const isParticipationApprovalKind = (
+  kind: OperatorApprovalRecord["kind"],
+): kind is "exec" | "plugin" => kind === "exec" || kind === "plugin";
 type ApprovalReplaySnapshot = Omit<PreparedSessionApprovalReplay, "release"> & {
-  reusable: boolean;
   records: OperatorApprovalRecord[];
+  reusable: boolean;
 };
 type ApprovalReplayScope = {
   sessionKey: string;
   reviewerDeviceId: string | undefined;
+  execApprovalSelection?: OperatorApprovalExecSelection;
   references: number;
   revision: number;
   preparation?: Promise<ApprovalReplaySnapshot>;
@@ -66,7 +87,6 @@ function resolveApprovalSourceStreamKeyForRecord(record: OperatorApprovalRecord)
   );
 }
 
-/** Project durable approval truth to exact, explicitly opted-in session audiences. */
 export function createOperatorApprovalSessionEventRuntime(params: {
   clients: Iterable<GatewayClient>;
   sessionMessageSubscribers: Pick<SessionMessageSubscriberRegistry, "getApprovals">;
@@ -82,10 +102,84 @@ export function createOperatorApprovalSessionEventRuntime(params: {
   const controlUiBasePath = normalizeControlUiBasePath(params.controlUiBasePath);
   const replayScopes = new Map<string, ApprovalReplayScope>();
   const idleScopes = new Map<string, ApprovalReplayScope>();
+  const participationApprovals = new Map<string, Set<string>>();
+  const trackParticipationApproval = (record: OperatorApprovalRecord, bound: boolean) => {
+    for (const sessionKey of record.audienceSessionKeys) {
+      const ids = participationApprovals.get(sessionKey);
+      if (bound) {
+        participationApprovals.set(sessionKey, (ids ?? new Set()).add(record.id));
+      } else if (ids?.delete(record.id) && ids.size === 0) {
+        participationApprovals.delete(sessionKey);
+      }
+    }
+  };
+
+  const approvalRecipient = (record: OperatorApprovalRecord) => {
+    const manager = params.getLiveManager?.(record.kind);
+    const live = manager?.getLiveSnapshot(record.id);
+    const participation = isParticipationApprovalKind(record.kind)
+      ? participationExecApprovalRecipient(manager, record.id)
+      : undefined;
+    return (client: GatewayClient | null) =>
+      Boolean(
+        params.isCurrent?.() !== false &&
+        !client?.invalidated &&
+        (record.kind !== "exec" ||
+          !params.getLiveManager ||
+          (live &&
+            manager?.runtimeEpoch === record.runtimeEpoch &&
+            params.getLiveManager(record.kind) === manager &&
+            manager.getLiveSnapshot(record.id) === live)) &&
+        (participation
+          ? client && participation(client)
+          : canAccessInvitedApprovalSession({
+              cfg: getRuntimeConfig(),
+              client,
+              ...readOperatorApprovalRequestSource(record),
+              prepared: prepareProjectedApprovalSessionAccess({
+                cfg: getRuntimeConfig(),
+                client,
+                projection: params.getSessionRowProjection?.(),
+              }),
+            }) && canAccessOperatorApproval({ client, binding: record })),
+      );
+  };
+
+  const participantProjection = (record: OperatorApprovalRecord, sessionKey: string) => {
+    const manager = isParticipationApprovalKind(record.kind)
+      ? params.getLiveManager?.(record.kind)
+      : undefined;
+    const live = manager?.getLiveSnapshot(record.id);
+    if (
+      !live?.participation ||
+      resolveApprovalSourceStreamKey(live.participation.sessionKey, record.source.agentId) !==
+        sessionKey ||
+      !record.source.runId ||
+      manager?.runtimeEpoch !== record.runtimeEpoch
+    ) {
+      return undefined;
+    }
+    const canReceive = (client: GatewayClient | null) =>
+      params.isCurrent?.() !== false &&
+      params.getLiveManager?.(record.kind) === manager &&
+      manager.getLiveSnapshot(record.id) === live &&
+      canObserveParticipationExecApproval(live, client);
+    const event: Extract<SessionApprovalEvent, { phase: "participant" }> = {
+      phase: "participant",
+      sessionKey,
+      updatedAtMs: record.updatedAtMs,
+      approvalId: record.id,
+      runId: record.source.runId,
+      participantId: live.participation.participantProfileId,
+      status: record.status === "pending" ? "pending" : "terminal",
+      expiresAtMs: record.expiresAtMs,
+    };
+    return { event, canReceive };
+  };
 
   const authorizedRecipients = (
     sessionKey: string,
-    record: OperatorApprovalRecord,
+    canReceive: (client: GatewayClient) => boolean,
   ): ReadonlySet<string> => {
     const subscribed = params.sessionMessageSubscribers.getApprovals(sessionKey);
     if (subscribed.size === 0) {
@@ -94,22 +188,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     const recipients = new Set<string>();
     for (const client of params.clients) {
       const connId = client.connId;
-      if (
-        !client.invalidated &&
-        connId &&
-        subscribed.has(connId) &&
-        canAccessInvitedApprovalSession({
-          cfg: getRuntimeConfig(),
-          client,
-          ...readOperatorApprovalRequestSource(record),
-          prepared: prepareProjectedApprovalSessionAccess({
-            cfg: getRuntimeConfig(),
-            client,
-            projection: params.getSessionRowProjection?.(),
-          }),
-        }) &&
-        canAccessOperatorApproval({ client, binding: record })
-      ) {
+      if (!client.invalidated && connId && subscribed.has(connId) && canReceive(client)) {
         recipients.add(connId);
       }
     }
@@ -120,7 +199,9 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     for (const [key, scope] of replayScopes) {
       if (
         event.record.audienceSessionKeys.includes(scope.sessionKey) &&
-        (scope.reviewerDeviceId === undefined ||
+        (scope.execApprovalSelection?.include.includes(event.record.id) ||
+          scope.execApprovalSelection?.exclude.includes(event.record.id) ||
+          scope.reviewerDeviceId === undefined ||
           matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId))
       ) {
         scope.revision += 1;
@@ -153,8 +234,6 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       source.sessionId &&
       (pending ? livePending : event.record.status !== "pending")
     ) {
-      // Only the approval owner emits these transitions. Tool-result approval
-      // text can arrive after resolution and cannot re-open an attention request.
       emitAgentEvent({
         runId: source.runId,
         sessionId: source.sessionId,
@@ -163,17 +242,44 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         data: { approval: { id: event.record.id, state: pending ? "pending" : "resolved" } },
       });
     }
-    const approval = projectOperatorApprovalSnapshot(event.record, controlUiBasePath);
+    const snapshot = projectOperatorApprovalSnapshot(event.record, controlUiBasePath);
+    const boundRecord = manager?.getLiveSnapshot(event.record.id);
+    if (isParticipationApprovalKind(event.record.kind)) {
+      trackParticipationApproval(event.record, pending && boundRecord?.participation !== undefined);
+    }
+    const turnActor = participationApprovalTurnActor(boundRecord);
+    const approval =
+      snapshot &&
+      revealParticipationApprovalDetail(
+        {
+          ...snapshot,
+          ...(turnActor ? { turnActor } : {}),
+          ...(snapshot.status === "pending" && boundRecord?.participation
+            ? { canDecide: true }
+            : {}),
+        },
+        boundRecord,
+        true,
+      );
     if (!approval || event.record.audienceSessionKeys.length === 0) {
       return;
     }
-    // The audience walk seeds the fully canonicalized source stream key as its
-    // first entry; publish that exact form so parents can correlate the event
-    // with a stream key they subscribed to. Raw source aliases (bare "global",
-    // "main", unscoped child keys) never reach subscribers.
     const sourceStreamKey = resolveApprovalSourceStreamKeyForRecord(event.record);
+    const canReceive = approvalRecipient(event.record);
+    const participationApprovalRecipient = isParticipationApprovalKind(event.record.kind)
+      ? participationExecApprovalRecipient(manager, event.record.id)
+      : undefined;
     for (const sessionKey of event.record.audienceSessionKeys) {
-      const recipients = authorizedRecipients(sessionKey, event.record);
+      const participant = participantProjection(event.record, sessionKey);
+      if (participant) {
+        const recipients = authorizedRecipients(sessionKey, participant.canReceive);
+        if (recipients.size > 0) {
+          params.broadcastToConnIds("session.approval", participant.event, recipients, {
+            participationApprovalRecipient: participant.canReceive,
+          });
+        }
+      }
+      const recipients = authorizedRecipients(sessionKey, canReceive);
       if (recipients.size === 0) {
         continue;
       }
@@ -194,7 +300,13 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         }
         payload = { ...common, phase: "terminal", approval };
       }
-      params.broadcastToConnIds("session.approval", payload, recipients);
+      if (participationApprovalRecipient) {
+        params.broadcastToConnIds("session.approval", payload, recipients, {
+          participationApprovalRecipient: canReceive,
+        });
+      } else {
+        params.broadcastToConnIds("session.approval", payload, recipients);
+      }
     }
   };
 
@@ -204,13 +316,12 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     const input = {
       audienceSessionKey: sessionKey,
       reviewerDeviceId,
+      execApprovalSelection: scope.execApprovalSelection,
       limit: MAX_SESSION_APPROVAL_REPLAY + 1,
       nowMs: snapshotAtMs,
     };
     const readRevision = scope.revision;
     const prepared = await prepareOperatorApprovalReplay(input);
-    // A replay read can be the first observer after a suspended timer. Emit
-    // the durable timeout tombstone before returning the authoritative set.
     if (prepared.outcome === "expired") {
       for (const record of prepared.records) {
         const reconciled = await params.reconcileTerminal?.(record);
@@ -220,7 +331,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       }
     }
     if (params.isCurrent?.() === false) {
-      throw new Error("Operator approval replay authority is no longer current");
+      throw new Error("Approval replay runtime ended. Start a new request.");
     }
     const revision = prepared.outcome === "expired" ? scope.revision : readRevision;
     const records =
@@ -254,7 +365,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
   return {
     publish,
     replay: async (sessionKey, client) => {
-      if (!canReviewOperatorApproval(client)) {
+      if (!canSubscribeOperatorApprovals(client)) {
         return {
           replay: {
             sessionKey,
@@ -262,33 +373,54 @@ export function createOperatorApprovalSessionEventRuntime(params: {
             approvals: [],
             truncated: false,
           },
-          isCurrent: () => !canReviewOperatorApproval(client),
+          isCurrent: () => true,
           release: () => {},
         };
       }
-      const scopes = [...(client?.connect.scopes ?? [])];
+      const admin = client?.connect.scopes?.includes(ADMIN_SCOPE) === true;
       const deviceId = client?.connect.device?.id;
-      const reviewerDeviceId = scopes.includes(ADMIN_SCOPE) ? undefined : deviceId?.trim();
+      const reviewerDeviceId = admin ? undefined : deviceId?.trim();
+      const ordinaryReviewer = canReviewOperatorApproval(client);
+      const include: string[] = [];
+      const exclude: string[] = [];
+      for (const id of [...(participationApprovals.get(sessionKey) ?? [])].toSorted()) {
+        const record =
+          params.getLiveManager?.("exec")?.getLiveSnapshot(id) ??
+          params.getLiveManager?.("plugin")?.getLiveSnapshot(id);
+        if (!record?.participation || record.resolvedAtMs !== undefined) {
+          continue;
+        }
+        if (
+          canObserveParticipationExecApproval(record, client) ||
+          canResolveParticipationExecApproval(record, client) === true
+        ) {
+          include.push(id);
+        } else {
+          exclude.push(id);
+        }
+      }
+      const execApprovalSelection: OperatorApprovalExecSelection | undefined = !ordinaryReviewer
+        ? { include, exclude: [], ordinary: false }
+        : include.length || exclude.length
+          ? { include, exclude, ordinary: true }
+          : undefined;
       const assertCurrent = () => {
         if (
           params.isCurrent?.() === false ||
           client?.invalidated ||
-          !canReviewOperatorApproval(client) ||
-          scopes.join("\0") !== client?.connect.scopes?.join("\0") ||
-          (!scopes.includes(ADMIN_SCOPE) && deviceId !== client?.connect.device?.id)
+          (!admin && deviceId !== client?.connect.device?.id)
         ) {
-          throw new Error("Operator approval replay authority is no longer current");
+          throw new Error("Approval replay connection or device changed. Start a new request.");
         }
       };
       assertCurrent();
-      // Completed replay is reusable only while the durable owner confirms its
-      // selection and deadline, independently of runtime lifecycle publications.
-      const key = JSON.stringify([sessionKey, reviewerDeviceId]);
+      const key = JSON.stringify([sessionKey, reviewerDeviceId, execApprovalSelection]);
       let scope = replayScopes.get(key);
       if (!scope) {
         scope = {
           sessionKey,
           reviewerDeviceId,
+          execApprovalSelection,
           references: 0,
           revision: 0,
         };
@@ -344,27 +476,50 @@ export function createOperatorApprovalSessionEventRuntime(params: {
           prepared = await preparation;
         }
         assertCurrent();
-        const visible = (record: OperatorApprovalRecord) =>
-          canAccessInvitedApprovalSession({
-            cfg: getRuntimeConfig(),
-            client,
-            ...readOperatorApprovalRequestSource(record),
-            prepared: prepareProjectedApprovalSessionAccess({
-              cfg: getRuntimeConfig(),
-              client,
-              projection: params.getSessionRowProjection?.(),
-            }),
-          }) && canAccessOperatorApproval({ client, binding: record });
-        const visibleRecords = prepared.records.filter(visible);
-        const visibleIds = new Set(visibleRecords.map((record) => record.id));
+        const recipients = new Map(
+          prepared.records.map((record) => [record.id, approvalRecipient(record)]),
+        );
+        const approvals = prepared.replay.approvals
+          .filter((approval) => recipients.get(approval.id)?.(client))
+          .map((approval) => {
+            const record = isParticipationApprovalKind(approval.presentation.kind)
+              ? params.getLiveManager?.(approval.presentation.kind)?.getLiveSnapshot(approval.id)
+              : undefined;
+            const turnActor = participationApprovalTurnActor(record);
+            const canDecide = canResolveParticipationExecApproval(record, client) === true;
+            const current = supportsApprovalReviewEvidence(client?.connect.caps);
+            const revealed = canDecide
+              ? revealParticipationApprovalDetail(approval, record, current)
+              : approval;
+            return Object.assign(
+              {},
+              current ? revealed : approvalSnapshotForReleasedClient(revealed),
+              turnActor ? { turnActor } : {},
+              record?.participation ? { canDecide } : {},
+            );
+          });
+        const participants = prepared.records.flatMap((record) => {
+          const projection = participantProjection(record, sessionKey);
+          return projection?.event.status === "pending" && projection.canReceive(client)
+            ? [projection]
+            : [];
+        });
         return {
           replay: {
             ...prepared.replay,
-            approvals: prepared.replay.approvals.filter((approval) => visibleIds.has(approval.id)),
+            approvals,
+            ...(participants.length
+              ? { participantApprovals: participants.map(({ event }) => event) }
+              : {}),
           },
           isCurrent: () => {
             assertCurrent();
-            return !released && prepared.isCurrent() && visibleRecords.every(visible);
+            return (
+              !released &&
+              prepared.isCurrent() &&
+              approvals.every((approval) => recipients.get(approval.id)?.(client)) &&
+              participants.every(({ canReceive }) => canReceive(client))
+            );
           },
           release,
         };

@@ -19,17 +19,10 @@ function issueAuthority(
   scopes: readonly string[] = ["operator.sessions.write"],
   profileId = "create-requester",
 ) {
-  const controller = new AbortController();
-  const authority = createTestOperatorAuthority({
-    profileId,
-    scopes,
-    signal: controller.signal,
-    assertCurrent: () => {},
-  });
-  return { authority, revoke: () => controller.abort(new Error("creation source revoked")) };
+  const authority = createTestOperatorAuthority({ profileId, scopes });
+  return { authority };
 }
 
-// A channel turn: a live agent caller with no admitted operator authority.
 const channelKey = "agent:main:discord:channel:release";
 const config = { agents: { defaults: { model: "mock-provider/primary" }, entries: { main: {} } } };
 
@@ -75,10 +68,10 @@ describe("sessions_create", () => {
     });
     const [method, params, creation] = hoisted.inProcessCreationMock.mock.calls[0] ?? [];
     expect(method).toBe("sessions.create");
-    // The brief arrives verbatim, without supervised-child framing.
     expect(params).toMatchObject({ task: "draft the notes", parentSessionKey: channelKey });
     expect(creation).toMatchObject({
       via: "spawn",
+      createdIndependently: true,
       actor: { type: "agent", id: "main" },
       requesterSessionKey: channelKey,
     });
@@ -127,6 +120,11 @@ describe("sessions_create", () => {
   });
 
   it("never creates a session less contained than the creating turn", async () => {
+    expect(createSessionsCreateTool({ config }).parameters).not.toHaveProperty("properties.asUser");
+    const denied = await createFromChannel({ asUser: true, agentId: "main" });
+    expect(denied.details).toMatchObject({ status: "forbidden" });
+    expect(hoisted.inProcessCreationMock).not.toHaveBeenCalled();
+
     await createFromChannel(
       {},
       {
@@ -163,7 +161,7 @@ describe("sessions_create", () => {
 });
 
 describe("prepareSandboxSessionTools", () => {
-  it("projects only the captured operator grant, including its absence and revocation", async () => {
+  it("projects only the captured operator grant, including its absence", async () => {
     const allow = ["read"];
     const policy: SandboxToolPolicy = { allow, deny: [], [SANDBOX_DEFAULT_TOOL_ALLOW]: allow };
     const captured = issueAuthority();
@@ -186,8 +184,6 @@ describe("prepareSandboxSessionTools", () => {
           "sessions",
           "sessions_create",
         ]);
-        captured.revoke();
-        expect(() => prepareSandboxSessionTools(params)).toThrow("creation source revoked");
       },
     );
   });

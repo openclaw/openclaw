@@ -29,15 +29,16 @@ import {
 } from "../../src/config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
-import { createDeferredCore } from "../../src/shared/deferred.js";
 import {
-  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
+  resolveOpenClawAgentSqlitePath,
 } from "../../src/state/openclaw-agent-db.js";
 import * as stateReads from "../../src/state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
 import { linkEmail, syncGitHubIdentity } from "../../src/state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../src/state/user-profiles.js";
+import { describeSqliteTestCloses } from "../sqlite-test-close-diagnostic.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -129,8 +130,8 @@ function commandFixture(groups: string[] = ["Team"]) {
     listWithLinks: async () =>
       JSON.parse(
         await commands
-          .find((command) => command.command === "openclaw.sessions.list-with-links.v1")!
-          .handle("{}"),
+          .find((command) => command.command === "openclaw.sessions.catalog.list.v1")!
+          .handle(JSON.stringify({ includeOriginalPath: true })),
       ) as { sessions: Array<SessionCatalogSession & { originalPath?: string }> },
     list: async (params: Record<string, unknown> = {}) =>
       JSON.parse(await list.handle(JSON.stringify(params))) as SessionPage,
@@ -183,21 +184,6 @@ function publishedActor(id: string, label: string, idKind = "github-account") {
     label,
     identity: { type: "remote", pluginId: "session-share", domain: "openclaw", idKind, id },
   };
-}
-
-function holdStateRead() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  const execute = stateReads.executeExistingOpenClawStateRead;
-  vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
-    async (...args) => {
-      const result = await execute(...args);
-      entered.resolve();
-      await release.promise;
-      return result;
-    },
-  );
-  return { entered: entered.promise, release: () => release.resolve() };
 }
 
 describe("session-share node commands", () => {
@@ -308,7 +294,6 @@ describe("session-share node commands", () => {
 
   it("publishes selected root sessions while denying grouped subagents, with stable paging", async () => {
     await withCommands(async (fixture) => {
-      // Keep the tied fixture fresh: subsequent writes prune ancient unarchived sessions.
       const recency = Date.now();
       for (const [key, patch] of [
         [
@@ -429,10 +414,23 @@ describe("session-share node commands", () => {
     });
   });
 
-  it.each(["list", "read"] as const)(
+  it.for(["list", "read"] as const)(
     "refuses a replaced physical source during %s identity preparation",
-    async (operation) => {
-      await withCommands(async (fixture) => {
+    { meta: { reportSqliteCloseWait: true } },
+    async (operation, { signal }) => {
+      let entered = "fixture-setup";
+      let completed = "none";
+      const next = (phase: string) => {
+        completed = entered;
+        entered = phase;
+      };
+      const report = () =>
+        console.warn(
+          `[session-share-stall] operation=${operation} entered=${entered} completed=${completed} ${describeSqliteTestCloses()}`,
+        );
+      signal.addEventListener("abort", report, { once: true });
+      const checkSource = async (fixture: ReturnType<typeof commandFixture>) => {
+        next("source-setup");
         const profile = ensureProfileForEmail("physical@example.test");
         const scope = await writeSession("physical", {
           label: "Shared",
@@ -446,24 +444,41 @@ describe("session-share node commands", () => {
             __openclaw: { senderIdentity: { type: "profile", id: profile.id } },
           },
         });
-        const pathname = openOpenClawAgentDatabase({ agentId: "main" }).path;
-        const gate = holdStateRead();
+        const pathname = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+        next("agent-database-close");
+        await closeOpenClawAgentDatabaseByPathAsync(pathname);
+        next("prepare-replacement");
+        const replacement = `${pathname}.replacement`;
+        fs.copyFileSync(pathname, replacement);
+        const execute = stateReads.executeExistingOpenClawStateRead;
+        vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(
+          async (...args) => {
+            const identityRead = args[1].type === "userProfiles.catalogIdentity";
+            if (identityRead) {
+              next("catalog-identity-read");
+            }
+            const reply = await execute(...args);
+            if (identityRead) {
+              next("source-replacement");
+              fs.renameSync(replacement, pathname);
+              next("catalog-revalidation");
+            }
+            return reply;
+          },
+        );
+        next("catalog-dispatch");
         const pending = operation === "list" ? fixture.list() : fixture.read(scope.sessionKey);
-        try {
-          await Promise.race([
-            gate.entered,
-            pending.then(() => {
-              throw new Error("Read was not held");
-            }),
-          ]);
-          await closeOpenClawAgentDatabasesAsync();
-          fs.renameSync(pathname, `${pathname}.previous`);
-          fs.copyFileSync(`${pathname}.previous`, pathname);
-        } finally {
-          gate.release();
-        }
-        await expect(pending).rejects.toThrow();
-      });
+        await expect(pending).rejects.toThrow(
+          /file identity changed|Session reader validation is no longer current/u,
+        );
+        expect(fs.existsSync(replacement)).toBe(false);
+        completed = entered;
+      };
+      await withCommands((fixture) =>
+        checkSource(fixture).finally(() => {
+          entered = "fixture-drain";
+        }),
+      ).finally(() => signal.removeEventListener("abort", report));
     },
   );
 
@@ -538,9 +553,14 @@ describe("session-share receiver identity integration", () => {
         invoke.mockImplementation(async ({ command }) =>
           command === commands[0] ? { sessions: [human, agent, unmatched] } : transcript,
         );
-        const namespacedHuman = remoteHuman(human.threadId, "4242", hostId);
-        const namespacedUnmatched = remoteHuman(unmatched.threadId, "9999", hostId);
-        expect(await refresh()).toEqual([namespacedHuman, agent, namespacedUnmatched]);
+        const exportPolicy = { origin: "federated", automatic: false };
+        const namespacedHuman = { ...remoteHuman(human.threadId, "4242", hostId), exportPolicy };
+        const namespacedUnmatched = {
+          ...remoteHuman(unmatched.threadId, "9999", hostId),
+          exportPolicy,
+        };
+        const namespacedAgent = { ...agent, exportPolicy };
+        expect(await refresh()).toEqual([namespacedHuman, namespacedAgent, namespacedUnmatched]);
         expect(
           (await catalog.read({ hostId, threadId: nativeSession.threadId })).items[0]?.sender
             ?.identity,
@@ -554,7 +574,9 @@ describe("session-share receiver identity integration", () => {
           config = nodeConfig({ [nodeId]: identityConfig });
           const rows = await refresh();
           expect(rows[linksHumans ? 0 : 1]?.createdActor).toMatchObject(linkedActor(profile.id));
-          expect(rows[linksHumans ? 1 : 0]).toEqual(linksHumans ? agent : namespacedHuman);
+          expect(rows[linksHumans ? 1 : 0]).toEqual(
+            linksHumans ? namespacedAgent : namespacedHuman,
+          );
           expect(rows[2]).toEqual(namespacedUnmatched);
         }
         const page = await catalog.read({ hostId, threadId: nativeSession.threadId });

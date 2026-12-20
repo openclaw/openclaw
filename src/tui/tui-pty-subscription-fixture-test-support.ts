@@ -1,4 +1,3 @@
-// Keeps bounded session-subscription failure injection outside the shared PTY fixture.
 export const TUI_PTY_SESSION_SUBSCRIPTION_FIXTURE_SCRIPT = `
   private sessionSubscriptionAttempts = 0;
 

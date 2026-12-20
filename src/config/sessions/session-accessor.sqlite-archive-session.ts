@@ -1,9 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import path from "node:path";
 import { MessageChannel, type Worker } from "node:worker_threads";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import { createWorkerIdleTimers, WorkerTaskError } from "@openclaw/worker-runtime";
+import {
+  createWorkerIdleTimers,
+  isWorkerIdleForPressure,
+  WorkerTaskError,
+} from "@openclaw/worker-runtime";
 import { markWorkerRetirement } from "../../infra/worker-cpu.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -18,6 +23,7 @@ import {
 } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { resolveStateDir } from "../paths.js";
+import { hasPendingSqliteArchiveWork } from "./session-accessor.sqlite-archive-queue.js";
 import type {
   SqliteArchiveOperation,
   SqliteArchiveSessionRequest,
@@ -44,9 +50,20 @@ type ArchiveConnection = {
   operationId: number;
   idle: ReturnType<typeof createWorkerIdleTimers>;
   idleTimer?: NodeJS.Timeout;
+  onPressure?: (critical: unknown) => void;
   failure?: Error;
   retiring?: Promise<void>;
 };
+
+const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
+
+function clearArchiveIdle(connection: ArchiveConnection) {
+  connection.idle.clear(connection);
+  if (connection.onPressure) {
+    memoryPressure.unsubscribe(connection.onPressure);
+    connection.onPressure = undefined;
+  }
+}
 
 const sessions = resolveGlobalSingleton<{
   context: AsyncLocalStorage<ArchiveSession>;
@@ -55,7 +72,6 @@ const sessions = resolveGlobalSingleton<{
   context: new AsyncLocalStorage<ArchiveSession>(),
 }));
 
-/** Reuse only execution; each archive request still closes its read-only and file handles. */
 export async function withSqliteTranscriptArchiveSession<T>(
   options: OpenClawAgentDatabaseOptions,
   run: () => Promise<T>,
@@ -84,7 +100,6 @@ type SqliteArchiveResponseByOperation = {
   "read-final": Extract<SqliteArchiveSessionResponse, { type: "final-read" }>;
 };
 
-/** Queue selection stays with the existing archive owner, including unscoped/cold requests. */
 export function runScopedSqliteArchiveOperation<Request extends SqliteArchiveOperation>(
   request: Request,
   createWorker: (data: object) => Worker,
@@ -195,7 +210,6 @@ class ArchiveSession {
               "timeout",
             );
             createSubsystemLogger("session-sqlite").warn(connection.failure.message);
-            // Keep the FIFO and database resources until the native worker actually exits.
             watchSqliteWorkerSettlement(connection.exited);
             void connection.worker.terminate().catch(() => {});
           }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
@@ -204,7 +218,6 @@ class ArchiveSession {
             connection.worker.off("message", receive);
             connection.worker.off("exit", exit);
           };
-          // The FIFO has one request in flight on this private, paired worker port.
           const receive = (
             response:
               | SqliteArchiveSessionResponse
@@ -248,7 +261,6 @@ class ArchiveSession {
           }
         }),
     );
-    // A publication error can conceal a failed native close. Exit is the fallback proof.
     if (result.type === "published" && result.results.some((entry) => entry.error !== undefined)) {
       await this.retire();
     }
@@ -330,11 +342,10 @@ class ArchiveSession {
     run: (connection: ArchiveConnection) => Promise<T>,
   ): Promise<T> {
     this.assertCurrent();
-    // The FIFO leaves no native handles in the idle worker; transfer execution, not authority.
     const previous = sessions.warm;
     if (previous && previous !== this) {
       if (previous.connection) {
-        previous.connection.idle.clear(previous.connection);
+        clearArchiveIdle(previous.connection);
       }
       if (
         !previous.revoked &&
@@ -355,7 +366,7 @@ class ArchiveSession {
     }
     this.assertCurrent();
     if (this.connection) {
-      this.connection.idle.clear(this.connection);
+      clearArchiveIdle(this.connection);
     }
     await this.connection?.retiring;
     this.assertCurrent();
@@ -376,15 +387,18 @@ class ArchiveSession {
         this.dispatched = undefined;
       }
       if (!connection.retiring && !connection.didExit && !connection.failure) {
-        connection.idle.arm(connection, 5 * 60_000, () => {
-          // An open scope remains usable after its idle carrier exits.
-          markWorkerRetirement(connection.worker, "idle_timeout");
-          void (this.released ? this.close() : this.retire()).catch((error: unknown) => {
-            process.emitWarning(`SQLite archive worker retirement failed: ${String(error)}`);
-          });
-        });
+        connection.idle.arm(connection, 5 * 60_000, () =>
+          this.retireIdle(connection, "idle_timeout"),
+        );
       }
     }
+  }
+
+  private retireIdle(connection: ArchiveConnection, reason: "idle_timeout" | "memory_pressure") {
+    markWorkerRetirement(connection.worker, reason);
+    void (this.released ? this.close() : this.retire()).catch((error: unknown) => {
+      process.emitWarning(`SQLite archive worker retirement failed: ${String(error)}`);
+    });
   }
 
   private start(createWorker: (data: object) => Worker): ArchiveConnection {
@@ -409,7 +423,7 @@ class ArchiveSession {
     });
     connection.exited = new Promise((resolve) => {
       worker.once("exit", (code) => {
-        connection.idle.clear(connection);
+        clearArchiveIdle(connection);
         connection.didExit = true;
         if (code !== 0) {
           connection.failure ??= new Error(`SQLite archive Worker exited with code ${code}`);
@@ -425,9 +439,8 @@ class ArchiveSession {
     if (!connection) {
       return Promise.resolve();
     }
-    connection.idle.clear(connection);
+    clearArchiveIdle(connection);
     return (connection.retiring ??= (async () => {
-      // Queued requests own no native work and will refuse at FIFO admission.
       await this.dispatched?.catch(() => {});
       connection.worker.ref();
       if (!connection.didExit) {
@@ -451,7 +464,6 @@ class ArchiveSession {
 
   async release(): Promise<void> {
     this.released = true;
-    // Successful replies have closed every native handle. Keep only the FIFO's idle carrier.
     const connection = this.connection;
     if (
       connection &&
@@ -460,6 +472,21 @@ class ArchiveSession {
       !connection.didExit &&
       !connection.failure
     ) {
+      const idleSince = performance.now();
+      const onPressure = (critical: unknown) => {
+        if (
+          connection.onPressure === onPressure &&
+          sessions.warm === this &&
+          !this.revoked &&
+          !connection.failure &&
+          !hasPendingSqliteArchiveWork() &&
+          isWorkerIdleForPressure(idleSince, critical === true)
+        ) {
+          this.retireIdle(connection, "memory_pressure");
+        }
+      };
+      connection.onPressure = onPressure;
+      memoryPressure.subscribe(onPressure);
       connection.worker.unref();
       return;
     }

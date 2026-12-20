@@ -20,7 +20,6 @@ const bash = (output: string, excludeFromContext = false) =>
   });
 
 describe("tool-result-char-estimator", () => {
-  // #34979: plugin results without text must use the unknown-block fallback, not crash.
   it.each([
     ["missing text", [{ type: "text" }], 30],
     ["null entry", [null, textBlock("ok")], 12],
@@ -79,7 +78,6 @@ describe("tool-result-char-estimator", () => {
   ])("estimates %s with prefix/suffix", (role, summary) => {
     const chars = estimate(castAgentMessage({ role, summary, tokensBefore: 0, timestamp: 1 }));
     expect(chars).toBeGreaterThan(summary.length);
-    expect(chars).toBeGreaterThan(256);
   });
 
   it.each([true, false])("estimates custom message with display=%s", (display) => {

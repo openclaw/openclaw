@@ -25,7 +25,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   return observeWorkerConstructors(actual, workers);
 });
 
-// Keep the real pool and transport; substitute only the explicit failure boundary.
 vi.mock("./worker-task-pool.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./worker-task-pool.js")>();
   class CountedPool extends actual.WorkerTaskPool<Uint8Array<ArrayBuffer>, Uint8Array> {
@@ -83,7 +82,7 @@ it("keeps small hosts on libuv and leaves two cores free past six cores", async 
     cores.available = available;
     pools.created = [];
     const members = await collect(gzipInParallel(Readable.from([])));
-    expect(gunzipSync(Buffer.concat(members)).length).toBe(0);
+    expect(members.map((member) => gunzipSync(member).length)).toEqual([0]);
     widths.push(pools.created);
   }
   expect(widths).toEqual([[], [], [], [], [5], [6], [8], [8], [8], [8]]);

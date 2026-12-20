@@ -4,7 +4,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { serializeSidebarEntry } from "../../app-navigation.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { isMobileNavLayout } from "../../app/mobile-nav-layout.ts";
-import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
+import { isSidebarSessionChild } from "../../components/app-sidebar-session-parent.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { sessionMenuReasons } from "../../components/session-menu-access.ts";
 import {
@@ -15,14 +15,11 @@ import {
 import { sessionMenuPlacementAction } from "../../components/session-placement-action.ts";
 import { openEditor } from "../../lib/editor-links.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
-import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
-  buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
 import {
@@ -50,7 +47,6 @@ export type SessionsPageMenuProps = {
 };
 
 export function SessionManagementMenu(props: SessionsPageMenuProps) {
-  // The menu stays usable while optional destinations resolve for this opening.
   const work = createMemo(() => props.work, { loadingValue: null });
   const visibleWork = () => (isPending(work) ? null : work());
   const state = createMemo(() => {
@@ -69,14 +65,7 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         placementAction: sessionMenuPlacementAction(row, context.agents.state.agentsList),
         target: { key: row.key, agentId: row.agentId },
         sessionId: normalizeOptionalString(row.sessionId) ?? null,
-        isChild:
-          !isSubagentSessionKey(row.key) &&
-          Boolean(
-            resolveSidebarSessionParentKey(
-              row,
-              new Set([buildAgentMainSessionKey({ agentId: row.agentId ?? "main", mainKey })]),
-            ),
-          ),
+        isChild: isSidebarSessionChild(row, context),
         pinned: context.navigation.snapshot.sidebarEntries.includes(
           serializeSidebarEntry({ type: "session", key: row.key }),
         ),
@@ -137,7 +126,6 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         pluginActions={state().pluginActions}
         onClose={() => props.onClose()}
         onAction={(action: SessionMenuAction) => {
-          // Snooze controls belong to the sidebar; the page retains its existing action contract.
           if (action.kind !== "snooze" && action.kind !== "wake") {
             void props.onAction(action);
           }
@@ -147,16 +135,12 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
   );
 }
 
-/** Consume navigation here; the caller owns the remaining management actions. */
 export function handleSessionManagementNavigationAction(
   action: SessionsPageMenuAction,
   params: { context: ApplicationContext; row: GatewaySessionRow; isCurrent: () => boolean },
 ) {
   const { context, row, isCurrent } = params;
   switch (action.kind) {
-    case "open-pr":
-      openExternalUrlSafe(action.url);
-      return undefined;
     case "open-in":
       openEditor(action.editor, action.path);
       return undefined;

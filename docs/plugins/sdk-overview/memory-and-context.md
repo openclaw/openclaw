@@ -38,6 +38,10 @@ engine unchanged, and tries that engine again on the next logical turn.
 ## Memory embedding adapters
 
 - `registerMemoryCapability` is the exclusive memory-plugin API.
+- Use `promptBuilder` for recall instructions and `workspacePromptBuilder` for
+  workspace guidance. The embedded prompt builder skips recall preparation
+  for minimal prompts but still includes the selected plugin's workspace
+  guidance. A custom context engine can handle recall separately.
 - A selected memory plugin may omit `capability.runtime`, including when it
   handles memory through its own hooks. The Memory settings page reports absent
   host search support neutrally; this does not assess other memory integrations.
@@ -64,9 +68,7 @@ engine unchanged, and tries that engine again on the next logical turn.
 
 Memory Core implements `runtime.searchForCli(...)` for Gateway-routed CLI
 searches. The host passes the acquired manager, requested agent, query, and
-current mutation guard to that same runtime instance. This keeps recall
-recording in the instance's configured state store so later dreaming sweeps
-can promote it. Other memory plugins continue to expose their own search tools.
+current mutation guard to that same runtime instance. Other memory plugins continue to expose their own search tools.
 
 ## Pre-compaction memory flush
 
@@ -191,16 +193,17 @@ api.registerMemoryCapability({ providerRuntime });
 `service.openMemoryReader` is provider-owned code. It returns a caller-bound
 `MemoryProviderHandle` with these members:
 
-| Member                | Contract                                                                                                                                                                                                                                                                                |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capabilities`        | Required declaration of supported sources, pagination, candidate kinds, and project filtering.                                                                                                                                                                                          |
-| `search(request)`     | Returns hits and optional pagination, coverage, and warning fields. Each hit has a provider-scoped `reference` and an `excerpt`; scores and citations are optional. Every provider must honor `minScore`. `lexicalOnly` is a hint a provider may ignore.                                |
-| `get(request)`        | Resolves a provider-scoped reference with optional revision and read bounds. Returns explicit `ok` or `not_found`; denial and failure must not become empty success.                                                                                                                    |
-| `health()`            | Returns `ready`, `degraded`, or `unavailable` without revealing partition content. It must work for every authenticated caller, including host authority opened with purpose `status`; search and get may still deny that caller.                                                       |
-| `close()`             | Releases this caller's lease without shutting down another caller's shared service.                                                                                                                                                                                                     |
-| `candidates(request)` | Present exactly when `capabilities.candidates` is non-empty. Eligible results include provider-owned project or trigger metadata; search support alone does not enable automatic injection.                                                                                             |
-| `refresh()`           | Optional provider-owned refresh. This is not a generic dreaming, repair, or deletion API.                                                                                                                                                                                               |
-| `store(request)`      | Present exactly when `capabilities.store` is true. Persists `{ text, title?, tags?, origin? }` and returns `stored` with a provider-scoped reference, or `rejected` with a reason. The host rejects empty text, text over 64 KiB, and any call on a lease opened with purpose `status`. |
+| Member                | Contract                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capabilities`        | Required declaration of supported sources, pagination, candidate kinds, project filtering, and optional `store` + `storeFields` (`field`, `required`, `description`, `values`) so slot owners can expose each writable backend's store parameters dynamically.                                                                                                                                              |
+| `search(request)`     | Returns hits and optional pagination, coverage, and warning fields. Each hit has a provider-scoped `reference` and an `excerpt`; scores and citations are optional. Every provider must honor `minScore`. `lexicalOnly` is a hint a provider may ignore.                                                                                                                                                    |
+| `get(request)`        | Resolves a provider-scoped reference with optional revision and read bounds. Returns explicit `ok` or `not_found`; denial and failure must not become empty success.                                                                                                                                                                                                                                        |
+| `store(request)`      | Optional write handler declared alongside `capabilities.store: true`. Accepts `text` (<= 64 KiB) plus optional `title` (<= 64 KiB), `tags`, `origin`, `excerpt` (<= 16 KiB), `kind`, `subject`, and `attribution` (<= 1,000 chars each). Returns `{ status: "stored", reference }` or `{ status: "rejected", reason }`. Session callers that verify user quotes pass `authority.resolveUserMessageExcerpt`. |
+| `health()`            | Returns `ready`, `degraded`, or `unavailable` without revealing partition content. It must work for every authenticated caller, including host authority opened with purpose `status`; search and get may still deny that caller.                                                                                                                                                                           |
+| `close()`             | Releases this caller's lease without shutting down another caller's shared service.                                                                                                                                                                                                                                                                                                                         |
+| `candidates(request)` | Present exactly when `capabilities.candidates` is non-empty. Eligible results include provider-owned project or trigger metadata; search support alone does not enable automatic injection.                                                                                                                                                                                                                 |
+| `refresh()`           | Optional provider-owned refresh. This is not a generic repair or deletion API.                                                                                                                                                                                                                                                                                                                              |
+| `store(request)`      | Present exactly when `capabilities.store` is true. Persists `{ text, title?, tags?, origin? }` and returns `stored` with a provider-scoped reference, or `rejected` with a reason. The host rejects empty text, text over 64 KiB, and any call on a lease opened with purpose `status`.                                                                                                                     |
 
 Capabilities are enforced before provider code runs:
 
@@ -226,6 +229,9 @@ cannot contribute this field. For a native provider, `recallToolNames` also
 gates provider-direct trigger recall: Active Memory runs it only when the
 declaration is non-empty and the turn's tool policy allows every declared tool.
 Otherwise it skips the provider lookup and injects nothing.
+
+Authorized embedded prompt hooks receive the admitted root note’s absolute
+source path in `workspaceMemoryPath` when the full note is in scope.
 
 ### Host consumers
 
@@ -273,8 +279,9 @@ type MemoryAudience =
 - A direct turn from the trusted agent owner has `owner-private` audience.
 - A direct turn from another sender, or a group, channel, or thread turn, has
   `conversation` audience for the durable root session.
-- A spawned child inherits its root audience only after the host validates each
-  recorded parent key, session ID, and lifecycle revision.
+- A spawned child inherits its root audience only while each recorded parent
+  exists and was not recreated or assigned to another owner after the spawn. A
+  parent reset keeps the audience.
 - A child spawned into another agent receives `owner-private` audience for its
   own agent only when the spawn that crossed agents was owner-attributed and the
   root is the owner's direct chat. Conversation audience never crosses agents;
@@ -282,7 +289,8 @@ type MemoryAudience =
 - Operator-created root sessions record a `direct` chat type at creation under
   every `session.dmScope` and `session.scope`, so sessions started later by
   `sessions_send`, cron, or the `agent` method resolve an audience. Children,
-  forks, plugin-owned sessions, and incognito sessions do not take this stamp.
+  forks, plugin-owned sessions, incognito sessions, and the agent's main
+  session do not take this stamp.
   The turn's owner status still selects `owner-private` or `conversation`.
   `openclaw agent exec` records the same `direct` type on the root session it
   creates and runs its turn as the owner, because local CLI access is Gateway
@@ -297,6 +305,15 @@ type MemoryAudience =
 - Missing, malformed, cyclic, or stale lineage produces no audience. Unknown or
   missing durable chat type also produces no audience. The Gateway logs every
   denial as `memory_audience_denied` with the session key and reason.
+- A root row that the Gateway `agent` method creates records no chat type, so
+  its turns get no audience. This covers a new `openclaw agent --session-id <id>`
+  session and the agent's main session (for example `agent:main:main`) when
+  only the `agent` method has run turns there. The log reason is
+  `root session <key> has no durable chat type`. A message turn in that session
+  records the chat type from the incoming message, falling back to `direct` if
+  no type can be determined. Group and channel turns get a `conversation`
+  audience, not `owner-private`. For new work on the same Gateway, create a
+  standalone root as an operator with `sessions.create`.
 
 Audience is separate from sandbox policy. A provider can deny sandboxed callers
 even when they have a valid audience. Operator authority is also separate and
@@ -442,6 +459,12 @@ const providerRuntime: MemoryProviderRuntime = {
   read-only.
 - A backend that declares `store` lets the owner write through
   `backend.provider.store(...)` under the same caller authority.
+- Backends have no audience of their own. When the caller's session has no
+  [memory audience](#memory-audience), an audience-scoped backend grants it no
+  private or conversation memory, exactly as it would as the slot owner. A
+  legacy backend such as `memory-core` still returns its ordinary memory hits.
+  Report the skipped backend with `warning` and `coverage: "partial"` so the
+  caller can tell it from an empty result.
 - Backends load beside the owner in the Gateway registry and in standalone CLI
   lookups. A configuration change hot-reloads the plugin runtime like any other
   `plugins.entries` change; a retired backend's open leases fail on their next
@@ -450,22 +473,14 @@ const providerRuntime: MemoryProviderRuntime = {
   is `"none"`, or on a plugin that is not a memory plugin; config validation
   warns in each case. A dual-kind plugin that lost the memory slot already loads
   for its other role; with the opt-in, its `providerRuntime` is also published
-  as a backend. The dreaming sidecar keeps its existing consolidation role and
-  does not become a backend. `openclaw plugins enable <id>` still selects the
+  as a backend. `openclaw plugins enable <id>` still selects the
   memory slot and does not set `memoryBackend`.
-
-### Dreaming remains separate
-
-Dreaming is not a provider runtime capability. Selecting another memory plugin can
-still activate Memory Core as a dreaming sidecar under the existing loader policy.
-Explicitly disabling Memory Core prevents that sidecar. The Dreams UI and file-backed
-maintenance methods do not imply that the selected provider implements dreaming.
 
 ## Memory host event diagnostics
 
 `readMemoryHostEventRecords` from `openclaw/plugin-sdk/memory-host-events`
 accepts an optional `type` filter. Storage applies it before `limit`, so a
-diagnostic can request the latest `memory.dream.completed` event with `limit: 1`
+diagnostic can request the latest `memory.recall.recorded` event with `limit: 1`
 without loading unrelated recall history. Omitting `type` preserves the full
 retained event stream.
 

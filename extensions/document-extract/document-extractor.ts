@@ -8,7 +8,6 @@ import type {
 
 const pool = new WorkerTaskPool<DocumentExtractorWorkerRequest, DocumentExtractorWorkerReply>({
   workerUrl: resolveRuntimeWorkerUrl(documentExtractorWorkerEntrypoint),
-  // One reusable PDFium heap bounds simultaneous document rendering memory.
   workerClass: "singleton",
   sharedCompute: true,
 });

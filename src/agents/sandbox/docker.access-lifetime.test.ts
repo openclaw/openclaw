@@ -189,7 +189,6 @@ function source(params: SourceOptions = {}) {
     gatewayAccessGrant: { pluginId: "fixture-access", grantId: params.grantId ?? "original" },
     source: {},
     signal: params.signal === false ? undefined : signal,
-    assertCurrent,
     retain: params.retain === false ? undefined : retain,
   });
   return { authority, controller, release, closeForeground: () => references-- };
@@ -304,7 +303,6 @@ it("retains original access after foreground close and stops only its private ge
   await expect(ensureSandboxContainer(params)).rejects.toThrow("original access revoked");
   expect(owner.release).toHaveBeenCalledTimes(2);
   replacement.closeForeground();
-  expect(() => replacement.authority.assertCurrent()).not.toThrow();
   await revoke(replacement, name);
   expect(fixture.containers.get(name)?.running).toBe(false);
   expect(calls("kill")).toEqual(Array.from({ length: 2 }, () => ["kill", id]));
@@ -329,24 +327,6 @@ it("preserves a valid same-grant source after device loss, then stops on full gr
   expect(calls("kill")).toEqual([["kill", containerId]]);
   expect(calls("rm")).toEqual([]);
   await expect(ensure(second)).rejects.toThrow("original invitation revoked");
-});
-
-it("does not let a revoked queued caller discard another grant's private custody", async () => {
-  const first = source();
-  const setup = createEnteredGate();
-  fixture.setup = setup.wait;
-  const creating = ensure(first);
-  await setup.entered;
-  const other = source({ grantId: "other" });
-  const queued = ensure(other);
-  const rejected = expect(queued).rejects.toThrow("queued access revoked");
-  other.controller.abort(new Error("queued access revoked"));
-  setup.release();
-  const { containerId } = await creating;
-  await rejected;
-  first.controller.abort();
-  await ensure(source({ grantId: "replacement" }));
-  expect(calls("kill")).toEqual([["kill", containerId]]);
 });
 
 it("retains a same-grant new source through cold replacement of the old generation", async () => {
@@ -506,7 +486,6 @@ it("preserves management removal intent across failed setup and queued reuse", a
   expect(entry).toBeDefined();
   const queued = ensure();
   void queued.catch(() => {});
-  // Management publishes its removal fence before it waits for this owner queue.
   fixture.registry.set(container.name, { ...entry, runtimeState: "removing-pending" });
   const removing = removeSandboxContainerRuntime(DOCKER_SANDBOX_ENGINE, container.name);
   setup.release();

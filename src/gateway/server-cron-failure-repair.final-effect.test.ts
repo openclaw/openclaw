@@ -8,8 +8,10 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { persistDevicePairingStoreState } from "../infra/device-pairing-store.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
 import {
   createOperatorRecoveryFixture,
@@ -18,7 +20,6 @@ import {
 import { createGatewayCronFailureRepair } from "./server-cron-notifications.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
-  cfg,
   createCronFixture,
   installRequesterCronAuthorityTestHooks,
   SESSION,
@@ -37,7 +38,6 @@ await Promise.all([
 ]);
 installRequesterCronAuthorityTestHooks();
 
-// Real persisted mutation authority for both scheduler entry points; not channel delivery proof.
 const outcomes = {
   owner: { update: "ok", description: "fixed by repair" },
   "non-owner": { update: "gated", description: "original" },
@@ -56,7 +56,7 @@ it.for(
   "persists the $source job update only for a current owner requester: $requester",
   async ({ source, requester }) => {
     const config = {
-      ...cfg,
+      agents: { entries: { main: { model: "openai/gpt-4.1" } } },
       plugins: { enabled: false },
       channels: { telegram: {} },
       commands: { ownerAllowFrom: ["456"] },
@@ -65,7 +65,6 @@ it.for(
       setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: ["789"] } });
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    // The Gateway reads its current published config, as in production.
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
       {
@@ -80,7 +79,6 @@ it.for(
         owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
       },
       {
-        // What a channel owner's turn stores when it creates the job.
         scheduledToolPolicy: {
           version: 1,
           mode: "account",
@@ -106,7 +104,6 @@ it.for(
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
       const admission = params.preparedRunAdmission!;
       const admit = admission.admit.bind(admission);
-      // The turn's tools reach this Gateway's real cron handlers in process.
       const admitted = Object.assign(Object.create(Object.getPrototypeOf(admission)), admission, {
         admit: async (...args: Parameters<typeof admit>) => {
           const run = await admit(...args);
@@ -142,7 +139,6 @@ it.for(
     }
     const message = "Automation request from the scheduler, not a user message.";
     if (source === "auto-disabled") {
-      // Observe the receipt without replacing the real Gateway handoff or its admission.
       const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
       try {
         await createGatewayCronTargetResolver(
@@ -152,6 +148,16 @@ it.for(
         ).enqueueSessionEvent(message, { agentId: "main", sessionKey: SESSION, jobId: job.id });
         const receipt = expectDefined(handoff.mock.results[0]?.value, "auto-disable receipt");
         expect(await receipt.settled).toMatchObject({ executionStarted: true });
+        const shown = projectChatDisplayMessages(
+          (
+            await readVisibleSessionTranscriptMessageEntries({
+              agentId: "main",
+              sessionKey: SESSION,
+              sessionId: SESSION_ID,
+            })
+          ).map((entry) => entry.message),
+        ).filter((entry) => JSON.stringify(entry).includes(message));
+        expect(shown.map((entry) => entry.role)).toEqual(["assistant"]);
       } finally {
         handoff.mockRestore();
       }
@@ -172,11 +178,8 @@ it.for(
   },
 );
 
-// An operator-source job (created from a Control UI turn) repaired in its source conversation.
 const operatorOutcomes = {
-  // A Control UI administrator's restored source keeps owner tools, as its in-session runs do.
-  "control-ui-admin": { update: "ok", description: "fixed by repair" },
-  // A restored source that was not a Control UI administrator is a non-owner requester.
+  operator: { update: "ok", description: "fixed by repair" },
   "non-admin-source": { update: "gated", description: "original" },
   "device-revoked": { update: "not run", description: "original" },
   "device-revoked-after-admission": { update: "ok", description: "fixed by repair" },
@@ -185,7 +188,10 @@ const operatorOutcomes = {
 it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
   "persists an operator-source repair's job update only while its source stays current: %s",
   async (scenario) => {
-    const config = { ...cfg, plugins: { enabled: false } } as OpenClawConfig;
+    const config = {
+      agents: { entries: { main: { model: "openai/gpt-4.1" } } },
+      plugins: { enabled: false },
+    } as OpenClawConfig;
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
     const recovery = await createOperatorRecoveryFixture({
@@ -221,7 +227,6 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
       },
     );
-    // Bind the creating turn's source to this exact definition, as the cron handler does.
     await context.cron.update(
       job.id,
       {},

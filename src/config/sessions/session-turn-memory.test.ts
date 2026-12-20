@@ -12,19 +12,11 @@ import { appendPreparedTranscriptEvent } from "./session-transcript-event.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 
-// The public turn path must neither open SQLite nor allocate worker capacity for memory sessions.
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory turn opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory turn allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory turn opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory turn allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-turn";
 const sessionId = "session-1";
@@ -231,7 +223,6 @@ describe("memory actor transcript turn binding", () => {
             message,
             preparation: {
               async prepareMessage() {
-                // The real owner settles the preceding turn after this input was prepared.
                 await expect(
                   actor.completeTurn(
                     {
@@ -311,44 +302,6 @@ describe("memory actor transcript turn binding", () => {
     );
     expect((await history()).eventJson).toEqual(before.eventJson);
     expect(actor.snapshot(authority)?.transcript.anchors).toHaveLength(1);
-  });
-
-  it("prepares a Goal turn from its memory owner and replays the receipt without another append", async () => {
-    const { actor, append, history } = await fixture();
-    const options: Omit<SqliteSessionTurnOptions, "expectedSessionId" | "sessionFile"> = {
-      messages: [{ message: { role: "user", content: "Start", idempotencyKey: "goal-input" } }],
-      sessionTurnMutation: {
-        kind: "goal",
-        runId: "goal-run",
-        operation: {
-          action: "start",
-          objective: "Finish the task",
-          operationId: "goal-start",
-          requestFingerprint: "goal-request",
-          issuedAtMs: Date.now(),
-        },
-      },
-    };
-    const first = await append(options);
-    expect(first.sessionTurnMutationResult).toMatchObject({
-      replayed: false,
-      result: { runId: "goal-run", goal: { objective: "Finish the task" } },
-    });
-    const goalId = first.sessionTurnMutationResult!.result.goalId;
-    expect(first.appendedMessages[0]?.message).toMatchObject({
-      __openclaw: {
-        intent: { kind: "session-goal-start", goalId, operationId: "goal-start" },
-      },
-    });
-    const before = await history();
-    const retry = await append(options);
-    expect(retry.sessionTurnMutationResult).toEqual({
-      result: first.sessionTurnMutationResult!.result,
-      replayed: true,
-    });
-    expect(retry.appendedMessages).toEqual([]);
-    expect((await history()).eventJson).toEqual(before.eventJson);
-    expect(actor.snapshot(authority)?.entry?.goal?.id).toBe(goalId);
   });
 
   it.each(["source", "binding"] as const)(

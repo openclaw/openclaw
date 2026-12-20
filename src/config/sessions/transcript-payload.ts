@@ -1,8 +1,10 @@
+import type { DatabaseSync } from "node:sqlite";
 import { sql, type Expression, type RawBuilder } from "kysely";
 import {
   jsonNativeFieldsValid,
   jsonPathValue,
   jsonRemovePaths,
+  jsonType,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
@@ -40,6 +42,8 @@ import {
 export {
   MAX_COMPRESSED_EVENT_BYTES,
   readTranscriptPayload,
+  transcriptEventFieldSql,
+  transcriptEventFieldsSql,
   transcriptEventJsonSql,
   type TranscriptPayloadAlias,
 } from "./transcript-payload-read.js";
@@ -78,7 +82,6 @@ export type TranscriptIdentityInsertRow = {
   messageIdempotencyKey: StoredTranscriptIdentity["message_idempotency_key"];
 };
 
-// Fourteen bound columns per row use at most 7,168 parameters on either engine.
 export const TRANSCRIPT_INSERT_BATCH_SIZE = 512;
 
 export const TRANSCRIPT_PAYLOAD_COLUMNS = [
@@ -98,7 +101,6 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
   "created_at",
 ] as const;
 
-/** Physical payload writes participate in the transcript owner's admitted transaction. */
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
     getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
@@ -129,7 +131,6 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
     message_idempotency_key: string | null;
     created_at: number;
   };
-  // Each executor is used only with the chunk lengths that define its bound indexes.
   const createBatchInsert = (count: number, identityCount = 0) =>
     prepareSqliteQuerySync<BatchRows>(database, (parameter) => {
       const events = kysely.insertInto("transcript_events").values(
@@ -155,8 +156,6 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
       if (identityCount === 0) {
         return events;
       }
-      // PG's writable CTE exposes only accepted sequences to the dependent identity insert.
-      // The batch owner already deduplicates identities by event ID before this boundary.
       const identities =
         /* kysely-allow-raw: Bound PG VALUES rows carry the existing identity insert columns. */
         sql<IdentitySourceRow>`(values ${sql.join(
@@ -229,7 +228,6 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
             insert = createBatchInsert(events.length, selected.length);
             identityBatchInserts.set(key, insert);
           }
-          // At most 512 * (14 payload + 6 identity) + 1 session parameters.
           insert({ events: events.map(prepareRow), identities: selected });
         }
       }
@@ -269,43 +267,40 @@ export function createTranscriptEventInserter(database: EngineConnection, sessio
       if (!includeIdentity) {
         return event.returning("seq");
       }
-      return (
-        kysely
-          .with("inserted_event", () => event.returning(["session_id", "seq"]))
-          .with("inserted_identity", (db) =>
-            db
-              .insertInto("transcript_event_identities")
-              .columns([
-                "session_id",
-                "event_id",
-                "seq",
-                "event_type",
-                "parent_id",
-                "message_idempotency_key",
-                "created_at",
-              ])
-              .expression(
-                db
-                  .selectFrom("inserted_event")
-                  .select([
-                    "session_id",
-                    parameter((row) => row.identity!.eventId).as("event_id"),
-                    "seq",
-                    parameter((row) => row.identity!.eventType).as("event_type"),
-                    parameter((row) => row.identity!.parentId).as("parent_id"),
-                    parameter((row) => row.identity!.messageIdempotencyKey).as(
-                      "message_idempotency_key",
-                    ),
-                    parameter((row) => row.created_at).as("created_at"),
-                  ]),
-              )
-              .onConflict((conflict) => conflict.columns(["session_id", "event_id"]).doNothing())
-              .returning("seq"),
-          )
-          // Event acceptance is independent of an ignored identity conflict.
-          .selectFrom("inserted_event")
-          .select("seq")
-      );
+      return kysely
+        .with("inserted_event", () => event.returning(["session_id", "seq"]))
+        .with("inserted_identity", (db) =>
+          db
+            .insertInto("transcript_event_identities")
+            .columns([
+              "session_id",
+              "event_id",
+              "seq",
+              "event_type",
+              "parent_id",
+              "message_idempotency_key",
+              "created_at",
+            ])
+            .expression(
+              db
+                .selectFrom("inserted_event")
+                .select([
+                  "session_id",
+                  parameter((row) => row.identity!.eventId).as("event_id"),
+                  "seq",
+                  parameter((row) => row.identity!.eventType).as("event_type"),
+                  parameter((row) => row.identity!.parentId).as("parent_id"),
+                  parameter((row) => row.identity!.messageIdempotencyKey).as(
+                    "message_idempotency_key",
+                  ),
+                  parameter((row) => row.created_at).as("created_at"),
+                ]),
+            )
+            .onConflict((conflict) => conflict.columns(["session_id", "event_id"]).doNothing())
+            .returning("seq"),
+        )
+        .selectFrom("inserted_event")
+        .select("seq");
     });
   let insertIdentity: ReturnType<typeof createSingleInsert> | undefined;
   const fusedInserts = new Map<boolean, ReturnType<typeof createSingleInsert>>();
@@ -377,13 +372,11 @@ export function readTranscriptStorageEncoding(database: EngineConnection): strin
   return facts.textEncoding;
 }
 
-/** Matches stored transcript byte accounting, including the exported JSONL newline. */
 export function transcriptSerializedBytes(database: EngineConnection, eventJson: string): number {
   const encoding = readTranscriptStorageEncoding(database) === "UTF-8" ? "utf8" : "utf16le";
   return Buffer.byteLength(eventJson, encoding) + 1;
 }
 
-/** Prepared bytes grant no write authority and must match the eventual envelope and encoding. */
 export function prepareTranscriptPayloadForReuse(
   database: EngineConnection,
   eventJson: string,
@@ -412,7 +405,6 @@ const identityPayload = (eventJson: string, utf8Bytes: number | null) => ({
   navigation_json: null,
 });
 
-/** Prepare canonical UTF-8 bytes and native query metadata before publishing a transcript row. */
 export function prepareTranscriptPayload(
   database: EngineConnection,
   eventJson: string,
@@ -423,12 +415,9 @@ export function prepareTranscriptPayload(
   const rawBytes = Buffer.byteLength(eventJson, "utf8");
   const utf8 = storageEncoding === "UTF-8";
   const identity = identityPayload(eventJson, utf8 ? rawBytes : null);
-  // PostgreSQL rows never carry event_zstd; TOAST owns their physical compression.
   if (isPostgresSqlConnection(database)) {
     return identity;
   }
-  // Giant identity values stay available to native SQL without a second full buffer or projection.
-  // SQLite and JS can disagree on escaped surrogates and embedded NUL; retain the native path.
   if (
     !utf8 ||
     rawBytes > MAX_COMPRESSED_EVENT_BYTES ||
@@ -438,7 +427,6 @@ export function prepareTranscriptPayload(
     return identity;
   }
   const codec = resolveZstdCodec();
-  // A literal unpaired surrogate cannot round-trip through a UTF-8 frame.
   if (rawBytes < MIN_COMPRESS_BYTES || !eventJson.isWellFormed()) {
     return identity;
   }
@@ -448,7 +436,6 @@ export function prepareTranscriptPayload(
   if (compressed.byteLength > maximumStoredBytes) {
     return identity;
   }
-  // Cold restoration retains navigation for these exact immutable archive bytes.
   if (navigationJson !== undefined) {
     return compressed.byteLength + Buffer.byteLength(navigationJson, "utf8") <= maximumStoredBytes
       ? { ...identity, event_json: null, event_zstd: compressed, navigation_json: navigationJson }
@@ -456,15 +443,12 @@ export function prepareTranscriptPayload(
   }
   let reportJson: string;
   try {
-    // Prepared appends already decoded these exact bytes before taking the writer lock.
     const raw: unknown = parsedEvent === undefined ? JSON.parse(eventJson) : parsedEvent;
-    // Header discovery must keep the original version and coercion behavior.
     if (findSessionTranscriptHeader([raw])) {
       return identity;
     }
     const report = projectSessionTranscriptReportFacts(raw);
     reportJson = JSON.stringify(report);
-    // Canonical projections all retain type/id and any serialized parentId.
     const minimum =
       TRANSCRIPT_PAYLOAD_MIN_NAVIGATION_BYTES[
         report.kind === "canonical" ? (report.entry.parentId !== undefined ? 2 : 1) : 0
@@ -476,7 +460,6 @@ export function prepareTranscriptPayload(
       return identity;
     }
   } catch {
-    // Unsupported JSON or projection nesting must not reject existing identity bytes.
     return identity;
   }
   const navigation = readTranscriptPayloadNavigation(database, eventJson, reportJson);
@@ -489,7 +472,6 @@ export function prepareTranscriptPayload(
   return { ...identity, event_json: null, event_zstd: compressed, navigation_json: navigation };
 }
 
-/** Cold payloads keep the same native navigation; exceptional imported bytes remain inline. */
 export function prepareColdTranscriptPayload(
   database: EngineConnection,
   eventJson: string,
@@ -531,7 +513,6 @@ export function transcriptEventNavigationSql(
   return storedProjectionSql(database, "navigation", identity, alias);
 }
 
-/** Old SQLite transcripts keep lazy predicates until their next payload write. */
 export function transcriptPredicateSql<K extends keyof TranscriptPredicateFields>(
   database: EngineConnection,
   field: K,
@@ -540,7 +521,6 @@ export function transcriptPredicateSql<K extends keyof TranscriptPredicateFields
   const stored =
     /* kysely-allow-raw: closed payload aliases and predicate keys name persisted owner facts. */
     sql.ref<TranscriptPredicateFields[K]>(`${alias}.${field}`);
-  // PostgreSQL starts with materialized predicates, including SQLite port imports.
   if (isPostgresSqlConnection(database)) {
     return stored;
   }
@@ -582,15 +562,12 @@ export function transcriptPredicateSql<K extends keyof TranscriptPredicateFields
           : ["session", "message", "reset", "compaction", "custom_message", "custom"];
     derived = sql`CASE WHEN ${value} IN (${sql.join(accepted.map((candidate) => sql.lit(candidate)))}) THEN ${value} END`;
   }
-  // A valid unknown type shares legacy defaults and can harmlessly rederive.
-  // Classified and malformed rows never parse their payload again here.
   return /* kysely-allow-raw: closed predicate keys select matching stored and derived owner facts. */ sql<
     TranscriptPredicateFields[K]
   >`CASE WHEN ${type} IS NOT NULL OR ${valid} = 0
     THEN ${stored} ELSE ${derived} END`;
 }
 
-/** NULL when native fields cannot decode the row; callers recheck those rows in JavaScript. */
 export function transcriptEventRunIdSql(
   database: EngineConnection,
   alias: TranscriptPayloadAlias = "transcript_events",
@@ -649,7 +626,6 @@ export function transcriptEventModelNavigationSql(
   );
 }
 
-/** Ordinary history must not invoke the model projection outside its admitted byte window. */
 export function transcriptEventDependencyNavigationSql(
   database: EngineConnection,
   contextEligible: Expression<number | null>,
@@ -664,11 +640,7 @@ export function transcriptEventDependencyNavigationSql(
     ELSE '{}' END`;
 }
 
-/** Model admission retains projected byte costs, which can be much smaller than canonical JSON. */
-export function transcriptEventModelBytesSql(
-  database: EngineConnection,
-  omitCheckpoint: Expression<number>,
-): RawBuilder<number> {
+export function transcriptEventModelBytesSql(database: EngineConnection): RawBuilder<number> {
   const metadata =
     /* kysely-allow-raw: closed transcript aliases select native projection accounting. */ sql.ref(
       "transcript_events.navigation_json",
@@ -678,17 +650,30 @@ export function transcriptEventModelBytesSql(
       "transcript_events.event_json",
     );
   return /* kysely-allow-raw: native fallback preserves UTF-16 byte units; metadata excludes the JSONL separator. */ sql<number>`CASE WHEN ${metadata} IS NULL
-    THEN octet_length(${projectModelContextEventSql(database, identity, omitCheckpoint)})
-    ELSE ${jsonPathValue(
-      database,
-      metadata,
-      sql`CASE WHEN ${omitCheckpoint} = 1
-      THEN '$.modelWithoutCheckpointBytes' ELSE '$.modelBytes' END`,
-      "number",
-    )} END`;
+    THEN octet_length(${projectModelContextEventSql(database, identity, sql.lit(0))})
+    ELSE ${jsonPathValue(database, metadata, sql.lit("$.modelBytes"), "number")} END`;
 }
 
-/** Suffix admission can retain opaque custom data without charging or decoding its body. */
+export function transcriptEventRetainedModelBytesSql(
+  database: DatabaseSync,
+): RawBuilder<number | null> {
+  const event =
+    /* kysely-allow-raw: fixed raw transcript column for the SQLite projection. */ sql.ref<string>(
+      "transcript_events.event_json",
+    );
+  const metadata = /* kysely-allow-raw: fixed materialized transcript envelope. */ sql.ref(
+    "transcript_events.navigation_json",
+  );
+  const replayType = jsonType(database, event, sql.lit("$.message.providerReplay"));
+  return /* kysely-allow-raw: stored counts and raw replay checks stay inside their SQLite CASE branches. */ sql<
+    number | null
+  >`CASE
+    WHEN ${metadata} IS NOT NULL
+      THEN ${jsonPathValue(database, metadata, sql.lit("$.modelWithoutCheckpointBytes"), "number")}
+    WHEN CASE WHEN ${jsonValid(database, event)} THEN ${replayType} IS NOT NULL ELSE 1 END
+      THEN octet_length(${projectModelContextEventSql(database, event, sql.lit(1))}) END`;
+}
+
 export function transcriptEventWithoutCustomDataBytesSql(
   database: EngineConnection,
   alias: TranscriptPayloadAlias = "transcript_events",
@@ -714,7 +699,6 @@ export function transcriptEventUtf8BytesSql(
   >(`${alias}.event_utf8_bytes`);
 }
 
-/** Repair and projection rebuilds can run under an admitted predecessor before migration. */
 export function isHistoricalTranscriptActiveFactsSchema(database: EngineConnection): boolean {
   if (isPostgresSqlConnection(database)) {
     const schema = getPostgresPhysicalFacts(database);
@@ -732,7 +716,6 @@ export function isHistoricalTranscriptActiveFactsSchema(database: EngineConnecti
   );
 }
 
-/** A rewrite can leave its projection intact, but never its old payload-derived facts. */
 export function clearSessionTranscriptActiveFacts(
   database: EngineConnection,
   sessionId: string,

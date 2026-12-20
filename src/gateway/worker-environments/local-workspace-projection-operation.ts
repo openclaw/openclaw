@@ -32,6 +32,7 @@ export async function runLocalWorkspaceProjection<T>(
   ) => Promise<T>,
   options: {
     provision?: boolean;
+    archive?: boolean;
     reason?: LocalWorkspacePauseReason;
     onPhase?: (phase: LocalWorkspacePausePhase | "capturePreparation") => void;
   } = {},
@@ -42,7 +43,6 @@ export async function runLocalWorkspaceProjection<T>(
   owner.assertCurrent();
   options.onPhase?.("operation");
   let previous = store.get();
-  // A reset may recover its prior result; another session incarnation cannot adopt it.
   if (
     previous &&
     previous.session_id === owner.sessionId &&
@@ -88,7 +88,9 @@ export async function runLocalWorkspaceProjection<T>(
     options.reason,
     (phase) => markPhase(phase),
   );
-  if (previous) {
+  if (options.archive && previous?.baseline_ref) {
+    await operations.assertArchiveReady();
+  } else if (previous) {
     operations.current();
   }
   const { quiesceLocalWorkspace, parseLocalWorkspacePausedRuntimes } =
@@ -155,9 +157,6 @@ export async function runLocalWorkspaceProjection<T>(
           diagnostics,
         )
       : undefined;
-  if (options.reason === "checkpoint") {
-    await operations.prehash();
-  }
   await pause();
   let accepted = false;
   try {
@@ -186,9 +185,6 @@ export async function runLocalWorkspaceProjection<T>(
     throw error;
   } finally {
     try {
-      // Retirement finished cleanup before removal could invalidate the old binding.
-      // Imports keep the guest frozen until journal settlement. Command exports may
-      // already have resumed after capture; their later journal touches canonical files only.
       if (!quiescence?.retired) {
         store.workerAuthority.assertCurrent?.();
       }
@@ -212,7 +208,6 @@ export async function runLocalWorkspaceProjection<T>(
       }
     } finally {
       if (previous && options.reason === "checkpoint") {
-        // Render the facts: plain journal output need not retain structured fields.
         log.info(
           `Local workspace checkpoint capture: worktree=${owner.worktree.id} path=${diagnostics.reason === "btrfs" ? "snapshot" : "paused"} reason=${diagnostics.reason}` +
             ` attemptedSnapshot=${diagnostics.copyMs !== undefined} cloneError=${diagnostics.cloneError ?? "-"}` +

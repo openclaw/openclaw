@@ -1,4 +1,5 @@
 import { onAgentEvent } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
 import {
   claimCodexAppServerLiveThread,
@@ -22,6 +23,7 @@ import {
   nativeCompletionNotification,
   closeAgentNotification,
   childTurnCompletedNotification,
+  agentMessage,
   turnStartedNotification,
   threadRead,
 } from "./native-subagent-monitor.test-support.js";
@@ -90,7 +92,6 @@ describe("CodexNativeSubagentMonitor", () => {
         items: [{ type: "agentMessage", id: "child-final", text: "child final result" }],
       }),
     );
-    // The native wait receipt consumes the matching result without a duplicate fallback.
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
     await monitor.dispose();
   });
@@ -332,6 +333,304 @@ describe("CodexNativeSubagentMonitor", () => {
     }
   });
 
+  it.each(["interrupted", "completed", "inProgress"])(
+    "keeps polling the new turn when the old page is %s",
+    async (status) => {
+      vi.useFakeTimers();
+      try {
+        const client = createClient();
+        const runtime = createRuntime();
+        const releaseClient = vi.fn();
+        const releaseParent = vi.fn();
+        const retainClient = vi.fn(() => releaseClient);
+        const retainParentThread = vi.fn(() => releaseParent);
+        const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
+          retainClient,
+          retainParentThread,
+        });
+        const { thread } = threadRead();
+        client.setThreadRead("child-thread", {
+          thread: { ...thread, historyMode: "paginated", turns: [] },
+        });
+        await registerDetachedChild(client, monitor);
+        if (status !== "completed") {
+          await client.startTurn("old");
+        }
+        const reached = createDeferred<void>();
+        const resume = createDeferred<void>();
+        const request = client.request.getMockImplementation();
+        if (!request) {
+          throw new Error("missing fixture request");
+        }
+        let firstPage = true;
+        client.request.mockImplementation(async (method, params, options) => {
+          if (method === "thread/turns/list" && firstPage) {
+            firstPage = false;
+            reached.resolve();
+            await resume.promise;
+            return { data: [{ id: "old", status, items: [] }] };
+          }
+          if (method === "thread/items/list") {
+            return { data: [{ turnId: "new", item: agentMessage("b", "fresh", "final_answer") }] };
+          }
+          return request(method, params, options);
+        });
+        client.setThreadTurns("child-thread", {
+          data: [{ id: "new", status: "completed", items: [] }],
+        });
+        const pending = monitor.reconcileChildThread("child-thread");
+        await reached.promise;
+        try {
+          if (status === "inProgress") {
+            await client.completeTurn({ turnId: "old", status: "interrupted" });
+          } else {
+            await client.startTurn("new");
+          }
+        } finally {
+          resume.resolve();
+        }
+        await expect(pending).resolves.toBe(false);
+        if (status === "inProgress") {
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(retainClient).toHaveBeenCalledOnce();
+          expect(retainParentThread).toHaveBeenCalledOnce();
+          expect(releaseClient).toHaveBeenCalledOnce();
+          expect(releaseParent).toHaveBeenCalledOnce();
+          await client.startTurn("new");
+        } else {
+          expect(releaseClient).not.toHaveBeenCalled();
+          expect(releaseParent).not.toHaveBeenCalled();
+        }
+        expect(
+          client.request.mock.calls.filter(([method]) => method === "thread/items/list"),
+        ).toEqual([]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ result: "fresh" }),
+        );
+        const sessions = status === "inProgress" ? 2 : 1;
+        expect(releaseClient).toHaveBeenCalledTimes(sessions);
+        expect(releaseParent).toHaveBeenCalledTimes(sessions);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("recovers the live worker's own reply on a paginated context fork", async () => {
+    const { client, runtime, monitor } = createFixture();
+    await registerDetachedChild(client, monitor);
+    const { thread } = threadRead();
+    client.setThreadRead("child-thread", {
+      thread: { ...thread, historyMode: "paginated", forkedFromId: "parent-thread", turns: [] },
+    });
+    client.setThreadTurns("child-thread", {
+      data: [{ id: "worker-turn", status: "completed", items: [] }],
+    });
+    const original = client.request.getMockImplementation();
+    if (!original) {
+      throw new Error("missing fixture request");
+    }
+    client.request.mockImplementation(async (method, params, options) => {
+      if (method === "thread/items/list") {
+        return {
+          data: [
+            { turnId: "worker-turn", item: agentMessage("a", "worker answer", "final_answer") },
+          ],
+        };
+      }
+      return original(method, params, options);
+    });
+    await monitor.reconcileChildThread("child-thread");
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "worker answer", status: "succeeded" }),
+    );
+  });
+
+  it.each(["thread/read", "thread/turns/list", "thread/items/list"])(
+    "discards the old turn when a live turn starts during %s",
+    async (blocked) => {
+      const { client, runtime, monitor } = createFixture();
+      const reached = createDeferred<void>();
+      const resume = createDeferred<void>();
+      const { thread } = threadRead();
+      client.setThreadRead("child-thread", {
+        thread: { ...thread, historyMode: "paginated", turns: [] },
+      });
+      client.setThreadTurns("child-thread", {
+        data: [{ id: "old", status: "completed", items: [] }],
+      });
+      await registerDetachedChild(client, monitor);
+      const request = client.request.getMockImplementation();
+      if (!request) {
+        throw new Error("missing fixture request");
+      }
+      client.request.mockImplementation(async (method, params, options) => {
+        if (method === blocked) {
+          reached.resolve();
+          await resume.promise;
+        }
+        if (method === "thread/items/list") {
+          return { data: [{ turnId: "old", item: agentMessage("a", "stale", "final_answer") }] };
+        }
+        return request(method, params, options);
+      });
+      const pending = monitor.reconcileChildThread("child-thread");
+      await reached.promise;
+      try {
+        await client.startTurn("new");
+      } finally {
+        resume.resolve();
+      }
+      await expect(pending).resolves.toBe(false);
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      await client.finishTurn("new", agentMessage("b", "fresh", "final_answer"));
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+        expect.objectContaining({ result: "fresh" }),
+      );
+    },
+  );
+
+  it.each([
+    { status: "completed", outcome: "recovered" },
+    { status: "completed", outcome: "unavailable" },
+    { status: "completed", outcome: "stale error" },
+    { status: "completed", outcome: "unbound stale error" },
+    { status: "failed", outcome: "recovered" },
+    { status: "failed", outcome: "unavailable" },
+    { status: "failed", outcome: "alternating outages" },
+    { status: "failed", outcome: "late system error" },
+    { status: "failed", outcome: "late empty success" },
+    { status: "failed", outcome: "late empty success with details" },
+  ] as const)(
+    "preserves both recovery polls for $status when the final page is $outcome",
+    async ({ status, outcome }) => {
+      vi.useFakeTimers();
+      const client = createClient();
+      const runtime = createRuntime();
+      const releaseClient = vi.fn();
+      const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
+        retainClient: () => releaseClient,
+      });
+      try {
+        const { thread } = threadRead({
+          status,
+          threadStatus: status === "failed" ? "systemError" : "idle",
+        });
+        client.setThreadRead("child-thread", {
+          thread: { ...thread, historyMode: "paginated", turns: [] },
+        });
+        client.setThreadTurns("child-thread", {
+          data: [
+            {
+              id: "turn-1",
+              status,
+              items: [],
+              completedAt: 1_779_000_000,
+              error: status === "failed" ? { message: "" } : null,
+            },
+            { id: "prior", status: "completed", items: [] },
+          ],
+        });
+        let ready = false;
+        let failedPage = false;
+        const request = client.request.getMockImplementation();
+        if (!request) {
+          throw new Error("missing fixture request");
+        }
+        client.request.mockImplementation(async (method, params, options) => {
+          if (failedPage && method === "thread/turns/list") {
+            throw new Error("unavailable turn page");
+          }
+          if (method !== "thread/items/list") {
+            return request(method, params, options);
+          }
+          const turnId = "turn-1";
+          if (!(params as JsonObject).cursor) {
+            return {
+              data: [{ turnId, item: agentMessage("note", "partial", "commentary") }],
+              nextCursor: "tail",
+            };
+          }
+          if (!ready) {
+            throw new Error("item page unavailable");
+          }
+          return {
+            data: [{ turnId, item: agentMessage("message", "recovered", "final_answer") }],
+          };
+        });
+        await registerDetachedChild(client, monitor);
+        const stale = outcome === "stale error" || outcome === "unbound stale error";
+        if (stale) {
+          if (outcome === "stale error") {
+            await client.startTurn("turn-1");
+          }
+          client.setThreadRead("child-thread", {
+            thread: {
+              ...thread,
+              historyMode: "paginated",
+              status: { type: "systemError" },
+              turns: [],
+            },
+          });
+          client.setThreadTurns("child-thread", new Error("turns unavailable"));
+          await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
+          if (outcome === "unbound stale error") {
+            client.setThreadRead("child-thread", {
+              thread: { ...thread, historyMode: "paginated", turns: [] },
+            });
+          }
+          client.setThreadTurns("child-thread", { data: [{ id: "turn-1", status, items: [] }] });
+        } else if (status === "failed" && !outcome.startsWith("late empty")) {
+          await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
+        } else {
+          await client.notify(nativeCompletionNotification({ result: null }));
+        }
+        failedPage = outcome === "alternating outages" || outcome === "late system error";
+        if (outcome === "late system error") {
+          await client.notify({
+            method: "thread/status/changed",
+            params: { threadId: "child-thread", status: { type: "systemError" } },
+          });
+        }
+        await vi.advanceTimersByTimeAsync(2_000);
+        failedPage = false;
+        expect(client.request).toHaveBeenCalledWith(
+          "thread/items/list",
+          expect.objectContaining({ turnId: "turn-1", cursor: "tail" }),
+          expect.anything(),
+        );
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+        ready = outcome === "recovered" || outcome === "late empty success with details";
+        await vi.advanceTimersByTimeAsync(5_000);
+        if (stale) {
+          expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+          expect(releaseClient).not.toHaveBeenCalled();
+          ready = true;
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+        expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+        expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+          expect.objectContaining(
+            ready
+              ? { status: status === "failed" ? "failed" : "succeeded", result: "recovered" }
+              : status === "failed"
+                ? { statusLabel: "task_failed", result: "Subagent failed." }
+                : {
+                    statusLabel: "completed_without_final_message",
+                    result: "Subagent completed without a final assistant message.",
+                  },
+          ),
+        );
+        expect(releaseClient).toHaveBeenCalledTimes(1);
+      } finally {
+        client.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps a typed no-final fallback across completed history reads", async () => {
     vi.useFakeTimers();
     try {
@@ -465,6 +764,61 @@ describe("CodexNativeSubagentMonitor", () => {
     },
   );
 
+  it.each([
+    { historyMode: "paginated", anchored: false, outcome: "unavailable" },
+    { historyMode: "paginated", anchored: true, outcome: "unavailable" },
+    { historyMode: "legacy", anchored: true, outcome: "unavailable" },
+    { historyMode: "paginated", anchored: false, outcome: "inProgress" },
+    { historyMode: "paginated", anchored: true, outcome: "inProgress" },
+  ] as const)(
+    "handles $historyMode system errors without a notification ($anchored, $outcome)",
+    async ({ historyMode, anchored, outcome }) => {
+      vi.useFakeTimers();
+      const client = createClient();
+      try {
+        const { thread } = threadRead({ threadStatus: "systemError", status: "failed" });
+        client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+          if (includeTurns) {
+            throw new Error("full read unavailable");
+          }
+          return { thread: { ...thread, historyMode, turns: [] } };
+        });
+        client.setThreadTurns("child-thread", new Error("Turn list unavailable"));
+        const runtime = createRuntime();
+        const releaseClient = vi.fn();
+        const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
+          retainClient: () => releaseClient,
+        });
+        await registerDetachedChild(client, monitor);
+        if (anchored) {
+          await client.startTurn("current-turn");
+        }
+        await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+        if (outcome === "inProgress") {
+          client.setThreadTurns("child-thread", {
+            data: [{ id: "current-turn", status: "inProgress", items: [] }],
+          });
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        if (outcome === "inProgress") {
+          expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+          expect(releaseClient).not.toHaveBeenCalled();
+        } else {
+          expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+          expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
+            expect.objectContaining({ status: "failed", statusLabel: "system_error" }),
+          );
+          expect(releaseClient).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        client.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("delivers a bounded system-error fallback when live turn history stays unavailable", async () => {
     vi.useFakeTimers();
     try {
@@ -587,19 +941,54 @@ describe("CodexNativeSubagentMonitor", () => {
     replacementClient.close();
   });
 
-  it("does not bypass terminal delivery backoff when the parent registers again", async () => {
+  it("ignores an older result in the current parent turn until the child confirms its answer", async () => {
+    const { client, runtime, monitor } = createFixture();
+    const parent = await registerParent(monitor);
+    parent.bindTurn("parent-turn");
+    await notifyChildStarted(client);
+    await client.startTurn("followup-turn");
+    await client.completeNative({ turnId: "parent-turn", result: "previous answer" });
+    await client.finishTurn("followup-turn", agentMessage("final", "fresh answer"));
+    await parent.unregister();
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "fresh answer" }),
+    );
+    client.close();
+  });
+
+  it.each([
+    [undefined, "child-thread"],
+    ["first", "codex-thread:child-thread:turn:first"],
+    ["second", "codex-thread:child-thread:turn:second"],
+  ] as const)("keeps the delivery ID and backoff on reattach (%s)", async (turnId, identity) => {
     vi.useFakeTimers();
     try {
-      const client = createClient();
-      const runtime = createRuntime();
+      const { client, runtime, monitor } = createFixture();
       runtime.deliverAgentHarnessCompletion
         .mockResolvedValueOnce({ delivered: false, path: "direct", error: "pending" })
         .mockResolvedValueOnce({ delivered: true, path: "direct" });
-      const monitor = new CodexNativeSubagentMonitor(client as never, runtime);
       await registerDetachedChild(client, monitor);
-      await client.notify(nativeCompletionNotification());
+      const history = createDeferred<ReturnType<typeof threadRead>>();
+      let reconciliation: Promise<boolean> | undefined;
+      if (turnId) {
+        await client.startTurn(turnId);
+        await client.notify(
+          nativeCompletionNotification({ turnId: "previous-parent-turn", result: "old result" }),
+        );
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+        await client.finishTurn(turnId, agentMessage("child-final", "child final result"));
+      } else {
+        const readHistory = vi.fn(() => history.promise);
+        client.setThreadReadFactory("child-thread", readHistory);
+        reconciliation = monitor.reconcileChildThread("child-thread");
+        expect(readHistory).toHaveBeenCalledOnce();
+        await client.notify(nativeCompletionNotification());
+      }
 
       expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
+      history.resolve(threadRead({ turnId: "recovered-turn", result: "child final result" }));
+      await reconciliation;
+
       const parent = await registerParent(monitor);
       await vi.advanceTimersByTimeAsync(0);
       expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
@@ -608,6 +997,11 @@ describe("CodexNativeSubagentMonitor", () => {
       expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(1);
       await parent.unregister();
       expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledTimes(2);
+      for (const [request] of runtime.deliverAgentHarnessCompletion.mock.calls) {
+        expect(request.childSessionKey).toBe("codex-thread:child-thread");
+        expect(request.announceId).toBe(`codex-native:parent-thread:${identity}:succeeded`);
+        expect(request.result).toBe("child final result");
+      }
       client.close();
     } finally {
       vi.useRealTimers();
@@ -676,15 +1070,15 @@ describe("CodexNativeSubagentMonitor", () => {
     );
     await client.notify(nativeCompletionNotification({ turnId: "parent-turn" }));
 
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(client.request).toHaveBeenCalledExactlyOnceWith(
         "thread/unsubscribe",
         { threadId: "child-thread" },
         { timeoutMs: 5_000 },
-      ),
-    );
+      );
+      expect(isCodexAppServerLiveThreadClaimed(client as never, "child-thread")).toBe(false);
+    });
     expect(oldestRelease).toHaveBeenCalledExactlyOnceWith("thread-oldest", undefined, undefined);
-    expect(isCodexAppServerLiveThreadClaimed(client as never, "child-thread")).toBe(false);
     await expect(
       consumeCodexAppServerLiveThread(client as never, "child-thread"),
     ).resolves.toBeUndefined();

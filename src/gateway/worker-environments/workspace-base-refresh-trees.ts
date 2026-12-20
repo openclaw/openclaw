@@ -16,7 +16,6 @@ import {
 import type { WorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { isDerivedWorkspacePath, projectWorkspaceEntries } from "./workspace-path-exclusions.js";
 
-/** Temporary indexes borrow immutable objects; unchanged source paths retain accepted bytes. */
 export async function readWorkspaceBaseRefreshTrees(
   input: {
     root: string;
@@ -60,7 +59,6 @@ export async function readWorkspaceBaseRefreshTrees(
       env,
       input: stdin,
       timeoutMs: 300_000,
-      // Longest ls-tree record adds "160000 commit <oid>\t" and a trailing NUL.
       maxOutputBytes:
         MAX_WORKSPACE_INVENTORY_PATH_BYTES +
         MAX_WORKSPACE_INVENTORY_ENTRIES * (16 + input.beforeTree.length),
@@ -83,7 +81,6 @@ export async function readWorkspaceBaseRefreshTrees(
     const retained = new Set<string>();
     const inventory = [];
     let directories = [""];
-    // Visit one level at a time: excluded subtrees must not consume Git output budgets.
     while (directories.length) {
       const children: string[] = [];
       for (const batch of gitPathspecBatches(directories)) {
@@ -125,7 +122,6 @@ export async function readWorkspaceBaseRefreshTrees(
           }
         }
         for (const entry of entries) {
-          // Keep excluded roots so projection still prunes their otherwise-empty parents.
           inventory.push(entry);
           if (!isDerivedWorkspacePath(entry.path) || (await isStagedInput(entry.path))) {
             retained.add(entry.path);
@@ -147,7 +143,6 @@ export async function readWorkspaceBaseRefreshTrees(
   const after = inventories[1]!.entries;
   const previous = new Map(before.map((entry) => [entry.path, entry]));
   const next = new Map(after.map((entry) => [entry.path, entry]));
-  // Attribute changes can alter checkout bytes even when the blob OID stays the same.
   const attributesChanged = [...before, ...after].some(
     (entry) =>
       (path.posix.basename(entry.path) === ".gitattributes" ||

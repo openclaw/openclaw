@@ -198,10 +198,10 @@ const isFourthThursdayOfNovember: HolidayRule = (date) => {
   const parts = utcParts(date);
   if (parts.month !== 10) {
     return false;
-  } // November
+  }
   const firstDay = new Date(Date.UTC(parts.year, 10, 1)).getUTCDay();
-  const offsetToThursday = (4 - firstDay + 7) % 7; // 4 = Thursday
-  const fourthThursday = 1 + offsetToThursday + 21; // 1st + offset + 3 weeks
+  const offsetToThursday = (4 - firstDay + 7) % 7;
+  const fourthThursday = 1 + offsetToThursday + 21;
   return parts.day === fourthThursday;
 };
 
@@ -340,8 +340,6 @@ export function formatCliBannerLine(version: string, options: BannerOptions = {}
     : `${baseLine}\n${" ".repeat(indent.length)}${taglineText}`;
 }
 
-// Rare day-seeded ASCII lobster above the banner: random-tagline mode only,
-// rich terminals only, never in CI. The shared calendar keeps the UI pet in sync.
 function resolveLobsterArt(options: BannerOptions): string | null {
   if (options.mode === "off" || options.mode === "default") {
     return null;

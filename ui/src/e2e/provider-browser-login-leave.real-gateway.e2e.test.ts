@@ -8,11 +8,10 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 import {
   loginOrigin,
   loginProvider,
+  connectPairedGateway,
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
-// A phone user leaves the Control UI for the provider's page: the socket drops, or the
-// browser discards and reloads the tab. The same sign-in must still be there and finish.
 let fixture: Awaited<ReturnType<typeof startProviderBrowserLoginFixture>>;
 const browserArgs: string[] = [];
 const loginLabel = "Fixture browser sign-in";
@@ -39,28 +38,20 @@ const suite = createControlUiE2eSuite({
 
 async function connect(page: Page): Promise<void> {
   await page.goto(`${loginOrigin}/settings/model-providers`);
-  const secret = page.getByLabel("Gateway secret", { exact: true });
-  await secret.waitFor();
-  await secret.fill(fixture.instance.gatewayToken);
-  await page.locator(".login-gate__connect").click();
-  await page.locator('[data-kind="pairing-required"]').waitFor();
-  const devices = await fixture.instance.cli(["devices", "list", "--json"]);
-  expect(devices.code, devices.stderr).toBe(0);
-  const pending = JSON.parse(devices.stdout).pending;
-  expect(pending).toHaveLength(1);
-  const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
-  expect(approved.code, approved.stderr).toBe(0);
-  await waitForControlUiGatewayReady(page);
+  await connectPairedGateway(page, fixture.instance);
 }
 
 async function beginSignIn(page: Page, context: BrowserContext): Promise<Page> {
-  await page.locator("[data-models-connect]").click();
-  await page.locator(`[data-models-login-provider="${loginProvider}"]`).click();
-  await page
+  await page.locator("[data-models-catalog-search]").fill(loginProvider);
+  await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+  const method = page
     .locator("openclaw-modal-dialog")
-    .getByRole("button", { name: loginLabel, exact: true })
-    .click();
+    .getByRole("button", { name: loginLabel, exact: true });
   const link = page.locator(".wizard-step__external-link");
+  await method.or(link).first().waitFor();
+  if (await method.isVisible()) {
+    await method.click();
+  }
   await link.waitFor();
   const popup = context.waitForEvent("page");
   await link.click();
@@ -70,7 +61,6 @@ async function beginSignIn(page: Page, context: BrowserContext): Promise<Page> {
 }
 
 async function finishSignIn(page: Page, providerPage: Page): Promise<void> {
-  // The dialog the user came back to still waits for this sign-in's provider callback.
   await page.locator("openclaw-modal-dialog").getByText(loginLabel).first().waitFor();
   const callback = providerPage.waitForResponse(
     (response) => new URL(response.url()).pathname === "/oauth/provider/callback",
@@ -79,7 +69,7 @@ async function finishSignIn(page: Page, providerPage: Page): Promise<void> {
   expect((await callback).status()).toBe(200);
   await page
     .locator("openclaw-modal-dialog")
-    .getByRole("heading", { name: `${loginLabel} is ready`, exact: true })
+    .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
     .waitFor();
 }
 

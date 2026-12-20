@@ -1,31 +1,15 @@
-import { randomUUID } from "node:crypto";
 import { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 import { VERSION } from "../version.js";
 import { extractErrorCode, formatErrorMessage } from "./errors.js";
-import {
-  EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
-  isGatewayExternallySupervised,
-} from "./gateway-supervision.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import {
   readRestartSentinelSnapshot,
   writeRestartSentinelIfUnchanged,
 } from "./restart-sentinel.js";
-import { detectRespawnSupervisor } from "./supervisor-markers.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "./update-control-plane-sentinel.js";
 import type { TrackedDevUpdateTarget } from "./update-dev-target.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
-import {
-  buildManagedServiceHandoffUnavailableMessage,
-  formatManagedServiceUpdateCommand,
-} from "./update-managed-service-handoff-command.js";
-import {
-  cancelManagedServiceUpdateHandoff,
-  startManagedServiceUpdateHandoff,
-  transferManagedServiceUpdateHandoff,
-} from "./update-managed-service-handoff.js";
-import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 import { buildUpdateRestartSentinelPayload } from "./update-restart-sentinel-payload.js";
 import { getUpdateRunAsync as getUpdateRun, listUpdateRunsAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
@@ -58,13 +42,9 @@ export type AutoUpdateRunParams = {
 
 export async function runAutoUpdateCommand(
   params: AutoUpdateRunParams,
-  log: { info: (msg: string, meta?: Record<string, unknown>) => void },
+  _log: { info: (msg: string, meta?: Record<string, unknown>) => void },
 ): Promise<AutoUpdateRunResult> {
   const startedAt = Date.now();
-  const command = formatManagedServiceUpdateCommand({
-    channel: params.channel,
-    ...(params.packageTargetVersion ? { tag: params.packageTargetVersion } : {}),
-  });
   const failure = (
     reason: string,
     message: string,
@@ -82,31 +62,36 @@ export async function runAutoUpdateCommand(
     },
     message,
   });
-  if (isGatewayExternallySupervised()) {
+  const { resolveGatewayUpdateRefusal } = await import("./process-respawn.js");
+  const refusal = resolveGatewayUpdateRefusal();
+  if (refusal) {
+    return failure(refusal.reason, refusal.message, "skipped");
+  }
+  params.signal?.throwIfAborted();
+  if (!params.root) {
     return failure(
-      EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
-      "Use the external supervisor's update workflow to stop, update, and restart the Gateway.",
+      "missing-install-root",
+      "The OpenClaw installation root is unavailable.",
       "skipped",
     );
   }
-  // Git installs prepare a release and restart into the launcher's trial; no handoff helper.
-  if (params.mode === "git" && params.root) {
+  {
     const [{ prepareUpdate }, { scheduleGatewayRestart }] = await Promise.all([
       import("../update/run.js"),
       import("./restart.js"),
     ]);
-    // prepareUpdate settles the run itself unless a trial is pending; later writes are no-ops.
     const outcome = await prepareUpdate({
       runId: params.runId,
       runningRoot: params.root,
       runningVersion: VERSION,
       channel: params.channel,
       ...(params.devTarget ? { sha: params.devTarget.upstreamSha } : {}),
+      tag: params.packageTargetVersion,
+      timeoutMs: params.timeoutMs,
     });
     if (outcome.status === "current") {
-      // Changed plugins load in a new process, as after a core update.
       if (outcome.pluginsChanged) {
-        scheduleGatewayRestart({ reason: "update.auto" });
+        scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
       }
       return failure(
         "already-current",
@@ -118,146 +103,13 @@ export async function runAutoUpdateCommand(
       return failure(outcome.reason, outcome.message);
     }
     await recordUpdateRunPhase(params.runId, "restarting");
-    scheduleGatewayRestart({ reason: "update.auto" });
+    scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
     return { status: "handoff" };
-  }
-  const supervisor = detectRespawnSupervisor(process.env, process.platform, {
-    includeLinuxOpenClawGatewayServiceMarker: true,
-  });
-  if (!supervisor) {
-    return failure(
-      "managed-service-handoff-unavailable",
-      buildManagedServiceHandoffUnavailableMessage(command),
-      "skipped",
-    );
-  }
-  await recordUpdateRunPhase(params.runId, "requested", {
-    target: { installationMethod: "managed-service" },
-  });
-  const handoffFailure = async (error: unknown): Promise<AutoUpdateRunResult> => {
-    log.info("automatic update handoff failed", { error: formatErrorMessage(error) });
-    const reason =
-      error instanceof UpdatePreMutationError ? error.reason : "managed-service-handoff-failed";
-    const failureFacts =
-      error instanceof UpdatePreMutationError
-        ? error.failureFacts
-        : [createUpdateErrorFact("managed-service", error)];
-    const detail = failureFacts.map((fact) => fact.message ?? fact.code).join("; ");
-    // Cancellation may finish the run; retain its cause before that ownership transition.
-    try {
-      await recordUpdateRunStep(params.runId, {
-        step: "requested",
-        status: "failed",
-        reason,
-        detail: `${reason}: ${detail}`,
-        failureFacts,
-      });
-    } catch {
-      log.info("Update failure state could not be recorded; preserving the original error.");
-    }
-    await recordUpdateRunDiagnostics(
-      params.runId,
-      { failure: { step: "managed-service", detail, failureFacts } },
-      (message) => log.info(message),
-    );
-    const code = extractErrorCode(error);
-    const outcome = failure(
-      reason,
-      `Automatic update handoff failed${code ? ` (${code})` : ""}: ${reason}: ${detail}. Inspect the Gateway log, then run \`${command}\` from a shell to retry.`,
-    );
-    outcome.result.steps = [
-      {
-        name: "managed-service",
-        command: "",
-        cwd: "",
-        durationMs: 0,
-        exitCode: 1,
-        failureFacts,
-      },
-    ];
-    outcome.result.rollbackOutcome = {
-      status: "not-attempted",
-      reason: "Automatic handoff does not perform package rollback after an exception",
-    };
-    return outcome;
-  };
-
-  try {
-    params.signal?.throwIfAborted();
-    if (!params.root?.trim()) {
-      throw new Error("managed auto-update install root is unavailable");
-    }
-    const handoffId = randomUUID();
-    const started = await startManagedServiceUpdateHandoff({
-      root: params.root,
-      recoveryTimeoutMs: params.timeoutMs,
-      restartDrainTimeoutMs:
-        resolveGatewayRestartDeferralTimeoutMs(params.restartDrainTimeoutMs) ??
-        resolveGatewayRestartDeferralTimeoutMs(),
-      channel: params.channel,
-      ...(params.packageTargetVersion ? { tag: params.packageTargetVersion } : {}),
-      supervisor,
-      handoffId,
-      ...(params.devTarget ? { devTarget: params.devTarget } : {}),
-      meta: { runId: params.runId, handoffId, note: "background auto-update" },
-    });
-    if (started.status === "started") {
-      const successorOwner = {
-        kind: "managed-update-handoff" as const,
-        handoffId: started.handoffId,
-        installRoot: started.installRoot,
-      };
-      if (params.signal?.aborted) {
-        const cancelled = await cancelManagedServiceUpdateHandoff(successorOwner);
-        if (cancelled !== "restored-in-process") {
-          log.info("stopped auto-update handoff cancellation could not be verified", {
-            result: cancelled,
-            command: started.command,
-            logPath: started.logPath,
-          });
-        }
-        params.signal.throwIfAborted();
-      }
-      // Transfer starts validation while this generation remains available. Only
-      // the orchestrator's activation request may park the managed service.
-      try {
-        if (!(await transferManagedServiceUpdateHandoff(successorOwner))) {
-          throw new Error("managed update ownership transfer failed");
-        }
-        params.signal?.throwIfAborted();
-      } catch (error) {
-        const outcome = await handoffFailure(error);
-        await cancelManagedServiceUpdateHandoff(successorOwner);
-        return outcome;
-      }
-    } else {
-      // A joined helper owns another run; it cannot complete this campaign's admission.
-      await recordUpdateRunPhase(params.runId, "requested", {
-        origin: { nextAction: started.message },
-      });
-      await finishUpdateRun(params.runId, {
-        status: "skipped",
-        reason: "managed-service-handoff-already-running",
-      });
-    }
-    await recordUpdateRunStep(params.runId, {
-      step: "managed-service update handoff",
-      status: "completed",
-      endedAtMs: Date.now(),
-    });
-    return {
-      status: "handoff",
-      command: started.command,
-      logPath: started.logPath,
-    };
-  } catch (err) {
-    return handoffFailure(err);
   }
 }
 
 export type AutoUpdateRunner = (params: AutoUpdateRunParams) => Promise<AutoUpdateRunResult>;
 
-// A release that fails these checks rolls back; retrying the same release fails the same way.
 const ACTIVATION_CHECK_STEPS = new Set([
   "openclaw doctor",
   "post-update verification",
@@ -265,7 +117,6 @@ const ACTIVATION_CHECK_STEPS = new Set([
 ]);
 
 function activationFailureSignature(run: UpdateRunRecord): string | undefined {
-  // A failed activation usually restores the previous release, which records `rolled-back`.
   if (
     run.trigger !== "campaign" ||
     (run.status !== "failed" && run.status !== "rolled-back") ||
@@ -279,10 +130,12 @@ function activationFailureSignature(run: UpdateRunRecord): string | undefined {
   if (!failed.length) {
     return undefined;
   }
-  // Elapsed time changes between identical failures.
-  const stable = (detail: string | undefined) => detail?.replace(/\(\d+ms\)/gu, "(elapsed)");
+  const stable = (detail: string | undefined) =>
+    detail
+      ?.replace(/\(\d+ms\)/gu, "(elapsed)")
+      .replace(/; attempt \d+, last startup phase: [^;]*/gu, "");
   return JSON.stringify([
-    run.reason,
+    stable(run.reason),
     failed
       .toSorted((a, b) => a.step.localeCompare(b.step))
       .map((step) => [
@@ -307,10 +160,8 @@ function activationFailureSignature(run: UpdateRunRecord): string | undefined {
 
 const AUTOMATIC_RETRY_BASE_MS = 60 * 60 * 1000;
 const AUTOMATIC_RETRY_MAX_MS = 24 * AUTOMATIC_RETRY_BASE_MS;
-// After the hourly first retry the wait doubles: 2, 4, 8, 16, then the 24 h cap at six failures.
 const AUTOMATIC_FAILURE_HISTORY = 6;
 
-// The owner joins handoff readiness, never the helper's subsequent wait for Gateway exit.
 export async function runCampaignUpdate(params: {
   channel: "stable" | "beta" | "dev";
   mode: UpdateRunResult["mode"];
@@ -332,8 +183,6 @@ export async function runCampaignUpdate(params: {
     campaignId !== undefined &&
     !params.signal?.aborted &&
     params.campaign.getState()?.id === campaignId;
-  // The countdown may outlive its config. After this admission, the applying
-  // owner retains its target until handoff or stop/drain settles it.
   if (campaignId === undefined || !isCurrent() || !params.canApply()) {
     return "failed";
   }
@@ -349,8 +198,6 @@ export async function runCampaignUpdate(params: {
   if (!isCurrent() || !params.canApply()) {
     return "failed";
   }
-  // The existing terminal rows are the durable backoff fact. A new candidate, a
-  // success, or an intervening operator run breaks the streak without another state store.
   const failureClass = (run: UpdateRunRecord) =>
     run.trigger === "campaign" &&
     (run.status === "failed" || run.status === "rolled-back") &&
@@ -375,8 +222,6 @@ export async function runCampaignUpdate(params: {
     );
     return "failed";
   }
-  // Other identical failures, such as a pre-mutation refusal, keep the hourly first
-  // retry, then double the wait up to the cap.
   const retryAtMs =
     streak >= 2
       ? recent[0]!.updatedAtMs +
@@ -415,7 +260,6 @@ export async function runCampaignUpdate(params: {
     reason: "unexpected-error",
   };
   try {
-    // Capture recovery code before the updater can replace the running installation.
     const { runUpdateFailureTriage } = await import("./update-triage.js");
     const { sentinel, revision } = await readRestartSentinelSnapshot();
     if (!isCurrent()) {
@@ -491,8 +335,6 @@ export async function runCampaignUpdate(params: {
     if (!isCurrent()) {
       return "failed";
     }
-    // Publish before campaign-ended observers refresh status. A concurrent restart
-    // or update keeps its notification; this attempt may replace only its snapshot.
     if (!sentinel || !isPendingControlPlaneUpdateRestartSentinel(sentinel.payload)) {
       await writeRestartSentinelIfUnchanged({
         payload: {
@@ -525,7 +367,6 @@ export async function runCampaignUpdate(params: {
   } catch (error) {
     const detail = formatErrorMessage(error);
     params.log.info(`auto-update attempt failed error=${detail}`, attempt);
-    // A handed-off run belongs to the successor; only finish campaign-owned work.
     if (terminal) {
       terminal.status = "failed";
       terminal.reason = extractErrorCode(error) || "unexpected-error";

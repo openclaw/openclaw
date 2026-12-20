@@ -35,6 +35,46 @@ function captureRequest(response = sse()) {
 
 describe("Mistral HTTPClient contract", () => {
   it.each([
+    ["absent", {}, 0, "unavailable"],
+    ["zero", { cached_tokens: 0 }, 0, "available"],
+    ["positive", { cached_tokens: 25 }, 25, "available"],
+    [
+      "nested zero",
+      { cached_tokens: 25, prompt_tokens_details: { cached_tokens: 0 } },
+      0,
+      "available",
+    ],
+    ["invalid", { cached_tokens: "25" }, 0, "unavailable"],
+    ["negative", { cached_tokens: -1 }, 0, "unavailable"],
+    ["overflow", { cached_tokens: 110 }, 100, "unavailable"],
+  ] as const)("accounts for %s cache reads through the SDK", async (_name, fields, read, state) => {
+    const chunk = (usage: Record<string, unknown>, done: boolean) =>
+      `data: ${JSON.stringify({
+        id: "response-cache",
+        model: model.id,
+        choices: [{ index: 0, delta: { content: "ok" }, finish_reason: done ? "stop" : null }],
+        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, ...usage },
+      })}\n\n`;
+    const requests = captureRequest(sse(chunk({ cached_tokens: 10 }, false) + chunk(fields, true)));
+    const output = await streamMistral(
+      model,
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      { apiKey: "fixture-key" },
+    ).result();
+    expect(requests).toHaveLength(1);
+    expect(output.stopReason).toBe("stop");
+    expect(output.usage).toMatchObject({
+      input: 100 - read,
+      output: 10,
+      totalTokens: 110,
+      cacheRead: read,
+      cacheWrite: 0,
+      cacheTelemetry: { state },
+      usageReport: { state: "available" },
+    });
+  });
+
+  it.each([
     [false, false],
     [false, true],
     [true, false],

@@ -1,3 +1,5 @@
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import {
@@ -26,11 +28,19 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import {
+  authorizeWsControlUiGatewayConnect,
+  authorizeControlUiReadHttpGatewayConnect,
+} from "./auth.js";
+import { markGatewayIngressTransport } from "./ingress-attribution.js";
+import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
+import { createTunnelChannelOwner } from "./openclaw-id/tunnel-channel-owner.js";
+import {
+  isOpenClawIdTunnelPrincipalCurrent,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { prepareOperatorAdmission, decideOperatorAdmission } from "./operator-admission.js";
 import {
   invalidateOperatorRolePolicy,
   publishOperatorRoleConfigChange,
@@ -53,6 +63,11 @@ import {
   createContext,
   createOperatorClient,
 } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 
 function modelRef(model: string) {
   return { provider: "fixture", model };
@@ -188,7 +203,6 @@ it("keeps admitted work when its ingress owner changes and refuses new admission
     );
     const captured = await capture({ client, context, sourceAuthority: restored });
     try {
-      expect(captured.authority.assertCurrent).not.toThrow();
       registerIngressPrincipalRecovery(context, "queued-app", { ...owner });
       const next = capture({ client, context, sourceAuthority: restored });
       await expect(next).rejects.toBeInstanceOf(GatewayDispatchUnavailableError);
@@ -197,11 +211,9 @@ it("keeps admitted work when its ingress owner changes and refuses new admission
         message: expect.stringContaining("owner changed"),
       });
       expect(restored.signal.aborted).toBe(false);
-      expect(captured.authority.signal?.aborted).toBe(false);
-      expect(captured.authority.assertCurrent).not.toThrow();
+      expect(captured.authority.signal?.aborted).not.toBe(true);
       source.abort(new Error("ingress grant retired"));
-      expect(captured.authority.signal?.aborted).toBe(false);
-      expect(captured.authority.assertCurrent).not.toThrow();
+      expect(captured.authority.signal?.aborted).not.toBe(true);
     } finally {
       captured.release();
       restored.release();
@@ -218,7 +230,7 @@ it("prepares a warm skill library without DDL after the tool caller's initiating
       const releaseTool = expectDefined(request.authority.retain, "tool retention")();
       client.internal = { operatorRunAuthority: request.authority };
       registerProof(context, "libraryProof.prepare", "operator.write", ({ respond }) => {
-        ensureSkillLibrarySchema({ database }, () => request.authority.assertCurrent());
+        ensureSkillLibrarySchema({ database }, () => request.authority.signal?.throwIfAborted());
         respond(true, { profileId: request.authority.profileId });
       });
       const schemaMutations: string[] = [];
@@ -232,7 +244,6 @@ it("prepares a warm skill library without DDL after the tool caller's initiating
         await expect(
           scoped({ profile, client, context }, () => dispatch("libraryProof.prepare")),
         ).resolves.toEqual({ profileId: profile.id });
-        request.authority.assertCurrent();
         expect(schemaMutations).toEqual([]);
       } finally {
         observation.restore();
@@ -274,15 +285,9 @@ it("keeps gateway and channel role facts immutable while honoring explicit lifec
       Object.assign(facts, { assignedRole: "owner", githubLogin: "changed" });
       expect(read()).toMatchObject({ assignedRole: null, githubLogin: null });
     }
+    source.abort(new Error("Stop requested"));
     for (const authority of authorities) {
-      expect(authority.assertCurrent).not.toThrow();
-    }
-    source.abort(new Error("source revoked"));
-    for (const read of readers) {
-      expect(read).toThrow();
-    }
-    for (const authority of authorities) {
-      expect(authority.assertCurrent).toThrow();
+      expect(authority.signal?.aborted).toBe(true);
     }
   }));
 
@@ -291,7 +296,6 @@ it("admits channel role and model policy once while retaining explicit cancellat
     const config = readerConfig(["operator.read"]);
     context.getRuntimeConfig = () => config;
     const lifecycle = new AbortController();
-    let permitted = true;
     const input = {
       profileId: profile.id,
       canonicalIdentity: null,
@@ -299,11 +303,6 @@ it("admits channel role and model policy once while retaining explicit cancellat
       scopes: ["operator.read"],
       gatewayAccessGrant: null,
       getRuntimeConfig: context.getRuntimeConfig,
-      assertCurrent: () => {
-        if (!permitted) {
-          throw new Error("channel requester is no longer admitted");
-        }
-      },
       signal: lifecycle.signal,
     };
     const admitted = captureChannelOperatorRunAuthority(input);
@@ -312,24 +311,18 @@ it("admits channel role and model policy once while retaining explicit cancellat
       sandbox: "required",
       agents: ["restricted"],
     });
-    permitted = false;
     publishOperatorRoleConfigChange(context);
-    expect(admitted.assertCurrent).not.toThrow();
     expectModels(admitted, [true, true, false]);
     expect(admitted.rolePolicy).toMatchObject({ sandboxRequired: false, agents: [] });
     expect(admitted.readCurrentRoleFacts?.().policy?.modelPolicy).toEqual({
       allow: ["fixture/a", "fixture/b"],
     });
-    expect(() => captureChannelOperatorRunAuthority(input)).toThrow(
-      "channel requester is no longer admitted",
-    );
-    permitted = true;
     const next = captureChannelOperatorRunAuthority(input);
     expectModels(next, [false, true, true]);
     expect(next.rolePolicy).toMatchObject({ sandboxRequired: true, agents: ["restricted"] });
     lifecycle.abort(new Error("channel work cancelled"));
-    expect(admitted.assertCurrent).toThrow("channel work cancelled");
-    expect(next.assertCurrent).toThrow("channel work cancelled");
+    expect(admitted.signal?.aborted).toBe(true);
+    expect(next.signal?.aborted).toBe(true);
   }));
 
 it("keeps admitted role authority after access revocation and refuses the next request", () =>
@@ -350,7 +343,7 @@ it("keeps admitted role authority after access revocation and refuses the next r
       config.gateway.roles.definitions.reader,
     );
     source.abort(new Error("access grant ended"));
-    expect(captured.authority.signal?.aborted).toBe(false);
+    expect(captured.authority.signal?.aborted).not.toBe(true);
     expect(resolveOperatorRolePolicy(retained, config)).toEqual(
       config.gateway.roles.definitions.reader,
     );
@@ -374,9 +367,7 @@ it("keeps captured role grants when current grants change and refuses a fresh ca
     using _ = { [Symbol.dispose]: captured.release };
     const role = config.gateway.roles.definitions.reader;
     const grants = role.scopes;
-    expect(captured.authority.assertCurrent).not.toThrow();
     grants[0] = "operator.sessions.read";
-    expect(captured.authority.assertCurrent).not.toThrow();
     await expect(capture({ client, context })).rejects.toThrow("Your operator role changed");
   }));
 
@@ -411,7 +402,6 @@ it.each(["capture", "operator tool"])(
             dispatchedClient?.internal?.operatorRunAuthority,
             "dispatched operator authority",
           );
-          authority.assertCurrent();
           respond(true, { profileId: authority.profileId });
         },
       );
@@ -422,7 +412,6 @@ it.each(["capture", "operator tool"])(
           const { authority } = retained;
           using _ = { [Symbol.dispose]: retained.release };
 
-          authority.assertCurrent();
           expect(authority.modelPolicy?.allows(modelRef("a"))).toBe(true);
           cfg = {
             ...cfg,
@@ -435,18 +424,16 @@ it.each(["capture", "operator tool"])(
             allow: ["fixture/b", "fixture/c"],
           };
           publishOperatorRoleConfigChange(context);
-          expect(authority.signal?.aborted).toBe(false);
+          expect(authority.signal?.aborted).not.toBe(true);
           expectModels(authority, [true, true, false]);
           const release = expectDefined(authority.retain, "operator retention")();
           retained.release();
-          authority.assertCurrent();
           release();
-          expect(authority.assertCurrent).toThrow("no longer active");
+          expect(authority.retain).toThrow("Operator execution ended.");
         } else {
           await scoped({ profile, client, context }, () =>
             withOperatorToolGatewayAuthority({ scopes: ["operator.read"] }, async () => {
               const authority = toolAuthority();
-              authority.assertCurrent();
               expect(authority.profileId).toBe(profile.id);
               await withOperatorToolGatewayAuthority(
                 { scopes: ["operator.read"], operatorRunAuthority: authority },
@@ -520,8 +507,7 @@ it.each([
 
         if (revocation.startsWith("model policy")) {
           const authority = expectDefined(captured, "prepared model authority").authority;
-          expect(authority.signal?.aborted).toBe(false);
-          authority.assertCurrent();
+          expect(authority.signal?.aborted).not.toBe(true);
           expectModels(authority, [
             revocation !== "model policy narrowed",
             true,
@@ -617,15 +603,12 @@ it("keeps admitted sources across alias additions and source merges", () =>
     );
     try {
       linkEmail("alias-source@example.test", target.id);
-      expect(captures[0]?.authority.assertCurrent).not.toThrow();
       await expect(
         prepareGatewayOperatorRunAuthority({
           client: createOperatorClient({ profileId: source.id, scopes: ["operator.read"] }),
           context,
         }),
       ).rejects.toThrow();
-      expect(captures[1]?.authority.assertCurrent).not.toThrow();
-      expect(captures[2]?.authority.assertCurrent).not.toThrow();
     } finally {
       captures.forEach((captured) => captured?.release());
     }
@@ -658,7 +641,6 @@ it("uses the profile grant independently of membership role labels", async () =>
         role: "operator",
       };
       let current = admitted;
-      // This is the exact server-attested metadata present on the original connection.
       client.internal = {
         ...client.internal,
         authenticatedOperator: true,
@@ -672,20 +654,134 @@ it("uses the profile grant independently of membership role labels", async () =>
       try {
         const accepted = await capture({ client, context });
         try {
-          accepted.authority.assertCurrent();
           const retained = { ...client, internal: { operatorRunAuthority: accepted.authority } };
           expect(resolveOperatorRolePolicy(retained, cfg)?.scopes).toContain("operator.write");
           current = { ...admitted, role: "viewer" };
-          expect(() => accepted.authority.assertCurrent()).not.toThrow();
           expect(resolveOperatorRolePolicy(retained, cfg)?.scopes).toContain("operator.write");
           const fresh = await capture({ client, context });
-          fresh.authority.assertCurrent();
           fresh.release();
         } finally {
           accepted.release();
         }
       } finally {
         setOpenClawIdTunnelPrincipalLookup(undefined);
+      }
+    },
+    ["operator.read", "operator.write"],
+  );
+});
+
+it("retains a verified owner channel through HTTP, WS and live operator admission without peer lookup", async () => {
+  await withOperator(
+    async ({ client, context }) => {
+      const peerKey = `iroh:${"ab".repeat(32)}` as const;
+      const channel = createTunnelChannelOwner(
+        async () => ({
+          challenge: new Uint8Array(4659),
+          finish: async () => ({
+            receipt: new Uint8Array(4627),
+            isCurrent: () => true,
+            grant: {
+              v: 2,
+              role: "owner",
+              clawId: "studio",
+              generation: "g1",
+              grantId: "owner-1",
+              scopeDigest: "scope",
+              bindingDigest: "binding",
+              accountId: "owner",
+            },
+          }),
+        }),
+        vi.fn(),
+      );
+      await channel.receive({
+        type: "channel-hello",
+        id: 1,
+        clientKey: peerKey,
+        serverKey: `iroh:${"cd".repeat(32)}`,
+        channelBinding: new Uint8Array(32),
+        hello: new Uint8Array(32),
+      });
+      await channel.receive({ type: "channel-response", id: 1, response: new Uint8Array(4691) });
+      const principal = expectDefined(channel.resolve(1, peerKey), "verified owner");
+      const request = () => {
+        const req = new IncomingMessage(new Socket());
+        req.headers.host = "studio.example.test";
+        markGatewayIngressTransport(req, {
+          kind: "openclaw-id-tunnel",
+          peerKey,
+          clientIp: "fd69::1",
+          resolveChannel: () => channel.resolve(1, peerKey),
+        });
+        return {
+          req,
+          auth: { mode: "token" as const, token: "synthetic", allowTailscale: false },
+          connectAuth: null,
+        };
+      };
+      for (const authorize of [
+        authorizeControlUiReadHttpGatewayConnect,
+        authorizeWsControlUiGatewayConnect,
+      ]) {
+        expect((await authorize(request())).openclawId).toBe(principal);
+      }
+      const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
+      setRuntimeConfigSnapshot(cfg);
+      context.getRuntimeConfig = () => cfg;
+      client.authenticatedUserId = undefined;
+      client.internal = {
+        authenticatedOperator: true,
+        operatorRoleActor: { kind: "system" },
+        openclawIdPrincipal: principal,
+      };
+      client.authPolicy = captureGatewayAuthPolicy(cfg, {
+        role: "operator",
+        authMethod: "trusted-proxy",
+      });
+      const history = vi.fn();
+      const harness = createDispatchTestHarness({
+        buildRequestContext: () => context,
+        extraHandlers: {
+          "chat.history": ({ respond }) => {
+            history();
+            respond(true, { messages: [] });
+          },
+        },
+      });
+      const socket = createOperatorWsClient({ scopes: ["operator.read"] });
+      socket.internal = client.internal;
+      await harness.dispatcher.dispatch(
+        requestFrame("read", "chat.history", { sessionKey: "main" }),
+        socket,
+      );
+      expect(await harness.awaitResponseFrame("read")).toMatchObject({ ok: true });
+      expect(history).toHaveBeenCalledOnce();
+      const held = await capture({ client, context });
+      try {
+        expect(held.authority.scopes).toEqual(["operator.read", "operator.write"]);
+        expect(held.authority.openclawIdPrincipal).toBe(principal);
+        const facts = { kind: "live" as const, authority: held.authority };
+        const next = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
+        try {
+          expect(next.authority.openclawIdPrincipal).toBe(principal);
+          expect(next.authority.scopes).toEqual(["operator.read", "operator.write"]);
+        } finally {
+          next.release();
+        }
+        const pending = await prepareOperatorAdmission(facts, context);
+        await channel.receive({ type: "channel-cancel", id: 1 });
+        expect(() => decideOperatorAdmission(facts, pending)).toThrow();
+        await harness.dispatcher.dispatch(
+          requestFrame("retired", "chat.history", { sessionKey: "main" }),
+          socket,
+        );
+        expect(harness.close).toHaveBeenCalledWith(4001, "OpenClaw ID membership changed");
+        expect(history).toHaveBeenCalledOnce();
+        expect(isOpenClawIdTunnelPrincipalCurrent(held.authority.openclawIdPrincipal!)).toBe(false);
+        expect((await authorizeWsControlUiGatewayConnect(request())).ok).toBe(false);
+      } finally {
+        held.release();
       }
     },
     ["operator.read", "operator.write"],

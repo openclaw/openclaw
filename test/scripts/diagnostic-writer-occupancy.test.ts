@@ -64,7 +64,6 @@ describe("writer occupancy log report", () => {
       warning({ operation: "session.entry-replacements" }),
       warning({ pid: 456 }),
       warning({ threadId: 1 }),
-      // A wait beginning exactly where the preceding waits end does not overlap them.
       warning({}, "2026-10-13T14:01:02.500Z", "SQLite session write failed"),
     ]);
     expect(report).toMatchObject({

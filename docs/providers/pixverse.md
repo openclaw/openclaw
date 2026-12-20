@@ -91,6 +91,11 @@ The video provider accepts these optional provider-specific keys:
 | `cameraMovement` / `camera_movement` | string | PixVerse camera movement preset               |
 | `templateId` / `template_id`         | number | Activated PixVerse template id                |
 
+For template requests, `audio` does not override the template's soundtrack.
+OpenClaw omits the generated-audio switch, as required by the
+[PixVerse template API](https://docs.platform.pixverse.ai/image-to-video-generation-13016633e0)
+(checked December 20, 2026).
+
 ## Configuration
 
 ```json5
@@ -147,6 +152,7 @@ The video provider accepts these optional provider-specific keys:
         providers: {
           pixverse: {
             baseUrl: "https://app-api.pixverse.ai/openapi/v2",
+            models: [],
           },
         },
       },

@@ -21,7 +21,6 @@ export class OpenClawStateDatabaseSchemaMigrationRequiredError extends StartupMa
   }
 }
 
-/** Runtime readers report malformed legacy state without entering repair mode. */
 export function normalizeOpenClawStateSchemaReadError(error: unknown, pathname: string): unknown {
   if (
     error instanceof Error &&
@@ -39,7 +38,6 @@ export function normalizeOpenClawStateSchemaReadError(error: unknown, pathname: 
   return error;
 }
 
-// Preserve typed refusals and cancellation reasons while adding missing startup context.
 export function annotateStartupStateInspectionFailure(
   failure: unknown,
   pathname: string,

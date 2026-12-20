@@ -90,7 +90,6 @@ it.each([
     const config = agentConfig(["main", "worker"], "main");
     const healthyPath = fleet.agent(agentId === "main" ? "worker" : "main").path;
     const heldPath = fleet.agent(agentId).path;
-    // The shipped receipt can name reserved IDs even though reconstruction no longer does.
     runOpenClawStateWriteTransaction(
       ({ db, path: statePath }) =>
         recordLegacyMigrationReceipt(db, {
@@ -152,7 +151,13 @@ it("still refuses an unmigrated reserved store without a recovery hold", async (
   const pathname = fleet.agent("openclaw").path;
   closeDatabases();
   revokeSqliteDatabaseAdmissionsForPath(pathname);
-  execSql(pathname, `PRAGMA user_version=${supportedVersions.agent - 1};`);
+  execSql(
+    pathname,
+    `BEGIN IMMEDIATE;
+    PRAGMA user_version=${supportedVersions.agent - 1};
+    UPDATE schema_meta SET schema_version=${supportedVersions.agent - 1} WHERE meta_key='primary';
+    COMMIT;`,
+  );
   await withImmediateAdmission(async () => {
     await expect(fleet.ready(agentConfig(["main"], "main"))).rejects.toThrow(
       `uses schema version ${supportedVersions.agent - 1}`,
@@ -285,7 +290,6 @@ it("carries fleet compatibility once into bootstrap while readiness always inspe
   await withImmediateAdmission(async () => {
     await fleet.ready();
     fleet.expectInspections(fleet.paths.length);
-    // Migration admission before and under its lease must remain independent.
     await fleet.ready();
     fleet.expectInspections(fleet.paths.length);
     expect(await fleet.inspect()).toEqual(compatible);

@@ -114,9 +114,7 @@ function readApiKeyFromProfile(): string | null {
       if (value) {
         return value;
       }
-    } catch {
-      // Ignore profile read errors.
-    }
+    } catch {}
   }
   return null;
 }

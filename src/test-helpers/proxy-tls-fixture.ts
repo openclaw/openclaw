@@ -1,4 +1,3 @@
-// Public test-only material. Valid through 2126; SANs cover the fixture host and loopback.
 export const PROXY_FIXTURE_CERTIFICATE = `-----BEGIN CERTIFICATE-----
 MIIBsDCCAVagAwIBAgIUYQmcXrXXGwb7iM9LvhwniX+tYY8wCgYIKoZIzj0EAwIw
 GzEZMBcGA1UEAwwQZmlsZXMucHJveHkudGVzdDAgFw0yNjA4MjgwMDM2NDlaGA8y
@@ -20,7 +19,6 @@ export const PROXY_FIXTURE_KEY = [
   `-----END ${PRIVATE_KEY_LABEL}-----`,
 ].join("\n");
 
-// Loopback server leaf signed by the fixture CA; native clients reject a CA used as a leaf.
 export const PROXY_FIXTURE_SERVER_CERTIFICATE = `-----BEGIN CERTIFICATE-----
 MIIBhTCCASugAwIBAgIBAjAKBggqhkjOPQQDAjAbMRkwFwYDVQQDDBBmaWxlcy5w
 cm94eS50ZXN0MCAXDTI2MTAyODA1MzQ0N1oYDzIxMjYxMDA0MDUzNDQ3WjAUMRIw

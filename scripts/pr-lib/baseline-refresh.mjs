@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,12 @@ import {
   baselineProofContinuationRequest,
 } from "./correction-continuation.mjs";
 import { validateCorrectionReview } from "./correction-review-policy.mjs";
+import {
+  inspectGitObjects,
+  objectBatchBytes,
+  objectBatchCount,
+  readGitBlobs,
+} from "./git-object-batch.mjs";
 import { incomingReview } from "./incoming-review.mjs";
 import {
   evidenceReplay,
@@ -32,6 +38,98 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function git(args, options = {}) {
   return execFileSync(executable, args, { maxBuffer: Infinity, ...options });
 }
+
+function gitWithInput(args, input, options = {}) {
+  return new Promise((resolveOutput, reject) => {
+    let result;
+    let closed = false;
+    let inputClosed = false;
+    let inputComplete = false;
+    let inputError;
+    let inputKillRequested = false;
+    let status = null;
+    let signal = null;
+    let settled = false;
+    const settle = () => {
+      if (!closed || !inputClosed || !result || settled) {
+        return;
+      }
+      settled = true;
+      const inputTerminatedChild = inputKillRequested && signal === "SIGTERM";
+      const error =
+        (inputTerminatedChild ? inputError : result.error) ??
+        inputError ??
+        (!inputComplete
+          ? new Error("Git stdin closed before captured input completed.")
+          : undefined);
+      if (result.stderr?.length) {
+        process.stderr.write(result.stderr);
+      }
+      if (error) {
+        const cause = error === inputError ? result.error : inputError;
+        if (cause && cause !== error) {
+          error.cause = cause;
+        }
+        const stdout = child.pid ? result.stdout : undefined;
+        const stderr = child.pid ? result.stderr : undefined;
+        Object.assign(error, {
+          pid: child.pid ?? 0,
+          status: child.pid ? status : null,
+          signal,
+          stdout,
+          stderr,
+          output: child.pid ? [null, stdout, stderr] : null,
+        });
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolveOutput(result.stdout);
+      }
+    };
+    const child = execFile(
+      executable,
+      args,
+      { maxBuffer: Infinity, encoding: "buffer", ...options },
+      (error, stdout, stderr) => {
+        result = { error, stdout, stderr };
+        settle();
+      },
+    );
+    child.once("close", (code, childSignal) => {
+      status = code;
+      signal = childSignal;
+      closed = true;
+      settle();
+    });
+    const failInput = (error) => {
+      if (!inputError) {
+        inputError = error;
+        inputKillRequested = child.kill();
+      }
+    };
+    if (child.stdin) {
+      child.stdin.once("close", () => {
+        inputClosed = true;
+        settle();
+      });
+      child.stdin.once("error", failInput);
+      try {
+        child.stdin.end(input, (error) => {
+          if (error) {
+            failInput(error);
+          } else {
+            inputComplete = true;
+          }
+          settle();
+        });
+      } catch (error) {
+        failInput(error);
+      }
+    } else {
+      inputClosed = true;
+    }
+  });
+}
+
 const text = (...args) => decoder.decode(git(args)).trim();
 // This invocation keeps one Git executable and repository. Reuse only captured
 // bytes, never authority or signature validation; new payloads still pass Git's
@@ -41,7 +139,7 @@ const capturedHashEntries = 1024;
 const capturedHashBudget = 8 * 1024 * 1024;
 let capturedHashBytes = 0;
 
-function hash(bytes, write = false) {
+async function hash(bytes, write = false) {
   const key =
     !write && bytes.length <= capturedHashBudget ? `${bytes.length}:${digest(bytes)}` : undefined;
   const cached = key && capturedHashes.get(key);
@@ -52,9 +150,10 @@ function hash(bytes, write = false) {
   // Object writes must run even when these bytes were previously checked.
   const oid = decoder
     .decode(
-      git(["hash-object", "--no-filters", ...(write ? ["-w"] : []), "--stdin"], {
-        input: bytes,
-      }),
+      await gitWithInput(
+        ["hash-object", "--no-filters", ...(write ? ["-w"] : []), "--stdin"],
+        bytes,
+      ),
     )
     .trim();
   if (
@@ -141,7 +240,7 @@ function tree(commit) {
 
 const same = (left, right) => left?.mode === right?.mode && left?.oid === right?.oid;
 
-function entry(value) {
+function entry(value, objects) {
   if (value === null) {
     return;
   }
@@ -149,16 +248,23 @@ function entry(value) {
   if (
     !modes.has(value.mode) ||
     !oidPattern.test(value.oid) ||
-    text("cat-file", "-t", value.oid) !== "blob"
+    objects.get(value.oid)?.type !== "blob"
   ) {
     throw new Error("Invalid baseline blob or mode.");
   }
 }
 
-function resolveConflict(conflict, supplied, manifestPath) {
+async function resolveConflict(conflict, supplied, manifestPath) {
   exactKeys(supplied, ["path", "base", "source", "baseline", "resolved"]);
+  const values = [supplied.base, supplied.source, supplied.baseline];
+  if (!manifestPath) {
+    values.push(supplied.resolved);
+  }
+  const objects = await inspectGitObjects(gitWithInput, [
+    ...new Set(values.map((value) => value?.oid).filter((oid) => oidPattern.test(oid))),
+  ]);
   for (const name of ["base", "source", "baseline"]) {
-    entry(supplied[name]);
+    entry(supplied[name], objects);
     if (!same(supplied[name], conflict[name])) {
       throw new Error(`Stale ${name} resolution for ${conflict.path}.`);
     }
@@ -167,7 +273,7 @@ function resolveConflict(conflict, supplied, manifestPath) {
     return { ...conflict, resolved: null };
   }
   if (!manifestPath) {
-    entry(supplied.resolved);
+    entry(supplied.resolved, objects);
     return { ...conflict, resolved: supplied.resolved };
   }
   exactKeys(supplied.resolved, ["mode", "file", "sha256"]);
@@ -187,10 +293,104 @@ function resolveConflict(conflict, supplied, manifestPath) {
   if (createHash("sha256").update(bytes).digest("hex") !== sha256) {
     throw new Error(`Resolution bytes changed for ${conflict.path}.`);
   }
-  return { ...conflict, resolved: { mode, oid: hash(bytes, true) } };
+  return { ...conflict, resolved: { mode, oid: await hash(bytes, true) } };
 }
 
-function materialize(source, baseline, resolutions, manifestPath) {
+function planPath(path, base, candidate, main) {
+  const input = { path, base, source: candidate, baseline: main };
+  if (same(main, base) || same(main, candidate)) {
+    return { ...input, kind: "resolved", resolved: candidate };
+  }
+  if (
+    !base ||
+    !candidate ||
+    !main ||
+    [base, candidate, main].some((value) => value.mode === "120000")
+  ) {
+    return { ...input, kind: "conflict" };
+  }
+  const mode =
+    candidate.mode === base.mode
+      ? main.mode
+      : main.mode === base.mode || main.mode === candidate.mode
+        ? candidate.mode
+        : null;
+  if (mode === null) {
+    return { ...input, kind: "conflict" };
+  }
+  const oid =
+    candidate.oid === base.oid
+      ? main.oid
+      : main.oid === base.oid || main.oid === candidate.oid
+        ? candidate.oid
+        : null;
+  return oid
+    ? { ...input, kind: "resolved", resolved: { mode, oid } }
+    : { ...input, kind: "merge", mode };
+}
+
+function mergeInputReader(plans, supplied) {
+  const window = new Map();
+  return async (index) => {
+    if (!window.has(index)) {
+      const pending = [];
+      for (let next = index; next < plans.length; next++) {
+        const plan = plans[next];
+        if (next !== index && supplied.has(plan.path)) {
+          break;
+        }
+        if (plan.kind === "merge") {
+          if ((pending.length + 1) * 3 > objectBatchCount) {
+            break;
+          }
+          pending.push({ index: next, entries: [plan.baseline, plan.base, plan.source] });
+        }
+        if (supplied.has(plan.path)) {
+          break;
+        }
+      }
+      const objects = await inspectGitObjects(
+        gitWithInput,
+        pending.flatMap(({ entries }) => entries.map(({ oid }) => oid)),
+      );
+      const selected = [];
+      let bytes = 0;
+      for (const item of pending) {
+        const infos = item.entries.map(({ oid }) => objects.get(oid));
+        if (infos.some((info) => info?.type !== "blob")) {
+          if (!selected.length) {
+            return readGitBlobs(
+              gitWithInput,
+              item.entries.map(({ oid }) => objects.get(oid) ?? { oid, type: "missing", size: 0 }),
+            );
+          }
+          break;
+        }
+        const size = infos.reduce((total, info) => total + info.size, 0);
+        if (selected.length && bytes + size > objectBatchBytes) {
+          break;
+        }
+        selected.push({ index: item.index, infos });
+        bytes += size;
+        if (bytes >= objectBatchBytes) {
+          break;
+        }
+      }
+      const inputs = await readGitBlobs(
+        gitWithInput,
+        selected.flatMap(({ infos }) => infos),
+      );
+      for (const [position, item] of selected.entries()) {
+        window.set(item.index, inputs.slice(position * 3, position * 3 + 3));
+      }
+    }
+    const inputs = window.get(index);
+    window.delete(index);
+    return inputs;
+  };
+}
+
+async function materialize(source, baseline, resolutions, manifestPath) {
   const bases = text("merge-base", "--all", source, baseline).split("\n");
   if (bases.length !== 1 || !oidPattern.test(bases[0])) {
     throw new Error("Baseline refresh requires one source/baseline fork base.");
@@ -222,79 +422,66 @@ function materialize(source, baseline, resolutions, manifestPath) {
     throw new Error("Duplicate or invalid conflict resolutions.");
   }
   const supplied = new Map(resolutions.map((item) => [item.path, item]));
+  const plans = changed.map((path) =>
+    planPath(
+      path,
+      baseTree.get(path) ?? null,
+      sourceTree.get(path) ?? null,
+      baselineTree.get(path) ?? null,
+    ),
+  );
+  const readInputs = mergeInputReader(plans, supplied);
   const retained = [];
   const directory = fs.mkdtempSync(join(tmpdir(), "openclaw-pr-baseline-"));
   const env = { ...process.env, GIT_INDEX_FILE: join(directory, "index") };
   const indexGit = (args, options = {}) => git(args, { env, ...options });
+  const indexUpdates = [];
   const setEntry = (path, value) => {
     const line = value ? `${value.mode} ${value.oid}\t${path}\0` : `0 ${"0".repeat(40)}\t${path}\0`;
-    indexGit(["update-index", "-z", "--index-info"], { input: line });
+    indexUpdates.push(line);
   };
   try {
     indexGit(["read-tree", baseline]);
     const conflicts = [];
-    for (const path of changed) {
-      const base = baseTree.get(path) ?? null;
-      const candidate = sourceTree.get(path) ?? null;
-      const main = baselineTree.get(path) ?? null;
-      if (same(main, base) || same(main, candidate)) {
-        setEntry(path, candidate);
+    for (const [planIndex, plan] of plans.entries()) {
+      const { path, base, source: candidate, baseline: main } = plan;
+      if (plan.kind === "resolved") {
+        setEntry(path, plan.resolved);
         continue;
       }
-      // Absence and type changes are tree conflicts; no worktree content can
-      // decide them. Executable bits follow the same three-way equality rule.
-      let conflict =
-        !base ||
-        !candidate ||
-        !main ||
-        [base, candidate, main].some((value) => value?.mode === "120000");
-      if (!conflict) {
-        const mode =
-          candidate.mode === base.mode
-            ? main.mode
-            : main.mode === base.mode || main.mode === candidate.mode
-              ? candidate.mode
-              : null;
-        conflict = mode === null;
+      let conflict = plan.kind === "conflict";
+      if (plan.kind === "merge") {
+        const inputs = await readInputs(planIndex);
         let oid;
-        if (candidate.oid === base.oid) {
-          oid = main.oid;
-        } else if (main.oid === base.oid || main.oid === candidate.oid) {
-          oid = candidate.oid;
-        } else if (!conflict) {
-          const inputs = [main, base, candidate].map((value) =>
-            git(["cat-file", "blob", value.oid]),
-          );
-          // NUL-containing competing edits require an explicit blob resolution.
-          conflict = inputs.some((bytes) => bytes.includes(0));
+        // NUL-containing competing edits require an explicit blob resolution.
+        conflict = inputs.some((bytes) => bytes.includes(0));
+        if (!conflict) {
+          const files = ["baseline", "base", "source"].map((name, index) => {
+            const file = join(directory, name);
+            fs.writeFileSync(file, inputs[index], { mode: 0o600 });
+            return file;
+          });
+          // merge-file uses built-in Myers, without attributes/custom drivers.
+          // Explicit style also makes reconstruction independent of config.
+          const result = spawnSync(executable, ["merge-file", "--stdout", "--diff3", ...files], {
+            env,
+            maxBuffer: Infinity,
+          });
+          if (result.error) {
+            throw result.error;
+          }
+          conflict = result.status >= 1 && result.status <= 127;
+          if (result.status !== 0 && !conflict) {
+            throw new Error(
+              `Cannot replay ${path}: ${result.signal ?? decoder.decode(result.stderr)}`,
+            );
+          }
           if (!conflict) {
-            const files = ["baseline", "base", "source"].map((name, index) => {
-              const file = join(directory, name);
-              fs.writeFileSync(file, inputs[index], { mode: 0o600 });
-              return file;
-            });
-            // merge-file uses built-in Myers, without attributes/custom drivers.
-            // Explicit style also makes reconstruction independent of config.
-            const result = spawnSync(executable, ["merge-file", "--stdout", "--diff3", ...files], {
-              env,
-              maxBuffer: Infinity,
-            });
-            if (result.error) {
-              throw result.error;
-            }
-            conflict = result.status >= 1 && result.status <= 127;
-            if (result.status !== 0 && !conflict) {
-              throw new Error(
-                `Cannot replay ${path}: ${result.signal ?? decoder.decode(result.stderr)}`,
-              );
-            }
-            if (!conflict) {
-              oid = hash(result.stdout, true);
-            }
+            oid = await hash(result.stdout, true);
           }
         }
         if (!conflict) {
-          setEntry(path, { mode, oid });
+          setEntry(path, { mode: plan.mode, oid });
         }
       }
       if (!conflict) {
@@ -304,7 +491,7 @@ function materialize(source, baseline, resolutions, manifestPath) {
       conflicts.push(input);
       const resolution = supplied.get(path);
       if (resolution) {
-        const bound = resolveConflict(input, resolution, manifestPath);
+        const bound = await resolveConflict(input, resolution, manifestPath);
         retained.push(bound);
         setEntry(path, null);
         if (bound.resolved) {
@@ -324,6 +511,8 @@ function materialize(source, baseline, resolutions, manifestPath) {
         `Expected exactly the computed conflict resolutions: ${JSON.stringify(conflicts)}`,
       );
     }
+    // Git consumes these records in order, including deletion before replacement.
+    await gitWithInput(["update-index", "-z", "--index-info"], indexUpdates.join(""), { env });
     const resultTree = decoder.decode(indexGit(["write-tree"])).trim();
     if (paths(baseline, resultTree).some((path) => !changed.includes(path))) {
       throw new Error(
@@ -336,7 +525,7 @@ function materialize(source, baseline, resolutions, manifestPath) {
   }
 }
 
-function bindingAt(anchor, suppliedBytes) {
+async function bindingAt(anchor, suppliedBytes) {
   const markers = text("show", "-s", "--format=%B", anchor).match(
     /^Baseline-Refresh: ([a-f0-9]{40})$/gmu,
   );
@@ -345,7 +534,7 @@ function bindingAt(anchor, suppliedBytes) {
   }
   const oid = markers[0].slice("Baseline-Refresh: ".length);
   const bytes = suppliedBytes ?? readRegular(bindingPath);
-  if (hash(bytes) !== oid) {
+  if ((await hash(bytes)) !== oid) {
     throw new Error("Retained baseline binding differs from the signed candidate.");
   }
   const record = JSON.parse(decoder.decode(bytes));
@@ -413,7 +602,7 @@ function bindingAt(anchor, suppliedBytes) {
   }
   git(["merge-base", "--is-ancestor", record.incomingHead, record.sourceHead]);
   git(["merge-base", "--is-ancestor", record.baselineHead, record.capturedMain]);
-  const replay = materialize(record.sourceHead, record.baselineHead, record.resolutions);
+  const replay = await materialize(record.sourceHead, record.baselineHead, record.resolutions);
   if (
     replay.forkBase !== record.forkBase ||
     replay.tree !== record.tree ||
@@ -437,6 +626,14 @@ const authorityPaths = [
   ".local/prepare-sync-result.env",
   bindingPath,
 ];
+async function captureAuthority() {
+  const authority = [];
+  for (const path of authorityPaths) {
+    authority.push([path, present(path) ? await hash(readRegular(path)) : "absent"]);
+  }
+  return Object.fromEntries(authority);
+}
+
 const retiredNames = [
   "gates.env",
   "prep.env",
@@ -448,11 +645,20 @@ const retiredNames = [
 ];
 const publicationNames = ["prepare-push-result.env", "prepare-sync-result.env"];
 
-function continuationBaseline(pr, head, anchor, bindingOid, retained, incoming, review, main) {
+async function continuationBaseline(
+  pr,
+  head,
+  anchor,
+  bindingOid,
+  retained,
+  incoming,
+  review,
+  main,
+) {
   if (!oidPattern.test(main)) {
     throw new Error("Missing authenticated continuation main checkpoint.");
   }
-  const binding = bindingAt(anchor, readRegular(join(retained, "prepare-baseline.json")));
+  const binding = await bindingAt(anchor, readRegular(join(retained, "prepare-baseline.json")));
   if (
     binding.oid !== bindingOid ||
     binding.record.pr !== pr ||
@@ -466,15 +672,15 @@ function continuationBaseline(pr, head, anchor, bindingOid, retained, incoming, 
   // private canonical checkpoint, never a caller-selected or shared tracking ref.
   git(["merge-base", "--is-ancestor", binding.record.baselineHead, main]);
   if (binding.record.version === 2) {
-    retainedAuthority({ ...binding, anchor });
+    await retainedAuthority({ ...binding, anchor });
   }
   // Historical review is not current approval; continuation separately validates
   // publication lineage and the fresh incoming review before replacing authority.
   return binding.record.baselineHead;
 }
 
-function publicationLineage(pr, head, anchor, bindingOid, retained) {
-  const binding = bindingAt(anchor, readRegular(join(retained, "prepare-baseline.json")));
+async function publicationLineage(pr, head, anchor, bindingOid, retained) {
+  const binding = await bindingAt(anchor, readRegular(join(retained, "prepare-baseline.json")));
   const { record } = binding;
   if (binding.oid !== bindingOid || record.pr !== pr) {
     throw new Error("Continuation baseline identity changed.");
@@ -483,7 +689,7 @@ function publicationLineage(pr, head, anchor, bindingOid, retained) {
   exactKeys(record.authority, authorityPaths);
   // This authenticates historical publication inputs, not the old READY review.
   // Fresh incoming/candidate reviews replace authority; lost metadata is never rebuilt.
-  proofInventory([record.archive]);
+  await proofInventory([record.archive]);
   for (const name of ["prep-context.env", "correction-incoming-review.json", ...publicationNames]) {
     const expected = record.authority[`.local/${name}`];
     const path = join(record.archive, name);
@@ -491,7 +697,7 @@ function publicationLineage(pr, head, anchor, bindingOid, retained) {
       if (present(path)) {
         throw new Error(`Unexpected retained publication evidence: ${path}`);
       }
-    } else if (!oidPattern.test(expected) || hash(readRegular(path)) !== expected) {
+    } else if (!oidPattern.test(expected) || (await hash(readRegular(path))) !== expected) {
       throw new Error(`Retained publication lineage changed: ${name}`);
     }
   }
@@ -539,13 +745,11 @@ source "$1"
   ]);
 }
 
-function incomingSourceSnapshot(pr, source, reviewOid) {
+async function incomingSourceSnapshot(pr, source, reviewOid) {
   if (present(bindingPath) || present(".local/review-transition.json")) {
     throw new Error("Incoming baseline admission requires an unbound preparation source.");
   }
-  const authority = Object.fromEntries(
-    authorityPaths.map((path) => [path, present(path) ? hash(readRegular(path)) : "absent"]),
-  );
+  const authority = await captureAuthority();
   incomingSourceAuthority(pr, source, reviewOid, ".local/prep-context.env");
   git(["verify-commit", source]);
   process.stdout.write(
@@ -555,25 +759,26 @@ function incomingSourceSnapshot(pr, source, reviewOid) {
   );
 }
 
-function proofInventory(archives) {
-  return Object.fromEntries(
-    archives.map((archive) => {
-      if (
-        !/^\.local\/prep-evidence\.[A-Za-z0-9]+$/u.test(archive) ||
-        !fs.lstatSync(archive).isDirectory()
-      ) {
-        throw new Error("Invalid retained proof directory.");
-      }
-      const names = fs.readdirSync(archive).toSorted();
-      if (evidenceReplay.directories) {
-        evidenceReplay.directories[archive] = names;
-      }
-      return [
-        archive,
-        Object.fromEntries(names.map((name) => [name, hash(readRegular(join(archive, name)))])),
-      ];
-    }),
-  );
+async function proofInventory(archives) {
+  const inventory = [];
+  for (const archive of archives) {
+    if (
+      !/^\.local\/prep-evidence\.[A-Za-z0-9]+$/u.test(archive) ||
+      !fs.lstatSync(archive).isDirectory()
+    ) {
+      throw new Error("Invalid retained proof directory.");
+    }
+    const names = fs.readdirSync(archive).toSorted();
+    if (evidenceReplay.directories) {
+      evidenceReplay.directories[archive] = names;
+    }
+    const entries = [];
+    for (const name of names) {
+      entries.push([name, await hash(readRegular(join(archive, name)))]);
+    }
+    inventory.push([archive, Object.fromEntries(entries)]);
+  }
+  return Object.fromEntries(inventory);
 }
 
 function requireProofMain(record, main) {
@@ -608,7 +813,7 @@ printf '%s' "$PREP_PUBLICATION_LEASE_SHA"`,
   );
 }
 
-function validateProofSource(record, scope) {
+async function validateProofSource(record, scope, { requireSimplification = true } = {}) {
   const proof = record.proofSource;
   exactKeys(proof, [
     "sourceTree",
@@ -632,7 +837,8 @@ function validateProofSource(record, scope) {
       (record.sourceAdmission
         ? proofHostedHead(record.pr, record.sourceHead, record.archive)
         : record.incomingHead) ||
-    hash(readRegular(join(record.archive, "baseline-source-review.json"))) !== proof.sourceReviewOid
+    (await hash(readRegular(join(record.archive, "baseline-source-review.json")))) !==
+      proof.sourceReviewOid
   ) {
     throw new Error("Proof baseline source identity changed.");
   }
@@ -658,6 +864,7 @@ function validateProofSource(record, scope) {
     jsonOid: record.incomingReviewOid,
     incomingCopyOid: record.incomingReviewOid,
     forProof: true,
+    requireSimplification,
     source: proof.workflowSource,
     workflowBinding: proof.workflowBinding,
     reviewOid: proof.sourceReviewOid,
@@ -710,7 +917,7 @@ function validateProofSource(record, scope) {
   return context;
 }
 
-function completedProof(
+async function completedProof(
   pr,
   source,
   baseline,
@@ -722,7 +929,7 @@ function completedProof(
   predecessorJson,
 ) {
   const anchor = text("rev-parse", "HEAD");
-  const binding = { ...bindingAt(anchor), anchor };
+  const binding = { ...(await bindingAt(anchor)), anchor };
   const { record } = binding;
   const request = JSON.parse(continuationJson);
   const selected = record.proofSource?.continuation;
@@ -750,7 +957,7 @@ function completedProof(
     throw new Error("Completed baseline differs from the selected proof operation.");
   }
   requireProofMain(record, main);
-  const retained = retainedAuthority(binding);
+  const retained = await retainedAuthority(binding);
   if (!readRegular(".local/prep-context.env").equals(retained.boundContext)) {
     throw new Error("Completed proof baseline context changed.");
   }
@@ -759,7 +966,7 @@ function completedProof(
       continue;
     }
     if (name === "correction-incoming-review.json") {
-      if (hash(readRegular(".local/" + name)) !== record.incomingReviewOid) {
+      if ((await hash(readRegular(".local/" + name))) !== record.incomingReviewOid) {
         throw new Error("Fresh candidate incoming review changed.");
       }
     } else {
@@ -775,13 +982,13 @@ function completedProof(
     }
   }
   process.stdout.write(
-    authorityPaths
-      .map((path) => path + " " + (present(path) ? hash(readRegular(path)) : "absent"))
+    Object.entries(await captureAuthority())
+      .map(([path, oid]) => `${path} ${oid}`)
       .join("\n"),
   );
 }
 
-function prepareProofSource(
+async function prepareProofSource(
   pr,
   source,
   baseline,
@@ -801,7 +1008,7 @@ function prepareProofSource(
     );
   }
   const bytes = readRegular(reviewPath);
-  if (!oidPattern.test(reviewOid) || hash(bytes) !== reviewOid) {
+  if (!oidPattern.test(reviewOid) || (await hash(bytes)) !== reviewOid) {
     throw new Error("Selected proof source review changed.");
   }
   fs.writeFileSync(join(archive, "baseline-source-review.json"), bytes, {
@@ -809,7 +1016,7 @@ function prepareProofSource(
     mode: 0o600,
   });
   const meta = JSON.parse(readRegular(".local/pr-meta.json"));
-  const incomingReviewOid = hash(readRegular(".local/review.json"));
+  const incomingReviewOid = await hash(readRegular(".local/review.json"));
   const identities = JSON.parse(continuationJson);
   const continuation =
     identities === null
@@ -840,21 +1047,21 @@ function prepareProofSource(
     expectedHostedHead: predecessor ? proofHostedHead(pr, source, archive) : meta.headRefOid,
     continuation,
   };
-  const authority = Object.fromEntries(
-    authorityPaths.map((path) => [path, present(path) ? hash(readRegular(path)) : "absent"]),
-  );
+  const authority = await captureAuthority();
   // Reconstructed product and fixup scope excludes main changes already
   // admitted by the predecessor; those changes do not belong to this review.
-  const scope = baselineRefreshCandidate({
-    pr,
-    incoming: meta.headRefOid,
-    incomingReviewOid,
-    head: source,
-    anchor: predecessor?.head,
-    bindingOid: predecessor?.binding,
-    main,
-  }).paths;
-  validateProofSource(
+  const scope = (
+    await baselineRefreshCandidate({
+      pr,
+      incoming: meta.headRefOid,
+      incomingReviewOid,
+      head: source,
+      anchor: predecessor?.head,
+      bindingOid: predecessor?.binding,
+      main,
+    })
+  ).paths;
+  await validateProofSource(
     {
       pr,
       sourceHead: source,
@@ -887,7 +1094,7 @@ function prepareProofSource(
   );
 }
 
-function retainedAuthority(binding, metadataDirectory = ".local") {
+async function retainedAuthority(binding, metadataDirectory = ".local") {
   const { record, oid } = binding;
   exactKeys(record.authority, authorityPaths);
   if (!fs.lstatSync(record.archive).isDirectory()) {
@@ -924,7 +1131,7 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
     }
     git(["merge-base", "--is-ancestor", admission.predecessorHead, record.sourceHead]);
     predecessor = {
-      ...bindingAt(admission.predecessorHead, retained(bindingPath)),
+      ...(await bindingAt(admission.predecessorHead, retained(bindingPath))),
       anchor: admission.predecessorHead,
     };
     if (
@@ -937,14 +1144,14 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
     }
     // A proof successor inventories the original incoming metadata beside its
     // predecessor. Later continuation must replay that parent, not live metadata.
-    prior = retainedAuthority(
+    prior = await retainedAuthority(
       predecessor,
       record.version === 2 ? record.archive : metadataDirectory,
     );
     if (!context.equals(prior.boundContext)) {
       throw new Error("Successor source context does not retain its predecessor binding.");
     }
-    const inventory = proofInventory([...prior.archives, record.archive]);
+    const inventory = await proofInventory([...prior.archives, record.archive]);
     if (JSON.stringify(inventory) !== JSON.stringify(admission.evidence)) {
       throw new Error("Retained successor proof changed.");
     }
@@ -971,15 +1178,15 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
     }
     if ([".local/pr-meta.json", ".local/pr-meta.env", ".local/review.json"].includes(path)) {
       if (
-        hash(
+        (await hash(
           record.version === 2
             ? retained(path)
             : readRegular(join(metadataDirectory, path.slice(".local/".length))),
-        ) !== expected
+        )) !== expected
       ) {
         throw new Error(`Incoming authority changed: ${path}`);
       }
-    } else if (expected !== "absent" && hash(retained(path)) !== expected) {
+    } else if (expected !== "absent" && (await hash(retained(path))) !== expected) {
       throw new Error(`Retained preparation authority changed: ${path}`);
     }
   }
@@ -1004,7 +1211,7 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
   ]);
   let proofContext;
   if (record.version === 2) {
-    proofContext = validateProofSource(record, scope);
+    proofContext = await validateProofSource(record, scope, { requireSimplification: false });
   } else if (record.incomingSource) {
     incomingSourceAuthority(
       record.pr,
@@ -1017,6 +1224,7 @@ function retainedAuthority(binding, metadataDirectory = ".local") {
     const review = JSON.parse(retained(".local/correction-review.json"));
     const violations = validateReviewArtifacts({
       review,
+      requireSimplification: false,
       prMeta: {
         ...meta,
         headRefOid: record.sourceHead,
@@ -1139,7 +1347,7 @@ function checkPrepared(facts, pr, source, anchor, branch, root, lockRef, lockOid
   requireCheckout(source, anchor, branch, facts.cwd, facts.gitDir);
 }
 
-function transition(command, pr, source, anchor, branch, root, lockRef, lockOid, main) {
+async function transition(command, pr, source, anchor, branch, root, lockRef, lockOid, main) {
   const identity = [pr, source, anchor, branch, root, lockRef, lockOid];
   if (command !== "validate-transition") {
     const facts = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -1197,7 +1405,7 @@ function transition(command, pr, source, anchor, branch, root, lockRef, lockOid,
   if (bytes.toString("base64") !== journal.binding) {
     throw new Error("Invalid retained baseline binding bytes.");
   }
-  const binding = { ...bindingAt(anchor, bytes), anchor };
+  const binding = { ...(await bindingAt(anchor, bytes)), anchor };
   const { record } = binding;
   if (record.pr !== pr || record.sourceHead !== source || branch !== `pr-${pr}-prep`) {
     throw new Error("Baseline transition source or preparation branch changed.");
@@ -1205,7 +1413,7 @@ function transition(command, pr, source, anchor, branch, root, lockRef, lockOid,
   if (record.version === 2) {
     requireProofMain(record, main);
   }
-  const { context, boundContext } = retainedAuthority(binding);
+  const { context, boundContext } = await retainedAuthority(binding);
   const currentContext = readRegular(".local/prep-context.env");
   if (!currentContext.equals(context) && !currentContext.equals(boundContext)) {
     throw new Error("Preparation context changed during baseline transition.");
@@ -1217,7 +1425,7 @@ function transition(command, pr, source, anchor, branch, root, lockRef, lockOid,
     present(bindingPath) &&
     !readRegular(bindingPath).equals(binding.bytes) &&
     (!record.sourceAdmission ||
-      hash(readRegular(bindingPath)) !== record.sourceAdmission.predecessorBinding)
+      (await hash(readRegular(bindingPath))) !== record.sourceAdmission.predecessorBinding)
   ) {
     throw new Error("Baseline transition binding changed.");
   }
@@ -1277,13 +1485,22 @@ function transition(command, pr, source, anchor, branch, root, lockRef, lockOid,
   process.stdout.write(JSON.stringify(facts));
 }
 
-function checkSource(pr, source, cwd, root, lockRef, lockOid, suppliedSnapshot, suppliedGitDir) {
+async function checkSource(
+  pr,
+  source,
+  cwd,
+  root,
+  lockRef,
+  lockOid,
+  suppliedSnapshot,
+  suppliedGitDir,
+) {
   const snapshot = (suppliedSnapshot ?? fs.readFileSync(0, "utf8")).trim().split("\n");
   for (const line of snapshot) {
     const [path, expected] = line.split(" ");
     if (
       !authorityPaths.includes(path) ||
-      (present(path) ? hash(readRegular(path)) : "absent") !== expected
+      (present(path) ? await hash(readRegular(path)) : "absent") !== expected
     ) {
       throw new Error("Correction review authority changed during admission.");
     }
@@ -1303,7 +1520,7 @@ function checkSource(pr, source, cwd, root, lockRef, lockOid, suppliedSnapshot, 
   );
 }
 
-export function baselineRefreshCandidate({
+export async function baselineRefreshCandidate({
   pr,
   incoming,
   incomingReviewOid,
@@ -1319,10 +1536,10 @@ export function baselineRefreshCandidate({
     }
     return { paths: paths(incoming, head, false), baselineHead: null };
   }
-  const binding = bindingAt(anchor);
+  const binding = await bindingAt(anchor);
   if (
     binding.oid !== bindingOid ||
-    hash(readRegular(bindingPath)) !== bindingOid ||
+    (await hash(readRegular(bindingPath))) !== bindingOid ||
     binding.record.pr !== pr ||
     binding.record.incomingHead !== incoming ||
     binding.record.incomingReviewOid !== incomingReviewOid
@@ -1334,7 +1551,7 @@ export function baselineRefreshCandidate({
   if (binding.record.version === 2 && !localPreflight) {
     requireProofMain(binding.record, main);
   }
-  const retained = retainedAuthority({ ...binding, anchor });
+  const retained = await retainedAuthority({ ...binding, anchor });
   git(["merge-base", "--is-ancestor", anchor, head]);
   return {
     paths: [...retained.scope, ...paths(anchor, head)],
@@ -1417,7 +1634,7 @@ function baselineCoauthors(source, requested) {
   return coauthors;
 }
 
-function create(
+async function create(
   pr,
   source,
   baseline,
@@ -1448,8 +1665,8 @@ function create(
   let sourceAdmission;
   if (successor) {
     const [predecessorHead, predecessorBinding, sourceReviewOid, sourceTree] = successor;
-    const predecessor = { ...bindingAt(predecessorHead), anchor: predecessorHead };
-    const prior = retainedAuthority(predecessor);
+    const predecessor = { ...(await bindingAt(predecessorHead)), anchor: predecessorHead };
+    const prior = await retainedAuthority(predecessor);
     if (
       predecessor.oid !== predecessorBinding ||
       authority[bindingPath] !== predecessorBinding ||
@@ -1466,7 +1683,7 @@ function create(
       predecessorBinding,
       sourceReviewOid,
       sourceTree,
-      evidence: proofInventory([...prior.archives, archive]),
+      evidence: await proofInventory([...prior.archives, archive]),
     };
   }
   const prMeta = JSON.parse(readRegular(".local/pr-meta.json"));
@@ -1492,7 +1709,7 @@ function create(
       throw new Error("Conflict manifest does not bind this refresh.");
     }
   }
-  const replay = materialize(source, baseline, manifest?.resolutions ?? [], manifestPath);
+  const replay = await materialize(source, baseline, manifest?.resolutions ?? [], manifestPath);
   const record = {
     version: proofSource ? 2 : 1,
     ...(proofSource ? { purpose: "proof", proofSource } : {}),
@@ -1512,7 +1729,7 @@ function create(
     ...(incomingSource ? { incomingSource: true } : {}),
   };
   const bytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
-  const oid = hash(bytes);
+  const oid = await hash(bytes);
   const message = [
     "fix: refresh the reviewed correction baseline",
     "",
@@ -1522,11 +1739,9 @@ function create(
   ].join("\n");
   const anchor = decoder
     .decode(
-      git(
+      await gitWithInput(
         ["commit-tree", signer ? "--no-gpg-sign" : "-S", replay.tree, "-p", source, "-p", baseline],
-        {
-          input: message,
-        },
+        message,
       ),
     )
     .trim();
@@ -1541,7 +1756,7 @@ function create(
         signer,
         binding: bytes.toString("base64"),
         unsignedCommit: git(["cat-file", "commit", anchor]).toString("base64"),
-        evidence: proofInventory(
+        evidence: await proofInventory(
           sourceAdmission ? Object.keys(sourceAdmission.evidence) : [archive],
         ),
         cwd: fs.realpathSync("."),
@@ -1550,18 +1765,18 @@ function create(
     );
     return;
   }
-  retainedAuthority({ ...bindingAt(anchor, bytes), anchor });
+  await retainedAuthority({ ...(await bindingAt(anchor, bytes)), anchor });
   process.stdout.write(
     `${JSON.stringify({ target: anchor, binding: bytes.toString("base64"), resolutions: replay.resolutions })}\n`,
   );
 }
 
-function readSigningRequest(pr, oid) {
+async function readSigningRequest(pr, oid) {
   if (!oidPattern.test(oid)) {
     throw new Error("Invalid signing request identity.");
   }
   const bytes = readRegular(signingRequestPath(oid));
-  if (hash(bytes) !== oid) {
+  if ((await hash(bytes)) !== oid) {
     throw new Error("Signing request changed; retain the exact request and signed response.");
   }
   const request = JSON.parse(bytes);
@@ -1612,10 +1827,10 @@ function unsignedCommit(bytes) {
   return Buffer.concat([Buffer.from(result.join("\n")), bytes.subarray(separator)]);
 }
 
-function continueSigning(pr, oid, commitPath) {
+async function continueSigning(pr, oid, commitPath) {
   evidenceReplay.files = {};
   evidenceReplay.directories = {};
-  const request = readSigningRequest(pr, oid);
+  const request = await readSigningRequest(pr, oid);
   if (JSON.parse(Buffer.from(request.binding, "base64")).version === 2) {
     throw new Error("Proof baseline signing continuation is unsupported.");
   }
@@ -1626,20 +1841,23 @@ function continueSigning(pr, oid, commitPath) {
   // Import only a dangling complete object. No ref or preparation authority can
   // change until signature, retained proof and fresh live authority all pass.
   const target = decoder
-    .decode(git(["hash-object", "-t", "commit", "-w", "--stdin"], { input: signed }))
+    .decode(await gitWithInput(["hash-object", "-t", "commit", "-w", "--stdin"], signed))
     .trim();
   git(["verify-commit", target]);
   if (text("show", "-s", "--format=%GF", target) !== request.signer) {
     throw new Error("Signed commit does not match the requested signing key.");
   }
-  const binding = { ...bindingAt(target, Buffer.from(request.binding, "base64")), anchor: target };
+  const binding = {
+    ...(await bindingAt(target, Buffer.from(request.binding, "base64"))),
+    anchor: target,
+  };
   if (binding.record.version === 2) {
     throw new Error("Proof baseline signing continuation is unsupported.");
   }
-  const retained = retainedAuthority(binding);
+  const retained = await retainedAuthority(binding);
   if (
     binding.record.pr !== pr ||
-    JSON.stringify(proofInventory(retained.archives)) !== JSON.stringify(request.evidence)
+    JSON.stringify(await proofInventory(retained.archives)) !== JSON.stringify(request.evidence)
   ) {
     throw new Error("Signing request retained evidence changed.");
   }
@@ -1667,8 +1885,8 @@ function continueSigning(pr, oid, commitPath) {
     }
     state = "complete";
   }
-  const snapshot = authorityPaths
-    .map((path) => `${path} ${present(path) ? hash(readRegular(path)) : "absent"}`)
+  const snapshot = Object.entries(await captureAuthority())
+    .map(([path, blobOid]) => `${path} ${blobOid}`)
     .join("\n");
   if (
     state === "source" &&
@@ -1697,7 +1915,7 @@ function continueSigning(pr, oid, commitPath) {
   );
 }
 
-function checkSigning(pr, root, lockRef, lockOid) {
+async function checkSigning(pr, root, lockRef, lockOid) {
   const facts = JSON.parse(fs.readFileSync(0, "utf8"));
   for (const [path, expected] of Object.entries(facts.files)) {
     if ((present(path) ? digest(readRegular(path)) : null) !== expected) {
@@ -1713,7 +1931,7 @@ function checkSigning(pr, root, lockRef, lockOid) {
     requireOperationOwner(pr, root, lockRef, lockOid);
     requireCheckout(facts.source, facts.target, `pr-${pr}-prep`, facts.cwd, facts.gitDir);
   } else {
-    checkSource(
+    await checkSource(
       pr,
       facts.state === "complete" ? facts.target : facts.source,
       facts.cwd,
@@ -1734,19 +1952,19 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         JSON.stringify(additionalCoauthors(JSON.parse(decoder.decode(readRegular(args[0]))))),
       );
     } else if (command === "continuation-baseline" && args.length === 8) {
-      process.stdout.write(continuationBaseline(Number(args[0]), ...args.slice(1)));
+      process.stdout.write(await continuationBaseline(Number(args[0]), ...args.slice(1)));
     } else if (command === "publication-lineage" && args.length === 5) {
-      publicationLineage(Number(args[0]), ...args.slice(1));
+      await publicationLineage(Number(args[0]), ...args.slice(1));
     } else if (command === "incoming-source-snapshot" && args.length === 3) {
-      incomingSourceSnapshot(Number(args[0]), ...args.slice(1));
+      await incomingSourceSnapshot(Number(args[0]), ...args.slice(1));
     } else if (command === "completed-proof" && args.length === 9) {
-      completedProof(Number(args[0]), ...args.slice(1));
+      await completedProof(Number(args[0]), ...args.slice(1));
     } else if (command === "proof-source" && args.length === 11) {
-      prepareProofSource(Number(args[0]), ...args.slice(1));
+      await prepareProofSource(Number(args[0]), ...args.slice(1));
     } else if (command === "create-proof" && args.length === 10) {
       const predecessor = JSON.parse(args[9]);
       const proof = JSON.parse(args[7]);
-      create(
+      await create(
         Number(args[0]),
         ...args.slice(1, 7),
         predecessor
@@ -1757,11 +1975,11 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         JSON.parse(args[8]),
       );
     } else if (command === "create" && args.length === 7) {
-      create(Number(args[0]), ...args.slice(1));
+      await create(Number(args[0]), ...args.slice(1));
     } else if (command === "create-successor" && args.length === 11) {
-      create(Number(args[0]), ...args.slice(1, 7), args.slice(7));
+      await create(Number(args[0]), ...args.slice(1, 7), args.slice(7));
     } else if (command === "create-signing-request" && [8, 12].includes(args.length)) {
-      create(
+      await create(
         Number(args[0]),
         ...args.slice(1, 7),
         args.length === 12 ? args.slice(7, 11) : undefined,
@@ -1785,12 +2003,12 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       const request = JSON.parse(bytes);
       const record = JSON.parse(Buffer.from(request.binding, "base64"));
       if (
-        JSON.stringify(proofInventory(Object.keys(request.evidence))) !==
+        JSON.stringify(await proofInventory(Object.keys(request.evidence))) !==
         JSON.stringify(request.evidence)
       ) {
         throw new Error("Retained proof changed before sealing the signing request.");
       }
-      checkSource(
+      await checkSource(
         Number(args[0]),
         record.sourceHead,
         request.cwd,
@@ -1800,15 +2018,15 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
           .join("\n"),
         request.gitDir,
       );
-      const oid = hash(bytes);
+      const oid = await hash(bytes);
       fs.writeFileSync(signingRequestPath(oid), bytes, { flag: "wx", mode: 0o600 });
       process.stdout.write(oid);
     } else if (command === "continue-signing" && args.length === 3) {
-      continueSigning(Number(args[0]), ...args.slice(1));
+      await continueSigning(Number(args[0]), ...args.slice(1));
     } else if (command === "check-signing" && args.length === 4) {
-      checkSigning(Number(args[0]), ...args.slice(1));
+      await checkSigning(Number(args[0]), ...args.slice(1));
     } else if (command === "check-source" && args.length === 6) {
-      checkSource(Number(args[0]), ...args.slice(1));
+      await checkSource(Number(args[0]), ...args.slice(1));
     } else if (
       [
         "validate-transition",
@@ -1818,7 +2036,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       ].includes(command) &&
       [7, 8].includes(args.length)
     ) {
-      transition(command, Number(args[0]), ...args.slice(1));
+      await transition(command, Number(args[0]), ...args.slice(1));
     } else {
       throw new Error("Invalid baseline refresh operation.");
     }

@@ -1,4 +1,3 @@
-// Commander registration for onboard setup flags and lazy onboard runtime execution.
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { Option, type Command } from "commander";
 import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-options.js";
@@ -53,7 +52,6 @@ function resolveRecommendationAgentOption(command: Command): string | undefined 
   );
 }
 
-// Provider manifests can add auth flags; keep duplicate CLI aliases out of Commander.
 const seenCliFlags = new Set<string>();
 const ONBOARD_AUTH_FLAGS: ReturnType<typeof resolveProviderOnboardAuthFlags> = [];
 for (const flag of resolveProviderOnboardAuthFlags()) {
@@ -113,8 +111,8 @@ export function registerOnboardAuthOptions(command: Command): Command {
       "--custom-compatibility <mode>",
       "Custom provider API compatibility: openai|openai-responses|anthropic (default: openai)",
     )
-    .option("--custom-image-input", "Mark the custom provider model as image-capable")
-    .option("--custom-text-input", "Mark the custom provider model as text-only");
+    .option("--custom-image-input", "Mark the custom or oMLX model as image-capable")
+    .option("--custom-text-input", "Mark the custom or oMLX model as text-only");
 }
 
 export function registerOnboardGatewayOptions(command: Command): Command {
@@ -221,7 +219,6 @@ export async function runOnboardCommand(
     tailscale: opts.tailscale as OnboardOptions["tailscale"],
     reset: Boolean(opts.reset),
     resetScope: opts.resetScope as OnboardOptions["resetScope"],
-    // Explicit --skip-daemon wins over either install-daemon flag.
     installDaemon:
       command.getOptionValueSource("skipDaemon") === "cli"
         ? false
@@ -363,11 +360,20 @@ export function registerOnboardCommand(program: Command): void {
           );
           return;
         }
+        if (opts.agentName !== undefined) {
+          const { validateFirstOnboardingAgentName } =
+            await import("../../commands/onboard-agent.js");
+          const agentNameError = validateFirstOnboardingAgentName(opts.agentName);
+          if (agentNameError) {
+            rejectOption(`Invalid --agent-name: ${agentNameError}`);
+            return;
+          }
+        }
         if (opts.nonInteractive && opts.acceptRisk !== true) {
           rejectOption(
             [
               "Non-interactive setup requires explicit risk acknowledgement.",
-              "Read: https://docs.openclaw.ai/security",
+              "Read: https://docs.openclaw.ai/gateway/security",
               `Re-run with: ${formatCliCommand("openclaw onboard --modern --non-interactive --accept-risk ...")}`,
             ].join("\n"),
           );

@@ -202,7 +202,6 @@ it("keeps archived incognito rows private and retires captures when their sessio
     });
     const internalScope = { agentId: "main", storePath, ...internal };
     await sessions.replaceSessionEntry(internalScope, { ...entry, sessionId: internal.sessionId });
-    // Exact internal readers may address their private row; discovery must not.
     expect(findKeys(rows, internalScope)).toEqual([internal.sessionKey]);
     expect(
       findKeys(rows, { agentId: "main", sessionId: internal.sessionId, federated: true }),

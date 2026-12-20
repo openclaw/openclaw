@@ -1,16 +1,11 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { QuestionWaitAnswerResult } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../../test/helpers/promise.js";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
+import { createTestCheckpoint, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { expectPendingQuestionAnswerClaimable } from "../../agents/harness/gateway-question-claim.test-support.js";
 import {
   QuestionAnswerUnconfirmedError,
@@ -109,7 +104,6 @@ describe("question response custody through reply adoption", () => {
         expect(queueMessage).not.toHaveBeenCalled();
         operation.complete();
       });
-      // The creator callback retains real execution custody until it returns.
       await withinTest(firstEntered.promise, signal);
       expect(followup).toHaveBeenCalledOnce();
       expect(followup.mock.calls[0]?.[0].prompt).toBe("first input");
@@ -123,7 +117,7 @@ describe("question response custody through reply adoption", () => {
       releaseFirst.resolve();
       await Promise.allSettled(followup.mock.results.map((result) => result.value));
       clearAgentRunContext("accepted-backing-work");
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
     }
   });
 
@@ -131,7 +125,7 @@ describe("question response custody through reply adoption", () => {
     const key = "agent:main:waiting-steer-abort";
     const first = createQueueTestRun({ prompt: "first input", messageId: "first-input" });
     await withQuestionCreator(key, first, async (operation, fingerprint) => {
-      const backendEntered = createDeferred();
+      const backendEntered = createTestCheckpoint();
       const firstOutcome = createDeferred();
       const firstAdopted = vi.fn(async () => {});
       const firstAbandoned = vi.fn();
@@ -156,7 +150,6 @@ describe("question response custody through reply adoption", () => {
       };
       const queueMessage = vi.fn((_message: string) => {
         backendEntered.resolve();
-        // No acceptance callback yet: the next parked input must wait for this outcome.
         return firstOutcome.promise;
       });
       attachSteerBackend(operation, fingerprint, {
@@ -166,11 +159,7 @@ describe("question response custody through reply adoption", () => {
       const firstSteer = startSteer(key, first, operation, followup);
       let waitingSteer: ReturnType<typeof startSteer> | undefined;
       try {
-        await awaitGateBeforeSettlement(
-          backendEntered.promise,
-          firstSteer,
-          "first steer did not reach backend injection",
-        );
+        await backendEntered.waitBefore(firstSteer, "first steer did not reach backend injection");
         waitingSteer = startSteer(key, second, operation, followup);
         await secondDeferred.promise;
         source.abort(new Error("cancel source waiting for predecessor acceptance"));
@@ -194,7 +183,7 @@ describe("question response custody through reply adoption", () => {
       } finally {
         firstOutcome.resolve();
         await Promise.allSettled([firstSteer, waitingSteer]);
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
   });
@@ -206,7 +195,7 @@ describe("question response custody through reply adoption", () => {
       const run = createQueueTestRun({ prompt: text, messageId: `accepted-${confirmation}` });
       await withQuestionCreator(key, run, async (operation, fingerprint) => {
         const source = new AbortController();
-        const accepted = createDeferred();
+        const accepted = createTestCheckpoint();
         const delivery = createDeferred<void | ReplyBackendQueueMessageResult>();
         const adopted = vi.fn(async () => {});
         const abandoned = vi.fn();
@@ -245,15 +234,10 @@ describe("question response custody through reply adoption", () => {
             false,
           );
         try {
-          await awaitGateBeforeSettlement(
-            accepted.promise,
-            adoption,
-            "steering finished before backend acceptance",
-          );
+          await accepted.waitBefore(adoption, "steering finished before backend acceptance");
           if (confirmation !== "backend-error") {
             source.abort(new Error("source released while accepted input awaits confirmation"));
           }
-          // The injection owner still holds this input; cancellation must not make it replayable.
           expectNotCalled(abandoned, settled, adopted);
           expect(tryDuplicate()).toBe(false);
           expect(followup).not.toHaveBeenCalled();
@@ -274,7 +258,6 @@ describe("question response custody through reply adoption", () => {
               false,
             ),
           ).toBe(true);
-          // An ordinary source's sweep must also respect the parked injection owner.
           siblingSource.abort();
           await captureSessionControllerSourceSettlement(sibling.controllerInput!);
           expect(siblingSettled).toHaveBeenCalledOnce();
@@ -302,7 +285,7 @@ describe("question response custody through reply adoption", () => {
             });
             expect(result).toMatchObject({
               isError: true,
-              text: errorMessage,
+              text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
             });
           }
           expect(adopted).toHaveBeenCalledOnce();
@@ -313,7 +296,7 @@ describe("question response custody through reply adoption", () => {
         } finally {
           delivery.resolve();
           await adoption.catch(() => undefined);
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
         }
       });
     },
@@ -326,11 +309,10 @@ describe("question response custody through reply adoption", () => {
       const first = createQueueTestRun({ prompt: "first", messageId: "first" });
       const abandoned = vi.fn();
       const followup = vi.fn(async (_run: FollowupRun) => {});
-      onTestFinished(() => void clearSessionQueues([key]));
+      onTestFinished(() => void clearSessionQueues([key], "reset"));
       const wait = (gate: PromiseLike<unknown>, work: PromiseLike<unknown>, message: string) =>
-        withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+        waitForGate(gate, work, message, signal);
       await withQuestionCreator(key, first, async (operation, fingerprint) => {
-        // Construct before either call binds its immutable controller input.
         const second: FollowupRun = { ...first, prompt: "second", messageId: "second" };
         const accepted = createDeferred();
         const nativeOutcome = createDeferred<void | ReplyBackendQueueMessageResult>();
@@ -369,7 +351,6 @@ describe("question response custody through reply adoption", () => {
             secondSteer,
             "second steer ended before backend injection",
           );
-          // Native acceptance releases the next input; commit can depend on later input.
           expect(queueMessage.mock.calls.map(([message]) => message)).toEqual(["first", "second"]);
           expect(first.controllerInput?.phase).toBe("injecting");
           await expect(secondSteer).resolves.toBe("handled");
@@ -399,7 +380,6 @@ describe("question response custody through reply adoption", () => {
           await Promise.allSettled([firstSteer, secondSteer]);
         }
       });
-      // The creator retains execution custody until its callback returns.
       await withinTest(captureSessionControllerSourceSettlement(first.controllerInput!), signal);
       expect(followup.mock.calls.map(([run]) => run)).toEqual(
         outcome === "withdrawn" ? [first] : [],
@@ -415,7 +395,6 @@ describe("question response custody through reply adoption", () => {
     "permission",
     "sender",
     "source-closure",
-    "operator-source",
     "legacy-dispatcher",
   ] as const;
   it.each(questionSourceAuthorityChanges)(
@@ -427,19 +406,6 @@ describe("question response custody through reply adoption", () => {
       run.run.traceAuthorized = true;
       run.run.messageProvider = "webchat";
       run.run.config = { tools: { toolsBySender: { "*": { allow: [] } } } };
-      let operatorCurrent = true;
-      if (change === "operator-source") {
-        run.operatorAuthority = createTestOperatorAuthority({
-          profileId: "guest",
-          scopes: ["operator.write"],
-          source: {},
-          assertCurrent: () => {
-            if (!operatorCurrent) {
-              throw new Error("original operator authority revoked");
-            }
-          },
-        });
-      }
       await withQuestionCreator(key, run, async (operation) => {
         const source = new AbortController();
         const committed = vi.fn();
@@ -451,9 +417,6 @@ describe("question response custody through reply adoption", () => {
             await Promise.resolve();
             if (change === "source-closure") {
               source.abort();
-            }
-            if (change === "operator-source") {
-              operatorCurrent = false;
             }
             if (authority.kind === "source-bound") {
               authority.assertCurrent();
@@ -479,7 +442,6 @@ describe("question response custody through reply adoption", () => {
           turnAdoptionLifecycle: { onAdopted: adopted, onSettled: settled },
           run: {
             ...run.run,
-            // A next-turn route never replaces the still-active question creator.
             provider: "next-provider",
             model: "next-model",
             senderIsOwner: change !== "sender",
@@ -546,7 +508,6 @@ describe("question response custody through reply adoption", () => {
       let answerOutcome: Promise<unknown> | undefined;
       try {
         await withQuestionCreator(key, first, async (operation, fingerprint) => {
-          // Construct both sources before either is bound to its controller input.
           const second: FollowupRun = { ...first, prompt: "next input", messageId: "v1-second" };
           const question = { header: "Answer", question: "Continue?", isOther: true, options: [] };
           claim = registerPendingAgentQuestion({
@@ -626,7 +587,7 @@ describe("question response custody through reply adoption", () => {
         await answerOutcome;
         claim?.dispose();
         await Promise.allSettled(followup.mock.results.map((result) => result.value));
-        clearSessionQueues([key]);
+        clearSessionQueues([key], "reset");
       }
     });
     expect(getSessionControllerOperation(key)).toBeUndefined();

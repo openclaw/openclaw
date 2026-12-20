@@ -48,9 +48,19 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     agentId,
     sessionKey,
     sessionId: sessionKey,
+    storePath: "/synthetic/sessions.json",
     generation: "test",
   }),
-  enqueueSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Process tests own receipt cancellation, not session-turn batching.
+vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
+  enqueueBatchedSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
+vi.mock("../sessions/owed.js", () => ({
+  owe: async () => {},
+  readPendingOwed: async () => undefined,
+  withhold: async () => {},
 }));
 
 vi.mock("../infra/system-events.js", () => ({
@@ -136,8 +146,6 @@ function captureCompletions(sessionKey?: string) {
 }
 
 function prepareSuspension(requestId: string) {
-  // This test owns only the background-exec registry. Other process-global
-  // activity counters may legitimately stay busy in the non-isolated suite.
   const inspect = inspectors({ getBackgroundExecSessions: getActiveBackgroundExecSessionCount });
   return prepareGatewaySuspend({
     requestId,
@@ -489,8 +497,6 @@ describe("runExecProcess PTY fallback", () => {
     await nextImmediate();
 
     const event = expectDefined(events[0], "Expected exec process completed event");
-    // The payload stays untrusted, but exporters need the ambient trace context marked
-    // OpenClaw-owned or the exec span cannot be nested under the run that spawned it.
     expect(metadata.get(event)).toMatchObject({ trusted: false, trustedTraceContext: true });
     expect(event).toMatchObject({
       type: "exec.process.completed",
@@ -518,7 +524,6 @@ describe("runExecProcess Gateway credential withholding", () => {
   async function launchAfterReload(requestedNewValue?: string) {
     vi.stubEnv("OLD_HOOK_TOKEN", "synthetic-old-hook-token");
     vi.stubEnv("NEW_HOOK_TOKEN", "synthetic-new-hook-token");
-    // Prepare while hooks.token still references OLD_HOOK_TOKEN.
     setGatewayCredentialEnvKeys("hooks.token", ["OLD_HOOK_TOKEN"]);
     const prepared = sanitizeHostExecEnv({
       overrides: requestedNewValue ? { NEW_HOOK_TOKEN: requestedNewValue } : undefined,
@@ -533,7 +538,6 @@ describe("runExecProcess Gateway credential withholding", () => {
     const handle = await runTestExecProcess({
       env: prepared,
       workdir: process.cwd(),
-      // Approval revalidation is the last await before launch; hooks.token reloads here.
       beforeSpawn: async () => {
         setGatewayCredentialEnvKeys("hooks.token", ["NEW_HOOK_TOKEN"]);
         return undefined;
@@ -559,12 +563,7 @@ describe("runExecProcess Gateway credential withholding", () => {
 
 it.each([
   ["empty timeout", undefined, undefined],
-  [
-    "UTF-16 tail boundary",
-    // The retained tail (this fixture's 1,000-char cap) starts inside the emoji's surrogate pair.
-    `${"a".repeat(101)}🎉${"b".repeat(999)}`,
-    "b".repeat(999),
-  ],
+  ["UTF-16 tail boundary", `${"a".repeat(101)}🎉${"b".repeat(999)}`, "b".repeat(999)],
 ] as const)("preserves timeout notification policy for %s", async (_name, stdout, head) => {
   supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) =>
     managedExit(
@@ -607,7 +606,6 @@ it.each([
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
     expect(message).not.toMatch(loneSurrogate);
     expect(message).not.toContain("�");
-    // The 1,000-char retention cap dropped the start; the output file still has it.
     expect(message).toContain(head);
     const [, file] = /\nFull output: (\S+) \(1104 bytes\)\n/.exec(message) ?? [];
     expect(await fs.readFile(file!, "utf8")).toBe(stdout);

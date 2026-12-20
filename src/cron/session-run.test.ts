@@ -138,7 +138,6 @@ function restoredSource(): RestoredGatewayOperatorAuthority {
     authority: createTestOperatorAuthority({
       profileId: "requester",
       scopes: ["operator.read"],
-      assertCurrent() {},
     }),
     authenticatedUserProfile: {
       profileId: "requester",
@@ -147,8 +146,6 @@ function restoredSource(): RestoredGatewayOperatorAuthority {
       hasAvatar: false,
       updatedAt: 0,
     },
-    automationAdmin: true,
-    controlUiAdmin: false,
     release: vi.fn(),
   };
 }
@@ -282,7 +279,7 @@ describe("scheduled session prompts", () => {
           sessionKey: prepared.sessionKey,
           notices: await prepareAutomationSystemEvents(
             prepared.sessionKey,
-            prepared.job.id,
+            prepared.job,
             prepared.job.state.runningAtMs,
           ),
           scratch: {
@@ -382,11 +379,10 @@ describe("scheduled session prompts", () => {
           expect(prompt).not.toContain("Use the message tool");
           expect(prompt).not.toContain("Message delivery destination metadata");
         }
-      } else if (messageToolAvailable) {
-        expect(prompt).toContain("Message-only channel formatting");
-        expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(prompt).toBe(candidatePrompt);
+        expect(prompt).toBe(
+          `${candidatePrompt}\n\nYour final reply appears in this conversation. No separate notification is sent.${messageToolAvailable ? "\n\nMessage-only channel formatting" : ""}`,
+        );
       }
     },
   );
@@ -497,12 +493,11 @@ describe("scheduled session execution custody", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(triggerTimeout).not.toHaveBeenCalled();
       options.scheduledAutomation?.onLaneWait?.({ waiting: false });
-      // The controller has the turn, but workspace/account preparation never finishes.
       await vi.advanceTimersByTimeAsync(59_999);
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: isolated agent setup timed out before runner start",
+        "cron: agent setup timed out before runner start — check this automation's run history for a later attempt before retrying.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });
@@ -527,7 +522,6 @@ describe("scheduled session execution custody", () => {
     await accepted.promise;
     expect(source.release).not.toHaveBeenCalled();
     expect(options.scheduledAutomation?.operatorAuthority).toBe(source.authority);
-    expect(options.scheduledAutomation?.automationAdmin).toBe(true);
     expect(options.scheduledAutomation?.admissionSource).toBe("requester-schedule");
     options.scheduledAutomation?.onExecutionStarted?.({
       runId: "scheduled-run",

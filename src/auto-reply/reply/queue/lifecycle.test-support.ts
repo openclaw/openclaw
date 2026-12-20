@@ -33,7 +33,7 @@ export function queueFixture(mode: QueueSettings["mode"]) {
     },
     settle: (run: FollowupRun) => captureSessionControllerSourceSettlement(run.controllerInput!),
     clear: (run: FollowupRun) =>
-      clearSessionQueues([fixture.key], undefined, [run.controllerInput!]),
+      clearSessionQueues([fixture.key], "reset", undefined, [run.controllerInput!]),
     release: () => releases.splice(0).forEach((release) => release()),
     gate() {
       const entered = createDeferredCore();
@@ -61,7 +61,7 @@ export function queueFixture(mode: QueueSettings["mode"]) {
       }
     } finally {
       fixture.release();
-      clearFollowupQueue(fixture.key);
+      clearFollowupQueue(fixture.key, "reset");
       vi.useRealTimers();
     }
   });

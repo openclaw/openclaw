@@ -1,4 +1,3 @@
-// Owner-only People projection; no proof keys or service lifecycle state is owned here.
 import {
   isAdmitted,
   type IrohEndpointKey,
@@ -17,8 +16,7 @@ import type { OpenClawIdEffects } from "./service.js";
 
 export async function readOwnerLinkStatus(params: {
   enabled: boolean;
-  /** Probe whether roles that require a sandbox can start one (People page only). */
-  includeSandboxReadiness?: true;
+  includeRoleReadiness?: true;
   getAuthority: () => Promise<OpenClawIdAuthority>;
   getEffects: () => Promise<OpenClawIdEffects> | undefined;
   lastPublish: PublishOutcome | undefined;
@@ -28,9 +26,6 @@ export async function readOwnerLinkStatus(params: {
   >;
 }) {
   const { enabled, getAuthority, getEffects, lastPublish, publicationRetry } = params;
-  // Members for the owner's People page: role, the name and email OpenClaw ID
-  // reported when they joined by invite (display only), when the owner approved
-  // them (seconds), and each device key's live activity read from this Gateway.
   const describeMembers = async (
     members: Record<string, MemberRecord>,
     approvedAt: StoredClaw["member_approved_at"],
@@ -77,8 +72,11 @@ export async function readOwnerLinkStatus(params: {
   const members = state ? await describeMembers(state.members, record?.member_approved_at) : [];
   const cfg = getRuntimeConfigSnapshot() ?? undefined;
   const definitions = cfg?.gateway?.roles?.definitions ?? {};
-  const sandboxReadiness = params.includeSandboxReadiness
+  const sandboxReadiness = params.includeRoleReadiness
     ? (await import("./sandbox-availability.js")).createRoleSandboxReadinessCheck(cfg)
+    : undefined;
+  const codeModeReadiness = params.includeRoleReadiness
+    ? (await import("./participant-code-mode.js")).readRoleCodeModeReadiness
     : undefined;
   const defined = (name: string) => Object.hasOwn(definitions, name);
   return {
@@ -95,14 +93,34 @@ export async function readOwnerLinkStatus(params: {
             requiresSandbox && sandboxReadiness
               ? await sandboxReadiness(definition.agents)
               : undefined;
-          return {
+          const codeMode =
+            definition.sessions.maxInvitedAccess === "send" && codeModeReadiness
+              ? codeModeReadiness(cfg, definition.agents)
+              : undefined;
+          const role: {
+            name: string;
+            defined: true;
+            sessions: typeof definition.sessions.others;
+            maxInvitedAccess?: typeof definition.sessions.maxInvitedAccess;
+            invitedPermission?: typeof definition.sessions.invitedPermission;
+            requiresSandbox: boolean;
+            sandbox: typeof sandbox;
+            codeMode: typeof codeMode;
+            admin: boolean;
+          } = {
             name,
-            defined: true as const,
+            defined: true,
             sessions: definition.sessions.others,
             requiresSandbox,
             sandbox,
+            codeMode,
             admin: definition.scopes.includes("operator.admin"),
           };
+          if (definition.sessions.maxInvitedAccess !== undefined) {
+            role.maxInvitedAccess = definition.sessions.maxInvitedAccess;
+            role.invitedPermission = definition.sessions.invitedPermission ?? "workspace";
+          }
+          return role;
         }),
     ),
     linked: Boolean(state),
@@ -110,7 +128,6 @@ export async function readOwnerLinkStatus(params: {
     hostname: record?.hostname ?? undefined,
     rootPub: state?.anchor.root_pub,
     seq: state?.seq,
-    // The machine keys the stored binding names, and how far Discovery has caught up.
     binding: record?.binding
       ? {
           bindingSeq: record.binding.body.binding_seq,
@@ -142,7 +159,6 @@ export async function readOwnerLinkStatus(params: {
         ownerDevice: node.owner_device,
       })),
     nodeInvites: await listNodeInviteViews(record, Math.floor(Date.now() / 1000)),
-    // After a restart, the last publication recorded with the claw stands in.
     publication:
       (lastPublish?.state === "failed"
         ? { ...lastPublish, retryAt: publicationRetry.nextRetryAt() }

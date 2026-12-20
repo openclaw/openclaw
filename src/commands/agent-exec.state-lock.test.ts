@@ -48,7 +48,6 @@ const success = () => ({ payloads: [{ text: "done", mediaUrl: null }], meta: { d
 function stateFixture() {
   return { stateDir: tempDirs.make("openclaw-agent-exec-lock-") };
 }
-/** The --state-dir owner is this process while it holds custody. */
 async function expectOwner(stateDir: string, held: boolean) {
   const env = {
     ...process.env,
@@ -233,7 +232,6 @@ it("closes temporary databases before removal and preserves independent handles"
   const remove = fs.rm.bind(fs);
   const removed = vi.spyOn(fs, "rm").mockImplementation(async (pathname, options) => {
     if (pathname === runStateDir) {
-      // Refuse the destructive step if the command has not settled native ownership.
       expect(handles).toHaveLength(2);
       expect(handles.every((handle) => !handle.isOpen)).toBe(true);
       expect(independent.db.isOpen).toBe(true);

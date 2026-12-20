@@ -1,10 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  loadConfig,
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
-} from "./config.js";
+import { loadConfig, clearRuntimeConfigSnapshot, getRuntimeConfigSnapshot } from "./config.js";
 import {
   resolveConfiguredTalkRealtimeProviderId,
   resolveConfiguredTalkSpeechProviderId,
@@ -14,7 +9,6 @@ import { withTempHomeConfig } from "./test-helpers.js";
 describe("talk config validation fail-closed behavior", () => {
   beforeEach(() => {
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     vi.restoreAllMocks();
   });
 

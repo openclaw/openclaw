@@ -9,8 +9,6 @@ const markdown = createDocsMarkdown({ html: false });
 const callouts = new Set(["Note", "Warning", "Tip", "Info", "Check", "Say", "Banner", "Update"]);
 const wrappers = new Set(["AccordionGroup", "Accordion", "details", ...callouts]);
 
-// Reviewed public navigation copy. Only the version varies; the mirror changes
-// this presentation paragraph without rewriting the release story below it.
 export function releaseDocsNavigation(version) {
   requireVersion(version);
   return {
@@ -58,8 +56,6 @@ function readSources(rootDir, sources) {
   });
 }
 
-// Length framing binds exact bytes and order, independently of platform newlines.
-// The marker records provenance only: it is never publication or editorial approval.
 function releaseDocsSourceDigest(entries) {
   const digest = createHash("sha256").update(`${releaseDocsMirrorMarker}\0`);
   for (const { source, bytes } of entries) {
@@ -81,8 +77,6 @@ function docsUrl(href, source) {
   return url.href;
 }
 
-// CommonMark identifies code before any source edits. Inline code is held as well;
-// source prose and Markdown syntax are otherwise retained instead of reserialized.
 function holdInlineCode(line) {
   const held = [];
   let prefix = "OPENCLAWMIRRORLITERAL";
@@ -350,7 +344,6 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
     if (/^\s*(?:import|export)\s|\{\/\*/.test(text)) {
       fail(index, "unsupported executable MDX construct");
     }
-    // Native inline HTML is retained; URL attributes become portable as well.
     text = expandLinks(text, source);
     text = text.replace(
       /<(\/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/g,

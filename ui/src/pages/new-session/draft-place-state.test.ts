@@ -77,21 +77,47 @@ function pendingRepository(preference: NewSessionPreference) {
   return { ...fixture, discovery };
 }
 
+it("submits the same isolated checkout for a remembered preference and a new selection", async () => {
+  const submit = async (remembered: boolean) => {
+    const { state, browser, discovery } = pendingRepository({ worktree: remembered });
+    try {
+      state.adoptAgentDefaults();
+      discovery.resolve(GIT);
+      await repositoryReady(state);
+      expect(state.worktree).toBe(remembered);
+      if (!remembered) {
+        state.selectWorktree(true);
+      }
+      return createParams(state, "Inspect");
+    } finally {
+      state.modelControl.reset();
+      browser.disconnect();
+    }
+  };
+  const restored = await submit(true);
+  expect(restored).toMatchObject({ worktree: true });
+  expect(await submit(false)).toEqual(restored);
+});
+
 it("shows and submits New worktree for a restored managed clone folder", async () => {
-  const { state, request, readPreference } = createRepositoryFixture();
+  const { state, request, readPreference, browser } = createRepositoryFixture();
   const folder = "/workspace/managed-clone";
   readPreference.mockReturnValue({ workspace: "/workspace", folder, worktree: false });
   request.mockImplementation(async (method) =>
     method === "fs.listDir" ? { path: folder, entries: [] } : { ...GIT, requiresWorktree: true },
   );
 
-  state.adoptAgentDefaults();
-  await repositoryReady(state);
-
-  expect(state.currentCheckoutUnavailableReason).toBe(
-    "Use an isolated worktree for this project and agent",
-  );
-  expect(createParams(state, "Inspect the clone")).toMatchObject({ cwd: folder, worktree: true });
+  try {
+    state.adoptAgentDefaults();
+    await repositoryReady(state);
+    expect(state.currentCheckoutUnavailableReason).toBe(
+      "Use an isolated worktree for this project and agent",
+    );
+    expect(createParams(state, "Inspect the clone")).toMatchObject({ cwd: folder, worktree: true });
+  } finally {
+    state.modelControl.reset();
+    browser.disconnect();
+  }
 });
 
 const cloudProfile: DraftCloudProfile = {
@@ -125,6 +151,32 @@ describe("DraftPlaceState agent selection", () => {
 });
 
 describe("DraftPlaceState repository selection", () => {
+  it.each([
+    {
+      checkFailed: true,
+      reason: "Couldn’t check the checkout. Select the project again to retry.",
+    },
+    { checkFailed: false, reason: "This session can’t use this project." },
+  ])(
+    "explains why a selected project is unavailable (checkFailed=$checkFailed)",
+    async ({ checkFailed, reason }) => {
+      const { state, browser, request, changed } = createRepositoryFixture({ unavailable: true });
+      vi.spyOn(browser, "projects", "get").mockReturnValue([
+        { id: "garden", displayName: "Garden plans", source: "registered" },
+      ]);
+      if (checkFailed) {
+        request.mockRejectedValueOnce(new Error("Checkout options unavailable"));
+      }
+      const settled = nextChange(
+        changed,
+        () => state.repositoryState.currentCheckoutUnavailable === "unavailable",
+      );
+      state.selectProjectId("garden");
+      await settled;
+      expect(state.currentCheckoutUnavailableReason).toBe(reason);
+    },
+  );
+
   it.each([
     { source: "registered", redacted: false, current: false, savedWorktree: false },
     { source: "registered", redacted: true, current: false, savedWorktree: false },
@@ -246,7 +298,6 @@ describe("DraftPlaceState repository selection", () => {
   });
 
   it("keeps a route-selected model in the unsent composer instead of restoring a remembered model", async () => {
-    // This test owns draft selection; settle lazy code loading before the interaction deadline.
     await import("../chat/components/chat-model-picker-panel.tsx");
     const { state, context, readPreference, persistModelPreference, request } =
       createRepositoryFixture({
@@ -582,13 +633,13 @@ describe("DraftPlaceState repository selection", () => {
     async (projectSelected) => {
       const { state, browser } = createRepositoryFixture({ workspaceGit: true, unavailable: true });
       if (projectSelected) {
-        vi.spyOn(browser, "selectedProject").mockReturnValue({
+        const project = {
           id: "workspace",
           displayName: "Workspace",
           repoRoot: "/workspace",
-          source: "workspace",
-        });
-        browser.selectProject({ kind: "local", id: "workspace" });
+          source: "workspace" as const,
+        };
+        browser.selectProject({ kind: "local", project });
       }
 
       state.adoptAgentDefaults();
@@ -841,7 +892,7 @@ describe("DraftPlaceState cloud machine selection", () => {
 describe("device folder selection", () => {
   const workerRuntime: NonNullable<GatewayAgentRow["agentRuntime"]> = {
     id: "openclaw",
-    cloudPlacementExecutionMode: "worker-turn",
+    cloudPlacementExecutionMode: "remote-exec",
     devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
     source: "model",
   };
@@ -857,7 +908,7 @@ describe("device folder selection", () => {
     return f;
   }
 
-  it("rejects an existing device folder without a worker-turn execution mode", () => {
+  it("rejects an existing device folder without a remote-exec execution mode", () => {
     const f = folderFixture(true, { ...workerRuntime, cloudPlacementExecutionMode: undefined });
     expect(f.state.devicePlacement().ready).toBe(true);
     expect(f.state.deviceFolderAvailable).toBe(false);

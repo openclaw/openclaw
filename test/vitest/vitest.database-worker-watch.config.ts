@@ -31,7 +31,7 @@ export function createDatabaseWorkerWatchVitestConfig(
     test: {
       ...owner.test,
       projects: [
-        { ...owner, extends: false },
+        ...(owner.test?.projects ?? [{ ...owner, extends: false }]),
         {
           ...worker,
           extends: false,

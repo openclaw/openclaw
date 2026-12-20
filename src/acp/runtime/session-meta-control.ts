@@ -41,7 +41,6 @@ type PreparedAcpSessionControlRead = {
   release(): void;
 };
 
-/** Retain source custody; each effect gets the session and shared metadata owners. */
 export function prepareAcpSessionControlRead(
   params: AcpSessionControlReadParams,
 ): Promise<PreparedAcpSessionControlRead> {

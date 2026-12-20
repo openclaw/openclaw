@@ -48,9 +48,6 @@ function redactObservationText(text: string | undefined): string | undefined {
   if (!text) {
     return text;
   }
-  // Client-visible error observations retain masking even when general-purpose
-  // log redaction is disabled. Include the default programmatic matchers as well
-  // as configured string patterns.
   const configuredPatterns = filterStringEntries(readLoggingConfig()?.redactPatterns);
   return redactSensitiveText(text, {
     mode: "tools",
@@ -106,6 +103,7 @@ export function buildApiErrorObservationFields(
       providerRuntimeFailureKind: classifyProviderRuntimeFailureKind(
         {
           status: parsed?.httpCode ? Number(parsed.httpCode) : undefined,
+          code: opts?.code ?? parsed?.code,
           message: trimmed,
           provider: opts?.providerOwner?.id ?? opts?.provider,
         },

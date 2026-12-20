@@ -1,4 +1,3 @@
-// Real Gateway admission and SQLite receipts with a controlled agent command.
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -71,7 +70,7 @@ import {
 import { registerPrivateCompletionStopTests } from "./server.private-completion.stop.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import * as lifecycleState from "./session-lifecycle-state.js";
-import { captureRpcSourceScopeMatcher } from "./session-runtime-scope.js";
+import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import {
   agentCommandMock,
   gatewayReplyMock,
@@ -129,12 +128,12 @@ describe("private subagent completion processing receipts", () => {
   const resolveGatewayContext = () =>
     expectDefined(kernel.gatewayRequestContext.resolveGatewayContext, "Gateway owner");
   const source = (targetRunId = runId) => {
-    const matchesScope = captureRpcSourceScopeMatcher({
-      storePath,
-      resolveGatewayContext: resolveGatewayContext(),
-    });
+    const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext());
     return listRpcSourceEntries().find(
-      ([id, entry]) => id === targetRunId && matchesScope(entry),
+      ([id, entry]) =>
+        id === targetRunId &&
+        entry.input.target?.storeScope === storePath &&
+        matchesGateway(entry.input),
     )?.[1];
   };
   const scope = () => ({ agentId: "main", sessionKey, sessionId, storePath });
@@ -191,8 +190,8 @@ describe("private subagent completion processing receipts", () => {
     const entry = expectDefined(source(), "queued cancellation owner");
     targets.push({ runId, entry });
     return chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+      diagnosticReason: "timeout",
       runId,
-      sessionKey,
       expectedEntry: entry,
       stopReason: "timeout",
     });
@@ -257,6 +256,7 @@ describe("private subagent completion processing receipts", () => {
           frame.event === "chat" &&
           frame.payload?.runId === successorRunId &&
           ["final", "error", "aborted"].includes(String(frame.payload?.state)),
+        signal,
       );
       void terminal.catch(() => undefined);
       try {
@@ -274,7 +274,7 @@ describe("private subagent completion processing receipts", () => {
           terminal,
           "Successor terminated before reaching the real runner's embedded-agent boundary",
         );
-        const final = await withinTest(terminal, signal);
+        const final = await terminal;
         expect(final.payload?.state).toBe("final");
         await withinTest(
           withPluginRuntimeGatewayContextResolver(resolveGatewayContext(), () =>
@@ -315,7 +315,6 @@ describe("private subagent completion processing receipts", () => {
       await command.onExecutionStarted?.();
       const text = command.privateCompletion ? privateText : publicText;
       const currentRunId = expectDefined(command.runId, "Expected admitted run id");
-      // The embedded command re-registers its admitted run before model events.
       await prepareEmbeddedSessionState({
         cfg: gatewayContext().getRuntimeConfig(),
         opts: command,
@@ -341,9 +340,14 @@ describe("private subagent completion processing receipts", () => {
           agentId: "main",
           sessionKey,
           operationalRunInstance,
-          receiptAuthority: () =>
-            source(currentRunId)?.adapter.operationalRunInstance === operationalRunInstance &&
-            !command.abortSignal?.aborted,
+          receiptAuthority: () => {
+            if (
+              source(currentRunId)?.adapter.operationalRunInstance !== operationalRunInstance ||
+              command.abortSignal?.aborted
+            ) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
         },
         () => captureSessionEventTargetForHost("main", sessionKey),
       );
@@ -514,8 +518,8 @@ describe("private subagent completion processing receipts", () => {
       await consumed.promise;
       const entry = expectDefined(source(), "accepted settle source");
       chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+        diagnosticReason: "restart",
         runId,
-        sessionKey,
         expectedEntry: entry,
         stopReason: "restart",
       });
@@ -597,8 +601,6 @@ describe("private subagent completion processing receipts", () => {
         kind === "yielded",
       );
       expect(await dispatch()).toMatchObject(replay);
-      // The subagent delivery owner has received no saved acknowledgement yet.
-      // Its replay must reconcile from SQLite, not the old process's dedupe map.
       await restart();
       expect(await dispatch()).toMatchObject(replay);
       expect(agentCommandMock).toHaveBeenCalledOnce();
@@ -649,8 +651,6 @@ describe("private subagent completion processing receipts", () => {
     expect(stored.find((run) => run.runId === previousRunId)).toMatchObject({
       pauseReason: "sessions_yield",
     });
-    // Evict only the transport replay: the actual completed SQLite input must
-    // prevent this old delivery from adopting the target's newer paused run.
     kernel.gatewayRequestContext.dedupe.delete(`agent:${runId}`);
     try {
       expect(await dispatchSettle()).toMatchObject(processed);
@@ -687,8 +687,6 @@ describe("private subagent completion processing receipts", () => {
           processingCount += 1;
           throw new Error("synthetic provider failure");
         } catch (error) {
-          // Exercise the real persisted lifecycle projection using the command's
-          // error classification, not a mock that silently drops lifecycle errors.
           await lifecycleState.persistGatewaySessionLifecycleEvent({
             sessionKey,
             event: {

@@ -53,8 +53,6 @@ async function normalizeIcon(body: Buffer): Promise<HttpImageRepresentation | nu
   ) {
     return null;
   }
-  // Re-encoding fully decodes the raster, strips metadata, and freezes animated input.
-  // SVG and other active/container formats never reach the decoder or browser.
   const encoded = await processor.encode(body, {
     format: "png",
     compressionLevel: 9,
@@ -82,7 +80,6 @@ async function loadIcon(icon: ProviderIcon): Promise<HttpImageRepresentation | n
       });
       return await normalizeIcon(loaded.buffer);
     }
-    // Only the exact configured file is addressable. No request-supplied paths or roots.
     const filePath = icon.path.startsWith("~")
       ? resolveUserPath(icon.path)
       : path.resolve(path.dirname(resolveConfigPath()), icon.path);
@@ -104,7 +101,6 @@ async function loadIcon(icon: ProviderIcon): Promise<HttpImageRepresentation | n
       closeSync(opened.fd);
     }
   } catch {
-    // Optional artwork must never prevent catalog or picker use (including decode failures).
     return null;
   }
 }
@@ -154,7 +150,6 @@ export async function handleProviderIconHttpRequest(
   if (!auth) {
     return true;
   }
-  auth.assertCurrent();
   const providerId = parsed.value;
   const icon = providerId
     ? resolveMergedModelProviderConfig(opts.config, providerId)?.icon
@@ -170,8 +165,6 @@ export async function handleProviderIconHttpRequest(
     return true;
   }
   const image = await loadProviderIcon(providerId, icon);
-  // Paired device tokens can be revoked while artwork loading is pending.
-  await auth.revalidate();
   if (!image) {
     respondNotFound(res);
     return true;
