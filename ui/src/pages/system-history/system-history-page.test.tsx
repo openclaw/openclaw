@@ -30,9 +30,15 @@ it("reviews and answers the saved browser's proposal only after explicit admin a
     vi.unstubAllGlobals();
   });
   localStorage.setItem(key, "legacy-browser");
+  const more = createDeferred<SystemChangesListResult>();
+  const changes = vi
+    .fn()
+    .mockResolvedValueOnce({ entries: [entry], nextCursor: "older" })
+    .mockReturnValueOnce(more.promise)
+    .mockResolvedValueOnce({ entries: [{ ...entry, summary: "Decision recorded" }] });
   const request = vi.fn(async (method: string, params: { reviewPending?: unknown }) => {
     if (method === "openclaw.changes.list") {
-      return { entries: [] };
+      return changes(params);
     }
     if (method === "openclaw.chat.history") {
       return { turns: [] };
@@ -59,8 +65,18 @@ it("reviews and answers the saved browser's proposal only after explicit admin a
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("Set timezone to Europe/Rome?"),
   );
+  await waitForSolid(() => expect(button("Load more")).toBeDefined());
+  button("Load more")!.click();
   button("Deny")!.click();
   await waitForSolid(() => expect(view.container.textContent).toContain("Denied. No change."));
+  expect(changes).toHaveBeenCalledTimes(2);
+  more.resolve({ entries: [] });
+  await waitForSolid(() => expect(view.container.textContent).toContain("Decision recorded"));
+  expect(changes.mock.calls).toEqual([
+    [{ limit: 50 }],
+    [{ limit: 50, beforeCursor: "older" }],
+    [{ limit: 50 }],
+  ]);
   expect(request.mock.calls.filter(([method]) => method === "openclaw.chat")).toEqual([
     ["openclaw.chat", { sessionId: "legacy-browser", reviewPending: "inspect" }],
     [

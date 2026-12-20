@@ -461,6 +461,7 @@ export function createContext(
   const context = {
     gateway,
     plugins,
+    agentSelection: { state: { selectedId: null }, subscribe: () => () => {} },
     overlays: {
       snapshot: { updateRunning: false, updateReconciliationPending: false },
       subscribe: vi.fn(() => () => {}),

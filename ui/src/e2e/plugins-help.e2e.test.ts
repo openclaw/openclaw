@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
@@ -159,17 +160,27 @@ suite.define(() => {
   );
 
   it.each(["ios", "android"] as const)(
-    "opens visible ordinary chat from embedded %s Settings",
+    "opens the newly selected agent’s ordinary chat from embedded %s Settings",
     async (platform) => {
       await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
         await installNativeEmbed(page, { platform, formFactor: "phone" });
         const gateway = await installMockGateway(page, {
           featureMethods: methods,
-          methodResponses: pluginResponses(),
+          methodResponses: {
+            ...pluginResponses(),
+            "agents.list": {
+              agents: [{ id: "main" }, { id: "other" }],
+              defaultId: "main",
+              mainKey: "main",
+              scope: "per-sender",
+            },
+          },
           operatorScopes: ["operator.admin"],
         });
         await page.goto(suite.server.baseUrl + "settings/plugins/workboard?view=settings");
         const row = page.locator('[data-setting="refreshMinutes"]');
+        await row.waitFor();
+        await evaluateControlUiContext(page, (app) => app.agentSelection.set("other"));
         await row
           .getByRole("button", { name: "Actions for Refresh interval (minutes)", exact: true })
           .click();
@@ -177,6 +188,7 @@ suite.define(() => {
         const composer = page.locator("openclaw-chat-page .agent-chat__composer-combobox textarea");
         await expect.poll(() => composer.inputValue()).toContain("Explain Refresh interval");
         expect(await composer.isVisible()).toBe(true);
+        expect(new URL(page.url()).pathname).toBe("/chat/other");
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
       });

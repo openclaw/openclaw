@@ -167,8 +167,14 @@ function PendingSetupChange(props: {
 }
 
 function HistoryContents(props: { scope: HistoryScope }) {
-  const owner: { busy: boolean; retired: boolean; snapshot: HistorySnapshot } = {
+  const owner: {
+    busy: boolean;
+    refreshQueued: boolean;
+    retired: boolean;
+    snapshot: HistorySnapshot;
+  } = {
     busy: false,
+    refreshQueued: false,
     retired: false,
     snapshot: { entries: [], nextCursor: null, error: null, loaded: false },
   };
@@ -179,7 +185,12 @@ function HistoryContents(props: { scope: HistoryScope }) {
   function loadChanges(reset: boolean) {
     const scope = props.scope;
     const cursor = reset ? undefined : owner.snapshot.nextCursor;
-    if (!scope.changes || owner.retired || owner.busy || (!reset && !cursor)) {
+    if (!scope.changes || owner.retired || (!reset && !cursor)) {
+      return;
+    }
+    if (owner.busy) {
+      // A decision may commit during pagination. Its refresh must read the new first page.
+      owner.refreshQueued ||= reset;
       return;
     }
     owner.busy = true;
@@ -207,6 +218,10 @@ function HistoryContents(props: { scope: HistoryScope }) {
       })
       .finally(() => {
         owner.busy = false;
+        if (owner.refreshQueued) {
+          owner.refreshQueued = false;
+          loadChanges(true);
+        }
       });
     setReceipt({ reset, result: completion });
   }
