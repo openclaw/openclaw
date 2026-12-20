@@ -292,7 +292,12 @@ authority. The existing V1 `api.runtime.decisions.evaluate` contract remains
 available. V2 execution uses `api.runtime.decisions.evaluateV2` and a versioned
 provider registration; importing data types alone does not authorize execution.
 
-`DecisionContentV2` distinguishes text, JSON, image data, and stable-ID lists.
+`DecisionContentV2` accepts text, JSON, stable-ID lists, or one inline attachment.
+For `image`, `audio`, `video`, or `document`, send a base64 `dataUri` and optional
+`text`. PDFs use `type: "document"` with MIME type `application/pdf`. The host
+accepts up to 4 MiB of decoded media, subject to any stricter provider limit.
+Declare text and image in `inference.decision.input`. For other attachments, set
+the `audio`, `video`, or `document` flag in `inference.decision.mediaInput`.
 Answers preserve explicit Boolean decisions separately from P(true), nullable
 choices, fractional scores, sort/tag results, per-question errors, and reported
 usage. Missing estimates and costs stay missing. Independent estimates are not
@@ -300,7 +305,7 @@ normalized; categorical distributions retain their declared constraints. Data
 and validation results are never permission to execute an action.
 
 `validateDecisionBatchV2` and `validateDecisionResultV2` enforce the bounded data
-contract. Result validation optionally accepts the route's declared decision
+contract. Use `validateDecisionBatchV2(batch, { capabilities })` to check route inputs. Result validation optionally accepts the route's declared decision
 capabilities. Structural validation alone cannot prove that a provider supports
 an operation, an input modality, or a reasoning mode.
 

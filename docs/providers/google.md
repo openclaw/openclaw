@@ -307,6 +307,12 @@ accept 2–255 options and default to asking which fits best. Question keys
 must match `[A-Za-z0-9_-]{1,64}`. HTTP 400 limit and safety rejections return
 `unsupported-input`. Input costs $0.10 per million tokens. Output is free.
 
+Decision 2 also accepts one inline audio clip, video clip, or PDF up to 4 MiB decoded.
+Pass `contractVersion: 2` with state type `audio`, `video`, or `document`.
+Use a matching base64 data URI, such as `data:audio/wav;base64,...`,
+`data:video/mp4;base64,...`, or `data:application/pdf;base64,...`.
+[Supported audio and video formats](https://aistudio.google.com/docs/decisions-api#input)
+
 ## Web search
 
 The bundled `gemini` web-search provider uses Gemini Google Search grounding.
