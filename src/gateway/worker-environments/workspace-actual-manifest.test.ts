@@ -9,6 +9,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { observeSettlement } from "../../agents/promise-settlement.test-support.js";
+import { getWorkerComputeCapacity } from "../../infra/worker-task-capacity.js";
 import {
   readActualWorkspaceManifestImpl,
   readWorkspaceFileContentsWithLimit,
@@ -560,3 +561,194 @@ it.each(["inventory", "fixed limit", "captured contents"] as const)(
     }
   },
 );
+
+it("hashes large inventories across parallel workers with exact digests, modes, and memo reuse", async () => {
+  const root = await fs.realpath(tempDirs.make("workspace-parallel-hash-"));
+  const fileCount = 300;
+  const expected = new Map<string, { sha256: string; mode: number; size: number }>();
+  for (let index = 0; index < fileCount; index++) {
+    const dir = path.join(root, `dir-${index % 10}`);
+    await fs.mkdir(dir, { recursive: true });
+    const relative = `dir-${index % 10}/file-${index}.txt`;
+    const content = `payload-${index}-${"x".repeat(index % 37)}\n`;
+    const fullPath = path.join(root, relative);
+    await fs.writeFile(fullPath, content);
+    const executable = index % 50 === 0;
+    if (executable) {
+      await fs.chmod(fullPath, 0o755);
+    }
+    expected.set(relative, {
+      sha256: createHash("sha256").update(content).digest("hex"),
+      mode: process.platform === "win32" ? 0o644 : executable ? 0o755 : 0o644,
+      size: Buffer.byteLength(content),
+    });
+  }
+  const realNow = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(realNow + 10_000);
+  const openSpy = vi.spyOn(fs, "open");
+  const memo = new Map<string, string>();
+  const firstMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  const firstEntries = new Map<string, { sha256: string; mode: number; size: number }>();
+  await withWorkspaceHashMemo(
+    memo,
+    () =>
+      scanActualWorkspaceManifest({
+        root,
+        baseCommit: null,
+        onEntry(entry) {
+          if (entry.type === "file") {
+            firstEntries.set(entry.path, {
+              sha256: entry.sha256,
+              mode: entry.mode,
+              size: entry.size,
+            });
+          }
+        },
+      }),
+    firstMetrics,
+  );
+  const computeLimit = getWorkerComputeCapacity().getSnapshot().limit;
+  if (process.platform !== "win32" && computeLimit >= 2) {
+    expect(openSpy).not.toHaveBeenCalled();
+  }
+  expect(firstEntries).toEqual(expected);
+  expect(firstMetrics).toEqual({ contentHashCount: fileCount, memoHitCount: 0 });
+  expect(memo.size).toBe(fileCount);
+
+  const secondMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  const secondEntries = new Map<string, { sha256: string; mode: number; size: number }>();
+  await withWorkspaceHashMemo(
+    memo,
+    () =>
+      scanActualWorkspaceManifest({
+        root,
+        baseCommit: null,
+        onEntry(entry) {
+          if (entry.type === "file") {
+            secondEntries.set(entry.path, {
+              sha256: entry.sha256,
+              mode: entry.mode,
+              size: entry.size,
+            });
+          }
+        },
+      }),
+    secondMetrics,
+  );
+  expect(secondEntries).toEqual(expected);
+  expect(secondMetrics).toEqual({ contentHashCount: 0, memoHitCount: fileCount });
+
+  // checkFileDigest stops early on the first mismatch instead of hashing all 300 files in workers
+  const earlyStopMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  await expect(
+    withWorkspaceHashMemo(
+      new Map(),
+      () =>
+        readActualWorkspaceManifestImpl({
+          root,
+          baseCommit: null,
+          checkFileDigest() {
+            throw new Error("digest mismatch");
+          },
+        }),
+      earlyStopMetrics,
+    ),
+  ).rejects.toThrow("digest mismatch");
+  expect(earlyStopMetrics.contentHashCount).toBeLessThan(20);
+
+  // hard-linked files reuse the first computed digest within the same scan
+  const linkRoot = await fs.realpath(tempDirs.make("workspace-parallel-hardlink-"));
+  const sharedContent = "shared-hardlink-payload\n";
+  const baseFile = path.join(linkRoot, "base.txt");
+  await fs.writeFile(baseFile, sharedContent);
+  for (let index = 0; index < 299; index++) {
+    await fs.link(baseFile, path.join(linkRoot, `link-${index}.txt`));
+  }
+  const linkMetrics = { contentHashCount: 0, memoHitCount: 0 };
+  const linkEntries = new Map<string, string>();
+  await withWorkspaceHashMemo(
+    new Map(),
+    () =>
+      scanActualWorkspaceManifest({
+        root: linkRoot,
+        baseCommit: null,
+        onEntry(entry) {
+          if (entry.type === "file") {
+            linkEntries.set(entry.path, entry.sha256);
+          }
+        },
+      }),
+    linkMetrics,
+  );
+  expect(linkEntries.size).toBe(300);
+  expect(linkMetrics).toEqual({ contentHashCount: 1, memoHitCount: 299 });
+
+  // falls back to in-thread hashing when the shared compute budget is saturated
+  // without requesting checkpoints from active cooperative permits
+  const capacity = getWorkerComputeCapacity();
+  const checkpoint = vi.fn(() => true);
+  const heldPermits = Array.from({ length: computeLimit }, () =>
+    capacity.acquire(() => {}, checkpoint),
+  );
+  try {
+    const inThreadOpenSpy = vi.spyOn(fs, "open");
+    inThreadOpenSpy.mockClear();
+    const saturatedEntries = new Map<string, { sha256: string; mode: number; size: number }>();
+    await scanActualWorkspaceManifest({
+      root,
+      baseCommit: null,
+      onEntry(entry) {
+        if (entry.type === "file") {
+          saturatedEntries.set(entry.path, {
+            sha256: entry.sha256,
+            mode: entry.mode,
+            size: entry.size,
+          });
+        }
+      },
+    });
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(inThreadOpenSpy).toHaveBeenCalledTimes(fileCount);
+    expect(saturatedEntries).toEqual(expected);
+  } finally {
+    for (const permit of heldPermits) {
+      if (permit) {
+        capacity.release(permit);
+      }
+    }
+  }
+
+  // propagates a shard read failure instead of returning a partial inventory
+  const missingTarget = path.join(root, "dir-5/file-155.txt");
+  await expect(
+    scanActualWorkspaceManifest({
+      root,
+      baseCommit: null,
+      checkDiscoveredCount() {
+        fsSync.unlinkSync(missingTarget);
+      },
+      onEntry() {},
+    }),
+  ).rejects.toThrow(/ENOENT/u);
+
+  // preserves WorkspaceInventoryByteLimitError when sibling shards are mid-read
+  const overLimitRoot = await fs.realpath(tempDirs.make("workspace-parallel-limit-"));
+  for (let index = 0; index < 260; index++) {
+    const relative = `f-${String(index).padStart(3, "0")}.bin`;
+    const fullPath = path.join(overLimitRoot, relative);
+    if (index % 65 === 0) {
+      await fs.writeFile(fullPath, "");
+      await fs.truncate(fullPath, 1_200_000_000);
+    } else {
+      await fs.writeFile(fullPath, "ok\n");
+    }
+  }
+  await expect(
+    scanActualWorkspaceManifest({
+      root: overLimitRoot,
+      baseCommit: null,
+      onEntry() {},
+    }),
+  ).rejects.toThrow("eligible byte limit");
+  expect(capacity.getSnapshot().active).toBe(0);
+});

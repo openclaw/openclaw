@@ -241,8 +241,8 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 - By default, Android Talk uses native speech recognition, Gateway chat, and `talk.speak` through the configured Gateway Talk provider. Local system TTS is used only when `talk.speak` is unavailable.
 - Android Talk uses realtime Gateway relay only when `talk.realtime.mode` is `realtime` and `talk.realtime.transport` is `gateway-relay`.
 - Ending relay Talk keeps accepted agent work running; the answer still appears in chat. Use Stop in chat to cancel it.
-- **Settings → Voice → Status chimes** turns individual Talk sounds on or off.
-- **Settings → Voice → Listen for wake words** enables on-device Voice Wake, including background listening while the foreground service holds the microphone. Android advertises `voiceWake` only when enabled, recognition and microphone permission are available, and wake words are synced with the Gateway.
+- **Settings → Voice → Status chimes** controls individual sounds. The **Listening** chime plays when Talk starts listening or Voice Wake hears a command.
+- **Settings → Voice → Listen for wake words** enables on-device Voice Wake, including background listening while the foreground service holds the microphone. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return. Android advertises `voiceWake` only when enabled, recognition and microphone permission are available, and wake words are synced with the Gateway.
 - Talk Mode promotes the foreground service from `connectedDevice` to `connectedDevice|microphone` while capturing. The node service declares `FOREGROUND_SERVICE_CONNECTED_DEVICE` with `CHANGE_NETWORK_STATE`; Android 14+ also requires the `FOREGROUND_SERVICE_MICROPHONE` declaration, the `RECORD_AUDIO` runtime grant, and the microphone service type at runtime.
 - Additional Android command families (availability depends on device, permissions, and user settings):
   - `device.status`, `device.info`, `device.permissions`, `device.health`
