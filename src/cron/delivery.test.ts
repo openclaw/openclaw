@@ -99,12 +99,7 @@ it.each([
   ["last channel", { channel: "last" }, slack, announce("last")],
   ["webhook to channel", { channel: "slack" }, webhook, announce("slack")],
   ["missing webhook URL", { mode: "webhook" }, undefined, null],
-  [
-    "webhook without a URL",
-    { mode: "webhook" },
-    announce("signal", "group-abc"),
-    announce("signal", "group-abc"),
-  ],
+  ["announce to webhook", { mode: "webhook" }, announce("signal", "group-abc"), null],
   ["undefined mode", { mode: undefined }, signal, signal],
   [
     "prefixed target",

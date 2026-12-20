@@ -306,6 +306,30 @@ it("keeps an explicit failure destination without the owner target when the glob
   ).toMatchObject({ mode: "announce", channel: "last", target: undefined });
 });
 
+it.each([
+  ["failureAlert", { failureAlert: { mode: "webhook" as const, accountId: "a" } }],
+  ["failureDestination", { failureDestination: { mode: "webhook" as const, accountId: "a" } }],
+])("treats a %s webhook without a URL as no alert route", (_name, route) => {
+  const delivery = { mode: "announce" as const, channel: "last", target: "owner" as const };
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { after: 1 } } } },
+      "failureAlert" in route
+        ? { delivery, failureAlert: route.failureAlert }
+        : { delivery: { ...delivery, failureDestination: route.failureDestination } },
+    ),
+  ).toMatchObject({ mode: "announce", channel: "last", accountId: undefined, target: "owner" });
+});
+
+it("sends a job webhook without a URL to the URL inherited from the global alert", () => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { to: "https://hooks.example.test/cron" } } } },
+      { delivery: primaryDelivery, failureAlert: { mode: "webhook" } },
+    ),
+  ).toMatchObject({ mode: "webhook", to: "https://hooks.example.test/cron" });
+});
+
 it("routes required delivery failure outside the failed topic", async () => {
   const { send, apply, drain } = routingFixture({
     delivery: { ...primaryDelivery, bestEffort: false, failureDestination },
