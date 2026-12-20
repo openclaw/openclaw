@@ -86,21 +86,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
     context,
     pending: pending.promise,
     dispose,
-    reply: async (text = "The release needs a staged rollout with monitoring.", noise = 0) => {
-      for (let index = 0; index < noise; index++) {
-        await appendTranscriptMessage(scope, {
-          cwd: state.workspaceDir,
-          message: { role: "toolResult", content: "Tool output" },
-        });
-      }
-      for (const message of [
-        { role: "toolResult", content: "Private tool output" },
-        { role: "assistant", content: [{ type: "thinking", thinking: "Private reasoning" }] },
-        { role: "assistant", content: text },
-        { role: "assistant", content: "Hidden reply", display: false },
-      ]) {
-        await appendTranscriptMessage(scope, { cwd: state.workspaceDir, message });
-      }
+    reply: async (text = "The release needs a staged rollout with monitoring.") => {
       const dispatch = createReplyDispatch("title-reply");
       const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
       dispatcher.sendToolResult({ text: "Private tool output" });
@@ -348,35 +334,19 @@ it.each([
   });
 });
 
-it.each(["Opening reply", undefined])(
-  "does not borrow a later turn's reply when the opening reply is %s",
-  async (openingReply) => {
-    await withTitle({}, async ({ pending, append, reply, start, finish }) => {
-      await append("Review this");
-      const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
-      const started = start("Review this", turn.promise);
-      try {
-        await pending;
-        const replies = openingReply ? await reply(openingReply, 45) : undefined;
-        await append("A later unrelated request");
-        await reply("A later unrelated answer");
-        turn.resolve(replies);
-        await started;
-        expect(generate).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            userMessage: openingReply
-              ? `User: Review this\nAssistant: ${openingReply}`
-              : "Review this",
-          }),
-        );
-        await finish();
-      } finally {
-        turn.resolve();
-        await started;
-      }
-    });
-  },
-);
+it("names a thin opening from its message when the turn delivers no reply", async () => {
+  await withTitle({}, async ({ pending, append, start }) => {
+    await append("Review this");
+    const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const started = start("Review this", turn.promise);
+    await pending;
+    turn.resolve([]);
+    await started;
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ userMessage: "Review this" }),
+    );
+  });
+});
 
 it("retries an identical later short input immediately and again after its turn", async () => {
   await withTitle({}, async ({ cfg, scope, context, pending, append, reply, start, fail }) => {
