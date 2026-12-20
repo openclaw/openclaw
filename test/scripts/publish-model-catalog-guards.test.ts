@@ -8,6 +8,7 @@ import {
   assembleVersionedModelCatalogBundle,
   readModelCatalogManifests,
   runPublishModelCatalog,
+  serializeVersionedModelCatalogBundle,
 } from "../../scripts/publish-model-catalog.mts";
 import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -252,7 +253,8 @@ describe("task facts", () => {
     const manifests = readModelCatalogManifests();
     const v1 = await assembleModelCatalogBundle({ manifests, generatedAt: 1, sourceCommit: "x" });
     const v3 = await assembleVersionedModelCatalogBundle(v1, new WeakMap(), undefined, [], {}, 3);
-    const { models } = catalog.parseRemoteModelCatalogBundleV3(JSON.parse(JSON.stringify(v3)));
+    const wire = serializeVersionedModelCatalogBundle(v3);
+    const { models } = catalog.parseRemoteModelCatalogBundleV3(JSON.parse(wire));
     const decision2 = models.find(
       (row) => row.provider === "google" && row.id === "gemini-decision-2",
     );
