@@ -167,14 +167,16 @@ it("refuses an image on a text-only model before forking", async () => {
   expect(state().exchanges).toHaveLength(1);
 });
 
-it("shortens an oversized answer so the thread retains it", async () => {
+it("keeps only the shortened answer without cutting through a link", async () => {
   const { ask, state } = createHarness();
-  await ask("First?");
-  runSessionSideFork.mockResolvedValueOnce({ text: "word ".repeat(12_000) });
+  const link = `https://example.test/${"x".repeat(2_000)}`;
+  await ask(link);
+  const prefix = "🦞".repeat(12_000);
+  runSessionSideFork.mockResolvedValueOnce({ text: `${prefix}\n${link}` });
 
   const { answer } = await ask("List everything");
 
-  expect(answer.endsWith("Side chat shortened this answer. Ask for a smaller section.")).toBe(true);
+  expect(answer).toBe(`${prefix}\n\nSide chat shortened this answer. Ask for a smaller section.`);
   expect(Buffer.byteLength(answer) + Buffer.byteLength("List everything")).toBeLessThanOrEqual(
     SESSION_COMPANION_MAX_EXCHANGE_BYTES,
   );
@@ -276,6 +278,14 @@ it("starts a fresh thread when the session is replaced", async () => {
 it.each(["reset", "delete", "clear"] as const)("drops the thread on %s", async (change) => {
   const { ask, state, service } = createHarness();
   await ask("Before?");
+  const started = createDeferredCore();
+  const answer = createDeferredCore<{ text: string }>();
+  runSessionSideFork.mockImplementationOnce(() => {
+    started.resolve();
+    return answer.promise;
+  });
+  const active = ask("Pending?");
+  await started.promise;
   if (change === "reset") {
     notifyGatewaySessionReset(sessionKey, "main");
   } else if (change === "delete") {
@@ -288,6 +298,11 @@ it.each(["reset", "delete", "clear"] as const)("drops the thread on %s", async (
   } else {
     service.reset(target);
   }
+  answer.resolve({ text: "Late answer" });
+  await expect(active).rejects.toMatchObject({
+    reason: change === "clear" ? "unavailable" : "context-unavailable",
+  });
+  expect(lastFork().opts?.abortSignal?.aborted).toBe(true);
   expect(state().exchanges).toEqual([]);
 });
 
@@ -341,6 +356,18 @@ it("bounds questions per connection and says when to retry", async () => {
     answer: "Forked answer.",
   });
   expect(runSessionSideFork).toHaveBeenCalledTimes(5);
+});
+
+it("limits billable Side chat questions across connections before starting another fork", async () => {
+  const { ask } = createHarness();
+  for (let i = 0; i < 12; i++) {
+    await ask("Why?", { connId: `conn-${i}`, sessionKey: `agent:main:session-${i}` });
+  }
+  await expect(ask("One more?", { connId: "new-connection" })).rejects.toMatchObject({
+    reason: "rate-limited",
+    retryAfterMs: 60_000,
+  });
+  expect(runSessionSideFork).toHaveBeenCalledTimes(12);
 });
 
 it("refuses a session model the person's role cannot use instead of failing generically", async () => {

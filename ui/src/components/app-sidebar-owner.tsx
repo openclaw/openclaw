@@ -3,6 +3,7 @@ import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -281,11 +282,29 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (this.context.plugins.registryStatus === "complete") {
       this.sidebarPluginSnapshot = null;
     }
-    const identityIds =
-      this.sidebarMenus.agentMenuPosition === null
-        ? [this.expandedAgentId()]
-        : this.activeChipAgent().agents.map((agent) => agent.id);
-    this.ensureAgentIdentities(identityIds);
+    if (this.sidebarMenus.agentMenuPosition !== null) {
+      this.ensureAgentIdentities(this.activeChipAgent().agents.map((agent) => agent.id));
+      return;
+    }
+    const context = this.context;
+    const client = context.gateway.snapshot.client;
+    if (client && pendingReconnectReply(client)) {
+      void context.connectionBootstrap.run(
+        this,
+        async () => {
+          if (
+            this.isConnected &&
+            this.context === context &&
+            context.gateway.snapshot.client === client
+          ) {
+            this.ensureAgentIdentities([this.expandedAgentId()]);
+          }
+        },
+        { background: true },
+      );
+      return;
+    }
+    this.ensureAgentIdentities([this.expandedAgentId()]);
   }
 
   ensureAgentIdentities(agentIds: readonly string[]): void {

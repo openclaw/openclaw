@@ -1,10 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntry, type TranscriptEvent } from "../config/sessions/session-accessor.js";
+import * as archive from "../config/sessions/session-accessor.sqlite-archive.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../cron/store.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import * as stateEngine from "../state/openclaw-state-db-engine-input.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as retirement from "./doctor-retired-memory.js";
@@ -168,5 +178,133 @@ it("refuses retirement when the selected PostgreSQL store lacks its recovery anc
     });
     await expect(plan!.prepareBackup!()).rejects.toThrow(/anchor/iu);
     expect(fs.readFileSync(source, "utf8")).toBe(raw);
+  });
+});
+
+it("removes only verified worker updates and reports backups even on a write conflict", async () => {
+  await withOpenClawTestState({ label: "legacy-worker", layout: "state-only" }, async (state) => {
+    const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+    setRuntimeConfigSnapshot(cfg);
+    const scope = {
+      agentId: "main",
+      sessionId: "legacy-worker",
+      sessionKey: "agent:main:legacy-worker",
+      env: state.env,
+    };
+    const database = openOpenClawAgentDatabase(scope);
+    const plan = () => planDoctorStartupMigrations({ cfg, env: state.env });
+    const inspections = vi.spyOn(archive, "runSqliteTranscriptArchiveWorkerOperation");
+    await plan();
+    const prefix = "## Rules\nInitial rule.";
+    const renderedPrefix = "## Rules\nOld rule.";
+    const suffix = `\n\nSystem prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n${renderedPrefix}`;
+    const checkpoint = {
+      prefix,
+      renderedPrefix: prefix,
+      hash: sha256Hex(prefix),
+      routeKey: JSON.stringify([
+        "provider",
+        "model",
+        "api",
+        null,
+        false,
+        null,
+        "openclaw",
+        "direct",
+      ]),
+      historyId: null,
+      restart: true,
+    };
+    const canonical = `Explain this example:${suffix}`;
+    const metadata = { media: [{ path: "/attachment.png" }], unrelated: "keep" };
+    const message = {
+      role: "user",
+      content: [
+        { type: "text", text: canonical },
+        { type: "image", mimeType: "image/png", data: "a".repeat(2048) },
+        { type: "text", text: "More context." },
+      ],
+      __openclaw: { ...metadata, modelPromptProjection: { version: 1, text: canonical + suffix } },
+    };
+    const base = {
+      type: "custom",
+      customType: "openclaw.system-prompt",
+      id: "pin",
+      parentId: null,
+      data: checkpoint,
+    };
+    const events: TranscriptEvent[] = [
+      { type: "session", version: 3, id: scope.sessionId, timestamp: "2026-12-12T12:00:00.000Z" },
+      base,
+      { type: "message", id: "user", parentId: "pin", message },
+      {
+        type: "message",
+        id: "reply",
+        parentId: "user",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "OK" }],
+          stopReason: "stop",
+          provider: "provider",
+          model: "model",
+          api: "api",
+          idempotencyKey: `worker-commit-${"a".repeat(43)}`,
+          __openclaw: { runId: "worker-turn" },
+        },
+      },
+      {
+        ...base,
+        id: "update",
+        parentId: "reply",
+        data: { ...checkpoint, restart: false, renderedPrefix },
+      },
+    ];
+    const other = { ...scope, sessionId: "ambiguous", sessionKey: "agent:main:ambiguous" };
+    runOpenClawAgentWriteTransaction((writer) => {
+      appendTranscriptEventsInTransaction(writer, scope, events);
+      appendTranscriptEventsInTransaction(writer, other, [
+        { type: "session", version: 3, id: other.sessionId, timestamp: "2026-12-12T12:00:00.000Z" },
+        ...events.slice(1, -1),
+        {
+          ...base,
+          id: "update",
+          parentId: "reply",
+          data: { ...checkpoint, restart: false, renderedPrefix: "## Rules\nDifferent rule." },
+        },
+      ]);
+    }, scope);
+    await waitForSessionTranscriptIndexReconcile(scope);
+    await waitForSessionTranscriptIndexReconcile(other);
+    const original = readTranscriptEventRows(database, scope.sessionId);
+    const unchanged = readTranscriptEventRows(database, other.sessionId);
+    const stale = (await plan()).find((owner) => owner.id === "session-legacy-worker-prompts");
+    const repeated = await plan();
+    const inspectionsBeforeRepair = inspections.mock.calls.length;
+    for (const migration of repeated) {
+      if (migration.pending === "work") {
+        await migration.apply();
+      }
+    }
+    const repaired = readTranscriptEventRows(database, scope.sessionId).map((row) =>
+      JSON.parse(row.eventJson),
+    );
+    expect(repaired[2].message).toEqual({ ...message, __openclaw: metadata });
+    expect(inspectionsBeforeRepair).toBe(1);
+    expect(repaired.at(-1).data).toEqual({ ...checkpoint, restart: false });
+    expect(readTranscriptEventRows(database, other.sessionId)).toEqual(unchanged);
+    const next = (await plan()).find((owner) => owner.id === "session-legacy-worker-prompts");
+    expect(next?.pending).toBe("none");
+    const directory = path.dirname(database.path);
+    const backups = fs
+      .readdirSync(directory)
+      .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-"));
+    expect(backups).toHaveLength(1);
+    using db = openNodeSqliteDatabase(path.join(directory, backups[0]!, "database.sqlite"), {
+      readOnly: true,
+    });
+    expect(readTranscriptEventRows({ db }, scope.sessionId)).toEqual(original);
+    await expect(stale!.apply()).rejects.toThrow(
+      /Transcript changed[\s\S]*Saved pre-repair SQLite backup: .*database\.sqlite/,
+    );
   });
 });

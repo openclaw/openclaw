@@ -12,6 +12,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import { createCoordinatorTestService } from "./placement-dispatch-coordinator.test-support.js";
+import { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import {
   expectUncalled,
   localResult,
@@ -23,6 +24,7 @@ import {
   ENVIRONMENT_ID,
   OWNER_EPOCH,
   SESSION_ID,
+  attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   database,
   dispatchInitialWorkerPlacement,
@@ -174,6 +176,47 @@ describe("initial worker setup admission", () => {
     expect(admitted).toHaveBeenCalledOnce();
     expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
   });
+
+  it.for(["ready", "stopped"] as const)(
+    "joins pending child placement without a second dispatch (%s)",
+    async (outcome, { signal }) => {
+      const fixture = await setup();
+      const controller = new AbortController();
+      const dispatchChild = vi.fn();
+      const placement = placeChildOnParentProfile(
+        {
+          placements,
+          environments: { get: attachedEnvironment },
+          dispatchChild,
+          waitForInitialPlacement: fixture.waitForInitialPlacement,
+        },
+        {
+          ...sessionTarget,
+          sourceEnvironment: {
+            ...attachedEnvironment(),
+            environmentId: "parent",
+            attachedSessionIds: ["parent-session"],
+          },
+          assertSource: () => {},
+          signal: controller.signal,
+        },
+      );
+      try {
+        await fixture.wait(placement, signal);
+        if (outcome === "stopped") {
+          controller.abort();
+          await expect(placement).rejects.toThrow("outcome is unknown");
+        } else {
+          fixture.finish.resolve();
+          const assertActive = await placement;
+          assertActive();
+        }
+        expect(dispatchChild).not.toHaveBeenCalled();
+      } finally {
+        await fixture.settle(placement);
+      }
+    },
+  );
 
   it("refreshes pending-result facts after waiting for initial setup", async ({ signal }) => {
     const fixture = await setup(async () => {

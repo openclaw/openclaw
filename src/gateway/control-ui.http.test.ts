@@ -376,7 +376,7 @@ it("sets security headers for Control UI responses", async () => {
     `script-src 'self' 'sha256-${createHash("sha256").update(script).digest("base64")}' 'wasm-unsafe-eval'`,
   );
   expect(String(csp)).toContain(
-    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://tweakcn.com",
+    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://generativelanguage.googleapis.com/v1beta/interactions/ https://tweakcn.com",
   );
   expect(String(csp)).not.toContain("https://*.tweakcn.com");
   expect(String(csp)).not.toContain("script-src 'self' 'unsafe-inline'");

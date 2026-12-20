@@ -71,7 +71,7 @@ const cleanupScans = new Map<
   string,
   { identity: string; fingerprint: string; idleUntil?: number }
 >();
-const pendingSweeps = new Map<string, { sessionId: string; afterSeq?: number }>();
+const pendingSweeps = new Map<string, { sessionId: string; afterSeq?: number; maxRows: number }>();
 const detachCursors = new Map<string, SessionDetachmentCursor>();
 const log = createSubsystemLogger("session-cold-storage");
 const oversizedUntil = new Map<string, number>();
@@ -89,6 +89,7 @@ function workerDatabaseOptions(options: OpenClawAgentDatabaseOptions) {
     agentId: options.agentId,
     path: resolveOpenClawAgentSqlitePath(options),
     env: {
+      ...captureSessionTranscriptStorageEnvironment(sourceEnv),
       OPENCLAW_STATE_DIR: resolveOpenClawStateDirForDatabasePath(
         options.database?.path ?? resolveOpenClawStateSqlitePath(sourceEnv),
       ),
@@ -295,8 +296,9 @@ async function archiveSessionColdBatch(
       const cleanupBudget = { deferredMs: 0 };
       let remainingSweepUnits = MAX_SWEEP_UNITS_PER_BATCH;
       for (const sessionId of sweepIds) {
-        let afterSeq = pendingSweep?.sessionId === sessionId ? pendingSweep.afterSeq : -1;
-        let maxRows = 256;
+        const resume = pendingSweep?.sessionId === sessionId ? pendingSweep : undefined;
+        let afterSeq = resume ? resume.afterSeq : -1;
+        let maxRows = resume?.maxRows ?? 256;
         let complete = false;
         while (remainingSweepUnits > 0) {
           remainingSweepUnits--;
@@ -331,7 +333,7 @@ async function archiveSessionColdBatch(
           }
         }
         if (!complete) {
-          pendingSweeps.set(storePath, { sessionId, afterSeq });
+          pendingSweeps.set(storePath, { sessionId, afterSeq, maxRows });
           break;
         }
         pendingSweeps.delete(storePath);
