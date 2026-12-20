@@ -6,7 +6,7 @@ import {
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { resolveLaunchAgentStateEntries } from "../daemon/launchd-gateway-ownership.js";
+import { resolveLaunchAgentStatePaths } from "../daemon/launchd-gateway-ownership.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -165,12 +165,12 @@ async function uninstallSelected(
   if (scopes.has("state") && cleanupPlan) {
     const { workspaceDirs } = cleanupPlan;
     const state = await attemptCleanup("State cleanup failed", async () => {
-      const preserveEntries =
+      const servicePaths =
         process.platform === "darwin" && !scopes.has("service")
-          ? await resolveLaunchAgentStateEntries(cleanupPlan.env ?? process.env)
-          : [];
+          ? await resolveLaunchAgentStatePaths(cleanupPlan.env ?? process.env)
+          : {};
       return removeStateAndLinkedPaths(cleanupPlan, runtime, {
-        preserveEntries,
+        ...servicePaths,
         dryRun,
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
         preserveDefaultWorkspaces: !scopes.has("workspace"),

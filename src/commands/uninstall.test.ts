@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as launchdExec from "../daemon/launchd-exec.js";
 import {
   cleanupCommandLogMessages,
   cleanupCommandErrorMessages,
@@ -139,6 +140,13 @@ describe("uninstallCommand", () => {
 
   it("continues app cleanup when the state owner reports incomplete cleanup", async () => {
     using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    using launchctl = vi.spyOn(launchdExec, "execLaunchctl");
+    launchctl.mockResolvedValue({
+      code: 113,
+      stdout: "",
+      stderr: "Could not find service",
+      termination: "exit",
+    });
     removeStateAndLinkedPaths.mockResolvedValueOnce(false);
 
     await expectFailure({ state: true, app: true });

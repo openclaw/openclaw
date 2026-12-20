@@ -86,6 +86,7 @@ type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
   preserveEntries?: readonly string[];
+  preserveInstallation?: string;
   preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
@@ -791,8 +792,11 @@ async function resolveStateCleanupWorkspaces(
       }
     }
   }
-  const paths = [...workspaceTargets.keys()];
-  const present = opts?.dryRun ? paths : await existingPaths(paths);
+  const paths = new Set(workspaceTargets.keys());
+  if (opts?.preserveInstallation) {
+    paths.add(opts.preserveInstallation);
+  }
+  const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(opts?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
@@ -803,7 +807,7 @@ async function resolveStateCleanupWorkspaces(
     ];
   };
   const subtrees = dependencies.inputs
-    .filter((input) => workspaceTargets.has(input.requested))
+    .filter((input) => paths.has(input.requested))
     .flatMap(inputSubtrees);
   // Configured defaults are also rediscoverable. Track the actual scan separately
   // from claim-cleanup ownership so a roster entry cannot hide that fact.

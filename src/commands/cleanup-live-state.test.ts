@@ -44,6 +44,7 @@ import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-pa
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { buildLaunchAgentEnvironmentWrapper } from "../daemon/launchd-env-wrapper.js";
 import * as launchdPlist from "../daemon/launchd-plist.js";
+import * as launchdRuntime from "../daemon/launchd-runtime.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
@@ -511,11 +512,19 @@ it.skipIf(process.platform === "win32")(
     await fs.mkdir(path.dirname(plist), { recursive: true });
     await fs.mkdir(dir);
     await fs.writeFile(plist, "installed");
+    const programArguments = ["/bin/sh", wrapper, env, "openclaw", "gateway"];
+    const loaded = vi.spyOn(launchdRuntime, "readLoadedLaunchAgentState").mockResolvedValue({
+      installed: false,
+      running: false,
+      loadState: { status: "not-loaded" },
+      env: state.env,
+      command: null,
+    });
     const metadata = vi.spyOn(launchdPlist, "decodeLaunchdPlistMetadata");
     metadata.mockResolvedValue({
       Label: label,
       WorkingDirectory: state.stateDir,
-      ProgramArguments: ["/bin/sh", wrapper, env, "openclaw", "gateway"],
+      ProgramArguments: programArguments,
     });
     await fs.writeFile(env, "export OPENCLAW_SERVICE_KIND='gateway'");
     await fs.writeFile(wrapper, buildLaunchAgentEnvironmentWrapper());
@@ -528,13 +537,42 @@ it.skipIf(process.platform === "win32")(
     expect(await fs.readdir(dir)).toHaveLength(2);
     await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
 
+    await fs.writeFile(plist, "direct");
     metadata.mockResolvedValue({
       Label: label,
       WorkingDirectory: state.stateDir,
       ProgramArguments: ["openclaw", "gateway"],
     });
+    loaded.mockResolvedValueOnce({
+      installed: true,
+      running: false,
+      loadState: { status: "loaded" },
+      env: state.env,
+      command: null,
+      launchAgent: {
+        target: `gui/501/${label}`,
+        sourcePath: plist,
+        program: "/bin/sh",
+        programArguments,
+        environment: {},
+      },
+    });
+    await runCleanup(true, quietRuntime());
+    expect(await readFiles([env, wrapper])).toEqual(before.slice(1));
+
     await runCleanup(true, quietRuntime());
     expect(await fs.readdir(state.stateDir)).toEqual([]);
+
+    const { writeLauncher } = await import("../update/launcher.js");
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    metadata.mockResolvedValue({ Label: label, ProgramArguments: ["node", launcher, "gateway"] });
+    await runCleanup(true, quietRuntime());
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
+    await fs.access(launcher);
   },
 );
 

@@ -13,7 +13,7 @@ import { loadParsedDotEnvFiles, readDotEnvFileAsyncCore } from "../infra/dotenv-
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
+import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import {
   resolveFilesystemPath,
   resolveRequiredHomeDir,
@@ -31,7 +31,7 @@ import {
   resolveGeneratedEnvWrapperLayout,
   resolveLaunchAgentProgramArguments,
 } from "./launchd-plist.js";
-import { readLoadedLaunchAgentState } from "./launchd-runtime.js";
+import { readLoadedLaunchAgentState, type LoadedLaunchAgentState } from "./launchd-runtime.js";
 import {
   readExistingLaunchAgentPlist,
   resolveLaunchAgentEnvironmentReadOptions,
@@ -63,19 +63,53 @@ function resolveRemovalCommand(
   return { effectiveArgs, readOptions, wrapper, pair };
 }
 
-export async function resolveLaunchAgentStateEntries(env: GatewayServiceEnv) {
-  const saved = await readExistingLaunchAgentPlist(resolveLaunchAgentPlistPath(env));
-  const plist = saved && (await decodeLaunchdPlistMetadata(saved.contents));
-  const label = resolveLaunchAgentLabel(env);
-  if (plist?.Label !== label) {
-    return [];
+function loadedLaunchAgentDefinition(label: string, job: LoadedLaunchAgentState["launchAgent"]) {
+  if (!job) {
+    return undefined;
   }
-  const { pair } = resolveRemovalCommand(plist, env, label);
-  if (pair) {
-    return [pair.envFile, pair.wrapper];
-  }
+  return {
+    Label: label,
+    Program: job.program,
+    ProgramArguments: [...job.programArguments],
+    WorkingDirectory: job.workingDirectory,
+    EnvironmentVariables: job.environment,
+  };
+}
+
+export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
   const stateDir = resolveStateDir(env);
-  return plist.WorkingDirectory === stateDir ? [stateDir] : [];
+  if (!(await fs.lstat(stateDir).catch(ignoreMissingPath))) {
+    return {};
+  }
+  const label = resolveLaunchAgentLabel(env);
+  const saved = await readExistingLaunchAgentPlist(resolveLaunchAgentPlistPath(env));
+  const loaded = await readLoadedLaunchAgentState(env);
+  const entries = new Set<string>();
+  for (const plist of [
+    saved && (await decodeLaunchdPlistMetadata(saved.contents)),
+    loadedLaunchAgentDefinition(label, loaded.launchAgent),
+  ]) {
+    if (plist?.Label !== label) {
+      continue;
+    }
+    const { pair } = resolveRemovalCommand(plist, env, label);
+    if (pair) {
+      entries.add(pair.envFile);
+      entries.add(pair.wrapper);
+    } else if (plist.WorkingDirectory === stateDir) {
+      entries.add(stateDir);
+    }
+  }
+  const preserveEntries = [...entries];
+  const prefix = resolveGitReleasePrefix(env);
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+  if (await fs.lstat(launcher).catch(ignoreMissingPath)) {
+    const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+    if (await isManagedReleaseLauncher(launcher, env)) {
+      return { preserveEntries, preserveInstallation: prefix };
+    }
+  }
+  return { preserveEntries };
 }
 
 export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
@@ -302,19 +336,9 @@ export async function readLaunchAgentGatewayForRemoval(env: GatewayServiceEnv) {
       throw new Error(failure);
     }
     const loaded = await readLoadedLaunchAgentState(env);
-    if (loaded.launchAgent) {
-      const job = loaded.launchAgent;
-      await verify(
-        {
-          Label: label,
-          Program: job.program,
-          ProgramArguments: [...job.programArguments],
-          WorkingDirectory: job.workingDirectory,
-          EnvironmentVariables: job.environment,
-        },
-        job.sourcePath,
-        loaded.command?.environment,
-      );
+    const definition = loadedLaunchAgentDefinition(label, loaded.launchAgent);
+    if (definition && loaded.launchAgent) {
+      await verify(definition, loaded.launchAgent.sourcePath, loaded.command?.environment);
     }
     return { loaded, environmentFiles };
   } catch (error) {
