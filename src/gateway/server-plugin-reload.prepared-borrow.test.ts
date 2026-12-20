@@ -18,6 +18,7 @@ import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-mo
 import type { PreparedModelRuntimeLease } from "../agents/prepared-model-runtime.types.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createPluginsTool } from "../agents/tools/plugins-tool.js";
+import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
@@ -60,6 +61,13 @@ import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dis
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { reloadGatewayPlugins } from "./server-plugin-reload.js";
 import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
+import {
+  createHotReloadHandlerTestParams,
+  createHotTailPlan,
+  enableChannelReloadsForTest,
+  makePluginReloadResult,
+} from "./server-reload-handlers.config.test-support.js";
+import { createGatewayReloadHandlers } from "./server-reload-hot.js";
 import { refreshModelRuntimeAfterHotReload } from "./server-reload-model-runtime-scope.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
@@ -178,6 +186,7 @@ async function createPublishedPluginFixture(
   };
   return {
     initial,
+    reloadOptions,
     registryOwner,
     runtime,
     log,
@@ -322,6 +331,94 @@ function writeFixturePlugin(root: string, id: string, manifest: object, register
   );
   return file;
 }
+
+it.each(["plugin", "gateway"])("publishes before draining replies (%s commit)", (owner) =>
+  withOpenClawTestState({ label: "mixed-channel-reload" }, async (state) => {
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+    using _ = { [Symbol.dispose]: enableChannelReloadsForTest() };
+    const file = writeFixturePlugin(state.path("plugins"), toolPluginId, {}, "");
+    const config: OpenClawConfig = {
+      ...modelConfig(state.workspaceDir),
+      plugins: { allow: [toolPluginId], load: { paths: [file] }, slots: { memory: "none" } },
+    };
+    await using fixture = await createPublishedPluginFixture(state, config);
+    await fixture.publish();
+    const next = {
+      ...config,
+      plugins: { ...config.plugins, entries: { [toolPluginId]: { enabled: false } } },
+      channels: { slack: { enabled: true } },
+    };
+    await state.writeConfig(next);
+    const deferred = createDeferredCore();
+    const pluginReady = createDeferredCore();
+    const reply = pluginReady.promise.then(async () => {
+      const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+      try {
+        const runtime = await loadPublishedGatewayReplyDispatchRuntime({
+          agentId: "main",
+          demand: "interactive",
+        });
+        await deferred.promise;
+        return runtime;
+      } finally {
+        dispatcher.markComplete();
+      }
+    });
+    const warn = vi.fn((message: string) => {
+      if (message.includes("deferring until")) {
+        deferred.resolve();
+      }
+    });
+    const params = createHotReloadHandlerTestParams({
+      scheduler: fixture.runtime.scheduler,
+      deps: {},
+      getPluginRegistry: () => fixture.registryOwner.registry,
+      getPluginMetadataSnapshot: () => fixture.runtime.pluginMetadataSnapshot,
+      logReload: { ...fixture.log, warn },
+      requestRecoveryRestart: () => ({ status: "emitted" }),
+      reloadPlugins: async (options) => {
+        if (owner === "gateway") {
+          options
+            .prepareConfigEffects({ pluginIds: new Set([toolPluginId]), channels: new Set() })
+            .retire();
+          pluginReady.resolve();
+          return makePluginReloadResult({ activeChannels: new Set(["slack"]) });
+        }
+        const result = await reloadGatewayPlugins(fixture.reloadOptions, options);
+        pluginReady.resolve();
+        return { ...result, activeChannels: new Set(["slack"]) };
+      },
+    });
+    const handlers = createGatewayReloadHandlers(params);
+    const reload = handlers.applyHotReload(
+      createHotTailPlan({
+        changedPaths: [`plugins.entries.${toolPluginId}.enabled`, "channels.slack.enabled"],
+        reloadPlugins: true,
+        restartChannels: new Set(["slack"]),
+      }),
+      next,
+      {
+        sourceConfig: next,
+        isCurrent: () => true,
+        publish: async (commit) => {
+          setRuntimeConfigSnapshot(next);
+          await commit();
+        },
+      },
+    );
+    await Promise.race([deferred.promise, reload]);
+    deferred.resolve();
+    const pendingChannels = handlers.getDeferredChannelReloads();
+    expect(params.stopChannel).not.toHaveBeenCalled();
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(Date.now() + 300_000);
+    await expect(reload).resolves.toMatchObject({ status: "applied" });
+    await expect(reply).resolves.toMatchObject({ config: next });
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("channel reload timeout"));
+    expect(pendingChannels).toEqual([{ channel: "slack", publicationPending: false }]);
+    expect(params.startChannel).toHaveBeenCalledOnce();
+  }),
+);
 
 it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
   "borrows unchanged Gateway instances into prepared turns across %s",
