@@ -1,6 +1,6 @@
 import {
-  createUnionActionGate,
   optionalNonNegativeIntegerSchema,
+  optionalPositiveIntegerSchema,
 } from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelMessageActionAdapter,
@@ -82,6 +82,10 @@ const actionFields = (
   actions: readonly ChannelMessageActionName[],
   properties: Record<string, TSchema>,
 ): ChannelMessageToolSchemaContribution => ({ actions, properties, visibility: "all-configured" });
+const threadManagementActions: readonly ChannelMessageActionName[] = [
+  "thread-archive",
+  "thread-reopen",
+];
 const channelLayoutActions: readonly ChannelMessageActionName[] = [
   "channel-create",
   "channel-edit",
@@ -93,6 +97,14 @@ const channelLayoutActions: readonly ChannelMessageActionName[] = [
 const moderationActions: readonly ChannelMessageActionName[] = ["timeout", "kick", "ban"];
 
 const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[] = [
+  actionFields(["thread-create"], {
+    autoArchiveMin: optionalPositiveIntegerSchema({
+      description: "Discord inactivity period in minutes. Choose 60, 1440, 4320 or 10080.",
+    }),
+    appliedTags: Type.Optional(
+      Type.Array(Type.String(), { description: "Discord forum tag IDs." }),
+    ),
+  }),
   actionFields(
     [
       "search",
@@ -179,15 +191,20 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
         schema: null,
       };
     }
-    const isEnabled = createUnionActionGate(accounts, (account) =>
+    const gates = accounts.map((account) =>
       createDiscordActionGate({ cfg, accountId: account.accountId }),
     );
     const actions = new Set<ChannelMessageActionName>(["send"]);
     for (const group of discordActionGroups) {
-      if (isEnabled(group.gate, group.defaultEnabled ?? true)) {
+      if (gates.some((gate) => gate(group.gate, group.defaultEnabled ?? true))) {
         for (const action of group.actions) {
           actions.add(action);
         }
+      }
+    }
+    if (gates.some((gate) => gate("threads") && gate("channels"))) {
+      for (const action of threadManagementActions) {
+        actions.add(action);
       }
     }
     const schema: ChannelMessageToolSchemaContribution[] = [];
@@ -275,6 +292,7 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
       },
     },
   },
+  requiresDirectOperatorOwner: (action) => threadManagementActions.includes(action),
   requiresTrustedRequesterSender: ({ action, toolContext }) =>
     Boolean(toolContext) && isTrustedRequesterGuildAdminAction(action),
   extractToolSend: ({ args }) => {

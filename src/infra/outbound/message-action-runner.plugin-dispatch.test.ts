@@ -509,6 +509,62 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it.each([
+    ["direct-operator", true, true, "cli", true],
+    ["direct-operator", false, true, "cli", false],
+    ["direct-operator", true, false, "cli", false],
+    ["delegated", true, true, "cli", false],
+    ["direct-operator", true, true, "agent", false],
+    ["direct-operator", true, true, "tool", false],
+    ["direct-operator", true, true, "authorized", false],
+  ] as const)(
+    "requests owner authority only for an admitted direct action (%s, owner %s, required %s, %s)",
+    async (conversationReadOrigin, senderIsOwner, required, caller, ownerCall) => {
+      const channel = "gatewaychat";
+      const plugin = createActionPlugin(channel, {
+        actions: ["thread-archive"],
+        messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
+        handleAction: vi.fn(async () => jsonResult({ ok: true })),
+      });
+      plugin.actions.requiresDirectOperatorOwner = () => required;
+      setTestPlugin(plugin, channel);
+      mocks.callGateway.mockResolvedValue({ ok: true });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      await runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-archive",
+        agentId: "main",
+        defaultAccountId: "default",
+        senderIsOwner,
+        conversationReadOrigin,
+        messageActionAuthorization:
+          caller === "authorized" ? { requesterAccountId: "default" } : undefined,
+        toolContext:
+          caller === "tool"
+            ? {
+                currentChannelProvider: channel,
+                currentChannelId: "chat",
+                currentChatType: "group",
+              }
+            : undefined,
+        gateway: {
+          clientName: "cli",
+          mode: "cli",
+          resolveAgentRuntimeIdentityToken:
+            caller === "agent" ? async () => "test-agent" : undefined,
+        },
+        params: { channel, target: "chat" },
+      });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(ownerCall ? 0 : 1);
+      expect(mocks.callGateway).toHaveBeenCalledTimes(ownerCall ? 1 : 0);
+      if (ownerCall) {
+        expect(mocks.callGateway).toHaveBeenCalledWith(
+          expect.objectContaining({ method: "message.action", scopes: ["operator.admin"] }),
+        );
+      }
+    },
+  );
+
   it("keeps an explicitly selected account during directory-based inheritance", async () => {
     const channel = "threadchat";
     const resolveAutoThreadId = vi.fn(() => "77");

@@ -1,4 +1,5 @@
 export {
+  callGateway,
   callGatewayLeastPrivilege,
   isImplicitLocalGatewayTarget,
   isGatewayTransportError,

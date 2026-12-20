@@ -1659,9 +1659,7 @@ describe("handleDiscordGuildAction - channel management", () => {
       guild_id: "G1",
       ...(previouslyLocked === undefined ? {} : { thread_metadata: { locked: previouslyLocked } }),
     };
-    fetchChannelInfoDiscord
-      .mockResolvedValueOnce(threadChannel)
-      .mockResolvedValueOnce(threadChannel);
+    fetchChannelInfoDiscord.mockResolvedValueOnce(threadChannel);
 
     await handleGuildAction(
       "channelEdit",
@@ -1670,6 +1668,7 @@ describe("handleDiscordGuildAction - channel management", () => {
     );
 
     expectProviderCall(hasAnyChannelPermissionDiscord, ["G1", "T1", "sender-1", permissions]);
+    expect(fetchChannelInfoDiscord).toHaveBeenCalledTimes(1);
     expect(editChannelDiscord).toHaveBeenCalled();
   });
 

@@ -34,6 +34,7 @@ import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import {
+  isDirectMessageOperator,
   requiresCoreMessageDelivery,
   type MessageActionInput,
 } from "./message-action-contracts.js";
@@ -295,10 +296,7 @@ export async function prepareMessageRoute(params: {
   if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
     throw new Error("Select a parent chat before importing threads.");
   }
-  const directOperator =
-    input.conversationReadOrigin === "direct-operator" &&
-    !input.toolContext &&
-    !input.messageActionAuthorization;
+  const directOperator = isDirectMessageOperator(input);
   // A scoped operator read belongs to the Gateway directory. Native action
   // support still governs guild queries and delegated reads.
   const threadDirectoryGateway =

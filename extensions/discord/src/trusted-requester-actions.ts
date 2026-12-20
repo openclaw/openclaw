@@ -7,6 +7,8 @@ const trustedRequesterGuildAdminActions = new Set<ChannelMessageActionName>([
   "role-remove",
   "channel-create",
   "channel-edit",
+  "thread-archive",
+  "thread-reopen",
   "channel-delete",
   "channel-move",
   "category-create",

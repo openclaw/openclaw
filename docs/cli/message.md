@@ -349,11 +349,30 @@ For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-
 Discord supports the following commands.
 
 - `thread create`: channels Discord. Required: `--thread-name`, `--target`
-  (channel id). Optional: `--message-id`, `--message`, `--auto-archive-min`.
+  (channel id). Optional: `--message-id`, `--message`, `--auto-archive-min` and
+  `--applied-tags <id>` (repeat for each forum tag).
 - `thread list`: channels Discord. Required: `--guild-id`. Optional:
   `--channel-id`, `--include-archived`, `--before`, `--limit`.
 - `thread reply`: channels Discord. Required: `--target` (thread id),
   `--message`. Optional: `--media`, `--reply-to`.
+
+Use the Discord thread's own ID as the target for replies, archiving and
+reopening. OpenClaw checks the destination before sending a reply. An
+inaccessible thread or a parent channel stops the reply.
+
+```bash
+openclaw message thread archive --channel discord --target channel:123456789
+openclaw message thread reopen --channel discord --target channel:123456789
+```
+
+Keep both `actions.threads` and `actions.channels` enabled on the selected
+Discord account. The direct CLI needs Gateway admin access for these two
+controls. Generic `channel-edit` uses the channels gate. Both paths check
+the Discord sender's permissions. Archiving and reopening locked threads
+require Manage Threads. A member with access can reopen an unlocked
+thread with Send Messages in Threads. Send Messages on the parent alone
+is insufficient. Private threads still require access. See
+[Discord's permissions](https://docs.discord.com/developers/resources/channel#modify-channel).
 
 Discord `thread list` returns active threads by default. `--include-archived`
 selects public archived threads in the parent specified by `--channel-id`, which

@@ -82,7 +82,7 @@ fallback/retention, cleanup, and receipt behavior cannot drift silently.
 
 `channels capabilities` recognizes the account's advertised `thread-create`,
 `thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
-`thread-hide` and `thread-unhide` actions. If your adapter uses a
+`thread-archive`, `thread-hide` and `thread-unhide` actions. If your adapter uses a
 different action for an operation, declare it in `threading.operations`.
 Discovery checks each operation against the account's enabled actions.
 A reply mode, a binding or a channel's ordinary send action alone cannot
@@ -131,6 +131,12 @@ addresses before dispatch. The existing `resolveCliActionRequest` hook still
 handles plugin options and channels without a reply declaration. For
 creation, `operations.create` selects the advertised action after the hook
 has translated the options.
+
+For controls that need a verified operator, use
+`actions.requiresDirectOperatorOwner(action)` to select the exact actions.
+The CLI requests Gateway admin scope only for a direct owner invocation.
+Agent and tool calls keep their existing scopes. Check the sender,
+account and target permissions in the plugin before making changes.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 

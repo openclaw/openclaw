@@ -550,6 +550,71 @@ it.each([
   });
 });
 
+it.each([
+  { status: 403, code: 50001, message: "Missing Access" },
+  { status: 404, code: 10003, message: "Unknown Channel" },
+])("explains a rejected thread lookup after HTTP $status", async ({ status, code, message }) => {
+  const { send, getMock, postMock } = sendHarness();
+  const error = discordApiError(status, { code, message });
+  getMock.mockRejectedValueOnce(error);
+  await expect(send("answer", { requireThread: true, retry })).rejects.toMatchObject({
+    status,
+    discordCode: code,
+    cause: error,
+    message: expect.stringContaining(
+      message + ". Discord could not confirm this thread. Check its ID and the bot’s access",
+    ),
+  });
+  expect(getMock).toHaveBeenCalledTimes(1);
+  expect(requestPath(getMock, 0)).toBe(Routes.channel("789"));
+  expect(postMock).not.toHaveBeenCalled();
+});
+
+it.each([429, 503])("preserves a failed required thread lookup after HTTP %s", async (status) => {
+  const { send, getMock, postMock } = sendHarness();
+  const error = httpError(status);
+  getMock.mockRejectedValue(error);
+  await expect(send("answer", { requireThread: true, retry })).rejects.toBe(error);
+  expect(getMock).toHaveBeenCalledTimes(2);
+  expect(postMock).not.toHaveBeenCalled();
+});
+
+it("retries only the required thread lookup before sending once", async () => {
+  const { send, getMock, postMock } = sendHarness(["answer"]);
+  queue(getMock, httpError(503), { type: ChannelType.PublicThread });
+  const result = await send("answer", { requireThread: true, retry });
+  expect(getMock).toHaveBeenCalledTimes(2);
+  expect(postMock).toHaveBeenCalledTimes(1);
+  expect(result.receipt?.threadId).toBe("789");
+});
+
+it("keeps ordinary channel lookup optional on failure", async () => {
+  const { send, getMock, postMock } = sendHarness(["answer"]);
+  getMock.mockRejectedValueOnce(httpError(503));
+  await send("answer", { retry });
+  expect(getMock).toHaveBeenCalledTimes(1);
+  expect(postMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([ChannelType.GuildText, ChannelType.GuildForum, ChannelType.GuildMedia, undefined])(
+  "refuses thread replies to an unconfirmed destination of type %s",
+  async (type) => {
+    const { send, postMock } = sendHarness([], type);
+    await expect(send("answer", { requireThread: true })).rejects.toThrow(/confirm this thread/);
+    expect(postMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each([ChannelType.PublicThread, ChannelType.PrivateThread, ChannelType.AnnouncementThread])(
+  "records verified Discord thread type %s on the delivery receipt",
+  async (type) => {
+    const { send, postMock } = sendHarness(["answer"], type);
+    const result = await send("answer", { requireThread: true });
+    expect(result.receipt?.threadId).toBe("789");
+    expect(postMock).toHaveBeenCalledTimes(1);
+  },
+);
+
 function missingFile() {
   vi.mocked(loadWebMedia).mockRejectedValueOnce(
     new MediaFetchError("http_error", "missing", { status: 404 }),

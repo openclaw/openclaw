@@ -139,6 +139,14 @@ export type MessageActionInput = Pick<
   inboundAudio?: boolean;
 };
 
+export function isDirectMessageOperator(input: MessageActionInput): boolean {
+  return (
+    input.conversationReadOrigin === "direct-operator" &&
+    !input.toolContext &&
+    !input.messageActionAuthorization
+  );
+}
+
 export function requiresCoreMessageDelivery(input: MessageActionInput) {
   return input.forceCoreDelivery === true || input.requireQueuePersistence === true;
 }
