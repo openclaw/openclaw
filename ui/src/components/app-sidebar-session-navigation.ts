@@ -889,15 +889,34 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (ids && normalized !== this.expandedAgentId()) {
       return Number(ids.includes(normalized));
     }
-    const rows = this.selectedAgentSessionResult(normalized)?.sessions ?? [];
-    return this.sessionProjection.agentUnreadCount(normalized, rows, this);
+    return this.sessionRowUnreadCount(normalized);
+  }
+
+  private sessionRowUnreadCount(agentId: string): number {
+    const rows = this.selectedAgentSessionResult(agentId)?.sessions ?? [];
+    return this.sessionProjection.agentUnreadCount(agentId, rows, this);
   }
 
   otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean {
     // A pending chat can change the displayed chip before the expanded agent changes.
     const active = this.expandedAgentId();
-    return agents.some(
-      ({ id }) => normalizeAgentId(id) !== active && this.agentUnreadCount(id) > 0,
-    );
+    // Read once at the first eligible agent. A missing snapshot uses rows, while [] is final.
+    let ids: readonly string[] | null | undefined;
+    for (const { id } of agents) {
+      const agentId = normalizeAgentId(id);
+      if (agentId === active) {
+        continue;
+      }
+      if (ids === undefined) {
+        ids = this.sessionData.chipUnreadAgentIds ?? null;
+        if (ids?.length === 0) {
+          return false;
+        }
+      }
+      if (ids ? ids.includes(agentId) : this.sessionRowUnreadCount(agentId) > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 }
