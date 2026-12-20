@@ -246,6 +246,43 @@ describe("chat transcript entry lifecycle", () => {
     expect(bubble.getAttribute("aria-busy")).toBe("true");
   });
 
+  it("keeps a submitted correction and its announcement pending through finishing until receipt", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "Finishing the first step.");
+    const correction = {
+      ...pendingSend("Correction"),
+      queueMode: "steer" as const,
+      sendAttempts: 1,
+      displayTargetRunId: "working",
+    };
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    const announcement = required(live, "span");
+    for (const patch of [
+      { runFinalizing: true, runFinishing: true },
+      { runActive: false, runId: null, stream: null },
+      { runActive: true, runId: "later", runFinishing: false },
+    ]) {
+      view.set(patch);
+      expect(bubble.getAttribute("aria-busy")).toBe("true");
+      expect(live.firstElementChild).toBe(announcement);
+    }
+    view.set({
+      queue: [],
+      messages: [
+        saved("user", correction.text, correction.createdAt, {
+          seq: 3,
+          idempotencyKey: correction.sendRunId,
+          steerTargetRunId: "working",
+        }),
+      ],
+    });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+  });
+
   it("keeps consecutive pending steers in place through their history handoff", async () => {
     const view = await setupEntryTranscript();
     const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };

@@ -300,7 +300,9 @@ export async function sendPreparedChatQueueItem(
         const canJoinRun =
           prepared.queueMode === "steer" || (!prepared.queueMode && options?.allowActiveRunSend);
         displayTargetRunId = null;
-        if (canJoinRun && isVisible() && hasDirectSessionRun(host)) {
+        const finishing =
+          host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
+        if (canJoinRun && !finishing && isVisible() && hasDirectSessionRun(host)) {
           const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
           const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
           displayTargetRunId = activeRunId && activeRunId !== runId ? activeRunId : null;
@@ -340,7 +342,7 @@ export async function sendPreparedChatQueueItem(
             attachments,
             createdAt: startedAt,
             runId,
-            ...(displayTargetRunId ? { steerTargetRunId: displayTargetRunId } : {}),
+            displayTargetRunId,
           },
           "complete",
         );

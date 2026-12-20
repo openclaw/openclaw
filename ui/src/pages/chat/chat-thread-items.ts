@@ -293,6 +293,7 @@ export function resolveToolBlockId(
 }
 
 export function readPendingSendStatus(message: unknown): {
+  awaitingInjection?: true;
   error?: string;
   id: string;
   state:
@@ -323,6 +324,7 @@ export function readPendingSendStatus(message: unknown): {
   return {
     id,
     state,
+    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -360,6 +362,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
+    displayTargetRunId: (item.sendAttempts ?? 0) === 1 ? item.displayTargetRunId : undefined,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {

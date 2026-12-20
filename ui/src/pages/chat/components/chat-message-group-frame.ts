@@ -47,7 +47,10 @@ export function userMessageDelivery(
   const pendingSend = readPendingSendStatus(message);
   const sending = pendingSend?.state === "submitting" || pendingSend?.state === "sending";
   const pendingDelivery = Boolean(
-    pendingSteer || (sending && activeRunId && steerTargetRunId(message) === activeRunId),
+    pendingSteer ||
+    (sending &&
+      (pendingSend.awaitingInjection ||
+        (activeRunId && steerTargetRunId(message) === activeRunId))),
   );
   return { pendingSteer, pendingSend, pendingDelivery };
 }

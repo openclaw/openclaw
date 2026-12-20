@@ -41,6 +41,7 @@ type LocalUserMessageInput = {
   replyToId?: string;
   runId?: string;
   steerTargetRunId?: string;
+  displayTargetRunId?: string | null;
   sender?: SenderIdentity;
   text: string;
 };
@@ -121,8 +122,10 @@ export function buildLocalUserMessage(
     return null;
   }
   const { mentions } = trimHumanMentions(input.text, input.mentions);
+  const target = input.displayTargetRunId ?? input.steerTargetRunId;
   const pending: LocalUserMessageInput["pending"] =
-    input.pending ?? (input.queueMode === "steer" ? { state: "sending" } : undefined);
+    input.pending ??
+    (input.queueMode === "steer" || input.displayTargetRunId ? { state: "sending" } : undefined);
   return {
     role: "user",
     content,
@@ -133,7 +136,8 @@ export function buildLocalUserMessage(
         ? { workContext: { snapshot: input.workContext, text: input.text } }
         : {}),
       ...(input.runId ? { idempotencyKey: `${input.runId}:user` } : {}),
-      ...(input.steerTargetRunId ? { steerTargetRunId: input.steerTargetRunId } : {}),
+      ...(target ? { steerTargetRunId: target } : {}),
+      ...(input.displayTargetRunId ? { awaitingInjection: true } : {}),
       ...(pending
         ? {
             kind: "pending-send",
