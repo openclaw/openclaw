@@ -171,15 +171,22 @@ async function start(
   const gateway = createContext([], () => ({
     gateway: { openclawId: { ...config, discoveryUrl } },
   }));
-  const rpc = async (params: Record<string, unknown>, method = "openclawId.authority") => {
+  const rpc = async (
+    params: Record<string, unknown>,
+    method = "openclawId.authority",
+    caller: "local" | "remote" | "reader" = "local",
+  ) => {
     const respond = vi.fn();
     await openclawIdHandlers[method]!({
       req: { type: "req", method, id: "upgrade", params },
       params,
       client: {
-        connect: gatewayConnect(["operator.admin"]),
+        connect: gatewayConnect([caller === "reader" ? "operator.read" : "operator.admin"]),
         connectionSignal: connection.signal,
-        internal: { isLocalClient: true },
+        internal: {
+          isLocalClient: true,
+          ...(caller === "remote" ? { openclawIdPeerKey: w1 } : {}),
+        },
       },
       context: { ...gateway, openclawIdService: owner },
       respond,
@@ -273,7 +280,29 @@ for (const scenario of [
     );
     let current = owner;
     try {
+      const expectedMembers = [
+        { accountId: "alex", role: "reader", label: expect.any(String) },
+        { accountId: "blair", role: "writer", label: expect.any(String) },
+        { accountId: "casey", role: "reader", label: expect.any(String) },
+      ];
+      if (scenario === "reinvite") {
+        expect((await rpc({}, "openclawId.status"))[1].upgrade).toMatchObject({
+          state: "available",
+          members: expectedMembers,
+        });
+        for (const caller of ["remote", "reader"] as const) {
+          const status = (await rpc({}, "openclawId.status", caller))[1];
+          expect(status.upgrade).not.toHaveProperty("members");
+          expect(JSON.stringify(status)).not.toContain("alex");
+        }
+      }
       const context = await run(begin);
+      if (scenario === "reinvite") {
+        expect((await rpc({}, "openclawId.status"))[1].upgrade).toMatchObject({
+          state: "preparing",
+          members: expectedMembers,
+        });
+      }
       if (!context || !("gatewayKeyId" in context)) {
         throw new Error("missing key");
       }

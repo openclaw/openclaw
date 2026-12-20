@@ -597,8 +597,8 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       clientId: config?.clientId ?? null,
     };
     const unavailable = await service.unavailableV2Status();
-    const { protocol, upgrade } = await service.protocolStatus();
     if (unavailable) {
+      const { protocol, upgrade } = await service.protocolStatus();
       opts.respond(true, {
         protocol,
         upgrade: channel === "local_operator" ? upgrade : null,
@@ -629,18 +629,19 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const principal = opts.client?.internal?.openclawIdPrincipal;
     const owner =
       ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
+    const localAdmin =
+      ownerCheck() &&
+      channel === "local_operator" &&
+      !principal &&
+      !opts.client?.internal?.remoteIngressPrincipal &&
+      opts.client?.connect?.scopes?.includes("operator.admin") === true;
+    const { protocol, upgrade } = await service.protocolStatus(localAdmin);
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
       protocol,
       upgrade: owner ? upgrade : null,
-      pendingSetup:
-        !link.linked &&
-        owner &&
-        channel === "local_operator" &&
-        opts.client?.connect?.scopes?.includes("operator.admin")
-          ? service.pendingSetup()
-          : null,
+      pendingSetup: !link.linked && localAdmin ? service.pendingSetup() : null,
       status: service.status(),
       link,
       channel: channel ?? null,

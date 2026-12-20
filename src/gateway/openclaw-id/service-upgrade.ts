@@ -11,10 +11,42 @@ import type { OpenClawIdEffects } from "./service.js";
 import { formerPeople, retirePredecessor, upgradeImpact } from "./upgrade-retirement.js";
 import { prepareSwitch, resolveSwitch } from "./upgrade-switch.js";
 
+async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
+  if (!record.authority || !record.discovery.owner_account_id) {
+    return [];
+  }
+  const rows = formerPeople(record).members.filter(
+    (row) => row.accountId !== record.discovery.owner_account_id,
+  );
+  if (!rows.length) {
+    return [];
+  }
+  const profiles = await owner.memberProfiles(rows.map((row) => row.accountId));
+  const members = rows.map((row) => {
+    const profile = profiles[row.accountId];
+    return {
+      accountId: row.accountId,
+      label: profile?.displayName || row.label,
+      role: profile?.effectiveRole ?? row.role,
+    };
+  });
+  const allowed = new Set<string>();
+  for (const role of new Set(members.map((row) => row.role))) {
+    try {
+      await requireRole(role);
+      allowed.add(role);
+    } catch {
+      continue;
+    }
+  }
+  return members.filter((row) => allowed.has(row.role));
+}
+
 export async function describeProtocol(
   record: StoredClaw | undefined,
   offered: "v1" | "v2",
   scheduler: ResetScheduler | undefined,
+  localAdmin?: OpenClawIdAuthority,
 ) {
   const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
   const pending = Boolean(record?.pending_unlinks?.length);
@@ -25,6 +57,10 @@ export async function describeProtocol(
           state,
           hostname: record.hostname,
           impact: await upgradeImpact(record, scheduler),
+          ...(localAdmin &&
+          (state === "available" || state === "preparing" || state === "confirmed")
+            ? { members: await eligibleMembers(record, localAdmin) }
+            : {}),
           ...(state === "failed"
             ? {
                 reason: pending
@@ -75,24 +111,22 @@ export async function stageUpgrade(params: {
   };
   const selectMembers = async (ids: string[]) => {
     const record = check();
-    const members = record.authority!.members;
-    if (
-      new Set(ids).size !== ids.length ||
-      ids.some((id) => id === record.discovery.owner_account_id || !Object.hasOwn(members, id))
-    ) {
+    if (!ids.length) {
+      return [];
+    }
+    const eligible = new Map(
+      (await eligibleMembers(record, owner)).map((row) => [row.accountId, row.role]),
+    );
+    if (new Set(ids).size !== ids.length) {
       throw new OpenClawIdSetupError("upgrade_members_changed");
     }
-    const profiles = await owner.memberProfiles(ids);
-    const selected = ids.map((accountId) => ({
-      accountId,
-      role: profiles[accountId]?.effectiveRole ?? members[accountId]!.role,
-    }));
-    for (const role of new Set(selected.map((member) => member.role))) {
-      await requireRole(role).catch(() => {
+    return ids.map((accountId) => {
+      const role = eligible.get(accountId);
+      if (!role) {
         throw new OpenClawIdSetupError("upgrade_members_changed");
-      });
-    }
-    return selected;
+      }
+      return { accountId, role };
+    });
   };
   const production = createProductionAuthority(config, stateDir, undefined, {
     hostname: original.hostname,
