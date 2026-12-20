@@ -61,7 +61,10 @@ OpenClaw runtime.
 - **OpenClaw tools.** Vibe sees the turn's OpenClaw tools, such as `message`,
   `sessions_list` and `cron`, under an `openclaw` namespace. They run in
   OpenClaw with the same tool policy and approvals as on the OpenClaw runtime.
-  Plugins can transform OpenClaw tool results before Vibe sees them.
+  Plugins can add context such as recalled memories, transform OpenClaw tool
+  results and receive turn completion events. If a plugin restricts the turn
+  to a list of tools, use the OpenClaw runtime instead. Vibe refuses the turn
+  because it can't apply that list to its own tools.
   Vibe uses its own shell instead of OpenClaw’s `exec` tool, so
   [Tokenjuice](/tools/tokenjuice) does not compact its shell output.
 - **Approvals.** When Vibe asks before running a command or editing a file,

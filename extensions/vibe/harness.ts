@@ -11,13 +11,18 @@ import {
 import {
   AgentHarnessPreflightError,
   agentHarnessAttemptTerminal,
+  awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
+  buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
   detectAndLoadAgentHarnessPromptImages,
   embeddedAgentLog,
   execPolicy,
+  resolveAgentDir,
+  resolveAgentHarnessBeforePromptBuildResult,
   resolveBootstrapContextForRun,
   resolveCompactionTimeoutMs,
+  runAgentEndSideEffectsAsync,
   runAgentHarnessAfterCompactionHook,
   runAgentHarnessBeforeCompactionHook,
   setActiveEmbeddedRun,
@@ -26,6 +31,7 @@ import {
   type AgentHarnessCompactParams,
   type AgentHarnessCompactResult,
   type AgentHarnessV2,
+  type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionCommitFinalizer } from "openclaw/plugin-sdk/agent-harness-session-runtime";
@@ -48,7 +54,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import vibePackage from "./package.json" with { type: "json" };
-import { projectVibeTurn, type TranscriptTarget } from "./src/history.js";
+import { projectVibeTurn } from "./src/history.js";
 import { ensureVibePluginRoot } from "./src/plugin-root.js";
 import {
   createVibeServerPool,
@@ -552,21 +558,10 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
 
   async function freshSessionContext(
     params: AgentHarnessAttemptParamsV2,
-    transcriptTarget: TranscriptTarget,
+    history: AgentMessage[],
     agentId: string,
   ) {
     try {
-      const limits = resolveAgentHarnessHistoryLimits();
-      const retained = await SessionManager.openModelContextAsync(
-        { ...transcriptTarget, agentId },
-        {
-          admission: params.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-          signal: params.abortSignal,
-          limits: { maxBytes: limits.maxBytes, maxEvents: limits.maxEvents },
-        },
-      );
-      params.hostCapabilities.assertActive();
-      const history = retained.buildSessionContext().messages;
       const bootstrap = await resolveBootstrapContextForRun({
         workspaceDir: params.workspaceDir,
         config: params.config,
@@ -655,6 +650,33 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       });
       const { readOnly, approvalPolicy } = await resolvePolicy(params, sessionAgentId);
       params.hostCapabilities.assertActive();
+      const hookContext = {
+        runId: params.runId,
+        config: params.config,
+        agentId: sessionAgentId,
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        workspaceDir: params.workspaceDir,
+        modelProviderId: params.provider,
+        modelId: params.modelId,
+        trigger: params.trigger,
+        inputProvenance: params.inputProvenance,
+        requesterDeviceId: params.approvalReviewerDeviceId,
+        ...buildAgentHookContextChannelFields(params),
+        channelContext: params.channelContext,
+        memoryAudience: params.memoryAudience,
+        readOnly: readOnly || params.hostCapabilities.readOnly !== false,
+        contextTokenBudget:
+          params.contextWindowInfo?.tokens ??
+          params.contextTokenBudget ??
+          params.model.contextWindow,
+        contextWindowSource: params.contextWindowInfo?.source,
+        contextWindowReferenceTokens: params.contextWindowInfo?.referenceTokens,
+      };
+      const foregroundPromptContext = buildEmbeddedForegroundPromptContext(
+        { ...params, agentId: sessionAgentId },
+        params.agentDir ?? resolveAgentDir(params.config ?? {}, sessionAgentId),
+      );
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
 
       const bound = params.hostCapabilities.bindModelExecution?.({
@@ -686,10 +708,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
 
       const terminalTurns = new Map<string, Record<string, unknown>>();
       let tools: VibeToolSurface | undefined;
+      const startedAtMs = params.startedAtMs ?? Date.now();
       const lifecycle = createAgentHarnessAttemptLifecycle({
         attempt: params,
         backend: "vibe",
-        startedAtMs: params.startedAtMs ?? Date.now(),
+        startedAtMs,
         state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
         emitEvent: (event) =>
           emitAgentHarnessAttemptEvent(params, event, { label: "Vibe", log: embeddedAgentLog }),
@@ -944,23 +967,57 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           },
         };
         assertCurrent();
-        const sessionContext = opened.fresh
-          ? await freshSessionContext(params, transcriptTarget, target.agentId ?? sessionAgentId)
-          : "";
+        const recorder = params.userTurnTranscriptRecorder;
+        const agentId = transcriptTarget.agentId ?? sessionAgentId;
+        const readHistory = async () => {
+          const retained = await SessionManager.openModelContextAsync(
+            { ...transcriptTarget, agentId },
+            {
+              admission: recorder?.getAdmissionReceipt(),
+              signal,
+              limits: resolveAgentHarnessHistoryLimits(),
+            },
+          );
+          assertCurrent();
+          return retained.buildSessionContext().messages;
+        };
+        const history = opened.fresh ? await readHistory() : undefined;
+        const sessionContext = history ? await freshSessionContext(params, history, agentId) : "";
         assertCurrent();
-        await params.userTurnTranscriptRecorder?.persistApproved();
+        await recorder?.persistApproved();
+        assertCurrent();
+        const currentUserMessage = recorder?.message ?? (await recorder?.resolveMessage());
+        assertCurrent();
+        const toolNames = tools.definitions.map((tool) => tool.name);
+        const { prompt, developerInstructions } = await resolveAgentHarnessBeforePromptBuildResult({
+          prompt: params.prompt,
+          currentUserMessage: currentUserMessage ?? params.prompt,
+          currentInboundContext: params.currentInboundContext,
+          messages: history ?? readHistory,
+          ctx: hookContext,
+          bootstrapContextRunKind: params.bootstrapContextRunKind,
+          toolAuthority: {
+            fingerprint: params.toolAuthorityFingerprint,
+            activeToolNames: () => toolNames,
+            assertActive: assertCurrent,
+          },
+          developerInstructions: {
+            build: ({ hasToolRestrictions }) => {
+              if (hasToolRestrictions) {
+                throw vibeRefusal(
+                  "Vibe cannot enforce a prompt-hook tool restriction on native tools. Use the openclaw runtime.",
+                );
+              }
+              return params.extraSystemPrompt;
+            },
+          },
+        });
         assertCurrent();
         const context = [
           guidance && opened.fresh ? guidance : "",
           sessionContext,
-          params.extraSystemPrompt
-            ? `# OpenClaw turn instructions\n\n${params.extraSystemPrompt}`
-            : "",
+          developerInstructions ? `# OpenClaw turn instructions\n\n${developerInstructions}` : "",
         ].filter(Boolean);
-        const prompt = buildCurrentInboundPrompt({
-          prompt: params.prompt,
-          context: params.currentInboundContext,
-        });
         const text = context.length
           ? `${context.join("\n\n")}\n\n# Current user message\n\nEverything above is context. The user's message for this turn is:\n\n${prompt}`
           : prompt;
@@ -1010,7 +1067,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           throw error;
         }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
-        return finish(projection.texts, projection.lastToolError);
+        return await finish(projection.texts, projection.lastToolError);
       } catch (error) {
         settled = true;
         if (signal.aborted && !failure) {
@@ -1023,7 +1080,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           phase: failure ? "error" : "end",
           ...(failure ? { error: failure } : {}),
         });
-        return finish([], undefined);
+        return await finish([], undefined);
       } finally {
         await abortPromise?.catch(() => undefined);
         clearTimeout(timer);
@@ -1050,10 +1107,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         bound?.release();
       }
 
-      function finish(
+      async function finish(
         texts: string[],
         nativeToolError: AgentHarnessAttemptResult["lastToolError"],
-      ): AgentHarnessAttemptResult {
+      ): Promise<AgentHarnessAttemptResult> {
+        clearTimeout(timer);
         const failureMessage = failure ? `Mistral Vibe: ${formatErrorMessage(failure)}` : undefined;
         if (failureMessage) {
           options.logger?.warn(failureMessage);
@@ -1080,6 +1138,36 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             .map((message) => ({ toolName: message.toolName, isError: message.isError })),
         ];
         const delivery = tools?.delivery;
+        const agentEnd = {
+          event: {
+            runId: params.runId,
+            messages,
+            success: terminal.kind === "ok",
+            error: failureMessage ?? (timedOut ? "Vibe turn timed out." : undefined),
+            durationMs: Date.now() - startedAtMs,
+          },
+          ctx: {
+            ...hookContext,
+            foregroundPromptContext,
+            toolNames: tools?.definitions.map((tool) => tool.name) ?? [],
+            compacted: false,
+          },
+          completedTurnSource:
+            terminal.kind === "ok" && projection.finalEntryId
+              ? {
+                  ...transcriptTarget,
+                  agentId: transcriptTarget.agentId ?? sessionAgentId,
+                  entryId: projection.finalEntryId,
+                }
+              : undefined,
+        };
+        const dispatch =
+          params.messageChannel || params.messageProvider
+            ? runAgentEndSideEffectsAsync
+            : awaitAgentEndSideEffects;
+        await dispatch(agentEnd).catch((error: unknown) =>
+          embeddedAgentLog.warn(`Vibe agent_end failed: ${formatErrorMessage(error)}`),
+        );
         return {
           terminal,
           attemptUsage,

@@ -122,7 +122,7 @@ function assistantMessage(
   };
 }
 
-export type TranscriptTarget = NonNullable<AgentHarnessAttemptParamsV2["sessionTarget"]> & {
+type TranscriptTarget = NonNullable<AgentHarnessAttemptParamsV2["sessionTarget"]> & {
   sessionId: string;
   sessionKey: string;
   storePath: string;
@@ -136,6 +136,7 @@ export function projectVibeTurn(
 ) {
   const messages: AgentMessage[] = [];
   let finalKey: string | undefined;
+  let finalEntryId: string | undefined;
   async function record(entryId: string, group: AgentMessage[]) {
     const batch = group.map((message, index) => {
       const idempotencyKey = `vibe:${sessionId()}:${entryId}:${index}`;
@@ -155,6 +156,9 @@ export function projectVibeTurn(
     });
     const committed = written.at(-1);
     if (committed) {
+      if (committed.message.role === "assistant" && committed.message.stopReason !== "toolUse") {
+        finalEntryId = committed.messageId;
+      }
       await publishSessionTranscriptUpdateByIdentity({
         ...transcriptTarget,
         update: {
@@ -378,6 +382,9 @@ export function projectVibeTurn(
     messages,
     get finalKey() {
       return finalKey;
+    },
+    get finalEntryId() {
+      return finalEntryId;
     },
     get lastToolError() {
       return lastToolError;

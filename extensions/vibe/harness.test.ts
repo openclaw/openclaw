@@ -12,6 +12,11 @@ import type {
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createMockPluginRegistry,
   loadUserTurnTranscriptRecorderFactoryForTest,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -54,6 +59,7 @@ const harnesses = new Set<ReturnType<typeof createHarnessImpl>>();
 afterEach(async () => {
   await Promise.all([...harnesses].map(async (harness) => await harness.dispose?.()));
   harnesses.clear();
+  resetGlobalHookRunner();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   writes.append.mockClear();
@@ -194,6 +200,108 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it("applies portable prompt hooks to each admitted input, including a resumed chat", async () => {
+    const { run, requests } = setup({ idleReleaseMs: 20 });
+    const build = vi
+      .fn()
+      .mockImplementation(({ currentUserMessage }: { currentUserMessage: string }) => ({
+        prependContext: "recall:" + currentUserMessage,
+        appendSystemContext: "standing intent",
+      }));
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: build }]),
+    );
+    for (const prompt of ["first", "second"]) {
+      const { recorder } = await correctionRecorder("admitted-" + prompt);
+      const result = await run({
+        prompt,
+        currentInboundContext: { text: "quote-" + prompt },
+        userTurnTranscriptRecorder: recorder,
+      });
+      expect(terminal(result).kind).toBe("ok");
+      if (prompt === "first") {
+        await vi.waitFor(async () =>
+          expect((await requests()).some((r) => r.method === "process/end")).toBe(true),
+        );
+      }
+    }
+    const inputs = (await requests())
+      .filter((r) => r.method === "turn/start")
+      .map((r) => JSON.stringify(r.params.message));
+    expect(build).toHaveBeenCalledTimes(2);
+    for (const [index, prompt] of ["first", "second"].entries()) {
+      expect(inputs[index]).toContain("recall:admitted-" + prompt);
+      expect(inputs[index]).toContain("standing intent");
+      expect(inputs[index]?.split("quote-" + prompt)).toHaveLength(2);
+    }
+    expect(inputs[1]).not.toContain("recall:admitted-first");
+  });
+
+  it("checks automatic recall against the current turn's callable tools", async () => {
+    const { tool } = lookupTool();
+    const { run, requests } = setup({ tools: [tool] });
+    const recall = vi
+      .fn()
+      .mockImplementation(
+        (_event: unknown, ctx: { toolAuthority: { allows(name: string): boolean } }) =>
+          ctx.toolAuthority.allows("lookup") ? { prependContext: "authorized recall" } : undefined,
+      );
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", requiresToolAuthority: true, handler: recall },
+      ]),
+    );
+    for (const disableTools of [false, true]) {
+      const result = await run({ disableTools });
+      expect(terminal(result).kind).toBe("ok");
+    }
+    expect(recall).toHaveBeenCalledTimes(2);
+    const inputs = (await requests()).filter((r) => r.method === "turn/start");
+    expect(JSON.stringify(inputs[0]?.params.message)).toContain("authorized recall");
+    expect(JSON.stringify(inputs[1]?.params.message)).not.toContain("authorized recall");
+  });
+
+  it("refuses a prompt-hook allowlist that cannot constrain Vibe's native tools", async () => {
+    const { tool, execute } = lookupTool();
+    const { run } = setup({ tools: [tool] });
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: [] }) },
+      ]),
+    );
+    const result = await run({ prompt: "call-tool" });
+    expect(terminal(result)).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["hello", "invalid-key"])(
+    "reports a finalized %s turn to agent_end exactly once",
+    async (prompt) => {
+      const { tool } = lookupTool();
+      const { run, params } = setup({ tools: [tool] });
+      const end = vi.fn();
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([{ hookName: "agent_end", handler: end }]),
+      );
+      const result = await run({ prompt, senderId: "test-requester", resolvedApiKey: "test-key" });
+      expect(end).toHaveBeenCalledOnce();
+      expect(end.mock.calls[0]?.[0]).toMatchObject({
+        success: prompt === "hello",
+        messages: result.messagesSnapshot,
+        ...(prompt === "invalid-key" ? { error: expect.stringContaining("Mistral") } : {}),
+      });
+      expect(end.mock.calls[0]?.[1]).toMatchObject({
+        sessionKey: params.sessionKey,
+        readOnly: true,
+        toolNames: ["lookup"],
+        senderId: "test-requester",
+      });
+    },
+  );
+
   it("offers the signed-in model with its native thinking default instead of off", async () => {
     const { harness } = setup();
     const models = await harness.loadModelCatalog?.({
