@@ -1,4 +1,5 @@
 import { getAiTransportHost } from "@openclaw/ai";
+import { awaitProviderLifecycleCallback } from "@openclaw/ai/transports";
 import {
   modelRequestBodyState,
   serializeModelRequestBody,
@@ -132,6 +133,11 @@ export function createCompletionModelRequestOptions(params: {
 }): SimpleStreamOptions {
   const { model, context, options, hookContext } = params;
   const transform = createModelRequestTransformer(hookContext, "background");
+  const screen = (payload: unknown, payloadModel: Model) =>
+    awaitProviderLifecycleCallback(
+      () => transform(replayData(payload, payload), payloadModel, context),
+      options.signal,
+    );
   const gatedOptions: SimpleStreamOptions = {
     ...options,
     onPayload: async (payload, payloadModel) => {
@@ -140,7 +146,7 @@ export function createCompletionModelRequestOptions(params: {
       if (modelRequestBodyState(gatedOptions).enabled) {
         return prepared;
       }
-      const screened = await transform(replayData(prepared, prepared), payloadModel, context);
+      const screened = await screen(prepared, payloadModel);
       options.signal?.throwIfAborted();
       return screened;
     },
@@ -148,7 +154,7 @@ export function createCompletionModelRequestOptions(params: {
   const bodyState = modelRequestBodyState(gatedOptions);
   bodyState.hasFinalPolicy = true;
   bodyState.encode = async (payload, finalizePayload) => {
-    const screened = await transform(replayData(payload, payload), model, context);
+    const screened = await screen(payload, model);
     options.signal?.throwIfAborted();
     const final = finalizePayload ? finalizePayload(screened) : screened;
     options.signal?.throwIfAborted();

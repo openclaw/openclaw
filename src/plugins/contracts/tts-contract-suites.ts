@@ -594,6 +594,7 @@ export function describeTtsSummarizationContract() {
       text?: string;
       targetLength?: number;
       cfg?: OpenClawConfig;
+      agentId?: string;
     }) {
       const cfg = params?.cfg ?? baseCfg;
       const config = createResolvedSummarizationConfig(cfg);
@@ -604,6 +605,7 @@ export function describeTtsSummarizationContract() {
           cfg,
           config,
           timeoutMs: 30_000,
+          agentId: params?.agentId,
         },
         createSummarizeTextDeps(),
       );
@@ -629,9 +631,10 @@ export function describeTtsSummarizationContract() {
     });
 
     it("calls the summary model with the expected parameters", async () => {
-      await runSummarizeText();
+      await runSummarizeText({ agentId: "voice-agent" });
 
       const callArgs = mockCallAt(vi.mocked(completeWithPreparedSimpleCompletionModel), 0);
+      expect(callArgs[0]).toMatchObject({ hookContext: { agentId: "voice-agent" } });
       expect(
         (callArgs[0] as { context?: { messages?: Array<{ role?: string }> } } | undefined)?.context
           ?.messages?.[0]?.role,

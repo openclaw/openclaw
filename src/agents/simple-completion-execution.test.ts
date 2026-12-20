@@ -20,6 +20,7 @@ import {
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   completionChunk,
@@ -104,9 +105,11 @@ it.each([false, true])(
     });
     const observation = vi.fn();
     let deny = false;
+    let waitForPolicy: (() => Promise<void>) | undefined;
     const policy: PluginHookHandlerMap["before_model_request"] = async (event, ctx) => {
       expect(event.requestKind).toBe("background");
       expect(ctx.agentId).toBe("background-agent");
+      await waitForPolicy?.();
       if (deny) {
         throw new Error("429 rate limit: Blocked by screening policy");
       }
@@ -127,13 +130,13 @@ it.each([false, true])(
     const { completeSimple } =
       await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
     mocks.complete.mockImplementation(completeSimple);
-    const invoke = () =>
+    const invoke = (signal?: AbortSignal) =>
       completeWithPreparedSimpleCompletionModel({
         model: completionModel({ provider: "openai", api: "openai-completions", baseUrl: server.baseUrl }),
         auth,
         hookContext: { agentId: "background-agent" },
         context: completionContext("private-marker"),
-        options: { strictReasoningTags: true },
+        options: { strictReasoningTags: true, signal },
       });
     await withEnvAsync(
       {
@@ -143,6 +146,7 @@ it.each([false, true])(
           : undefined,
       },
       async () => {
+      try {
       const result = await invoke();
       expect(requests).toHaveLength(1);
       expect(requests[0]).toContain("redacted-marker");
@@ -162,8 +166,39 @@ it.each([false, true])(
       });
       expect(classifyAssistantFailoverReason(rejected)).toBeNull();
       expect(requests).toHaveLength(1);
+      const entered = createDeferredCore<void>();
+      const release = createDeferredCore<void>();
+      waitForPolicy = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      deny = false;
+      const controller = new AbortController();
+      const cancelled = invoke(controller.signal);
+      let settled = false;
+      void cancelled.then(
+        () => { settled = true; },
+        () => { settled = true; },
+      );
+      try {
+        await Promise.race([
+          entered.promise,
+          cancelled.then(() => { throw new Error("Completion bypassed the held policy"); }),
+        ]);
+        controller.abort();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toBe(true);
+        expect(await cancelled).toMatchObject({ stopReason: "aborted" });
+        expect(requests).toHaveLength(1);
+      } finally {
+        release.resolve();
+        await cancelled.catch(() => undefined);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
       expect(observation).not.toHaveBeenCalled();
-      flushDiagnosticsTimeline();
+      } finally {
+        flushDiagnosticsTimeline();
+      }
       },
     );
   },
