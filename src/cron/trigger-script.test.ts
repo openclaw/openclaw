@@ -70,7 +70,12 @@ it("checks the requested folder and detects a file disappearing", async () => {
   fs.mkdirSync(path.join(workspace, "out"));
   const file = path.join("out", "work.lock");
   fs.writeFileSync(path.join(workspace, file), "active");
-  const { job } = readCronToolJob({ job: { trigger: { path: file, exists: false } } }, "add");
+  const trigger = { path: file, exists: false };
+  const { job } = readCronToolJob({ job: { trigger, deleteAfterRun: true } }, "add");
+  expect(job.schedule).toEqual({ kind: "every", everyMs: 30_000 });
+  expect(
+    readCronToolJob({ job: { trigger, deleteAfterRun: true } }, "update").job.schedule,
+  ).toBeUndefined();
   if (!isRecord(job.trigger) || typeof job.trigger.script !== "string") {
     throw new Error("Missing file condition");
   }

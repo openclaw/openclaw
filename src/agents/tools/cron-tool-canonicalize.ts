@@ -2,6 +2,7 @@ import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
@@ -407,9 +408,6 @@ function canonicalizeCronToolObject(value: Record<string, unknown>): Record<stri
   repairConcatenatedCronToolKeys(next);
   canonicalizeCronToolSchedule(next);
   canonicalizeCronToolPayload(next);
-  if (isRecord(next.trigger) && "path" in next.trigger) {
-    next.trigger = fileCondition(next.trigger);
-  }
   return next;
 }
 
@@ -512,8 +510,12 @@ export function readCronToolJob(params: Record<string, unknown>, action: "add" |
   if (!isRecord(params.job)) {
     throw new Error("job required: provide an object or usable flat job fields");
   }
-  return {
-    job: canonicalizeCronToolObject(params.job),
-    recovered,
-  };
+  const job = canonicalizeCronToolObject(params.job);
+  if (isRecord(job.trigger) && "path" in job.trigger) {
+    job.trigger = fileCondition(job.trigger);
+    if (action === "add" && job.deleteAfterRun === true && job.schedule === undefined) {
+      job.schedule = { kind: "every", everyMs: resolveCronTriggerMinIntervalMs() };
+    }
+  }
+  return { job, recovered };
 }
