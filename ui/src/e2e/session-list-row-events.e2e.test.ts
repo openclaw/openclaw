@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
 import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import {
   controlUiSessionUrl,
   installMockGateway,
   pauseVirtualClock,
@@ -83,12 +88,30 @@ suite.define(() => {
         }
         const sidebarShown = route !== "dashboards";
         const sidebarRow = page.locator(`openclaw-app-sidebar [data-session-key="${key}"]`).first();
+        const childLists: ReturnType<typeof childSessionListQuery>[] = [];
         if (sidebarShown) {
           await expect.poll(() => sidebarRow.textContent()).toContain("Initial roster title");
           await gateway.waitForRequest("sessions.list", { match: { spawnedBy: mainKey } });
+          childLists.push(childSessionListQuery(mainKey, CHILD_SESSION_ROSTER_PAGE_SIZE));
         }
         if (route === "chat") {
           await gateway.waitForRequest("sessions.list", { match: { spawnedBy: key } });
+          childLists.push(childSessionListQuery(key, CHILD_SESSION_ROSTER_PAGE_SIZE));
+        }
+        if (childLists.length > 0) {
+          await expect
+            .poll(() =>
+              evaluateControlUiContext(
+                page,
+                ({ sessions }, scopes) =>
+                  scopes.every((scope) => {
+                    const { result, loading, error, readSucceeded } = sessions.listSnapshot(scope);
+                    return result !== null && !loading && error === null && readSucceeded === true;
+                  }),
+                childLists,
+              ),
+            )
+            .toBe(true);
         }
         await page.clock.install();
         await pauseVirtualClock(page);
