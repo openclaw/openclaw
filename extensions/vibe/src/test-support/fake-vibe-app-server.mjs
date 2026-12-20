@@ -182,7 +182,7 @@ async function runTurn(state, sessionId, turnId, text) {
   if (text.includes("call-tool")) {
     const result = await call(state, "tools/call", {
       callId: "client_tool:1",
-      name: "openclaw.lookup",
+      name: text.includes("call-tool-mcp") ? "openclaw.mail__search_email" : "openclaw.lookup",
       input: { query: "penguins" },
       toolCallId: "typescript:1",
       caller: { sessionId, rootSessionId: sessionId },

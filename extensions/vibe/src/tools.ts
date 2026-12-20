@@ -21,6 +21,7 @@ import {
   isReplaySafeToolCall,
   isSubagentSessionKey,
   isToolResultError,
+  materializeRequesterScopedMcpToolsForHarnessRun,
   normalizeAgentRuntimeTools,
   projectRuntimeToolInputSchema,
   resolveAgentDir,
@@ -97,6 +98,32 @@ function serializeOutput(content: readonly unknown[], withText = true): string {
     .join("\n");
 }
 
+type ApprovalRequest = Parameters<
+  AgentHarnessAttemptParamsV2["hostCapabilities"]["requestApproval"]
+>[0];
+
+export async function requestVibeApproval(
+  params: AgentHarnessAttemptParamsV2,
+  request: Omit<ApprovalRequest, "timeoutMs" | "severity" | "allowedDecisions">,
+) {
+  const timeoutMs = Math.min(120_000, params.timeoutMs);
+  const answer = await params.hostCapabilities.requestApproval({
+    ...request,
+    severity: "warning",
+    allowedDecisions: ["allow-once", "deny"],
+    timeoutMs,
+  });
+  const result =
+    answer?.id && answer.decision == null
+      ? await params.hostCapabilities.waitForApproval({
+          approvalId: answer.id,
+          timeoutMs,
+          signal: request.signal,
+        })
+      : answer;
+  return result?.decision === "allow-once";
+}
+
 export async function buildVibeToolSurface(
   params: AgentHarnessAttemptParamsV2 & ToolGrantOptions,
   signal: AbortSignal,
@@ -137,19 +164,21 @@ export async function buildVibeToolSurface(
   if (!createToolSurfaceAsync) {
     throw new Error("Vibe tool construction requires a current host capability");
   }
+  const policyAgentId = params.sandboxAgentId ?? agentId;
+  const agentDir = params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId);
   const constructed = params.disableTools
     ? []
     : await createToolSurfaceAsync(
         {
           ...runContext,
           agentId,
-          policyAgentId: params.sandboxAgentId ?? agentId,
+          policyAgentId,
           sessionKey: policySessionKey,
           runSessionKey: params.sessionKey !== policySessionKey ? params.sessionKey : undefined,
           sessionId: params.sessionId,
           runId: params.runId,
           config: params.config,
-          agentDir: params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId),
+          agentDir,
           workspaceDir: params.workspaceDir,
           cwd,
           sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
@@ -220,6 +249,87 @@ export async function buildVibeToolSurface(
     runContext.runtimeToolAllowlist,
     { toolMeta: getPluginToolMeta },
   );
+  if (
+    !params.disableTools &&
+    !params.hostCapabilities.readOnly &&
+    params.permissionMode !== "read-only" &&
+    params.trigger !== "cron" &&
+    !params.scheduledToolPolicy &&
+    Object.keys(params.config?.mcp?.servers ?? {}).length
+  ) {
+    const { materializeStaticMcpToolsForHarnessRun, resolveCodexMcpToolOverridesForAgent } =
+      await import("openclaw/plugin-sdk/codex-mcp-projection");
+    const reservedToolNames = constructed.map((tool) => tool.name);
+    const options = {
+      storeAdmission: params.hostCapabilities,
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      agentId,
+      agentDir,
+      workspaceDir: params.workspaceDir,
+      cfg: params.config,
+      metadata: params.preparedModelRuntime?.metadataSnapshot,
+      toolOverrides: resolveCodexMcpToolOverridesForAgent(params.config, {
+        agentId: policyAgentId,
+        toolOverrides: params.toolOverrides,
+      }),
+      toolsAllow: params.exactToolGrant?.allow ?? runContext.runtimeToolAllowlist,
+      policyContext: {
+        ...runContext,
+        agentId: policyAgentId,
+        config: params.config,
+        sessionKey: policySessionKey,
+        sessionId: params.sessionId,
+        runId: params.runId,
+        messageProvider: params.messageProvider ?? params.messageChannel,
+        messageChannel: params.messageChannel,
+        modelProvider: params.provider,
+        modelId: params.modelId,
+        workspaceDir: params.workspaceDir,
+        cwd,
+        inputProvenance: params.inputProvenance,
+        trustedInternalHandoff: params.trustedInternalHandoff,
+      },
+      reservedToolNames,
+      requestInteractiveCodexApproval: async (approval) => {
+        assertCurrent();
+        const approved = await requestVibeApproval(params, {
+          title: `Run MCP tool ${approval.serverName}/${approval.toolName}`,
+          description: "Allow this connector call once?",
+          toolName: approval.safeToolName,
+          toolCallId: approval.toolCallId,
+          mcpTool: { server: approval.serverName, tool: approval.toolName },
+          isMcpToolApprovalActive: approval.isActive,
+          signal: approval.signal ?? signal,
+        });
+        assertCurrent();
+        if (!approved) {
+          throw new Error("MCP tool call was not approved");
+        }
+      },
+    } satisfies Parameters<typeof materializeStaticMcpToolsForHarnessRun>[0];
+    assertCurrent();
+    const shared = await materializeStaticMcpToolsForHarnessRun(options);
+    registerCleanup(shared.dispose);
+    assertCurrent();
+    const scoped = await materializeRequesterScopedMcpToolsForHarnessRun({
+      ...options,
+      requesterSenderId: params.senderId,
+      agentAccountId: params.agentAccountId,
+      messageChannel: params.messageChannel ?? params.messageProvider,
+      reservedToolNames: [...reservedToolNames, ...shared.tools.map((tool) => tool.name)],
+    });
+    if (scoped) {
+      registerCleanup(scoped.dispose);
+    }
+    assertCurrent();
+    const allowed = [...shared.tools, ...(scoped?.tools ?? [])].filter(
+      (tool) =>
+        (!params.exactToolGrant || params.exactToolGrant.allow.includes(tool.name)) &&
+        (!params.toolExecutionAllow || params.toolExecutionAllow.includes(tool.name)),
+    );
+    tools.push(...params.hostCapabilities.bindToolSurface(allowed, { cwd }));
+  }
   const normalized = normalizeAgentRuntimeTools({
     tools,
     runtimePlan: params.runtimePlan,

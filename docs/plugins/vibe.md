@@ -64,6 +64,11 @@ OpenClaw runtime.
   results and receive turn completion events. If a prompt hook narrows the
   tool list after session setup, Vibe refuses the turn. Use the OpenClaw
   runtime for those chats.
+- **MCP servers.** In interactive chats, Vibe can call allowed tools from
+  [configured MCP servers](/tools/mcp) through OpenClaw. OpenClaw handles
+  authentication and checks permissions on each turn. If a call requires
+  approval, you can allow it once or deny it. Read-only chats and scheduled
+  runs don't expose these tools.
 - **Approvals.** By default, you don't need to grant Vibe native permissions to start a
   chat. File and shell operations use OpenClaw's tools and follow the chat's
   policy. Vibe may still list disabled file and shell tools, but calls to them are denied.

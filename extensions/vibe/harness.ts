@@ -63,7 +63,7 @@ import {
   VibeRpcError,
   type VibeConnection,
 } from "./src/server.js";
-import { buildVibeToolSurface, type VibeToolSurface } from "./src/tools.js";
+import { buildVibeToolSurface, requestVibeApproval, type VibeToolSurface } from "./src/tools.js";
 import { readTurnUsage, tokenCount, usageCounters } from "./src/usage.js";
 
 export type VibeSessionBinding = { sessionId: string; compatibility: string; compactKey: string };
@@ -95,7 +95,6 @@ type OpenSession = {
   idle?: ReturnType<typeof setTimeout>;
 };
 
-const APPROVAL_TIMEOUT_MS = 120_000;
 const DEFAULT_IDLE_RELEASE_MS = 120_000;
 const DEFAULT_INTERRUPT_GRACE_MS = 5_000;
 const TERMINAL_TURN = new Set(["completed", "failed", "cancelled", "interrupted"]);
@@ -128,31 +127,17 @@ function createApprovalHandler(
       const toolName = typeof effect.toolName === "string" ? effect.toolName : "vibe_tool";
       const input = JSON.stringify(effect.input ?? {});
       const subject = typeof display.summary === "string" ? display.summary : input;
-      const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
-      const answer = await params.hostCapabilities.requestApproval({
+      const approved = await requestVibeApproval(params, {
         title: clip(`Vibe: ${toolName}`, 80),
         description: clip(subject, 512),
         detail: clip(input, 16_384),
         toolName,
         toolCallId:
           typeof callback.relatedEntryId === "string" ? callback.relatedEntryId : undefined,
-        severity: "warning",
-        allowedDecisions: ["allow-once", "deny"],
-        timeoutMs,
         signal,
       });
-      let decision = answer?.decision;
-      if (answer?.id && decision == null) {
-        decision = (
-          await params.hostCapabilities.waitForApproval({
-            approvalId: answer.id,
-            timeoutMs,
-            signal,
-          })
-        )?.decision;
-      }
       assertCurrent();
-      return decision === "allow-once" ? "approve" : "deny";
+      return approved ? "approve" : "deny";
     });
 }
 

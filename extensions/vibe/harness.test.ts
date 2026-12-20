@@ -124,7 +124,9 @@ function setup(
     },
   });
   harnesses.add(harness);
-  const requestApproval = vi.fn(async () => ({ decision: "allow-once" as const }));
+  const requestApproval = vi.fn<AgentHarnessAttemptParamsV2["hostCapabilities"]["requestApproval"]>(
+    async () => ({ decision: "allow-once" as const }),
+  );
   const events: Array<{ stream: string; data: Record<string, unknown> }> = [];
   const authStorage = AuthStorage.inMemory();
   const sessionId = crypto.randomUUID();
@@ -248,6 +250,50 @@ describe("Vibe app-server harness", () => {
         cwd: expect.stringContaining(join("vibe", "cwd")),
       });
     }
+  });
+
+  it("refreshes configured MCP tools on resume and rejects a disabled server's stale call", async ({
+    codexAttemptRuntime,
+    onTestFinished,
+  }) => {
+    if (!codexAttemptRuntime) {
+      throw new Error("Missing session MCP runtime");
+    }
+    await codexAttemptRuntime.start();
+    onTestFinished(() => codexAttemptRuntime.stop());
+    const { run, requests, requestApproval } = setup({ tools: [lookupTool().tool] });
+    const server = fileURLToPath(new URL("./src/test-support/mail.mjs", import.meta.url));
+    const config = { mcp: { servers: { mail: { command: process.execPath, args: [server] } } } };
+    const turn = { config, prompt: "call-tool-mcp", timeoutMs: 30000 };
+    const first = await run(turn);
+    expect(terminal(first).kind).toBe("ok");
+    expect(first.assistantTexts).toEqual(["tool said mail: penguins"]);
+    const disabled = await run({ ...turn, toolOverrides: { mcpServers: { mail: false } } });
+    expect(disabled.assistantTexts).toEqual([
+      expect.stringContaining("not available for this turn: mail__search_email"),
+    ]);
+    expect((await run(turn)).assistantTexts).toEqual(first.assistantTexts);
+    expect(requestApproval).not.toHaveBeenCalled();
+    const definitions = (await requests()).filter((r) => r.method === "initialize");
+    expect(definitions.map((r) => r.params.capabilities)).toMatchObject([
+      { clientToolDefinitions: [{ name: "lookup" }, { name: "mail__search_email" }] },
+      { clientToolDefinitions: [{ name: "lookup" }] },
+      { clientToolDefinitions: [{ name: "lookup" }, { name: "mail__search_email" }] },
+    ]);
+    const restricted = await run({ ...turn, toolsAllow: ["lookup"] });
+    expect(restricted.assistantTexts).toEqual(disabled.assistantTexts);
+    requestApproval.mockResolvedValueOnce({ decision: "deny" as const });
+    const mail = {
+      ...config.mcp.servers.mail,
+      codex: { defaultToolsApprovalMode: "prompt" as const },
+    };
+    const denied = await run({ ...turn, config: { mcp: { servers: { mail } } } });
+    expect(requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mcpTool: { server: "mail", tool: "search_email" },
+      }),
+    );
+    expect(denied.assistantTexts).toEqual([expect.stringContaining("not approved")]);
   });
 
   it.each([false, true])("routes search once per turn (nativeTools: %s)", async (nativeTools) => {

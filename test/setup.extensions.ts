@@ -12,7 +12,10 @@ let restoreUpstreamLinks: (() => void) | undefined;
 beforeEach(async (context) => {
   vi.useRealTimers();
   const testPath = expect.getState().testPath?.replaceAll("\\", "/");
-  if (codexAppServerTestPattern.test(testPath ?? "")) {
+  if (
+    codexAppServerTestPattern.test(testPath ?? "") ||
+    testPath?.endsWith("/extensions/vibe/harness.test.ts")
+  ) {
     const { getTrackedWorkerPoolSnapshot } = await vi.importActual<
       typeof import("../src/infra/worker-cpu.js")
     >("../src/infra/worker-cpu.js");
