@@ -5,10 +5,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import {
   loadSessionEntry,
+  loadSessionEntryReadOnly,
   upsertSessionEntryCore as upsertEntry,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { importSqliteSessionRows } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
+import { loadTranscriptReadSnapshotSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { assertSessionStoreMigrationComplete as assertMigrated } from "../config/sessions/startup-migration.js";
+import * as durability from "../infra/directory-durability.js";
 import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
 import {
   assertSafeSessionSqliteMigrationMove,
@@ -27,6 +30,7 @@ import {
   importManifest,
   expectPresent,
 } from "./doctor-session-sqlite.fixtures.test-support.js";
+import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 import {
   expectMissing,
   expectFiles,
@@ -37,11 +41,13 @@ import {
 import {
   importLegacyStore,
   readMigrationManifest as readManifest,
+  requireMigrationManifestPath,
   trustedMigrationTarget,
   canonicalTestPath,
   useDoctorSessionSqliteTestFixture,
   RECOVERY_TRANSCRIPT_LINES,
 } from "./doctor-session-sqlite.test-support.js";
+import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
 const { createLegacyStore } = useDoctorSessionSqliteTestFixture();
 
@@ -57,6 +63,122 @@ async function createImportedManifest() {
 function archiveFile(sessionsDir: string, name: string) {
   return path.join(path.dirname(sessionsDir), "session-sqlite-import-archive", name);
 }
+
+it.runIf(process.platform === "linux")(
+  "archives separate verified stores with one move each and restores from v3 plans",
+  async (context) => {
+    const store = createLegacyStore({
+      transcriptLines: [
+        ...RECOVERY_TRANSCRIPT_LINES,
+        '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":"second message"}}',
+      ],
+    });
+    context.skip(
+      ![0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(fs.statfsSync(store.sessionDir).type),
+      "the native no-replace primitive requires a supported local filesystem",
+    );
+    const agents = ["main", "alpha", "occupied", "unselected"];
+    const originals = agents.map((agentId) => {
+      const dir = path.join(store.stateDir, "agents", agentId, "sessions");
+      if (dir !== store.sessionDir) {
+        fs.cpSync(store.sessionDir, dir, { recursive: true });
+      }
+      const storePath = path.join(dir, "sessions.json");
+      const sessionKey = `agent:${agentId}:main`;
+      const entry = {
+        sessionId: "session-1",
+        sessionFile: "session-1.jsonl",
+        updatedAt: 2000,
+        label: agentId,
+      };
+      writeJson(storePath, { [sessionKey]: entry });
+      const archive = path.dirname(archiveFile(dir, "sessions.json"));
+      const entries = new Map(
+        fs.readdirSync(dir).map((name) => [name, fs.readFileSync(path.join(dir, name))]),
+      );
+      return { agentId, dir, inode: fs.statSync(dir).ino, archive, storePath, sessionKey, entries };
+    });
+    const occupied = expectDefined(originals.find(({ agentId }) => agentId === "occupied"));
+    fs.mkdirSync(occupied.archive);
+    const existing = path.join(occupied.archive, "sessions.json");
+    writePrivateFile(existing, "existing archive bytes");
+    const unselected = expectDefined(originals.find(({ agentId }) => agentId === "unselected"));
+    const unrelated = path.join(unselected.dir, "notes.txt");
+    writePrivateFile(unrelated, "unselected source bytes");
+    const cfg = { agents: { list: agents.map((id) => ({ id })) } };
+
+    using filePublications = vi.spyOn(durability, "publishFileExclusive");
+    const imported = await withDoctorSqliteMaintenanceLock({
+      env: store.env,
+      operation: "session SQLite import",
+      run: (authority) =>
+        runDoctorSessionSqlite(
+          { cfg, env: store.env, allAgents: true, mode: "import", invocationPurpose: "startup" },
+          authority,
+        ),
+    });
+    const legacyPublications = filePublications.mock.calls.filter(([{ sourcePath }]) =>
+      originals.some(({ dir }) => dir === path.dirname(sourcePath)),
+    );
+    expect(legacyPublications).toHaveLength(8);
+    expect(imported.totals).toMatchObject({
+      issues: 0,
+      importedEntries: 4,
+      importedTranscriptEvents: 8,
+    });
+    expect(fs.readFileSync(existing, "utf8")).toBe("existing archive bytes");
+    expect(fs.readFileSync(unrelated, "utf8")).toBe("unselected source bytes");
+
+    const manifestPath = requireMigrationManifestPath(imported.migrationRun?.manifestPath);
+    const manifest = expectDefined(readSessionSqliteMigrationManifest(manifestPath));
+    expect(manifest.manifestVersion).toBe(3);
+    for (const { agentId, dir, inode, archive, storePath, entries, sessionKey } of originals) {
+      const target = expectDefined(manifest.targets.find((item) => item.agentId === agentId));
+      const bulk = agentId === "main" || agentId === "alpha";
+      expect(fs.existsSync(dir)).toBe(!bulk);
+      if (bulk) {
+        expect(fs.statSync(archive).ino).toBe(inode);
+      }
+      expect(target.completedMoves).toEqual(target.plannedMoves);
+      expect(target.completedMoves).toHaveLength(entries.size);
+      for (const move of target.completedMoves) {
+        const name = path.basename(move.sourcePath);
+        if (bulk) {
+          expect(move.archivePath).toBe(path.join(archive, name));
+        }
+        expect(fs.readFileSync(move.archivePath)).toEqual(entries.get(name));
+        expect(move.artifact?.identity).toEqual(readMigrationArtifactIdentity(move.archivePath));
+      }
+      const scope = { agentId, storePath, sessionKey, sessionId: "session-1", env: store.env };
+      expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+        sessionId: "session-1",
+        label: agentId,
+        updatedAt: 2000,
+      });
+      expect(loadTranscriptReadSnapshotSync(scope, { readOnly: true }).events).toMatchObject([
+        { id: "one", message: { content: "preserved history" } },
+        { id: "two", message: { content: "second message" } },
+      ]);
+      if (bulk) {
+        target.completedMoves = [];
+      }
+    }
+    delete manifest.completedAt;
+    writeManifest(manifestPath, manifest);
+    const restored = await restoreRun({
+      env: store.env,
+      manifestPath,
+      trustedTargets: manifest.targets,
+    });
+    expect(restored.conflicts).toEqual([]);
+    expect(restored.restoredFiles).toHaveLength(16);
+    for (const { dir, entries } of originals) {
+      for (const [name, bytes] of entries) {
+        expectFiles(bytes, path.join(dir, name));
+      }
+    }
+  },
+);
 
 it.each(
   [70, 71, 72, 73].flatMap((keyLength) => [

@@ -11,6 +11,7 @@ import {
   isLegacySessionRecordOwnedByTarget,
   shouldFilterLegacySessionRecordsByTarget,
 } from "../config/sessions/legacy-store-inspection.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -28,6 +29,7 @@ import {
 } from "../infra/deferred-plugin-session-sources.js";
 import { captureDeferredPluginSessionSources } from "../infra/deferred-plugin-session-verification.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isPathInside } from "../infra/path-guards.js";
 import {
   readMigrationArtifactIdentity,
   moveMigrationArtifact,
@@ -37,6 +39,7 @@ import type { DoctorSessionSqliteIssue } from "../infra/session-sqlite-migration
 import {
   HISTORICAL_IMPORT_REASON,
   canonicalMigrationFilePath,
+  assertSafeSessionSqliteMigrationDirectory,
   assertSafeSessionSqliteMigrationMove,
   createSessionSqliteMigrationRun,
   recordCompletedMigrationMoves,
@@ -53,11 +56,13 @@ import {
   readSqliteEntryCount,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { prepareActiveSqliteTranscriptSettlement } from "./doctor-session-sqlite-active.js";
 import {
   archiveImportedLegacySessionStores,
   planImportedTranscriptArtifactsToArchive,
   planSessionJsonlArchiveMove,
+  tryArchiveImportedSessionDirectory,
 } from "./doctor-session-sqlite-archive.js";
 import {
   appendActiveSqliteTranscriptFileIssues,
@@ -394,6 +399,7 @@ export async function runDoctorSessionSqlite(
         }
       }
     };
+    const archivedDirectories = new Set<LegacyArchiveTarget>();
     const publishArchive = (remove: () => void, retainSource: () => void) => {
       assertCurrent?.();
       const conflict = withDeferredPluginMigrationsCurrent<
@@ -406,7 +412,11 @@ export async function runDoctorSessionSqlite(
             retainSource();
             if (pending.length > 0) {
               for (const owner of archiveTargets) {
-                if (!owner.retainedImportVerified && owner.verifiedSources) {
+                if (
+                  !archivedDirectories.has(owner) &&
+                  !owner.retainedImportVerified &&
+                  owner.verifiedSources
+                ) {
                   recordDeferredPluginSessionImport({
                     cfg,
                     target: owner.sourceTarget,
@@ -433,6 +443,9 @@ export async function runDoctorSessionSqlite(
           phase: "session archive publication",
         });
         for (const owner of archiveTargets) {
+          if (archivedDirectories.has(owner)) {
+            continue;
+          }
           owner.deferredPluginIds = deferredPluginSessionStoreIds({
             target: owner.target,
             pending: conflict,
@@ -457,6 +470,9 @@ export async function runDoctorSessionSqlite(
       assertCurrent,
       undefined,
       publishArchive,
+      pendingPlugins.length === 0 && historicalSources
+        ? { inventory: historicalSources.inventory, archivedDirectories }
+        : undefined,
     );
     for (const { target, report } of archiveTargets) {
       appendActiveSqliteTranscriptFileIssues(target, report, deferredSourcePaths);
@@ -1093,6 +1109,10 @@ async function archiveLegacyArtifacts(
   assertCurrent?: () => undefined,
   capturedSources?: ReadonlySet<string>,
   publishSourceRemoval?: (remove: () => void, retainSource: () => void) => void,
+  directoryArchive?: {
+    inventory: ReturnType<typeof collectRecoveryInventory>;
+    archivedDirectories: Set<LegacyArchiveTarget>;
+  },
 ): Promise<void> {
   const {
     selectedStorePaths,
@@ -1155,6 +1175,7 @@ async function archiveLegacyArtifacts(
     }
   }
   const reservedArchivePaths = new Set<string>();
+  const deferArchiveDirectory = Boolean(directoryArchive && assertCurrent && publishSourceRemoval);
   const planned = new Map<
     string,
     { move: SessionSqliteMigrationMove; owners: Map<LegacyArchiveTarget, string | undefined> }
@@ -1202,6 +1223,7 @@ async function archiveLegacyArtifacts(
         source,
         reservedArchivePaths,
         capturedSources,
+        deferArchiveDirectory,
       );
       const imports = refs.map(({ owner, record }) =>
         record.sourceFingerprint
@@ -1303,6 +1325,7 @@ async function archiveLegacyArtifacts(
       try {
         const move = planSessionJsonlArchiveMove({
           archiveKey: "archive-tier",
+          deferArchiveDirectory,
           kind,
           reservedArchivePaths,
           sourcePathRaw: source,
@@ -1379,13 +1402,119 @@ async function archiveLegacyArtifacts(
     [...planned.values()]
       .filter((item) => item.owners.has(owner))
       .map(({ move, owners: refs }) => Object.assign({}, move, { sessionKey: refs.get(owner) }));
+  if (
+    directoryArchive &&
+    assertCurrent &&
+    publishSourceRemoval &&
+    !directoryArchive.inventory.artifacts.some(
+      ({ reason }) => reason === "unreadable-manifest" || reason === "manifest-directory-alias",
+    )
+  ) {
+    const priorDirectories = new Set<string>();
+    for (const [archive, refs] of directoryArchive.inventory.references) {
+      priorDirectories.add(path.dirname(archive));
+      for (const { move } of refs) {
+        priorDirectories.add(path.dirname(move.sourcePath));
+      }
+    }
+    const known = [
+      ...coverage.knownTargets.map(createMigrationTargetInput),
+      ...activeRun.manifest.targets,
+    ];
+    const byDirectory = groupRecords([...planned.values()], ({ move }) =>
+      path.dirname(move.sourcePath),
+    );
+    for (const owner of owners) {
+      const { target } = owner;
+      const source = path.dirname(target.storePath);
+      const archive = path.join(path.dirname(source), "session-sqlite-import-archive");
+      const entries = byDirectory.get(source) ?? [];
+      if (
+        resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).agentId !==
+          target.agentId ||
+        path.resolve(owner.sourceTarget.storePath) !== target.storePath ||
+        !selectedStorePaths.has(target.storePath) ||
+        !coverage.indexIdentities.has(target.storePath) ||
+        retainedPaths.has(target.storePath) ||
+        retainedDirectories.has(source) ||
+        incompleteDirectories.has(source) ||
+        priorDirectories.has(source) ||
+        priorDirectories.has(archive) ||
+        !owner.validated ||
+        owner.retainedImportVerified ||
+        owner.deferredPluginIds.length > 0 ||
+        owner.sourceConflicts?.size ||
+        owner.report.issues.some(({ code }) => code !== "historical_duplicate_settled") ||
+        owners.some(
+          (other) => other !== owner && path.dirname(other.target.storePath) === source,
+        ) ||
+        known.some(
+          (other) =>
+            isPathInside(source, other.sqlitePath) ||
+            isPathInside(archive, other.sqlitePath) ||
+            ((isPathInside(source, other.storePath) ||
+              (!other.storePath.endsWith(".sqlite") &&
+                path.dirname(path.dirname(other.storePath)) === path.dirname(source))) &&
+              (other.storePath !== target.storePath || other.agentId !== target.agentId)),
+        ) ||
+        entries.some(
+          ({ move, owners: refs }) =>
+            refs.size !== 1 ||
+            !refs.has(owner) ||
+            retainedPaths.has(move.sourcePath) ||
+            (move.kind === "transcript" &&
+              (move.artifact?.classification === "protected" ||
+                (references.get(move.sourcePath)?.length ?? 0) !== 1)),
+        )
+      ) {
+        continue;
+      }
+      const artifacts = entries.map(({ move, owners: refs }) => ({
+        ...move,
+        sessionKey: refs.get(owner),
+      }));
+      try {
+        if (
+          tryArchiveImportedSessionDirectory({
+            owner,
+            artifacts,
+            activeRun,
+            coverage,
+            assertCurrent,
+            publishSourceRemoval,
+          })
+        ) {
+          selectedStorePaths.delete(target.storePath);
+          directoryArchive.archivedDirectories.add(owner);
+          for (const { sourcePath } of artifacts) {
+            planned.delete(sourcePath);
+          }
+        }
+      } catch (error) {
+        if (error instanceof DeferredPluginMigrationConflictError && error.pending.length > 0) {
+          return;
+        }
+        throw error;
+      }
+    }
+  }
   for (const owner of owners) {
     assertCurrent?.();
     recordPlannedMigrationMoves(activeRun, owner.target, movesForOwner(owner));
   }
   const completed = new Set<string>();
+  const preparedArchiveDirectories = new Set<string>();
   for (const { move, owners: referencingOwners } of planned.values()) {
     try {
+      if (deferArchiveDirectory) {
+        const archiveDir = path.dirname(move.archivePath);
+        if (!preparedArchiveDirectories.has(archiveDir)) {
+          assertCurrent?.();
+          assertSafeSessionSqliteMigrationDirectory(archiveDir);
+          fs.mkdirSync(archiveDir, { recursive: true });
+          preparedArchiveDirectories.add(archiveDir);
+        }
+      }
       for (const owner of referencingOwners.keys()) {
         assertSafeSessionSqliteMigrationMove(move, owner.target);
       }

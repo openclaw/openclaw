@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { retainEntryForPublication } from "@openclaw/fs-safe/advanced";
+import { FsSafeError, isNoReplaceUnsupported } from "@openclaw/fs-safe/errors";
 import {
   resolveTrajectoryPath,
   resolveTrajectoryPointerPath,
@@ -8,6 +10,7 @@ import {
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { resolveRealpathOrAbsolute as canonicalFilePath } from "../infra/boundary-path.js";
 import { DeferredPluginMigrationConflictError } from "../infra/deferred-plugin-migrations.js";
+import { requireDirectorySync, syncDirectorySync } from "../infra/directory-durability.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   readMigrationArtifactIdentity,
@@ -21,6 +24,7 @@ import {
   recordPlannedMigrationMoves,
   recordCompletedMigrationMoves,
   updateMigrationManifestTarget,
+  writeSessionSqliteMigrationManifest,
   type ActiveSessionSqliteMigrationRun,
   type SessionSqliteMigrationMove,
   type SessionSqliteMigrationMoveKind,
@@ -38,6 +42,7 @@ export function planImportedTranscriptArtifactsToArchive(
   transcriptPath: string,
   reservedArchivePaths: Set<string>,
   capturedSources?: ReadonlySet<string>,
+  deferArchiveDirectory?: boolean,
 ): SessionSqliteMigrationMove[] {
   const moves: SessionSqliteMigrationMove[] = [];
   const addMove = (sourcePathRaw: string, kind: SessionSqliteMigrationMoveKind) => {
@@ -46,6 +51,7 @@ export function planImportedTranscriptArtifactsToArchive(
     }
     const move = planSessionJsonlArchiveMove({
       archiveKey: sessionKey,
+      deferArchiveDirectory,
       kind,
       reservedArchivePaths,
       sessionKey,
@@ -67,6 +73,7 @@ export function planImportedTranscriptArtifactsToArchive(
 
 export function planSessionJsonlArchiveMove(params: {
   archiveKey: string;
+  deferArchiveDirectory?: boolean;
   kind: SessionSqliteMigrationMoveKind;
   reservedArchivePaths?: ReadonlySet<string>;
   sessionKey?: string;
@@ -87,8 +94,10 @@ export function planSessionJsonlArchiveMove(params: {
   }
   const archiveDir = path.join(path.dirname(sessionsDir), "session-sqlite-import-archive");
   assertSafeSessionSqliteMigrationDirectory(archiveDir);
-  fs.mkdirSync(archiveDir, { recursive: true });
-  assertSafeSessionSqliteMigrationDirectory(archiveDir);
+  if (!params.deferArchiveDirectory) {
+    fs.mkdirSync(archiveDir, { recursive: true });
+    assertSafeSessionSqliteMigrationDirectory(archiveDir);
+  }
   const slug = (value: string, limit: number, fallback: string) =>
     value.replace(/[^A-Za-z0-9_.-]+/g, "_").slice(0, limit) || fallback;
   const baseName = slug(path.basename(params.sourcePathRaw), 160, "artifact");
@@ -119,6 +128,191 @@ export function planSessionJsonlArchiveMove(params: {
   throw new Error(`Could not archive ${baseName} for ${params.archiveKey}`);
 }
 
+function readVerifiedIndexArtifact(
+  storePath: string,
+  entries: readonly LegacyArchiveTarget[],
+  transcripts: readonly SessionSqliteMigrationMove[],
+  coverage: ReturnType<typeof gatherLegacyArchiveCoverage>,
+): NonNullable<SessionSqliteMigrationMove["artifact"]> {
+  const expected = coverage.indexIdentities.get(storePath);
+  if (!expected || !sameMigrationArtifact(readMigrationArtifactIdentity(storePath), expected)) {
+    throw new Error("Session index changed after import; retaining the unverified original");
+  }
+  const complete =
+    entries.every(
+      ({ validated, report }) =>
+        validated && report.issues.every((issue) => issue.code === "historical_duplicate_settled"),
+    ) && transcripts.every((item) => item.artifact?.classification !== "protected");
+  return {
+    identity: expected,
+    classification: complete ? "imported" : "protected",
+    reason: complete ? "verified-index-import" : "incomplete-index-import",
+    dependencies: [
+      ...new Set(
+        entries.flatMap(({ records }) =>
+          records.flatMap((record) =>
+            record.transcriptDependencies.map(canonicalMigrationFilePath),
+          ),
+        ),
+      ),
+    ],
+    disposal: { state: "retained" },
+  };
+}
+
+export function tryArchiveImportedSessionDirectory(params: {
+  owner: LegacyArchiveTarget;
+  artifacts: readonly SessionSqliteMigrationMove[];
+  activeRun: ActiveSessionSqliteMigrationRun;
+  coverage: ReturnType<typeof gatherLegacyArchiveCoverage>;
+  assertCurrent: () => void;
+  publishSourceRemoval: (remove: () => void, retainSource: () => void) => void;
+}): boolean {
+  const { owner, activeRun, coverage, assertCurrent, publishSourceRemoval } = params;
+  const { target, report } = owner;
+  const source = path.dirname(target.storePath);
+  const parentPath = path.dirname(source);
+  const archive = path.join(parentPath, "session-sqlite-import-archive");
+  const manifestTarget = activeRun.manifest.targets.find(
+    ({ agentId, storePath }) => agentId === target.agentId && storePath === target.storePath,
+  );
+  const sourceStat = fs.lstatSync(source, { bigint: true, throwIfNoEntry: false });
+  if (
+    !sourceStat?.isDirectory() ||
+    manifestTarget?.validationBeforeArchive !== "passed" ||
+    manifestTarget.plannedMoves.length > 0 ||
+    fs.lstatSync(archive, { throwIfNoEntry: false })
+  ) {
+    return false;
+  }
+  assertSafeSessionSqliteMigrationDirectory(source);
+  const parent = { path: parentPath, identity: fs.lstatSync(parentPath, { bigint: true }) };
+  if (
+    sourceStat.dev !== parent.identity.dev ||
+    params.artifacts.some(({ artifact }) => artifact?.identity.dev !== String(sourceStat.dev))
+  ) {
+    return false;
+  }
+  const index: SessionSqliteMigrationMove = {
+    sourcePath: target.storePath,
+    archivePath: path.join(archive, path.basename(target.storePath)),
+    kind: "legacy-store",
+  };
+  const moves = [
+    ...params.artifacts.map((move) => ({
+      ...move,
+      archivePath: path.join(archive, path.basename(move.sourcePath)),
+    })),
+    index,
+  ];
+  const byName = new Map(moves.map((move) => [path.basename(move.sourcePath), move]));
+  const hasExactCoverage = () => {
+    const entries = fs.readdirSync(source, { withFileTypes: true });
+    return (
+      entries.length === moves.length &&
+      entries.every(
+        (entry) =>
+          entry.isFile() &&
+          byName.has(entry.name) &&
+          !/\.sqlite(?:-(?:wal|shm|journal))?$/iu.test(entry.name),
+      )
+    );
+  };
+  if (!hasExactCoverage()) {
+    return false;
+  }
+  index.artifact = readVerifiedIndexArtifact(
+    index.sourcePath,
+    [owner],
+    params.artifacts.filter(({ kind }) => kind === "transcript"),
+    coverage,
+  );
+  assertCurrent();
+  let publication: ReturnType<typeof retainEntryForPublication>;
+  try {
+    publication = retainEntryForPublication({
+      source: {
+        parent,
+        basename: path.basename(source),
+        expected: { ...sourceStat, kind: "directory" },
+      },
+      destination: { parent, basename: path.basename(archive) },
+      assertBeforeMutation: assertCurrent,
+    });
+  } catch (error) {
+    if (
+      error instanceof FsSafeError &&
+      (error.code === "unsupported-platform" || error.code === "helper-unavailable") &&
+      typeof error.details?.result === "object" &&
+      error.details.result !== null &&
+      "resources" in error.details.result &&
+      error.details.result.resources === "closed"
+    ) {
+      return false;
+    }
+    throw error;
+  }
+  using retained = publication;
+  recordPlannedMigrationMoves(activeRun, target, moves);
+  requireDirectorySync(syncDirectorySync(source), "Session SQLite migration source directory");
+  if (
+    !hasExactCoverage() ||
+    moves.some(
+      (move) =>
+        !sameMigrationArtifact(
+          readMigrationArtifactIdentity(move.sourcePath),
+          move.artifact!.identity,
+        ),
+    )
+  ) {
+    throw new Error("Session directory changed after import; retaining the unverified originals");
+  }
+  let result: ReturnType<typeof retained.publish> | undefined;
+  publishSourceRemoval(
+    () => {
+      result = retained.publish();
+    },
+    () => {},
+  );
+  if (
+    result?.transition === "not-published" &&
+    result.resources === "closed" &&
+    result.issues.length === 1 &&
+    result.issues[0]?.phase === "native" &&
+    isNoReplaceUnsupported(result.issues[0].cause)
+  ) {
+    assertCurrent();
+    manifestTarget.plannedMoves = [];
+    writeSessionSqliteMigrationManifest(activeRun);
+    return false;
+  }
+  if (
+    result?.transition !== "committed" ||
+    result.verification !== "verified" ||
+    result.resources !== "closed" ||
+    result.issues.length > 0
+  ) {
+    const causes = result?.issues.map(({ cause }) => cause) ?? [];
+    throw new AggregateError(
+      causes,
+      `Session directory archive ${result?.transition ?? "was not attempted"} for ${source}: ${causes.map(formatErrorMessage).join("; ")}`,
+    );
+  }
+  requireDirectorySync(syncDirectorySync(parentPath), "Session SQLite migration archive parent");
+  assertCurrent();
+  recordCompletedMigrationMoves(activeRun, target, moves);
+  report.archivedLegacyStoreFiles!.push(index.archivePath);
+  for (const move of moves) {
+    if (move.kind !== "legacy-store") {
+      (move.kind === "unreferenced-jsonl"
+        ? report.archivedUnreferencedJsonlFiles
+        : report.archivedTranscriptFiles
+      ).push(move.archivePath);
+    }
+  }
+  return true;
+}
+
 export async function archiveImportedLegacySessionStores(
   owners: readonly LegacyArchiveTarget[],
   activeRun: ActiveSessionSqliteMigrationRun,
@@ -144,38 +338,20 @@ export async function archiveImportedLegacySessionStores(
     }
     let publicationPlanned = false;
     try {
-      const expected = coverage.indexIdentities.get(storePath);
-      if (!expected || !sameMigrationArtifact(readMigrationArtifactIdentity(storePath), expected)) {
-        throw new Error("Session index changed after import; retaining the unverified original");
-      }
-      const move = planSessionJsonlArchiveMove({
-        archiveKey: "legacy-store",
-        kind: "legacy-store",
-        sourcePathRaw: storePath,
-        target: entries[0]!.target,
-      });
       const manifestTargets = activeRun.manifest.targets.filter(
         (target) => target.storePath === storePath,
       );
       const transcripts = manifestTargets.flatMap((target) =>
         target.plannedMoves.filter((item) => item.kind === "transcript"),
       );
-      const complete =
-        entries.every(
-          ({ validated, report }) =>
-            validated &&
-            report.issues.every((issue) => issue.code === "historical_duplicate_settled"),
-        ) && transcripts.every((item) => item.artifact?.classification !== "protected");
-      const dependencies = entries
-        .flatMap(({ records }) => records.flatMap((record) => record.transcriptDependencies))
-        .map(canonicalMigrationFilePath);
-      move.artifact = {
-        identity: expected,
-        classification: complete ? "imported" : "protected",
-        reason: complete ? "verified-index-import" : "incomplete-index-import",
-        dependencies: [...new Set(dependencies)],
-        disposal: { state: "retained" },
-      };
+      const artifact = readVerifiedIndexArtifact(storePath, entries, transcripts, coverage);
+      const move = planSessionJsonlArchiveMove({
+        archiveKey: "legacy-store",
+        kind: "legacy-store",
+        sourcePathRaw: storePath,
+        target: entries[0]!.target,
+      });
+      move.artifact = artifact;
       for (const { target } of entries) {
         assertCurrent?.();
         recordPlannedMigrationMoves(activeRun, target, [move]);
@@ -186,7 +362,7 @@ export async function archiveImportedLegacySessionStores(
       await moveMigrationArtifact(
         move.sourcePath,
         move.archivePath,
-        expected,
+        artifact.identity,
         assertCurrent
           ? () => {
               assertCurrent();
