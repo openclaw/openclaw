@@ -676,11 +676,6 @@ export class ChatComposerPersistence {
               }
               this.#committedDraftRevision = baseline.draftRevision;
             } else {
-              // The tab snapshot is newer than the durable record, but an
-              // empty draft is not written back. Adopt the durable identity
-              // so the next write (e.g. a dictation commit) CASes against
-              // the record that actually exists instead of the stale tab
-              // revision/writeId, which conflicted forever.
               this.#committedDraftRevision = storedRevision;
               if (storedWriteId) {
                 durable.writeId = storedWriteId;

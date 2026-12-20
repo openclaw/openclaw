@@ -149,9 +149,7 @@ it("commits recovered dictation after reconciling a non-empty draft ahead of dur
     settings: { gatewayUrl: "ws://dictation-skew-draft.test/control" },
     chatMessage: "Local draft",
   });
-  expect(persist(state, state.sessionKey, { draft: "Local draft", draftRevision: 50 })).toBe(
-    true,
-  );
+  expect(persist(state, state.sessionKey, { draft: "Local draft", draftRevision: 50 })).toBe(true);
   draftRead().mockResolvedValue({
     ...foundDraft("Older durable draft", { revision: 10, writeId: "stored-write" }),
     pendingDictationIds: ["recording"],
