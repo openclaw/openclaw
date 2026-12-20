@@ -146,6 +146,9 @@ describe("google adaptive config migration", () => {
         defaults: {
           model: { primary: "google/gemini-4-neon" },
           thinkingDefault: "adaptive",
+          models: {
+            "google/gemini-4-carbon": { params: { thinking: "low" } },
+          },
         },
         entries: {
           claude: {
@@ -163,6 +166,9 @@ describe("google adaptive config migration", () => {
           inheritedVertex: {
             model: "google-vertex/gemini-4-neon",
           },
+          inheritedFixedLow: {
+            model: "google/gemini-4-carbon",
+          },
         },
       },
     };
@@ -173,8 +179,12 @@ describe("google adaptive config migration", () => {
       "high",
     );
     expect(
+      result.config.agents?.defaults?.models?.["google/gemini-4-carbon"]?.params?.thinking,
+    ).toBe("low");
+    expect(
       result.config.agents?.defaults?.models?.["google-vertex/gemini-4-neon"]?.params?.thinking,
     ).toBe("high");
+    expect(result.config.agents?.entries?.inheritedFixedLow?.models).toBeUndefined();
     expect(result.config.agents?.entries?.claude?.thinkingDefault).toBe("adaptive");
     expect(result.config.agents?.entries?.flash25?.thinkingDefault).toBe("adaptive");
     expect(result.config.agents?.entries?.lite?.thinkingDefault).toBeUndefined();

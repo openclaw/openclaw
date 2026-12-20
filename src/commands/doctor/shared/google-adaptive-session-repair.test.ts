@@ -482,7 +482,6 @@ describe("google adaptive session and persisted config migration", () => {
       agents: {
         defaults: {
           model: { primary: "google/gemini-3.5-flash-lite" },
-          thinkingDefault: "adaptive",
           models: {
             "google/gemini-3.5-flash-lite": { params: { thinking: "adaptive" } },
             "google/gemini-4-carbon": { params: { thinking: "adaptive" } },

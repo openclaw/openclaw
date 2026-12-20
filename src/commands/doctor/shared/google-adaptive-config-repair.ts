@@ -197,15 +197,25 @@ function resolveUniformAllowedGoogleLevel(params: {
   return sharedLevel;
 }
 
+function readConfiguredModelThinking(
+  modelsObj: Record<string, unknown> | null | undefined,
+  rawRef: string,
+  canonKey: string,
+): unknown {
+  const stripped = splitTrailingAuthProfile(rawRef.trim()).model;
+  const existingRaw = asObjectRecord(asObjectRecord(modelsObj?.[stripped])?.params)?.thinking;
+  if (existingRaw !== undefined) {
+    return existingRaw;
+  }
+  return asObjectRecord(asObjectRecord(modelsObj?.[canonKey])?.params)?.thinking;
+}
+
 function hasConfiguredModelThinking(
   modelsObj: Record<string, unknown> | null | undefined,
   rawRef: string,
   canonKey: string,
 ): boolean {
-  const stripped = splitTrailingAuthProfile(rawRef.trim()).model;
-  const existingRaw = asObjectRecord(asObjectRecord(modelsObj?.[stripped])?.params)?.thinking;
-  const existingCanon = asObjectRecord(asObjectRecord(modelsObj?.[canonKey])?.params)?.thinking;
-  return existingRaw !== undefined || existingCanon !== undefined;
+  return readConfiguredModelThinking(modelsObj, rawRef, canonKey) !== undefined;
 }
 
 function hasAnyAdaptiveModelParam(modelsValue: unknown): boolean {
@@ -430,7 +440,6 @@ export function migrateGoogleAdaptiveConfig(params: {
     const currentDefaultModels = asObjectRecord(nextDefaults?.models);
     const currentEntryModels = asObjectRecord(nextEntry.models);
     const aliases = buildAliasMap(currentDefaultModels, currentEntryModels);
-    const agentRefs = readModelRefs(entry.model);
     const effectiveRefs = readEffectiveAgentModelRefs(entry, defaults).refs;
 
     if (isAdaptiveValue(entry.thinkingDefault)) {
@@ -521,10 +530,10 @@ export function migrateGoogleAdaptiveConfig(params: {
           changed = true;
         }
       }
-    } else if (entry.thinkingDefault === undefined && defaultsAdaptive) {
+    } else if (entry.thinkingDefault === undefined) {
       const agentSpecificRefs: string[] = [];
       const sharedRefs: string[] = [];
-      for (const rawRef of agentRefs) {
+      for (const rawRef of effectiveRefs) {
         const agentResolved = resolveReplacementForRef({
           rawRef,
           aliases,
@@ -534,14 +543,40 @@ export function migrateGoogleAdaptiveConfig(params: {
         if (!agentResolved) {
           continue;
         }
-        const existingDefaultThinking = asObjectRecord(
-          asObjectRecord(currentDefaultModels?.[agentResolved.ref.key])?.params,
-        )?.thinking;
-        if (
-          existingDefaultThinking !== undefined &&
-          existingDefaultThinking !== agentResolved.level
-        ) {
-          agentSpecificRefs.push(rawRef);
+        if (hasConfiguredModelThinking(entryModels, rawRef, agentResolved.ref.key)) {
+          continue;
+        }
+        const originalDefaultThinking = readConfiguredModelThinking(
+          defaultsModels,
+          rawRef,
+          agentResolved.ref.key,
+        );
+        if (originalDefaultThinking !== undefined) {
+          if (!isAdaptiveValue(originalDefaultThinking)) {
+            continue;
+          }
+          const migratedDefaultThinking = readConfiguredModelThinking(
+            currentDefaultModels,
+            rawRef,
+            agentResolved.ref.key,
+          );
+          if (migratedDefaultThinking !== agentResolved.level) {
+            agentSpecificRefs.push(rawRef);
+          }
+          continue;
+        }
+        if (!defaultsAdaptive) {
+          continue;
+        }
+        const currentDefaultThinking = readConfiguredModelThinking(
+          currentDefaultModels,
+          rawRef,
+          agentResolved.ref.key,
+        );
+        if (currentDefaultThinking !== undefined) {
+          if (currentDefaultThinking !== agentResolved.level) {
+            agentSpecificRefs.push(rawRef);
+          }
           continue;
         }
         const defaultResolved = resolveReplacementForRef({
@@ -556,15 +591,16 @@ export function migrateGoogleAdaptiveConfig(params: {
           agentSpecificRefs.push(rawRef);
         }
       }
-      materializeInDefaults(sharedRefs, currentEntryModels, defaultAgentId);
+      if (sharedRefs.length > 0) {
+        materializeInDefaults(sharedRefs, currentEntryModels, defaultAgentId);
+      }
       if (agentSpecificRefs.length > 0) {
         const pinned = pinRemovedGoogleRefsInModelsMap({
           rawRefs: agentSpecificRefs,
           targetModels: currentEntryModels,
           aliases,
           scopeLabel: `${scopePrefix}.models`,
-          reason:
-            'to preserve prior "adaptive" behavior for this agent route while keeping agents.defaults.thinkingDefault="adaptive" for other models',
+          reason: 'to preserve prior "adaptive" behavior for this agent route',
           agentId: effectiveAgentId,
           resolveRoute,
           changes,
