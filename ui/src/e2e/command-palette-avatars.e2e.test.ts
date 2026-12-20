@@ -219,7 +219,7 @@ suite.define(() => {
         await expect.poll(() => results.getByRole("option").count()).toBe(3);
         expect(
           await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
-        ).toEqual([]);
+        ).toEqual(["More matches may exist. Refine your search."]);
         expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         await input.focus();
         await input.press("ArrowDown");
