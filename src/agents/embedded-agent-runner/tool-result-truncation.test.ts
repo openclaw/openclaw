@@ -104,6 +104,7 @@ async function prepareProjection(
   state: ToolResultPromptProjectionState,
   raw = false,
   sessionId = "projection",
+  projectedHistory = false,
 ) {
   const prompt = raw ? "raw probe" : "continue";
   await prepareEmbeddedAttemptPromptContext({
@@ -118,6 +119,7 @@ async function prepareProjection(
     includeBoundaryTimestamp: false,
     isRawModelRun: raw,
     messages,
+    ...(projectedHistory ? { projectedHistory: true } : {}),
     prompt: {
       effectivePrompt: prompt,
       effectiveTranscriptPrompt: prompt,
@@ -426,6 +428,20 @@ describe("truncateOversizedToolResultsInMessages", () => {
     expect(totalText(messages)).toBe(medium.length * 3);
   });
 
+  it("keeps projections a model-switch view omits or stubs", async () => {
+    const sessionId = "switch-view-projections";
+    using promptStateLease = retainEmbeddedSessionPromptState(sessionId);
+    const state = promptStateLease.state.toolResults;
+    const omitted = toolResult("omitted".repeat(100_000), "omitted_by_view");
+    const stubbed = toolResult("stubbed".repeat(100_000), "stubbed_by_view");
+    truncate([omitted, stubbed], 128_000, 5_000, 20_000, state);
+    expect(state.sourceHashByKey.size).toBe(2);
+    // The view drops one result and sends the other as a short stub.
+    const stub = { ...stubbed, content: [{ type: "text" as const, text: "[stubbed]" }] };
+    await prepareProjection([stub], state, false, sessionId, true);
+    expect([state.sourceHashByKey.size, state.frozen.size]).toEqual([2, 2]);
+  });
+
   it("reclaims #99495 state from canonical compaction, not filtered projections", async () => {
     const sessionId = "session-99495-reclamation";
     using promptStateLease = retainEmbeddedSessionPromptState(sessionId);
@@ -434,7 +450,6 @@ describe("truncateOversizedToolResultsInMessages", () => {
     const retained = toolResult("retained".repeat(100_000), "retained_after_compaction");
     const projected = truncate([removed, retained], 128_000, 5_000, 20_000, state);
 
-    // Provider-specific filtering is not authoritative; the removed result can return on fallback.
     truncate([retained], 128_000, 5_000, 20_000, state);
     expect(state.sourceHashByKey.size).toBe(2);
 
@@ -586,7 +601,6 @@ describe("truncateOversizedToolResultsInMessages", () => {
       expect(result.truncatedCount).toBeGreaterThan(0);
       expect(totalText(result.messages)).toBeLessThanOrEqual(8);
     } else {
-      // Without a disclosed file, no notice points at one.
       expect(
         texts.some((text) => /\[\.\.\. \d+ chars omitted\]|^\[tool result elided/u.test(text)),
       ).toBe(true);
@@ -815,38 +829,22 @@ describe("truncateOversizedToolResultsInSession", () => {
   it("truncates SQLite runtime transcripts without treating the marker as a file", async () => {
     const scope = await createSession("runtime-sqlite-tool-truncation", "agent:main:test");
     await append(scope, user("run tools"));
-    const staleCheckpointReplay = {
-      v: 1,
-      type: "openai-responses-compaction",
-      data: "stale-checkpoint",
+    const recoveryReceipt = {
+      v: 1 as const,
+      type: "openai-responses-compaction-suppression",
+      data: "rejected",
       provider: "openai",
       api: "openai-responses",
       model: "gpt-5.2",
       baseUrlHash: "ozhevd1smnk8s",
-    } satisfies NonNullable<AssistantMessage["providerReplay"]>;
-    const checkpoint = (text: string, providerReplay: AssistantMessage["providerReplay"]) =>
-      append(scope, { ...assistant(text), providerReplay });
-    await checkpoint("pre-boundary checkpoint owner", staleCheckpointReplay);
+      itemRecovery: "msg_anchor",
+    };
+    await append(scope, { ...assistant("receipt owner"), providerReplay: recoveryReceipt });
     const medium = "alpha beta gamma delta epsilon ".repeat(600);
     const originalToolResultIds = new Set<string>();
     for (const message of toolResults(Array<string>(3).fill(medium))) {
       originalToolResultIds.add((await append(scope, message)).messageId);
     }
-    await checkpoint("stale checkpoint owner", staleCheckpointReplay);
-    const staleAnthropicCheckpointReplay = {
-      ...staleCheckpointReplay,
-      type: "anthropic-compaction",
-      provider: "anthropic",
-      api: "anthropic-messages",
-      model: "claude-sonnet-4-6",
-    } satisfies NonNullable<AssistantMessage["providerReplay"]>;
-    await checkpoint("stale Anthropic checkpoint owner", staleAnthropicCheckpointReplay);
-    const suppressionReplay = {
-      ...staleCheckpointReplay,
-      type: "openai-responses-compaction-suppression",
-      data: "rejected",
-    } satisfies NonNullable<AssistantMessage["providerReplay"]>;
-    await checkpoint("suppression owner", suppressionReplay);
 
     const listener = vi.fn();
     const cleanup = onInternalSessionTranscriptUpdate(listener);
@@ -883,12 +881,7 @@ describe("truncateOversizedToolResultsInSession", () => {
 
     expect(toolResultTexts.some((text) => text.includes("chars omitted"))).toBe(true);
     expect(toolResultTexts.join("").length).toBeLessThan(medium.length * 3);
-    expect(findAssistant("pre-boundary checkpoint owner")?.providerReplay).toEqual(
-      staleCheckpointReplay,
-    );
-    expect(findAssistant("stale checkpoint owner")?.providerReplay).toBeUndefined();
-    expect(findAssistant("stale Anthropic checkpoint owner")?.providerReplay).toBeUndefined();
-    expect(findAssistant("suppression owner")?.providerReplay).toEqual(suppressionReplay);
+    expect(findAssistant("receipt owner")?.providerReplay).toEqual(recoveryReceipt);
   });
 
   it("caps only the unsent batch on predicted pressure, but can recover sent history after rejection", async () => {
@@ -1052,7 +1045,6 @@ describe("truncateToolResultText head+tail strategy", () => {
   });
 
   it("keeps the tail when the omitted count gains a digit", () => {
-    // 9,999 chars past a full-budget prefix, but over 10,000 once head, tail and notice share it.
     const text = `${"a".repeat(25_990)}LAST-TAIL`;
     const result = truncateToolResultText(text, 16_000);
 

@@ -41,7 +41,6 @@ test("inspects a Docker Unix socket endpoint while a managed proxy owns the glob
     const proxy = await startProxy({ proxyUrl: "http://127.0.0.1:1" });
     expect(proxy).not.toBeNull();
     try {
-      // Warm cron trigger evaluations repeat this check; every one must reach the socket.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         await expect(
           dockerSandboxIsStopped(

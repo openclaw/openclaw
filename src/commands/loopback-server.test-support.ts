@@ -30,7 +30,6 @@ export async function withLoopbackTestServer<T>(
     if (bound) {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-        // Bun clears its native handle in close(); destroy tracked sockets directly.
         for (const socket of sockets) {
           socket.destroy();
         }

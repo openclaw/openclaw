@@ -106,7 +106,6 @@ function validateLock(text: string, entry: Awaited<ReturnType<typeof readPackage
     version: string;
     parent: string;
   }> = [];
-  // Check carriers first so an incomplete parent names the affected bundle too.
   for (const [lockPath, metadata] of Object.entries(lock.packages)) {
     if (!isRecord(metadata) || metadata.inBundle !== true) {
       continue;

@@ -30,7 +30,6 @@ function agentEffectiveToolsEventInvalidates(
 ): boolean {
   if (event.event === "chat.metadata.changed") {
     const payload = asNullableRecord(event.payload);
-    // Auth receipts also certify executable catalog identity; picker observations preserve it.
     if (
       payload?.authChanged === false &&
       payload.commandsChanged === false &&
@@ -124,7 +123,6 @@ function createAgentToolsCatalog(options: ReadOptions) {
       accepted = null;
       target = { client, generation, agentId };
       const result = load(target);
-      // A hidden panel can leave the receipt unobserved until it is revisited.
       void result.catch(() => undefined);
       setRequest({ result });
     },
@@ -154,18 +152,13 @@ function createAgentEffectiveTools(
 ) {
   let target: EffectiveRequest | null = null;
   let accepted: EffectiveRequest | null = null;
-  let presentationScope: EffectiveRequest | null = null;
   let cached: ToolsEffectiveResult | null = null;
   let refreshPending = false;
-  const [request, setRequest] = createSignal<{
-    result: Promise<ToolsEffectiveResult | null>;
-    scope: EffectiveRequest;
-  } | null>(null);
+  let failed = false;
   const isCurrent = (current: EffectiveRequest) =>
     target === current &&
     options.canRead() &&
     options.isCurrent(current.client, current.generation, current.agentId);
-  const read: () => ToolsEffectiveResult | null = createMemo(async () => request()?.result ?? null);
   async function load(current: EffectiveRequest) {
     try {
       const result = await readToolsEffective(current.client, {
@@ -173,22 +166,20 @@ function createAgentEffectiveTools(
         sessionKey: current.sessionKey,
       });
       if (!isCurrent(current)) {
-        return null;
+        return;
       }
       accepted = current;
-      // Ordering retains the accepted answer; availability consumes the native read.
       cached = result;
       options.changed();
-      return result;
-    } catch (error) {
+    } catch {
       if (!isCurrent(current)) {
-        return null;
+        return;
       }
       target = null;
       accepted = null;
       cached = null;
+      failed = true;
       options.changed();
-      throw error;
     }
   }
   function ensure(refresh = false) {
@@ -233,29 +224,22 @@ function createAgentEffectiveTools(
     const previous = target ?? accepted;
     if (previous?.client !== client || previous.generation !== generation || previous.key !== key) {
       cached = null;
-      presentationScope = null;
     }
     target = { client, generation, agentId: resolvedAgentId, sessionKey: resolvedSessionKey, key };
-    const result = load(target);
-    void result.catch(() => undefined);
-    // Same-query refreshes retain informational rows, not verified permission facts.
-    presentationScope ??= target;
-    setRequest({ result, scope: presentationScope });
+    failed = false;
+    options.changed();
+    void load(target);
   }
   function reset() {
     target = null;
     accepted = null;
-    presentationScope = null;
     cached = null;
     refreshPending = false;
-    setRequest(null);
+    failed = false;
+    options.changed();
   }
   return {
-    read,
-    get cached() {
-      return cached;
-    },
-    request,
+    read: () => ({ result: cached, pending: target !== accepted, failed }),
     ensure,
     reset,
     subscribe(gateway: Pick<ApplicationContext["gateway"], "subscribeEvents" | "snapshot">) {
@@ -373,7 +357,6 @@ export function createAgentToolsReads(options: {
     if (!target || document.visibilityState === "hidden") {
       return;
     }
-    // Read only the preview target; a roster window may not contain it.
     const read: ToolPreviewSession = target;
     toolPreviewSession = read;
     void read.client
@@ -409,7 +392,6 @@ export function createAgentToolsReads(options: {
         const change = readSessionChangedEvent(event.payload);
         const payload = asNullableRecord(event.payload);
         const reason = payload?.reason;
-        // Revoked sharing may suppress the keyed event for this connection.
         const unkeyedRemoval = !change && (reason === "sharing" || reason === "delete");
         const patchChangesTitle =
           change?.reason === "patch" &&

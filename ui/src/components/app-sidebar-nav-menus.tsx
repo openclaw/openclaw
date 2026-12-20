@@ -9,7 +9,6 @@ import {
 } from "../app-navigation.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 
-/** Settings routes highlight Settings; hub tabs highlight their hub entry. */
 export function isSidebarRouteActive(
   activeRouteId: NavigationRouteId | undefined,
   routeId: NavigationRouteId,
@@ -44,8 +43,8 @@ export function renderSidebarNavLink(params: {
   active: boolean;
   icon: JSX.Element;
   label: string;
+  title?: string;
   indicator?: string;
-  count?: { value: number; label: string };
   onNavigate: () => void;
 }): JSX.Element {
   return (
@@ -55,9 +54,8 @@ export function renderSidebarNavLink(params: {
       href={params.href}
       class={["nav-item", { "nav-item--active": params.active }]}
       aria-current={params.active ? "page" : undefined}
-      aria-description={
-        [params.indicator, params.count?.label].filter(Boolean).join(" · ") || undefined
-      }
+      aria-description={params.indicator}
+      title={params.title}
       onClick={(event: MouseEvent) => handleNavigationClick(event, () => params.onNavigate())}
     >
       <span class="nav-item__icon" aria-hidden="true">
@@ -70,15 +68,6 @@ export function renderSidebarNavLink(params: {
           style="position:absolute;inset-block-start:5px;inset-inline-end:5px;margin:0"
           aria-hidden="true"
         />
-      </Show>
-      <Show when={params.count}>
-        <span
-          class="sidebar-issues-button__count"
-          style="inset:auto 1px 1px auto;background:var(--muted);color:var(--bg)"
-          aria-hidden="true"
-        >
-          {params.count?.value}
-        </span>
       </Show>
     </a>
   );

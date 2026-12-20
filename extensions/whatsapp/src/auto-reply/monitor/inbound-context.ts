@@ -3,39 +3,371 @@ import {
   formatMediaPlaceholderText,
   resolveInboundSupplementalSenderAllowed,
 } from "openclaw/plugin-sdk/channel-inbound";
-import type { HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
-import { filterSupplementalContextItems } from "openclaw/plugin-sdk/security-runtime";
+import type { HistoryEntry, HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
+import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   getComparableIdentityValues,
   getReplyContext,
-  resolveComparableIdentity,
-  type WhatsAppIdentity,
+  identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import type { GroupHistorySnapshot } from "../../inbound/durable-receive.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppGroupText,
+  groupText,
+} from "../../inbound/types.js";
 
-export type GroupHistoryEntry = {
+type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
+
+export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
-  body: string;
-  timestamp?: number;
-  id?: string;
+  quoteOnly?: true;
+  batchedMessages?: GroupHistoryPart[];
+  pendingWithdrawals?: Set<string>;
   senderJid?: string;
+  senderE164?: string;
   media?: HistoryMediaEntry[];
 };
 
-export function clearGroupHistoryThrough(
+const inFlightHistory = new WeakSet<GroupHistoryEntry>();
+type PendingWindow = () => readonly HistoryEntry[];
+type SaveHistory = () => void | Promise<void>;
+type GroupHistoryOwner = {
+  id: symbol;
+  sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
+  windows: Map<string, Map<PendingWindow, SaveHistory | undefined>>;
+};
+const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
+
+function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) {
+  return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
+}
+
+export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  lastRead: GroupHistoryEntry | undefined,
+  authDir: string | undefined,
+  entries: HistoryEntry[],
+  visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+  replyTarget?: ReturnType<typeof resolveVisibleWhatsAppReplyContext>,
+  savedReplyTarget?: GroupHistorySnapshot["replyTarget"],
 ) {
-  const current = histories.get(key);
-  if (current && lastRead) {
-    const index = current.indexOf(lastRead);
-    if (index !== -1) {
-      histories.set(key, current.slice(index + 1));
+  const scope = JSON.stringify([key, authDir]);
+  let owner = historyOwners.get(histories);
+  if (!owner) {
+    owner = { id: Symbol("whatsapp-group-history"), sources: new WeakMap(), windows: new Map() };
+    historyOwners.set(histories, owner);
+  }
+  const { id, sources, windows } = owner;
+  const senders = new WeakMap(
+    entries.map((entry, i) => {
+      sources.set(entry, visible[i]!.entry);
+      return [entry, visible[i]!.senderIds] as const;
+    }),
+  );
+  const replyId = replyTarget?.id;
+  const targetIndex = replyId
+    ? visible.findIndex(({ entry }) =>
+        matchesGroupHistoryEdit(entry, {
+          messageId: replyId,
+          sender: replyTarget?.sender,
+          authDir,
+        }),
+      )
+    : -1;
+  const target = visible[targetIndex]?.entry;
+  const selectedCaption: GroupHistoryPart | undefined = target?.batchedMessages
+    ? target.batchedMessages.find((part) => part.id === replyId)
+    : target?.id === replyId
+      ? target
+      : undefined;
+  const originalCaption = replyTarget?.body;
+  const senderIds = replyId ? getComparableIdentityValues(replyTarget?.sender, authDir) : undefined;
+  const restored =
+    senderIds &&
+    savedReplyTarget &&
+    savedReplyTarget.messageId === replyId &&
+    savedReplyTarget.senderIds.some((sender) => senderIds.includes(sender))
+      ? savedReplyTarget
+      : undefined;
+  const quoteSource: GroupHistoryEntry | undefined =
+    replyId && replyTarget && senderIds?.length
+      ? {
+          quoteOnly: true,
+          id: restored?.body === null ? undefined : replyId,
+          sender: replyTarget.sender?.label ?? replyTarget.sender?.e164 ?? "unknown sender",
+          senderJid: replyTarget.sender?.jid ?? replyTarget.sender?.lid ?? undefined,
+          senderE164: replyTarget.sender?.e164 ?? undefined,
+          body:
+            restored?.body === null
+              ? ""
+              : (restored?.body ??
+                (replyTarget.rawBody === "[quoted message unavailable]" &&
+                !selectedCaption?.omission
+                  ? selectedCaption?.body
+                  : undefined) ??
+                replyTarget.rawBody),
+        }
+      : undefined;
+  const quoteEntry: HistoryEntry | undefined = quoteSource
+    ? { messageId: replyId, sender: quoteSource.sender, body: quoteSource.body }
+    : undefined;
+  if (quoteEntry && quoteSource) {
+    sources.set(quoteEntry, quoteSource);
+  }
+  return {
+    owner: id,
+    key: scope,
+    senders,
+    replyTarget:
+      quoteSource && quoteEntry && replyId && replyTarget && senderIds
+        ? {
+            entry: entries[targetIndex] ?? quoteEntry,
+            retainedEntry: quoteEntry,
+            snapshot(): GroupHistorySnapshot["replyTarget"] {
+              const body = quoteSource.id ? quoteSource.body : null;
+              return body === replyTarget.rawBody
+                ? undefined
+                : { messageId: replyId, senderIds, body };
+            },
+            readNewerCaption() {
+              const body = quoteSource.id
+                ? formatReplyCaption(quoteSource.body, replyTarget.media)
+                : "";
+              return body === originalCaption
+                ? undefined
+                : {
+                    body,
+                    historyWithoutCaption: joinGroupText(
+                      target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
+                    ).body,
+                  };
+            },
+          }
+        : undefined,
+    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
+      const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
+      windows.set(scope, active);
+      active.set(pending, onEdit);
+      until.addEventListener(
+        "abort",
+        () => {
+          active.delete(pending);
+          if (!active.size) {
+            windows.delete(scope);
+          }
+        },
+        { once: true },
+      );
+      return (entry: HistoryEntry) => {
+        const source = sources.get(entry);
+        if (!source) {
+          return entry.body;
+        }
+        entry.structuredContext = source.structuredContext;
+        if (source.batchedMessages && source.id !== entry.messageId) {
+          entry.messageId = source.id;
+          entry.timestamp = source.timestamp;
+          delete entry.media;
+        }
+        return source.body;
+      };
+    },
+  };
+}
+
+export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEntry[] {
+  return saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
+    sender,
+    timestamp,
+    id: parts.at(-1)?.id,
+    media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...joinGroupText(parts),
+    batchedMessages: parts.map((part) => ({ ...part })),
+    senderJid: senderIds.find((value) => value.includes("@")),
+  }));
+}
+
+type GroupHistoryEdit = {
+  messageId: string;
+  sender: Parameters<typeof identitiesOverlap>[1];
+  authDir?: string;
+};
+
+function matchesGroupHistoryEdit(
+  row: GroupHistoryEntry,
+  { messageId, sender, authDir }: GroupHistoryEdit,
+  withdrawing = false,
+) {
+  const matchesId =
+    (withdrawing && row.pendingWithdrawals?.has(messageId)) ||
+    (row.batchedMessages
+      ? row.batchedMessages.some((part) => part.id === messageId)
+      : row.id === messageId);
+  return (
+    matchesId && identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)
+  );
+}
+
+export async function editGroupHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  edit: GroupHistoryEdit,
+  replacement: ReturnType<typeof groupText> | null,
+) {
+  const { messageId, authDir } = edit;
+  const matches = (row: GroupHistoryEntry) =>
+    matchesGroupHistoryEdit(row, edit, replacement === null);
+  const rows = new Set(
+    histories.get(key)?.filter((row) => !inFlightHistory.has(row) && matches(row)),
+  );
+  const writes = new Set<SaveHistory>();
+  const owner = historyOwners.get(histories);
+  for (const [pending, onEdit] of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+    for (const entry of pending()) {
+      const row = owner?.sources.get(entry);
+      if (row && matches(row)) {
+        rows.add(row);
+        if (onEdit) {
+          if (replacement === null) {
+            (row.pendingWithdrawals ??= new Set()).add(messageId);
+          }
+          writes.add(onEdit);
+        }
+      }
     }
   }
+  let matchedHistory = false;
+  for (const row of rows) {
+    matchedHistory ||= !row.quoteOnly;
+    if (replacement !== null) {
+      editGroupHistoryEntry(row, messageId, replacement);
+    } else {
+      const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
+      if (row.id === messageId) {
+        delete row.media;
+      }
+      row.batchedMessages = siblings;
+      Object.assign(row, joinGroupText(siblings));
+      const last = siblings.at(-1);
+      if (last) {
+        row.id = last.id;
+        row.timestamp = last.timestamp;
+      } else {
+        delete row.id;
+        delete row.timestamp;
+        const current = histories.get(key);
+        if (current?.includes(row)) {
+          histories.set(
+            key,
+            current.filter((entry) => entry !== row),
+          );
+        }
+      }
+    }
+  }
+  for (const write of writes) {
+    await write();
+  }
+  if (replacement === null) {
+    for (const row of rows) {
+      row.pendingWithdrawals?.delete(messageId);
+    }
+  }
+  return rows.size ? (matchedHistory ? "history" : "quote") : undefined;
+}
+
+function joinGroupText(parts: GroupHistoryPart[]) {
+  const gap = parts.find((part) => part.omission);
+  return {
+    body: parts
+      .map((part) => (part === gap && part.omission === "hidden" ? "…[omitted]…" : "") + part.body)
+      .join("\n"),
+    structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
+  };
+}
+
+function editGroupHistoryEntry(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  replacement: ReturnType<typeof groupText>,
+): void {
+  if (!entry.batchedMessages) {
+    Object.assign(entry, replacement);
+    return;
+  }
+  for (const part of entry.batchedMessages) {
+    if (part.id === messageId) {
+      Object.assign(part, replacement);
+      delete part.omission;
+    }
+  }
+  Object.assign(entry, joinGroupText(entry.batchedMessages));
+}
+
+export function snapshotGroupHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  reserve: boolean,
+  edit?: GroupHistoryEdit,
+) {
+  const entries =
+    histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
+  let contextEntries = entries;
+  const rowIndex = edit ? entries.findIndex((row) => matchesGroupHistoryEdit(row, edit)) : -1;
+  if (edit && rowIndex >= 0) {
+    const { messageId } = edit;
+    const row = entries[rowIndex]!;
+    const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
+    const lastSibling = siblings.at(-1);
+    contextEntries = lastSibling
+      ? entries.with(rowIndex, {
+          ...row,
+          ...lastSibling,
+          ...joinGroupText(siblings),
+          batchedMessages: siblings,
+        })
+      : entries.toSpliced(rowIndex, 1);
+  }
+  if (reserve) {
+    for (const entry of entries) {
+      inFlightHistory.add(entry);
+    }
+  }
+  let consumed = false;
+  let unread: { rows: GroupHistoryEntry[]; limit: number } | undefined;
+  return {
+    entries: contextEntries,
+    keepUnread(rows: GroupHistoryEntry[], limit: number) {
+      const local = new Set(contextEntries);
+      const restored = rows.filter((row) => !local.has(row));
+      if (restored.length) {
+        unread = { rows: [...entries, ...restored], limit };
+      }
+    },
+    markConsumed: () => {
+      consumed = true;
+    },
+    [Symbol.dispose]() {
+      if (reserve) {
+        for (const entry of entries) {
+          inFlightHistory.delete(entry);
+        }
+      }
+      const current = histories.get(key);
+      if ((consumed && current) || unread) {
+        const read = new Set(entries);
+        const remaining = current?.filter((entry) => !read.has(entry)) ?? [];
+        histories.set(
+          key,
+          !consumed && unread ? [...unread.rows, ...remaining].slice(-unread.limit) : remaining,
+        );
+      }
+    },
+  };
 }
 
 type ContextVisibilityMode = "all" | "allowlist" | "allowlist_quote";
@@ -50,7 +382,7 @@ type ContextVisibilityOptions = {
 function isWhatsAppContextSenderAllowed(
   params: ContextVisibilityOptions,
   isGroup: boolean,
-  sender: WhatsAppIdentity | null | undefined,
+  senderIds: () => readonly string[],
 ): boolean {
   return resolveInboundSupplementalSenderAllowed({
     isGroup,
@@ -60,9 +392,7 @@ function isWhatsAppContextSenderAllowed(
       if (allowFrom.includes("*")) {
         return true;
       }
-      const senderValues = new Set(
-        getComparableIdentityValues(resolveComparableIdentity(sender, params.authDir)),
-      );
+      const senderValues = new Set(senderIds());
       if (senderValues.size === 0) {
         return false;
       }
@@ -81,40 +411,46 @@ function isWhatsAppContextSenderAllowed(
   });
 }
 
-export function resolveVisibleWhatsAppGroupHistory(
-  params: ContextVisibilityOptions & { history: GroupHistoryEntry[] },
-): GroupHistoryEntry[] {
-  return filterSupplementalContextItems({
-    items: params.history,
+export function isWhatsAppGroupHistorySenderVisible(
+  params: ContextVisibilityOptions,
+  senderIds: readonly string[],
+): boolean {
+  return shouldIncludeSupplementalContext({
     mode: params.mode,
     kind: "history",
-    isSenderAllowed: (entry) =>
-      isWhatsAppContextSenderAllowed(
-        params,
-        true,
-        entry.senderJid ? { jid: entry.senderJid } : null,
-      ),
-  }).items;
+    senderAllowed: isWhatsAppContextSenderAllowed(params, true, () => senderIds),
+  });
+}
+
+export function resolveVisibleWhatsAppGroupHistory(
+  params: ContextVisibilityOptions & { history: GroupHistoryEntry[] },
+) {
+  const needsSender = !isWhatsAppGroupHistorySenderVisible(params, []);
+  return params.history.flatMap((entry) => {
+    const senderIds = getComparableIdentityValues(
+      entry.senderJid
+        ? { jid: entry.senderJid, e164: needsSender ? undefined : entry.senderE164 }
+        : null,
+      params.authDir,
+      needsSender,
+    );
+    return isWhatsAppGroupHistorySenderVisible(params, senderIds) ? [{ entry, senderIds }] : [];
+  });
 }
 
 export function resolveVisibleWhatsAppReplyContext(
   params: ContextVisibilityOptions & { msg: AdmittedWebInboundMessage },
-): WhatsAppReplyContext | null {
+): (WhatsAppReplyContext & { rawBody: string }) | null {
   const replyTo = getReplyContext(params.msg, params.authDir);
   if (!replyTo) {
     return null;
   }
   const admission = params.msg.admission;
-  const previewBody = [
-    replyTo.body,
-    formatMediaPlaceholderText(replyTo.media ? [replyTo.media] : []),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const previewBody = formatReplyCaption(replyTo.body, replyTo.media);
   const senderAllowed = isWhatsAppContextSenderAllowed(
     params,
     admission.conversation.kind === "group",
-    replyTo.sender,
+    () => getComparableIdentityValues(replyTo.sender, params.authDir),
   );
   const visible = filterChannelInboundQuoteContext(params.mode, {
     id: replyTo.id,
@@ -122,5 +458,5 @@ export function resolveVisibleWhatsAppReplyContext(
     sender: replyTo.sender?.label ?? undefined,
     senderAllowed,
   });
-  return visible ? { ...replyTo, body: visible.body ?? "" } : null;
+  return visible ? { ...replyTo, body: visible.body ?? "", rawBody: replyTo.body } : null;
 }

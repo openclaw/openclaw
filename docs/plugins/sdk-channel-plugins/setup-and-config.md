@@ -102,14 +102,14 @@ from the runtime plugin's manifest: another manifest may own the channel policy.
 `resolveAccountKey(accounts, accountId, normalizeAccountId?, policy?, options?)` returns a
 stored key or `undefined`:
 
-| Argument               | Meaning                                                                                                                                                                                                                                                    |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `accounts`             | Authored account map, or `undefined`.                                                                                                                                                                                                                      |
-| `accountId`            | Requested account id. With a policy, routing normalization runs first and the exact normalized key wins. Without a policy, the exact requested key wins.                                                                                                   |
-| `normalizeAccountId`   | Optional function applied to the requested id and stored keys when no policy is supplied. Omit both for case-insensitive lookup. A policy selects routing normalization.                                                                                   |
-| `policy`               | Optional `ChannelAccountKeyPolicy` with `canonicalAliasesRequireOwnField`, the account field that must contain its own nonempty string before an alias recognized only after normalization is eligible. Existing case-insensitive matches remain eligible. |
-| `options.channelId`    | Optional channel whose selected manifest supplies the policy. An explicit `policy` takes precedence. Without a channel or selected policy, the normalizer and case-insensitive behavior stay unchanged.                                                    |
-| `options.allowMissing` | Return the creation target when no stored key is eligible. Reserved object keys throw before a writer can create an unreadable account.                                                                                                                    |
+| Argument               | Meaning                                                                                                                                                                                                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `accounts`             | Authored account map, or `undefined`.                                                                                                                                                                                                                              |
+| `accountId`            | Requested account id. An unconditional alias policy tries the exact requested key, then the canonical key, then the first stored alias in insertion order. A field-gated policy tries the exact canonical key first.                                               |
+| `normalizeAccountId`   | Optional caller normalizer. A field-gated policy selects routing normalization. An unconditional policy uses routing normalization when the caller omits this argument. Without a policy or normalizer, keys match case-insensitively.                             |
+| `policy`               | Optional `ChannelAccountKeyPolicy`. Use `{ canonicalAliases: "always" }` to accept routing-normalized aliases, or `{ canonicalAliasesRequireOwnField: "field" }` to require an account-local nonempty string for aliases beyond exact or case-insensitive matches. |
+| `options.channelId`    | Optional channel whose selected manifest supplies the policy. An explicit `policy` takes precedence. Without a channel or selected policy, the normalizer and case-insensitive behavior stay unchanged.                                                            |
+| `options.allowMissing` | Return the creation target when no stored key is eligible. Reserved object keys throw before a writer can create an unreadable account.                                                                                                                            |
 
 The shipped v2026.9.4 SDK does not export `resolveAccountKey`; use these options
 only with a host SDK that supplies this selector and channel context. This does
@@ -194,6 +194,8 @@ It is optional context, not an explicit reply target: core does not attach it as
 `replyToId`. The channel decides whether to use it for implicit correlation,
 while preserving explicit targets, null opt-outs, and reply-mode filtering.
 Internal and inter-session turns do not supply this external message fact.
+Routed replies can also supply `to` and `sessionKey` so a channel can match that
+message to a thread created by the same turn without redirecting other replies.
 
 Auth-only channels can usually stop at the default path: core handles
 approvals and the plugin just exposes outbound/auth capabilities. Native

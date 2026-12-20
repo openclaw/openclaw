@@ -9,6 +9,7 @@ import {
 import { formatSlackFileReferenceList } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import {
+  formatSlackForwardedMessage,
   hasSlackTableBlock,
   isSlackUnfurlAttachment,
   resolveSlackBlocksText,
@@ -56,8 +57,10 @@ function resolveSlackAttachmentFallbackText(
     return undefined;
   }
 
-  const parts: string[] = [];
+  const result: string[] = [];
   for (const attachment of attachments) {
+    const forwarded = attachment.is_share === true;
+    const parts: string[] = forwarded ? [] : result;
     const excludeTableBlocks = isSlackUnfurlAttachment(attachment);
     const fallbackBlocks = (blocks: unknown[] | undefined) =>
       excludeTableBlocks ? blocks?.filter((block) => !hasSlackTableBlock([block])) : blocks;
@@ -80,17 +83,24 @@ function resolveSlackAttachmentFallbackText(
     pushUniqueText(parts, resolveSlackBlocksText(fallbackBlocks(attachment.message_blocks))?.text, {
       preserveWhitespace: true,
     });
+    if (forwarded && parts.length > 0) {
+      result.push(formatSlackForwardedMessage(parts.join("\n"), attachment.author_name));
+    }
   }
-  return parts.length > 0 ? parts.join("\n") : undefined;
+  return result.length > 0 ? result.join("\n") : undefined;
 }
 
-function resolveSlackMessageText(message: {
-  text?: string;
-  blocks?: unknown[];
-  attachments?: SlackAttachment[];
-}): string | undefined {
+function resolveSlackMessageText(
+  message: {
+    text?: string;
+    blocks?: unknown[];
+    attachments?: SlackAttachment[];
+  },
+  readText = normalizeOptionalString,
+): string | undefined {
+  const primaryText = readText(message.text);
   const messageText =
-    normalizeOptionalString(message.text) ??
+    primaryText ??
     resolveSlackAttachmentFallbackText(message.attachments) ??
     (message.attachments?.some(
       (attachment) =>
@@ -99,8 +109,20 @@ function resolveSlackMessageText(message: {
     )
       ? "[Slack media attachment]"
       : undefined);
+  const renderedText = resolveSharedSlackMessageText(
+    { text: messageText, blocks: message.blocks },
+    { preserveMessageTextWhitespace: true },
+  );
+  const forwardedText = primaryText
+    ? resolveSlackAttachmentFallbackText(
+        message.attachments?.filter((attachment) => attachment.is_share === true),
+      )
+    : undefined;
   return resolveSharedSlackMessageText(
-    { ...message, text: messageText },
+    {
+      text: [renderedText, forwardedText].filter(Boolean).join("\n"),
+      attachments: message.attachments,
+    },
     { preserveMessageTextWhitespace: true },
   );
 }
@@ -153,6 +175,7 @@ export async function resolveSlackThreadStarter(
           botId: message.bot_id,
           ts: message.ts,
           files,
+          attachments: message.attachments,
         };
       },
       { allowStale: false, refresh: params.refresh, signal: params.signal },
@@ -182,13 +205,6 @@ function toSlackHistoryMessage(message: SlackRepliesPageMessage, text: string | 
   };
 }
 
-/**
- * Fetches the most recent messages in a Slack thread (excluding the current message).
- * Used to populate thread context when a new thread session starts.
- *
- * Uses cursor pagination and keeps only the latest N retained messages when the full
- * thread fits in the bounded fetch window.
- */
 export async function resolveSlackThreadHistory(params: {
   channelId: string;
   threadTs: string;
@@ -205,7 +221,6 @@ export async function resolveSlackThreadHistory(params: {
     return [];
   }
 
-  // Slack recommends no more than 200 per page.
   const fetchLimit = 200;
   const retained: Array<[message: SlackRepliesPageMessage, text: string | undefined]> = [];
   let cursor: string | undefined;
@@ -228,7 +243,7 @@ export async function resolveSlackThreadHistory(params: {
 
       for (const msg of response.messages ?? []) {
         const timestamp = resolveSlackTimestampMs(msg.ts);
-        const text = resolveSlackMessageText(msg);
+        const text = resolveSlackMessageText(msg, readNonBlankString);
         if (!text && !msg.files?.length) {
           continue;
         }
@@ -257,8 +272,6 @@ export async function resolveSlackThreadHistory(params: {
         params.onOmission?.("Slack returned an incomplete thread page without a cursor");
         return [];
       }
-      // Slack replies paginate oldest to newest with no reverse cursor; cap cold
-      // thread seeding so pathological long threads cannot block dispatch.
     } while (cursor && pagesFetched < SLACK_THREAD_HISTORY_MAX_PAGES);
 
     if (cursor) {
@@ -280,7 +293,6 @@ export async function resolveSlackThreadHistory(params: {
   }
 }
 
-/** Slack channel history is newest first, unlike chronological thread replies. */
 export async function resolveSlackChannelHistory(params: {
   channelId: string;
   client: SlackWebClient;
@@ -297,7 +309,6 @@ export async function resolveSlackChannelHistory(params: {
   const seen = new Set<string>();
   let cursor: string | undefined;
   let scanned = 0;
-  // Budget pages from the configured window, never traverse to fill policy-filtered gaps.
   const maxPages = Math.ceil(params.limit / 200);
   for (let page = 0; page < maxPages; page += 1) {
     params.assertCurrent?.();

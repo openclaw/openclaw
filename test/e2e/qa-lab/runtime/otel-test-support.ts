@@ -21,6 +21,7 @@ type OtlpKeyValue = {
 
 type OtlpSpan = {
   attributes?: OtlpKeyValue[];
+  startTimeMs?: number;
   endTimeMs?: number;
   name?: string;
   parentSpanId?: Uint8Array;
@@ -54,6 +55,7 @@ export type CapturedRequest = {
 export type CapturedSpan = {
   serviceName?: string;
   attributes: Record<string, string | number | boolean | string[]>;
+  startTimeMs?: number;
   endTimeMs?: number;
   name: string;
   parent: boolean;
@@ -96,7 +98,6 @@ export function createRecentTraceSummary() {
             : OTHER_SPAN_NAME;
         names.set(name, (names.get(name) ?? 0) + 1);
 
-        // Map insertion order owns recency; reinserting keeps the latest active trace last.
         traces.delete(traceId);
         traces.set(traceId, names);
         if (traces.size > MAX_RECENT_TRACE_SUMMARIES) {
@@ -470,6 +471,8 @@ function decodeSpan(message: Uint8Array): OtlpSpan {
       span.parentSpanId = reader.bytes();
     } else if (field === 5 && wire === 2) {
       span.name = reader.string();
+    } else if (field === 7 && wire === 1) {
+      span.startTimeMs = Number(reader.fixed64Uint() / 1_000_000n);
     } else if (field === 8 && wire === 1) {
       span.endTimeMs = Number(reader.fixed64Uint() / 1_000_000n);
     } else if (field === 9 && wire === 2) {
@@ -523,6 +526,7 @@ function decodeTraceRequest(body: Buffer): CapturedSpan[] {
         spans.push({
           attributes: spanAttributes(span),
           ...(resource.serviceName ? { serviceName: resource.serviceName } : {}),
+          startTimeMs: span.startTimeMs,
           endTimeMs: span.endTimeMs,
           name,
           parent: (span.parentSpanId?.length ?? 0) > 0,
@@ -740,7 +744,6 @@ export function startLocalOtlpReceiver(
     async close(): Promise<void> {
       closePromise ??= new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-        // Stop accepting first, then abort owned requests without stopping Bun's listener twice.
         for (const socket of sockets) {
           socket.destroy();
         }

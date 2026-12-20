@@ -8,7 +8,6 @@ export async function withOpenAIOAuthResponse<T>(
 ): Promise<T> {
   const { response, release } = await fetchWithSsrFGuard(request);
   try {
-    // Keep the guarded transport alive through bounded reads and owner validation.
     return await consume(response);
   } finally {
     await release();

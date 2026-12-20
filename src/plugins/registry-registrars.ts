@@ -79,10 +79,8 @@ function canRegisterInstalledTrustedHook(record: PluginRecord): boolean {
   return record.origin === "bundled" || (record.enabled && record.explicitlyEnabled === true);
 }
 
-// Transferred services must not capture their original registration's registry.
 function startDecisionProviderService() {}
 
-/** Compose domain registrars over one explicit mutable registry state. */
 export function createPluginRegistrars(state: PluginRegistryState) {
   const { registry, reportRegistrationError, reportRegistrationWarning } = state;
   const providers = createProviderRegistrars(state);
@@ -154,8 +152,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     record.services.push(`decisions:${id}`);
     const stop = host.stop.bind(host);
     getPluginInstance(record)?.lifecycle.onDispose(stop);
-    // The service is a physical-settlement owner. Reload also closes admission
-    // before earlier sidecar and memory drains can wait on decision work.
     registry.services.push({
       pluginId: record.id,
       id: `decisions:${id}`,
@@ -235,31 +231,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
   };
 
-  const registerCompactionProvider = (
-    record: PluginRecord,
-    provider: Parameters<OpenClawPluginApi["registerCompactionProvider"]>[0],
-  ) => {
-    const id = normalizeOptionalString(provider?.id);
-    if (!id) {
-      reportRegistrationError(record, "compaction provider registration missing id");
-      return;
-    }
-    if (typeof provider?.summarize !== "function") {
-      reportRegistrationError(record, `compaction provider "${id}" registration missing summarize`);
-      return;
-    }
-    const existing = registry.compactionProviders.find((entry) => entry.provider.id.trim() === id);
-    if (existing) {
-      const ownerDetail = existing.ownerPluginId ? ` (owner: ${existing.ownerPluginId})` : "";
-      reportRegistrationError(
-        record,
-        `compaction provider already registered: ${id}${ownerDetail}`,
-      );
-      return;
-    }
-    registry.compactionProviders.push({ provider, ownerPluginId: record.id });
-  };
-
   const { createRegistration, registryParams, pluginsWithChannelRegistrationConflict } = state;
   const declaredToolNames = new WeakMap<PluginRecord, ReadonlySet<string>>();
 
@@ -315,7 +286,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         return;
       }
       try {
-        // fs-safe bounds only this await; it cannot cancel plugin work, so late side effects remain possible.
         return await withTimeout(
           Promise.resolve(handler(event, ctx)),
           timeoutMs ?? 0,
@@ -397,8 +367,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
     const promptGuidance = opts?.promptGuidance?.trim();
     if (opts?.promptGuidance !== undefined && (!promptGuidance || normalized.length === 0)) {
-      // Guidance is gated on the registration's declared names; a factory that names its
-      // tools only at run time could never show it.
       reportRegistrationError(
         record,
         "tool promptGuidance must be non-empty text on a registration with name or names",
@@ -426,8 +394,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       }
     };
     if (typeof tool !== "function" && !versioned) {
-      // Static schemas are inspected eagerly, best-effort; their accessors stay intact
-      // so unreadable schemas still reach per-tool runtime quarantine.
       diagnose([tool]);
     }
     const inspectedFactory: OpenClawPluginToolFactory = (ctx) => {
@@ -453,7 +419,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         ...(promptGuidance ? { promptGuidance } : {}),
         origin: record.origin,
       }),
-      // Host-owned membership must not re-enter the callable wrapper's graph walk.
       declaredNames,
     });
   };
@@ -467,9 +432,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     pluginConfig: unknown,
   ) => {
     const normalizedEvents = normalizeStringEntries(Array.isArray(events) ? events : [events]);
-    // Typed lifecycle names (before_tool_call, message_received, ...) are dispatched only by
-    // the typed hook runner; registerHook uses the legacy internal-hook path so they never
-    // fire. Warn so authors move to `api.on(...)` instead of trusting a false "loaded".
     for (const event of normalizedEvents) {
       if (isPluginHookName(event)) {
         reportRegistrationWarning(
@@ -527,7 +489,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         const context = evt.context;
         const hadPluginConfig = Object.hasOwn(context, "pluginConfig");
         const previousPluginConfig = context.pluginConfig;
-        // Internal hooks share one context; restore per-plugin config after each handler.
         context.pluginConfig = pluginConfig;
         try {
           return await handler({ ...evt, context });
@@ -560,7 +521,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       return;
     }
     if (hookName === "before_model_request" && !resolveModelRequestAllowed(policy)) {
-      // Gateway startup logs registration warnings, so the ignored hook is not silent.
       reportRegistrationWarning(
         record,
         `typed hook "before_model_request" ignored: it is off by default; set ` +
@@ -612,6 +572,14 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     if (opts?.matcher && hookName !== "before_tool_call" && hookName !== "after_tool_call") {
       reportRegistrationWarning(record, `typed hook "${hookName}" ignores tool matcher`);
     }
+    let priority: number | undefined;
+    if (opts?.priority !== undefined) {
+      if (typeof opts.priority === "number" && !Number.isNaN(opts.priority)) {
+        priority = opts.priority;
+      } else {
+        reportRegistrationWarning(record, `typed hook "${hookName}" ignores invalid priority`);
+      }
+    }
     record.hookCount += 1;
     registry.typedHooks.push({
       pluginId: record.id,
@@ -619,12 +587,13 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       hookName,
       handler,
       ...(matcher ? { matcher } : {}),
-      priority: opts?.priority,
+      ...(priority !== undefined ? { priority } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
-      ...(hookName === "before_prompt_build" && opts?.requiresToolAuthority === true
-        ? { requiresToolAuthority: true }
+      ...(hookName === "before_prompt_build" &&
+      (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
+        ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
       ...(hookName === "session_end" && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
@@ -637,7 +606,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     registerDecisionProvider,
     registerInteractiveHandler,
     registerContextEngine,
-    registerCompactionProvider,
     registerAgentToolResultMiddleware,
     registerTool,
     registerHook,

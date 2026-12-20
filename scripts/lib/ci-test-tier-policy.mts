@@ -5,53 +5,56 @@ import {
   controlUiE2eTestGlobs,
   isControlUiSourcePath,
   resolveUiTypeScriptPath,
-  uiE2eRealGatewayTestFiles,
+  isUiE2eRealGatewayTestFile,
+  matchesUiTypeScriptPath,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { UI_E2E_SMOKE_TEST_FILES } from "./ci-ui-e2e-owner-inventory.mts";
 import { listTrackedTestFiles } from "./list-test-files.mts";
 
-// Automatic CI admits these compositions only when the test itself changes.
-export const RELEASE_ONLY_UI_TEST_FILES: ReadonlySet<string> = new Set(
-  [
-    "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
-    "ui/src/components/app-sidebar.stress.browser.test.ts",
-    "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts",
-    "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
-    "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-    "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
-    "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
-    "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
-    "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
-    "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
-    "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
-    // Its dedicated Mantis workflow owns recording; chat-run-lifecycle retains the behavior.
-    "ui/src/e2e/mantis-chat-proof.e2e.test.ts",
-    "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
-  ].map((file) => resolveUiTypeScriptPath(file)),
-);
+const releaseOnlyUiTestFiles = [
+  "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
+  "ui/src/components/app-sidebar.stress.browser.test.ts",
+  "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts",
+  "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
+  "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
+  "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
+  "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
+  "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
+  "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
+  "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
+  "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
+  "ui/src/e2e/mantis-chat-proof.e2e.test.ts",
+  "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
+  "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
+  "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
+  "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
+];
 
-export function isOwnerSelectedUiE2eTest(file: string): boolean {
+export function getReleaseOnlyUiTestFiles(cwd?: string): string[] {
+  return releaseOnlyUiTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+export function isReleaseOnlyUiTestFile(file: string, cwd?: string): boolean {
+  return matchesUiTypeScriptPath(file, releaseOnlyUiTestFiles, cwd);
+}
+
+export function isOwnerSelectedUiE2eTest(file: string, cwd?: string): boolean {
   return (
     controlUiE2eTestGlobs.some((glob) => matchesGlob(file, glob)) &&
-    !uiE2eRealGatewayTestFiles.includes(file) &&
-    !UI_E2E_SMOKE_TEST_FILES.includes(file) &&
-    !RELEASE_ONLY_UI_TEST_FILES.has(file)
+    !isUiE2eRealGatewayTestFile(file, cwd) &&
+    !matchesUiTypeScriptPath(file, UI_E2E_SMOKE_TEST_FILES, cwd) &&
+    !isReleaseOnlyUiTestFile(file, cwd)
   );
 }
 
-// Complete process/lifecycle proofs stay outside PR CI. Main retains runtime
-// owners; manual/release validation also retains the tooling owner.
-// Keep this explicit: E2E-named package and browser boundary tests stay on PRs.
 export const CI_PROOF_TEST_FILES = [
   "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts",
   "src/gateway/gateway.sessions-send-provenance.e2e.test.ts",
   "test/e2e/qa-lab/plugins/discord-show-widget-contextual-presenter.e2e.test.ts",
   "test/e2e/qa-lab/plugins/feishu-crabline.real-gateway.candidate.e2e.test.mts",
   "test/e2e/qa-lab/plugins/slack-crabline-roundtrip.candidate.e2e.test.mts",
+  "test/e2e/qa-lab/runtime/gateway-yielded-parent-cancel-restart.e2e.test.ts",
   "test/e2e/qa-lab/runtime/sessions-send-visible-child.product-proof.e2e.test.ts",
   "test/scripts/control-ui-locale-finalizer.test.ts",
   "test/scripts/doctor-config-preflight-plugin-index.built-cli.e2e.test.ts",
@@ -67,8 +70,6 @@ export function isCiProofTestFile(file: string): boolean {
   return proofTestFiles.has(file);
 }
 
-// Runtime integration and released-state matrices retain their canonical Vitest
-// owners, but automatic CI runs them only when the test itself changes.
 const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "extensions/codex/src/app-server/thread-lifecycle.warm-cleanup.native.test.ts",
   "src/agents/agent-bundle-mcp-retention.test.ts",
@@ -114,7 +115,6 @@ const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "src/gateway/server.sessions.archive-worktree-lifecycle.test.ts",
   "src/gateway/server.sessions.create.projects.test.ts",
   "src/gateway/server.sessions.delete-worktree-lifecycle.test.ts",
-  "src/gateway/worker-environments/live-chat.test.ts",
   "src/gateway/worker-environments/node-workspace-transfer-retention.test.ts",
   "src/gateway/worker-environments/placement-abandon-lifecycle.test.ts",
   "src/gateway/worker-environments/placement-dispatch-prepared.test.ts",
@@ -139,7 +139,6 @@ const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "src/process/supervisor/adapters/child.service-lifecycle.test.ts",
   "src/snapshot/git-backup-streaming.test.ts",
   "src/state/openclaw-database-preflight.lifecycle.test.ts",
-  "src/worker/native-worker.integration.test.ts",
   "test/cron-message-read.integration.test.ts",
   "test/gateway-compaction-residency.e2e.test.ts",
   "test/plugins/codex-model-catalog.gateway.test.ts",
@@ -169,8 +168,6 @@ export function isReleaseOnlyRuntimeTestFile(file: string): boolean {
   return releaseOnlyRuntimeTestFiles.has(file);
 }
 
-// Measured integration proofs and slower owner matrices run hourly on main and
-// in full release validation. PRs opt in for edited tests or resolved source owners.
 const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/acpx/src/runtime-advertised-model.process.test.ts",
   "extensions/acpx/src/runtime-mcp.process.test.ts",
@@ -193,12 +190,10 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/codex/src/app-server/native-subagent-submission-store.test.ts",
   "extensions/codex/src/app-server/run-attempt-connection.environment.test.ts",
   "extensions/codex/src/app-server/run-attempt.bounded-continuity.test.ts",
+  "extensions/codex/src/app-server/run-attempt.computer-deny.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.continuity-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.final-media.test.ts",
-  "extensions/codex/src/app-server/run-attempt.fork-provenance.test.ts",
-  "extensions/codex/src/app-server/run-attempt.input-attachments.test.ts",
   "extensions/codex/src/app-server/run-attempt.native-background-outcome.test.ts",
-  "extensions/codex/src/app-server/run-attempt.notification-burst.test.ts",
   "extensions/codex/src/app-server/run-attempt.reasoning-effort.test.ts",
   "extensions/codex/src/app-server/run-attempt.safe-deny.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.skills.native.test.ts",
@@ -249,7 +244,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/line/src/webhook-spool-migration.test.ts",
   "extensions/line/src/webhook-spool.test.ts",
   "extensions/logbook/src/service-lifecycle.test.ts",
-  "extensions/logbook/src/store-batch-images.test.ts",
   "extensions/logbook/src/store.test.ts",
   "extensions/matrix/src/matrix/delivery-plan.test.ts",
   "extensions/matrix/src/matrix/sdk/recovery-key-store.test.ts",
@@ -273,8 +267,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/memory-core/src/memory/manager-workspace-release.stress.test.ts",
   "extensions/memory-core/src/memory/manager.watcher-filesystem.test.ts",
   "extensions/memory-core/src/memory/search-manager.test.ts",
-  "extensions/memory-core/src/memory/watch-capacity.test.ts",
-  "extensions/memory-core/src/short-term-promotion.test.ts",
   "extensions/memory-core/src/tools.real-manager.test.ts",
   "extensions/memory-wiki/src/compiled-cache.integration.test.ts",
   "extensions/msteams/src/msteams-ingress.test.ts",
@@ -414,7 +406,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/agents/worktrees/service.canonical-paths.test.ts",
   "src/agents/worktrees/service.gc-cli.test.ts",
   "src/agents/worktrees/service.input-files.test.ts",
-  "src/agents/worktrees/service.orphans.test.ts",
   "src/agents/worktrees/service.removal-safety.test.ts",
   "src/agents/worktrees/service.remove-lease.test.ts",
   "src/agents/worktrees/service.sparse-isolation.test.ts",
@@ -438,9 +429,7 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/cli/capability-cli/local-runners.account-secrets.test.ts",
   "src/cli/capability-local-audio-path.process.test.ts",
   "src/cli/templates-authoring-state.process.test.ts",
-  "src/cli/templates-cli-legacy-resume.test.ts",
   "src/cli/templates-cli.test.ts",
-  "src/cli/templates-cli.update-outcomes.test.ts",
   "src/cli/completion-cli.runner.process.test.ts",
   "src/cli/daemon-cli/lifecycle.restart-intent-legacy.test.ts",
   "src/cli/gateway-cli/run-loop.direct-stop-active-work.process.test.ts",
@@ -486,7 +475,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/config/sessions/session-transcript-reconcile.bootstrap.test.ts",
   "src/config/utility-model-separation-migration.io.test.ts",
   "src/cron/service/ops.gateway-mutations.test.ts",
-  "src/cron/service/run-admission.worker.test.ts",
   "src/cron/service/timer.batch-finalization.test.ts",
   "src/cron/store.readonly-worker.test.ts",
   "src/cron/store.worker.test.ts",
@@ -500,8 +488,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/device-pair-setup-completion.test.ts",
   "src/gateway/event-web-push.test.ts",
   "src/gateway/gateway-cli-plugin-routing.test.ts",
-  "src/gateway/github-publication-git-index.test.ts",
-  "src/gateway/github-publication-reconciliation.test.ts",
   "src/gateway/github-repository-publication-restart.test.ts",
   "src/gateway/github-repository-publication-snapshot.test.ts",
   "src/gateway/github-user-identity.oidc.test.ts",
@@ -515,7 +501,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/operator-run-cancellation.test.ts",
   "src/gateway/server-aux-handlers.authority.test.ts",
   "src/gateway/server-aux-handlers.test.ts",
-  "src/gateway/server-templates-packages.test.ts",
   "src/gateway/server-close.question-publication.test.ts",
   "src/gateway/server-methods.canonical-validation.test.ts",
   "src/gateway/server-methods/artifacts.images.test.ts",
@@ -569,7 +554,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/server.sessions.create.authority.test.ts",
   "src/gateway/server.sessions.create.dispatch.test.ts",
   "src/gateway/server.sessions.create.forks.test.ts",
-  "src/gateway/server.sessions.create.models.test.ts",
   "src/gateway/server.sessions.create.resolved-model.test.ts",
   "src/gateway/server.sessions.create.workspace-policy.test.ts",
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
@@ -579,10 +563,8 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/server.sessions.reset-models.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
   "src/gateway/server.startup-websocket-race.test.ts",
-  "src/gateway/server.tools-catalog.test.ts",
   "src/gateway/server/ws-connection/message-handler.worker.test.ts",
   "src/gateway/server/ws-connection/request-start.server.test.ts",
-  "src/gateway/session-companion-context.test.ts",
   "src/gateway/session-create-atomic-initialization.test.ts",
   "src/gateway/session-create-display-name.test.ts",
   "src/gateway/session-history-tail.test.ts",
@@ -638,21 +620,13 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/worker-environments/store-runtime-refresh.test.ts",
   "src/gateway/worker-environments/store-worker.test.ts",
   "src/gateway/worker-environments/worker-portal-tool-executor.test.ts",
-  "src/gateway/worker-environments/worker-session-tool-executor.send.test.ts",
   "src/gateway/worker-environments/worker-turn-attachments.boundary.test.ts",
-  "src/gateway/worker-environments/worker-turn-execution.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-initial-setup.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-reclaimed-placement.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-reconciliation-authority.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher-terminal-results.test.ts",
   "src/gateway/worker-environments/worker-turn-launcher.claim-recovery.test.ts",
-  "src/gateway/worker-environments/worker-turn-payload.test.ts",
-  "src/gateway/worker-environments/worker-turn-rpc.computer.test.ts",
-  "src/gateway/worker-environments/worker-turn-rpc.live-ack.test.ts",
-  "src/gateway/worker-environments/worker-turn-rpc.portal.test.ts",
   "src/gateway/worker-environments/worker-turn-rpc.test.ts",
-  "src/gateway/worker-environments/worker-turn-run-owner.test.ts",
-  "src/gateway/worker-environments/worker-turn-trajectory.test.ts",
   "src/gateway/worker-environments/workspace-git-base.test.ts",
   "src/gateway/worker-environments/workspace-manifest-worker.test.ts",
   "src/gateway/worker-environments/workspace-reconcile-publication.test.ts",
@@ -681,7 +655,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/infra/session-delivery-queue.storage.test.ts",
   "src/infra/sqlite-worker-store.existing.test.ts",
   "src/infra/sqlite-worker-terminal-admission.test.ts",
-  "src/infra/state-migrations.meeting-transcripts-projections.test.ts",
   "src/infra/state-migrations.meeting-transcripts.test.ts",
   "src/infra/state-migrations.plan.snapshot-identity.test.ts",
   "src/infra/state-migrations.recoverable-legacy-state.test.ts",
@@ -722,7 +695,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/sessions/session-state-events.test.ts",
   "src/skills/library/persistence.test.ts",
   "src/skills/lifecycle/upload-store-lifecycle.test.ts",
-  "src/skills/runtime/refresh.symbolic-source.integration.test.ts",
   "src/state/agent-database-admission.test.ts",
   "src/state/agent-deletion-journal-initialization.test.ts",
   "src/state/onboarding-recommendations.test.ts",
@@ -986,20 +958,30 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
 ] as const;
 
 const prExemptRuntimeTestFiles = new Set<string>(
-  PR_EXEMPT_RUNTIME_TEST_FILES.map((file) =>
-    isControlUiSourcePath(file) ? resolveUiTypeScriptPath(file) : file,
-  ),
+  PR_EXEMPT_RUNTIME_TEST_FILES.filter((file) => !isControlUiSourcePath(file)),
 );
+
+const prExemptUiTestFiles = PR_EXEMPT_RUNTIME_TEST_FILES.filter(isControlUiSourcePath);
 
 export function listPrExemptRuntimeTestFiles(cwd = process.cwd()): string[] {
   const uiE2eFiles = listTrackedTestFiles(cwd)
     .map((file) => (isAbsolute(file) ? relative(cwd, file) : file))
-    .filter(isOwnerSelectedUiE2eTest);
-  return [...new Set([...prExemptRuntimeTestFiles, ...uiE2eFiles])].filter((file) =>
-    statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile(),
-  );
+    .filter((file) => isOwnerSelectedUiE2eTest(file, cwd));
+  return [
+    ...new Set([
+      ...PR_EXEMPT_RUNTIME_TEST_FILES.map((file) =>
+        isControlUiSourcePath(file) ? resolveUiTypeScriptPath(file, cwd) : file,
+      ),
+      ...uiE2eFiles,
+    ]),
+  ].filter((file) => statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile());
 }
 
-export function isPrExemptRuntimeTestFile(file: string): boolean {
-  return prExemptRuntimeTestFiles.has(file) || isOwnerSelectedUiE2eTest(file);
+export function isPrExemptRuntimeTestFile(file: string, cwd?: string): boolean {
+  return (
+    prExemptRuntimeTestFiles.has(file) ||
+    (isControlUiSourcePath(file) &&
+      (matchesUiTypeScriptPath(file, prExemptUiTestFiles, cwd) ||
+        isOwnerSelectedUiE2eTest(file, cwd)))
+  );
 }

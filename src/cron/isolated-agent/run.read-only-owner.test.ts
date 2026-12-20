@@ -1,10 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   SESSION,
   SESSION_ID,
@@ -19,6 +21,7 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronJobCreate } from "../types.js";
 import {
@@ -55,15 +58,62 @@ beforeEach(() => {
 
 it.each([
   { target: "isolated", mode: "read-only", expected: "read-only" },
+  { target: "isolated", mode: "read-only", expected: "read-only", retarget: true },
+  {
+    target: "isolated",
+    mode: "read-only",
+    expected: "read-only",
+    retarget: true,
+    creatorDepth: 2,
+  },
+  {
+    target: "isolated",
+    mode: "read-only",
+    expected: "read-only",
+    retarget: true,
+    creatorLineageParentDepth: 2,
+  },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
 ] as const)(
   "a $target automation scheduled from a $mode conversation runs with $expected",
-  async ({ target, mode, expected }) => {
+  async (scenario) => {
+    const { target, mode, expected } = scenario;
+    const agentId = "retarget" in scenario ? "worker" : "main";
+    const creatorDepth = "creatorDepth" in scenario ? scenario.creatorDepth : undefined;
+    const creatorLineageParentDepth =
+      "creatorLineageParentDepth" in scenario ? scenario.creatorLineageParentDepth : undefined;
+    const lineageParentKey = "agent:main:subagent:parent";
     const config = await prepareAuthorityConfig({
+      gateway: {
+        roles: {
+          default: "scheduler",
+          definitions: {
+            scheduler: {
+              scopes: ["operator.read", "operator.cron"],
+              agents: "*",
+              sessions: { others: "write" },
+            },
+          },
+        },
+      },
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
     });
+    if (agentId === "worker") {
+      config.agents = { ...config.agents, entries: { ...config.agents?.entries, worker: {} } };
+    }
+    if (creatorLineageParentDepth !== undefined) {
+      replaceSessionEntrySync(
+        { sessionKey: lineageParentKey },
+        {
+          sessionId: "lineage-parent",
+          updatedAt: Date.now(),
+          lifecycleRevision: "lineage-parent",
+          spawnDepth: creatorLineageParentDepth,
+        },
+      );
+    }
     replaceSessionEntrySync(
       { sessionKey: SESSION },
       {
@@ -74,6 +124,8 @@ it.each([
         lifecycleRevision: "original",
         createdActor: owner(),
         ...(mode ? { permissionMode: mode } : {}),
+        ...(creatorDepth !== undefined ? { spawnDepth: creatorDepth } : {}),
+        ...(creatorLineageParentDepth !== undefined ? { spawnedBy: lineageParentKey } : {}),
       },
     );
     const fixture = createCronFixture(undefined, config);
@@ -86,7 +138,6 @@ it.each([
       payload: { kind: "agentTurn", message: "touch proof" },
       delivery: { mode: "none" },
     } satisfies CronJobCreate;
-    // The model schedules the job itself through the automations tool, as in the report.
     await inRun("read-only-creator", undefined, async (_identity, admitted) => {
       bindGatewayContextResolver(admitted, () => fixture.context);
       try {
@@ -103,6 +154,8 @@ it.each([
     });
     const job = expectDefined((await fixture.read())[0], "persisted job");
     expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
+    expect(job.operatorSource).toBeUndefined();
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
       seen = params;
@@ -112,17 +165,33 @@ it.each([
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
+      if (agentId === "worker") {
+        await execution.update(job.id, { agentId });
+      }
       await execution.run(job.id, "force");
-      expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      const state = execution.getJob(job.id)?.state;
+      expect(state?.lastRunStatus, state?.lastError).toBe("ok");
     } finally {
       execution.stop();
     }
-    expect(seen?.permissionMode).toBe(expected);
+    expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
+    expect(readRunExecutionGrant(seen ?? {})?.permissionMode).toBe(expected);
+    const expectedRunDepth =
+      creatorDepth ??
+      (creatorLineageParentDepth !== undefined ? creatorLineageParentDepth + 1 : undefined);
+    if (expectedRunDepth !== undefined) {
+      const runKey = expectDefined(seen?.sessionKey, "run session key");
+      const runEntry = await readSessionEntryReadOnlyInWorker({
+        agentId,
+        sessionKey: runKey,
+        projection: "list",
+      });
+      expect(runEntry?.spawnDepth).toBe(expectedRunDepth);
+    }
     if (expected === "read-only") {
-      // The tool surface the run builds from that mode has no managed mutation tools.
       const tools = createOpenClawCodingTools({
         config,
-        agentId: "main",
+        agentId,
         sessionKey: seen?.sessionKey,
         workspaceDir: stateDir,
         sessionPermissionPolicy: { mode: "read-only", root: stateDir },

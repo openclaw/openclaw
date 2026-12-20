@@ -4,7 +4,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-// Frozen native-v0 schema: upgrade proof must not derive its input from the current app.
 const legacyNativeV0Schema = `
 CREATE TABLE IF NOT EXISTS device_identities (
   identity_key TEXT NOT NULL PRIMARY KEY,

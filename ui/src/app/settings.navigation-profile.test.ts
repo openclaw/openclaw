@@ -33,7 +33,6 @@ afterEach(async () => {
 function siblingSave(profileId: string, sidebarEntries: string[]) {
   const key = settingsKeyForGateway(scope);
   const stored = JSON.parse(localStorage.getItem(key)!);
-  // Exercise a sibling writer using the record shape actually produced by this build.
   const next = stored.navigationByProfile
     ? {
         ...stored,

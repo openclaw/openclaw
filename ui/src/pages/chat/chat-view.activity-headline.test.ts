@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, disposeChatView, renderChatInto } from "./chat-view.test-helpers.ts";
 import {
@@ -30,12 +31,10 @@ afterEach(() => {
 });
 
 const runId = "active-run";
-const user = {
-  role: "user",
-  content: "Read the workspace files.",
-  timestamp: 1,
-  __openclaw: { id: "user-request", idempotencyKey: runId + ":user" },
-};
+const user = nativeMessage("user", "Read the workspace files.", 1, {
+  id: "user-request",
+  idempotencyKey: runId + ":user",
+});
 
 function tool(
   id: string,
@@ -50,7 +49,6 @@ function tool(
     runId: owner,
     timestamp,
     __openclaw: { id: "tool-" + id, runId: owner },
-    // Two cards take the expandable activity path, not the single-tool card path.
     content: calls.map((callId, index) => ({
       type: "toolCall",
       id: callId,
@@ -107,12 +105,10 @@ it("limits live copy to the newest activity group in the active run, not history
         __openclaw: { id: "commentary", runId },
       },
       tool("latest", "Latest active file", "running", runId, 4),
-      {
-        role: "user",
-        content: "A separate request.",
-        timestamp: 5,
-        __openclaw: { id: "peer-user", idempotencyKey: "peer-run:user" },
-      },
+      nativeMessage("user", "A separate request.", 5, {
+        id: "peer-user",
+        idempotencyKey: "peer-run:user",
+      }),
       tool("peer", "Peer run file", "running", "peer-run", 6),
     ],
     { persistCommentary: true },

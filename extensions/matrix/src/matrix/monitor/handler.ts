@@ -45,8 +45,6 @@ import type { MatrixRawEvent } from "./types.js";
 import { EventType } from "./types.js";
 import { isMatrixVerificationRoomMessage } from "./verification-utils.js";
 
-// Core emits this stable error code across the plugin boundary; Matrix cannot import the
-// core lifecycle module that owns it. Keep the notice actionable or replay will dead-end.
 const SESSION_RESTART_RECOVERY_TOMBSTONE_ERROR_CODE = "SESSION_RESTART_RECOVERY_TOMBSTONE";
 const RESTART_RECOVERY_TOMBSTONE_NOTICE =
   "This session ended during gateway restart recovery and cannot accept more messages. Send /new or /reset to start a replacement session.";
@@ -100,7 +98,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
   const roomIngressQueue = new KeyedAsyncQueue();
   const sharedDmContextNoticeRooms = new Set<string>();
 
-  return async (
+  const handleRoomMessage = async (
     roomId: string,
     event: MatrixRawEvent,
     lifecycle: ChannelIngressMonitorLifecycle,
@@ -110,7 +108,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     try {
       const eventType = event.type;
       if (eventType === EventType.RoomMessageEncrypted) {
-        // Encrypted payloads are decrypted by durable ingress before delivery.
         return;
       }
 
@@ -164,6 +161,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
 
         const relates = asOptionalRecord(content["m.relates_to"]);
         if (relates?.rel_type === RelationType.Replace) {
+          logger.info("skipping room message", {
+            roomId,
+            eventId,
+            reason: "replacement",
+            targetEventId: typeof relates.event_id === "string" ? relates.event_id : undefined,
+          });
           return undefined;
         }
         if (hasBundledMatrixReplacementRelation(event)) {
@@ -263,8 +266,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         botLoopProtection,
       } = resolvedIngressResult;
 
-      // Keep the per-room ingress gate focused on ordering-sensitive state updates.
-      // Prompt/session enrichment below can run concurrently after the history snapshot is fixed.
       const inboundContext = await resolveMatrixInboundContext({
         ...ingressContext,
         ingress: resolvedIngressResult,
@@ -309,8 +310,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         onStartError: (err) => onTypingError("start", err),
         onStopError: (err) => onTypingError("stop", err),
       });
-      // Matrix drafts are provider-visible before outbound modifiers run. Keep them off when a
-      // hook can rewrite or cancel so the original payload cannot escape the delivery gate.
       const hookRunner = getGlobalHookRunner();
       const allowProviderPreview = !(
         (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
@@ -447,15 +446,10 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             },
             replyOptions: {
               skillFilter: roomConfig?.skills,
-              // Preserve explicit block streaming with draft previews: drafts update the live
-              // block, while block deliveries finalize completed blocks as separate events.
               disableBlockStreaming: !blockStreamingEnabled,
               onPartialReply: draftStream
                 ? (payload) => draftController.onPartialReply(payload.text ?? "")
                 : undefined,
-              // Reset draft boundary bookkeeping on assistant message
-              // boundaries so post-tool blocks stream from a fresh
-              // cumulative payload (payload.text resets upstream).
               onAssistantMessageStart: draftStream
                 ? () => {
                     draftController.resetDraftBlockOffsets();
@@ -520,9 +514,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         );
         return;
       }
-      // Advance the per-agent watermark now that the reply succeeded (or no reply was needed).
-      // Only advance to the snapshot position — messages added during async processing remain
-      // visible for the next trigger.
       if (isRoom && triggerSnapshot) {
         roomHistoryTracker.consumeHistory(
           _route.agentId,
@@ -542,14 +533,11 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     } catch (err) {
       const draftController = draftControllerRef;
       if (draftController?.draftStream?.eventId()) {
-        // A Matrix-accepted preview is the only visible reply after an abort.
         draftController.previewLifecycle.retainPreview();
       }
       runtime.error?.(`matrix handler failed: ${String(err)}`);
       throw err;
     } finally {
-      // Stop the draft stream timer so partial drafts don't leak if the
-      // model run throws or times out mid-stream.
       const draftStream = draftControllerRef?.draftStream;
       if (draftStream) {
         await draftStream.stop().catch(() => undefined);
@@ -558,4 +546,39 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       }
     }
   };
+
+  const shouldAwaitDecryption = async (roomId: string, event: MatrixRawEvent): Promise<boolean> => {
+    const senderId = event.sender;
+    if (!senderId || event.unsigned?.redacted_because) {
+      return false;
+    }
+    const selfUserId = await client.getUserId();
+    if (senderId === selfUserId) {
+      return false;
+    }
+    if (await directTracker.isDirectMessage({ roomId, senderId, selfUserId })) {
+      return true;
+    }
+    const access = await resolveMatrixIngressAccess({
+      handler: handlerConfig,
+      roomId,
+      event,
+      eventTs: event.origin_server_ts ?? undefined,
+      senderId,
+      roomHistoryTracker,
+      params: {
+        content: event.content,
+        isDirectMessage: false,
+        locationPayload: null,
+        selfUserId,
+      },
+      isReactionEvent: false,
+      readStoreAllowFrom: handlerState.readStoreAllowFrom,
+      shouldSendPairingReply: handlerState.shouldSendPairingReply,
+      resolveLiveAccountAllowlists: handlerState.resolveLiveAccountAllowlists,
+    });
+    return access !== undefined;
+  };
+
+  return Object.assign(handleRoomMessage, { shouldAwaitDecryption });
 }

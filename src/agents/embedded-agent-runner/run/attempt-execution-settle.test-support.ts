@@ -161,9 +161,11 @@ export function createFixture(mocks: {
     },
     cacheTrace,
     contextGuards: {
-      checkMidTurnPrecheck: vi.fn(),
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
       getAfterTurnCheckpoint: vi.fn(() => 2),
-      takePendingMidTurnPrecheckRequest: vi.fn(() => null),
     },
     preparedUserTurnMessage: {
       ...makeUserMessage("hello", 100),
@@ -174,7 +176,7 @@ export function createFixture(mocks: {
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext: true },
+    transcriptPolicy: {},
     transport: {
       effectiveAgentTransport: "sse",
       effectiveExtraParams: {},
@@ -183,7 +185,7 @@ export function createFixture(mocks: {
     },
   };
   // SAFETY: Mocked preparation phases omit unrelated runtime fields; this fixture
-  // supplies settlement's exercised state, and persistence cases install a real manager.
+
   const input = {
     attempt: {
       admittedRunContext: createTestAdmittedRunContext("run-1"),

@@ -1,4 +1,3 @@
-/* Geometry, tint and bubble edges remain owned by the native forwarded bubble. */
 .chat-group--inter-session > .chat-avatar,
 .chat-group--inter-session > .chat-avatar-slot {
   margin-top: 22px;

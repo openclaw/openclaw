@@ -73,6 +73,20 @@ Register each capability inside `register(api)` alongside your existing
     providers named in plugin-local config without broadening the active
     registry or bypassing plugin enablement and allow/deny policy.
 
+    Set `local: true` for transcription on the Gateway host or `local: false`
+    for a cloud service. Omit `local` if the location varies or is unknown.
+    Settings → Talk shows a **Local** or **Cloud** badge only for a declared
+    location. Set `apiKeyRequired: true` if the provider requires an API key.
+    These hints do not change routing or readiness. Listing an alternative in
+    Settings does not set `selectedExplicitly` on its `isConfiguredAsync` check.
+    Providers that only check saved keys for explicit selections can show setup
+    guidance until the user selects them and the Gateway checks that route.
+
+    Talk can check dictation and realtime voice readiness at the same time,
+    even when one plugin provides both. Do not rely on either check running
+    first. If both checks initialize the same client, share the in-flight
+    initialization promise so they do not start it twice.
+
     Prefer `createRealtimeTranscriptionWebSocketSession(...)` - the shared
     helper handles proxy capture, reconnect backoff, close flushing, ready
     handshakes, audio queueing, and close-event diagnostics. Your plugin
@@ -232,6 +246,12 @@ Register each capability inside `register(api)` alongside your existing
     injected assistant output must be isolated before enabling this behavior.
     Shared browser-meeting adapters capture remote playback separately from
     native virtual-microphone injection for that purpose.
+
+    Set `bridge.announcesResponseStart: false` when a response-based provider
+    never sends `response.created`, such as Google Live. The Gateway relay then
+    lets the first output or tool call after a finished response start the next
+    one, even without participant input in between. Output of a cancelled
+    response stays suppressed until the provider reports its end.
 
     Set `bridge.pacesInputAudio: true` when the provider buffers incoming PCM
     at its sample rate and supplies silence between microphone writes. This

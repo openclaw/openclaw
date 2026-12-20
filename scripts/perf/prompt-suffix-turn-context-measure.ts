@@ -1,17 +1,3 @@
-/**
- * Prompt rendering/pinning owner comparison, without Gateway or provider calls.
- * node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/prompt-suffix-turn-context-measure.ts base|candidate|paired timing|allocation [2000]
- * Paired mode runs five counterbalanced pairs in one process; keep allocation separate.
- * Each arm gets fresh session pins, warmup, and an explicit GC outside its window.
- * Both arms call the current render/pin owners. Base supplies the old whole extra
- * prompt; candidate applies the repaired turn placement and encodes that carrier.
- * Forty tools, 32 KiB stable workspace instructions, alternating conversation
- * metadata and stable child policy model warm runs of two sessions.
- * The child case compares launch-only versus every-run delivery of the same policy.
- * Session depth/mode are prepared fixture facts; registry lookup costs are not measured.
- * Counts cover rendered-prefix changes and prompt updates, not cache hits or billing.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -70,7 +56,6 @@ async function measure(arm: "base" | "candidate", pair: number) {
   ];
   const priorPrompts: Array<string | undefined> = [];
   let changed = 0;
-  let updates = 0;
   let restarts = 0;
   let encodedChars = 0;
   function runOne(index: number) {
@@ -85,7 +70,6 @@ async function measure(arm: "base" | "candidate", pair: number) {
         : childRun
           ? {
               persistent: buildSubagentStandingInstructions({
-                spawnMode: "run",
                 childDepth: 1,
                 maxSpawnDepth: 5,
               }),
@@ -108,11 +92,9 @@ async function measure(arm: "base" | "candidate", pair: number) {
       systemPrompt: rendered,
     });
     projection.commit();
-    updates += Number(Boolean(projection.update));
     restarts += Number(projection.restart);
     encodedChars += JSON.stringify({
       systemPrompt: projection.systemPrompt,
-      update: projection.update,
       turn: split.turn
         ? buildSystemUpdateMessage(
             projectRuntimeContextFragments([
@@ -132,7 +114,7 @@ async function measure(arm: "base" | "candidate", pair: number) {
     for (let index = 0; index < 100; index++) {
       runOne(index);
     }
-    changed = updates = restarts = encodedChars = 0;
+    changed = restarts = encodedChars = 0;
     globalThis.gc?.();
     if (mode === "allocation") {
       await startCollectedHeapSampling(inspector, 32768);
@@ -152,9 +134,8 @@ async function measure(arm: "base" | "candidate", pair: number) {
       mode === "allocation"
         ? (await inspector.post("HeapProfiler.stopSampling")).profile
         : undefined;
-    assert.equal(restarts, 0);
     assert.equal(changed, arm === "base" ? iterations : 0);
-    assert.equal(updates, arm === "base" ? iterations : 0);
+    assert.equal(restarts, changed);
     console.log(
       JSON.stringify({
         arm,
@@ -164,7 +145,6 @@ async function measure(arm: "base" | "candidate", pair: number) {
         childInstructionChars: child.length,
         toolCount: tools.length,
         renderedPrefixChanges: changed,
-        promptUpdates: updates,
         restarts,
         encodedChars,
         elapsedMs,

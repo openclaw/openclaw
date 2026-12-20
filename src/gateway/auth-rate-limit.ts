@@ -8,75 +8,41 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { isLoopbackAddress, resolveClientIp } from "./net.js";
 
 export interface RateLimitConfig extends GatewayAuthRateLimitConfig {
-  /** Background prune interval in milliseconds; set <= 0 to disable auto-prune.  @default 60_000 */
   pruneIntervalMs?: number;
-  /** Maximum tracked client identities before old unlocked entries are evicted.  @default 10_000 */
   maxEntries?: number;
 }
 
 export const AUTH_RATE_LIMIT_SCOPE_DEFAULT = "default";
 export const AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET = "shared-secret";
 export const AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN = "device-token";
-// Per-IP gate for node-role pairing requests created during WebSocket connect.
-// The request path enters the node-pairing storage lock, so bursts must be
-// throttled before they queue behind that lock and delay operator actions.
 export const AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING = "node-pairing";
-// Paired-node approval-surface changes use a dedicated limiter so reconnect
-// storms cannot queue unbounded writes behind the shared pairing-state lock.
 export const AUTH_RATE_LIMIT_SCOPE_NODE_REAPPROVAL = "node-reapproval";
-// Bootstrap verification queues SQLite worker operations behind the shared lock.
-// Limit attempts before they can delay legitimate onboarding.
 export const AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN = "bootstrap-token";
-// Public join-code exchange burns SQLite state, so misses are serialized and
-// throttled before they can queue unbounded writes behind the shared DB lock.
 export const AUTH_RATE_LIMIT_SCOPE_DEVICE_JOIN = "device-join";
-// Public browser pairing writes one bounded row per request, so filing requests
-// is budgeted per source. Collect has its own budget spent only by invalid or
-// unknown requests, so filing cannot lock a waiting browser out of its answer.
 export const AUTH_RATE_LIMIT_SCOPE_BROWSER_PAIR = "browser-pair";
 export const AUTH_RATE_LIMIT_SCOPE_BROWSER_PAIR_COLLECT = "browser-pair-collect";
-// Public watchOS challenge issuance is throttled separately from credential
-// failures so challenge floods cannot displace legitimate device handshakes.
 export const AUTH_RATE_LIMIT_SCOPE_WATCH_CHALLENGE = "watch-challenge";
-// Public worker admission verifies a high-entropy dispatch credential, but
-// failures still need their own per-IP budget before store-backed retries.
 export const AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION = "worker-admission";
-// Workspace transfers use a separate public-ingress budget so blob requests
-// cannot consume worker WebSocket admission capacity, or vice versa.
 export const AUTH_RATE_LIMIT_SCOPE_WORKER_TRANSFER = "worker-transfer";
 export const AUTH_RATE_LIMIT_SCOPE_HOOK_AUTH = "hook-auth";
 const BROWSER_ORIGIN_RATE_LIMIT_KEY_PREFIX = "browser-origin:";
 const IDENTITY_RATE_LIMIT_KEY_PREFIX = "identity:";
 
 interface RateLimitEntry {
-  /** Timestamps (epoch ms) of recent failed attempts inside the window. */
   attempts: number[];
-  /** If set, requests from this IP are blocked until this epoch-ms instant. */
   lockedUntil?: number;
 }
 
 interface RateLimitCheckResult {
   allowed: boolean;
-  /** Number of remaining attempts before the limit is reached. */
   remaining: number;
-  /** Milliseconds until the lockout expires (0 when not locked). */
   retryAfterMs: number;
 }
 
 export interface AuthRateLimiter {
   check(ip: string | undefined, scope?: string): RateLimitCheckResult;
   recordFailure(ip: string | undefined, scope?: string): void;
-  /**
-   * Record a failed attempt and await any loopback penalty delay.
-   *
-   * Deliberately post-verification: it prices repeated guessing from one loopback
-   * source without ever gating a request before its credentials are checked.
-   * Gating earlier would stop parallel fan-out, but would also let a bad local
-   * peer stall the operator's own correct-credential CLI, which loopback must
-   * never do. Fan-out from loopback is out of scope for this limiter by design.
-   */
   recordFailureAndDelay(ip: string | undefined, scope?: string): Promise<void>;
-  /** Reset the rate-limit state for `ip` (e.g. after a successful login). */
   reset(ip: string | undefined, scope?: string): void;
   size(): number;
   prune(): void;
@@ -88,7 +54,6 @@ const authRateLimiterExemptionChecks = new WeakMap<
   (ip: string | undefined) => boolean
 >();
 
-/** Whether a limiter created by this module exempts the prepared client identity. */
 export function isAuthRateLimitClientExempt(
   limiter: AuthRateLimiter,
   ip: string | undefined,
@@ -106,10 +71,6 @@ const LOOPBACK_FAILURE_DELAY_MAX_MS = 5_000;
 const LOOPBACK_FAILURE_HISTORY_LIMIT =
   Math.ceil(Math.log2(LOOPBACK_FAILURE_DELAY_MAX_MS / LOOPBACK_FAILURE_DELAY_BASE_MS)) + 1;
 
-/**
- * Canonicalize client IPs used for auth throttling so all call sites
- * share one representation (including IPv4-mapped IPv6 forms).
- */
 export function normalizeRateLimitClientIp(ip: string | undefined): string {
   if (
     typeof ip === "string" &&
@@ -121,7 +82,6 @@ export function normalizeRateLimitClientIp(ip: string | undefined): string {
   return resolveClientIp({ remoteAddr: ip }) ?? "unknown";
 }
 
-/** Build an opaque limiter identity that is not subject to loopback IP exemptions. */
 export function buildRateLimitIdentityKey(namespace: string, identity: string): string {
   return `${IDENTITY_RATE_LIMIT_KEY_PREFIX}${namespace}:${identity}`;
 }
@@ -136,7 +96,7 @@ function resolvePruneIntervalMs(value: number | undefined): number {
   return resolveTimerTimeoutMs(value, PRUNE_INTERVAL_MS);
 }
 
-function resolveAuthRateLimitPolicy(config?: GatewayAuthRateLimitConfig) {
+export function resolveAuthRateLimitPolicy(config?: GatewayAuthRateLimitConfig) {
   return {
     maxAttempts: config?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     windowMs: resolveTimerTimeoutMs(config?.windowMs, DEFAULT_WINDOW_MS, 0),
@@ -156,8 +116,6 @@ export function createGatewayAuthRateLimiter(
   const maxEntries = resolveIntegerOption(config?.maxEntries, DEFAULT_MAX_ENTRIES, { min: 1 });
 
   const entries = new Map<string, RateLimitEntry>();
-  // One promise and deadline per key preserve earned delays across concurrent
-  // failures and history resets; dispose releases them for Gateway shutdown.
   const loopbackPenaltyWaiters = new Map<
     string,
     Deferred & { deadline: number; timer: ReturnType<typeof setTimeout> }
@@ -198,8 +156,6 @@ export function createGatewayAuthRateLimiter(
   }
 
   function refreshEntry(entry: RateLimitEntry, now: number): void {
-    // Retire served lockout history before recording fresh failures; a later
-    // check must not erase attempts accepted after the old deadline.
     if (entry.lockedUntil && now >= entry.lockedUntil) {
       entry.lockedUntil = undefined;
       entry.attempts = [];
@@ -226,8 +182,6 @@ export function createGatewayAuthRateLimiter(
     }
 
     refreshEntry(entry, now);
-    // A tighter live limit applies to retained failures without resetting an
-    // already-earned lockout or waiting for another credential attempt.
     if (!entry.lockedUntil && entry.attempts.length >= policy.maxAttempts) {
       entry.lockedUntil = now + policy.lockoutMs;
     }
@@ -254,8 +208,6 @@ export function createGatewayAuthRateLimiter(
       entries.set(key, entry);
     }
 
-    // A new loopback exemption resumes penalty counting without extending or
-    // discarding the lockout earned before that policy change.
     if (!exempt && entry.lockedUntil && now < entry.lockedUntil) {
       return;
     }
@@ -264,8 +216,6 @@ export function createGatewayAuthRateLimiter(
     entry.attempts.push(now);
 
     if (exempt && entry.attempts.length > LOOPBACK_FAILURE_HISTORY_LIMIT) {
-      // The delay is already capped at this history length. Discard older
-      // timestamps so timer-cap overflow cannot grow loopback state unbounded.
       entry.attempts.splice(0, entry.attempts.length - LOOPBACK_FAILURE_HISTORY_LIMIT);
     } else if (!exempt && entry.attempts.length >= policy.maxAttempts) {
       entry.lockedUntil = now + policy.lockoutMs;
@@ -306,7 +256,6 @@ export function createGatewayAuthRateLimiter(
   }
 
   function scheduleRelease(key: string, deadline: number): ReturnType<typeof setTimeout> {
-    // Auth responses still settle while Gateway maintenance is stopping.
     return setTimeout(
       () => releaseLoopbackWaiters(key),
       Math.max(0, deadline - scheduler.now()),
@@ -374,7 +323,6 @@ export function createGatewayAuthRateLimiter(
       return true;
     }
 
-    // Preserve active lockouts so a flood cannot evict the attacker's own block.
     for (const [entryKey, entry] of entries) {
       if (!entry.lockedUntil || now >= entry.lockedUntil) {
         entries.delete(entryKey);
@@ -415,8 +363,6 @@ export function createGatewayAuthRateLimiter(
       policy = resolveAuthRateLimitPolicy(next);
     },
   };
-  // Credential-fallback owners use the exact limiter policy to avoid holding
-  // exempt loopback penalty delays inside a per-identity serialization queue.
   authRateLimiterExemptionChecks.set(limiter, (rawIp) =>
     isExempt(normalizeRateLimitClientIp(rawIp)),
   );

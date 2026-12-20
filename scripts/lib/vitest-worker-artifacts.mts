@@ -5,10 +5,11 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { observeVitestWork } from "./vitest-work-progress.mts";
 import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts";
+import { getVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
 export type VitestWorkerManifest = {
   identity: string;
-  inputs: Record<string, string>;
+  inputs: Record<string, string | null>;
   outputs: Record<string, string>;
   durationMs: number;
   cacheSignature?: string;
@@ -16,7 +17,6 @@ export type VitestWorkerManifest = {
 const root = fileURLToPath(new URL("../../", import.meta.url));
 export const hashVitestWorkerArtifact = (bytes: string | Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
-// Compiler/Vite IDs use forward slashes on Windows; filesystem paths use native separators.
 const nativeModulePath = (id: string) => path.normalize(id.replaceAll("\\", "/"));
 const declarations = new Map(
   Object.entries(vitestWorkerDeclarationEntries).map(([entry, source]) => [
@@ -28,7 +28,6 @@ export const VITEST_WORKER_PREPARE_REQUEST = "openclaw:prepare-test-subprocesses
 export const VITEST_WORKER_PREPARE_REPLY = "openclaw:test-subprocesses-prepared";
 
 function readArtifact(filename: string): Promise<Buffer> {
-  // Callback reads reduce overhead across the generation's many small files.
   return new Promise((resolve, reject) => {
     fs.readFile(filename, (error, bytes) => {
       if (error) {
@@ -43,7 +42,6 @@ function readArtifact(filename: string): Promise<Buffer> {
 export async function verifyVitestWorkerArtifacts(
   directory: string,
   manifest?: VitestWorkerManifest,
-  // Keep the PR wrapper's call shape; byte-identical timestamp changes are best effort.
   options: { inputsChangedAfter?: number; onVerified?: () => void } = {},
 ) {
   const completed: VitestWorkerManifest =
@@ -79,7 +77,7 @@ export async function verifyVitestWorkerOutputs(
 }
 
 async function verifyArtifactFiles(
-  files: Record<string, string>,
+  files: Record<string, string | null>,
   baseDir: string | undefined,
   changed: string,
   onVerified?: () => void,
@@ -88,8 +86,6 @@ async function verifyArtifactFiles(
   const entries = Object.entries(files);
   let next = 0;
   let stopped = false;
-  // Refill each reader independently: a large or slow file must not stall its peers.
-  // Drain every started read before rejection: the owner may delete files next.
   const settled = await Promise.allSettled(
     Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
       try {
@@ -104,11 +100,24 @@ async function verifyArtifactFiles(
           }
           const [name, expected] = entry;
           const filename = baseDir ? path.join(baseDir, name) : name;
-          if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
+          let matches = false;
+          if (expected === null && baseDir === undefined) {
+            try {
+              await fs.promises.lstat(filename);
+            } catch (error) {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                matches = true;
+              } else {
+                throw error;
+              }
+            }
+          } else if (expected !== null) {
+            matches = hashVitestWorkerArtifact(await readArtifact(filename)) === expected;
+          }
+          if (!matches) {
             throw new Error(`${changed}: ${name}`);
           }
           onVerified?.();
-          // Ready reads can drain as microtasks without giving signals a turn.
           if ((index + 1) % concurrency === 0) {
             await nextTurn();
           }
@@ -139,7 +148,6 @@ export function isVitestWorkerDeclaration(id: string): boolean {
   return declarations.has(nativeModulePath(id));
 }
 
-/** One finite request over the already-owned Node IPC channel; never a path/build request. */
 export function requestVitestWorkerArtifacts(
   signal?: AbortSignal,
   onProgress?: () => void,
@@ -171,6 +179,10 @@ export function requestVitestWorkerArtifacts(
         "type" in message &&
         message.type === VITEST_WORKER_PREPARE_REPLY
       ) {
+        const descriptor = getVitestWorkerDescriptor();
+        if (descriptor && "sourceDependencies" in message && !("error" in message)) {
+          descriptor.sourceDependencies = message.sourceDependencies;
+        }
         finish("error" in message ? new Error(String(message.error)) : undefined);
       }
     };
@@ -182,7 +194,12 @@ export function requestVitestWorkerArtifacts(
       return;
     }
     process.channel?.ref();
-    process.send(VITEST_WORKER_PREPARE_REQUEST, (error) => {
+    const request =
+      process.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
+      process.env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY !== "1"
+        ? { type: VITEST_WORKER_PREPARE_REQUEST, sourceDependencies: true }
+        : VITEST_WORKER_PREPARE_REQUEST;
+    process.send(request, (error) => {
       if (error) {
         finish(error);
       }

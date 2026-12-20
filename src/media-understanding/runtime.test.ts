@@ -1,5 +1,3 @@
-// Media-understanding runtime tests cover file APIs, provider dispatch, disabled
-// state, cleanup, remote references, and direct model-backed image calls.
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
@@ -19,6 +17,7 @@ import {
   describeImageFile,
   describeImageFileWithModel,
   describePreparedImageWithModel,
+  prepareImageDescriptionInput,
   extractStructuredWithModel,
   runMediaUnderstandingFile,
   transcribeAudioFile,
@@ -84,8 +83,6 @@ vi.mock("../media/media-services.js", async () => {
 });
 
 function requireRunCapabilityRequest(): unknown {
-  // File API tests verify the normalized request handed to runCapability, not
-  // just the public return shape.
   const [call] = mocks.runCapability.mock.calls;
   if (!call) {
     throw new Error("expected runCapability call");
@@ -288,7 +285,7 @@ describe("media-understanding runtime", () => {
     expect(requireRunCapabilityRequest()).toMatchObject({
       capability: "image",
       cfg,
-      request: { prompt: "Count visible buttons" },
+      request: { prompt: "Count visible buttons", timeoutMs: 90_000 },
       ctx: {
         media: [{ url: "https://example.com/photo.png", contentType: "image/png" }],
       },
@@ -299,7 +296,6 @@ describe("media-understanding runtime", () => {
       providerRegistry,
       config: {
         prompt: "Count visible buttons",
-        timeoutSeconds: 90,
       },
       activeModel: undefined,
     });
@@ -426,6 +422,148 @@ describe("media-understanding runtime", () => {
         },
         ...profiles,
       }),
+    );
+  });
+
+  it.each([
+    [90, 45, undefined, 90_000],
+    [undefined, 90, undefined, 90_000],
+    [10, 20, 1_234, 1_234],
+    [undefined, undefined, undefined, 60_000],
+  ])(
+    "honors pinned image timeout precedence (%s, %s, %s)",
+    async (entry, image, request, expected) => {
+      await describeImageFileWithModel({
+        ...IMAGE_MODEL_DEFAULTS,
+        filePath: "/tmp/photo.png",
+        timeoutMs: request,
+        cfg: {
+          tools: {
+            media: {
+              image: { timeoutSeconds: image },
+              models: [
+                {
+                  provider: "zai",
+                  model: "glm-4.6v",
+                  capabilities: ["image"],
+                  timeoutSeconds: entry,
+                },
+              ],
+            },
+          },
+        },
+      });
+      expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
+
+  it.each([
+    ["entry prompt", "image prompt", undefined, "entry prompt Respond in at most 500 characters."],
+    [undefined, "image prompt", undefined, "image prompt Respond in at most 500 characters."],
+    ["entry prompt", "image prompt", "request prompt", "request prompt"],
+    [undefined, undefined, undefined, "Describe the image. Respond in at most 500 characters."],
+  ])(
+    "honors pinned image prompt precedence (%s, %s, %s)",
+    async (entry, image, request, expected) => {
+      await describeImageFileWithModel({
+        ...IMAGE_MODEL_DEFAULTS,
+        filePath: "/tmp/photo.png",
+        prompt: request,
+        cfg: {
+          tools: {
+            media: {
+              image: { prompt: image },
+              models: [
+                { provider: "zai", model: "glm-4.6v", capabilities: ["image"], prompt: entry },
+              ],
+            },
+          },
+        },
+      });
+      expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expected }),
+      );
+    },
+  );
+
+  it("applies the pinned image entry's input and output limits", async () => {
+    const mib = 1024 * 1024;
+    const buffer = Buffer.alloc(12 * mib);
+    const prefix = "r".repeat(79);
+    mocks.describeImageWithModel.mockResolvedValue({ text: ` ${prefix}🦞tail `, model: "vision" });
+    mocks.getBuffer.mockResolvedValue({
+      buffer,
+      fileName: "large.png",
+      mime: "image/png",
+      size: buffer.length,
+    });
+
+    const result = await describeImageFileWithModel({
+      ...IMAGE_MODEL_DEFAULTS,
+      filePath: "/tmp/large.png",
+      cfg: {
+        tools: {
+          media: {
+            image: { maxBytes: 10 * mib, maxChars: 160 },
+            models: [
+              { provider: "zai", model: "other", capabilities: ["image"], maxBytes: 8 * mib },
+              {
+                provider: "zai",
+                model: "glm-4.6v",
+                capabilities: ["image"],
+                maxBytes: 20 * mib,
+                maxChars: 80,
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    expect(mocks.getBuffer).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 20 * mib }));
+    expect(mocks.describeImageWithModel.mock.calls[0]?.[0].buffer).toBe(buffer);
+    expect(result).toEqual({ text: prefix, model: "vision" });
+  });
+
+  it("checks each image candidate against the source size after one shared read", async () => {
+    const source = Buffer.alloc(24);
+    mocks.getBuffer.mockResolvedValue({
+      buffer: source,
+      fileName: "photo.heic",
+      mime: "image/heic",
+      size: source.length,
+    });
+    const pinned = { provider: "zai", model: "glm-4.6v" };
+    const fallback = { provider: "zai", model: "other" };
+    const cfg = {
+      tools: {
+        media: {
+          models: [
+            { ...pinned, capabilities: ["image" as const], maxBytes: 16 },
+            { ...fallback, capabilities: ["image" as const], maxBytes: 32 },
+          ],
+        },
+      },
+    };
+    const image = await prepareImageDescriptionInput({
+      filePath: "/tmp/photo.heic",
+      cfg,
+      modelCandidates: [pinned, fallback],
+    });
+
+    expect(mocks.getBuffer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ maxBytes: 32 }),
+    );
+    expect(image.buffer).toEqual(Buffer.from("jpeg-normalized"));
+    await expect(
+      describePreparedImageWithModel({ ...IMAGE_MODEL_DEFAULTS, ...pinned, cfg, image }),
+    ).rejects.toThrow("Attachment 1 exceeds the size limit of 16 bytes.");
+    expect(mocks.describeImageWithModel).not.toHaveBeenCalled();
+    await describePreparedImageWithModel({ ...IMAGE_MODEL_DEFAULTS, ...fallback, cfg, image });
+    expect(mocks.describeImageWithModel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ model: fallback.model, buffer: image.buffer }),
     );
   });
 

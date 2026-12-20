@@ -57,7 +57,7 @@ export function defineSessionPlacementModuleBoundaryTests(
   };
   const popoverOpen = (locator: Locator) =>
     expect.poll(() => locator.evaluate((element) => element.matches(":popover-open")));
-  it("dispatches a cloud target before sending its first turn and shows placement", async () => {
+  it("queues the first cloud turn during dispatch and shows placement", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
       serviceWorkers: "block",
@@ -303,12 +303,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         match: profiles,
       });
       await pollDisabled(startButton).toBe(true);
-      // Hold each retry's deadline until the next deferred response is installed.
       await pauseVirtualClock(page);
       await gateway.rejectDeferred("environments.list", profileCatalogError, { match: profiles });
 
-      // A recorded request is not a processed failure. Let the page settle and
-      // schedule its next retry before advancing the clock.
       await pollDisabled(startButton).toBe(false);
       for (const delayMs of CLOUD_PROFILE_RETRY_DELAYS_MS) {
         await gateway.deferNext("environments.list", profiles);
@@ -340,7 +337,6 @@ export function defineSessionPlacementModuleBoundaryTests(
       expect(await retainedMachine.getAttribute("aria-pressed")).toBe("true");
       await page.keyboard.press("Escape");
 
-      // Placement events must render while the initial descriptor is still pending.
       await gateway.deferNext("sessions.describe", { key: sessionKey });
       await startButton.click();
 
@@ -366,6 +362,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         sessionKey,
       );
       await pollLocatorText(page.locator(".chat-thread")).toContain(message);
+      const pendingTurn = page.locator(".chat-group.user", { hasText: message });
+      await pollLocatorText(pendingTurn.locator(".chat-send-status")).toContain("Waiting to send");
+      expect(await pendingTurn.locator("time, .chat-send-status button").count()).toBe(0);
       runtimeLoad.resolve();
       const dispatch = await gateway.waitForRequest("sessions.dispatch");
       expect(dispatch.params).toMatchObject({
@@ -427,15 +426,15 @@ export function defineSessionPlacementModuleBoundaryTests(
         ["syncing", 3, "Preparing workspace"],
         ["starting", 4, "Starting"],
       ] as const;
+      const send = await gateway.waitForRequest("chat.send");
       for (const [state, generation, label] of transitions) {
         await publishPlacement(state, generation, label);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       }
       await gateway.resolveDeferred("sessions.describe", undefined, {
         match: { key: sessionKey },
       });
       await gateway.waitForRequest("sessions.list", { match: { spawnedBy: sessionKey } });
-      // Child hydration stays bounded independently of placement snapshot delivery.
       const childReads = (await gateway.getRequests("sessions.list")).filter(
         (request) => asNullableRecord(request.params)?.spawnedBy === sessionKey,
       );
@@ -462,7 +461,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       });
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
-      const send = await gateway.waitForRequest("chat.send");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       expect(send.params).toMatchObject({
         sessionKey,
         sessionId: "session-cloud-e2e",

@@ -28,13 +28,10 @@ openclaw sessions --store ./tmp/sessions.json
 openclaw sessions --json
 ```
 
-`openclaw sessions list` is an explicit spelling of the default listing action and
-accepts the same flags.
+`openclaw sessions list` accepts the same flags as `openclaw sessions`.
 
-Human-readable lists and cleanup previews use terminal-width tables. Long model
-names and flags wrap without being truncated, and Unicode keys stay aligned.
-Long keys show their beginning and end; use `openclaw sessions --json` for complete
-session keys.
+Tables wrap model names and flags, align Unicode keys, and shorten long keys in
+the middle. Use `--json` for complete keys.
 
 Relative ages round each displayed unit directly from elapsed milliseconds:
 89.5 seconds displays as `1m ago`, and 2.49 days displays as `2d ago`.
@@ -59,6 +56,7 @@ Flags:
 | `--active <minutes>` | Only show sessions updated within the past N minutes.               |
 | `--limit <n\|all>`   | Max rows to output (default `100`; `all` restores full output).     |
 | `--json`             | Machine-readable output.                                            |
+| `--status-only`      | With `--json`, list agent IDs, keys, and stored statuses.           |
 | `--verbose`          | Verbose logging.                                                    |
 
 `--store` accepts the documented legacy selector form, including `sessions.json`
@@ -206,6 +204,12 @@ wait for the placement to settle, then retry. Agent main sessions remain
 protected. Already archived sessions are successful no-ops. Use `--dry-run` to
 validate every key and preview the result without changing session state.
 
+If a reply, terminal, or worker cannot finish stopping, Archive reports the
+blocker and leaves the session and its saved files available. Follow the
+recovery step in the error before archiving again. A Gateway administrator can
+use the reported run or claim ID to look up the stalled cleanup in
+[`openclaw logs`](/cli/logs).
+
 Archive reasons are assigned automatically and displayed as human-readable text
 in the Control UI. Explicit archive commands record `manual`; maintenance-owned
 archives record their owning trigger. Missing reasons remain protected as legacy
@@ -237,16 +241,26 @@ session keys, paths, and diagnostics. JSON output preserves the original values.
   `--yes`. Use `--dry-run` first when scripting a bulk cleanup.
 </Warning>
 
+Deleting a session does not delete its automations. Reminders can retain
+copied chat text even when disabled. Review them in **Automations**, including
+disabled jobs, and edit or delete individual reminders to remove that text.
+
 Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and
-other lifecycle artifacts. For ordinary sessions it retains the transcript as
-a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
-is in cold storage. If a cold archive is missing or corrupt, deletion stops and
-the session remains available for retry. Deletion leaves immutable files in
-`cold/` intact for backups already in progress. After the deletion archive
-expires, `openclaw reset --scope config+creds+sessions` can still list and
-remove the original store's retained cold files. Files still referenced by a
+other lifecycle artifacts. For ordinary transcripts that are not already in a
+cold file, it retains a verified `*.jsonl.deleted.<timestamp>.<generation>`
+archive, with a `.zst` suffix when compressed. If the session ID is long or
+cannot be used in a Windows filename, OpenClaw uses a hash in the filename
+and keeps the original ID in the session database. A retry can reuse a file
+that an earlier version wrote if its name works on the current system.
+OpenClaw checks the file's contents before marking the export complete.
+
+For file-backed cold transcripts, deletion does not read or copy the payload. The
+original files remain in `cold/` for backups already in progress. Ordinary
+archive retention does not remove them;
+`openclaw reset --scope config+creds+sessions` can list and remove the original
+store's retained cold files. Files still referenced by a
 sibling store remain available there. A restored database cannot
 use copied reset records to remove the source store's files. If reset cannot
 read a neighboring database to check ownership, it keeps the cold files and

@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntriesLower } from "@openclaw/normalization-core/string-normalization";
@@ -16,16 +17,20 @@ import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   buildAllowedModelSet,
   resolveConfiguredModelPolicyAllow,
+  resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
 import {
-  modelKey,
   normalizeProviderId,
   parseModelRef,
   resolveDefaultModelForAgent,
+  resolvePersistedOverrideModelRef,
 } from "../agents/model-selection.js";
 import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import type { SessionEntry } from "../config/sessions.js";
-import { hasSessionActiveAutoModelFallback } from "../config/sessions/model-override-provenance.js";
+import {
+  hasSessionActiveAutoModelFallback,
+  resolveSessionModelOverrideRouteResolution,
+} from "../config/sessions/model-override-provenance.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { updateLegacySessionStore } from "../infra/state-migrations.legacy-session-store.js";
@@ -59,7 +64,6 @@ function resolveSessionAgentId(
   return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId ?? tryResolveDefaultAgentId(cfg);
 }
 
-/** Resolves the currently configured provider/model/runtime route for a session key. */
 function resolveConfiguredDoctorSessionStateRoute(params: {
   agentId: string;
   cfg: OpenClawConfig;
@@ -68,20 +72,25 @@ function resolveConfiguredDoctorSessionStateRoute(params: {
   const { agentId } = params;
   const primary = resolveDefaultModelForAgent({ cfg: params.cfg, agentId });
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
-  const configuredModelRefs = new Set(primary ? [modelKey(primary.provider, primary.model)] : []);
+  const configuredModelRefs = new Set(
+    primary ? [buildModelCatalogRef(primary.provider, primary.model)] : [],
+  );
   const fallbacks =
     resolveAgentModelFallbacksOverride(params.cfg, agentId) ??
     resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
   for (const fallback of fallbacks) {
-    const parsed = parseModelRef(fallback, defaultProvider, {
+    const parsed = resolveModelRefWithConfiguredAliases({
+      cfg: params.cfg,
+      agentId,
+      raw: fallback,
+      defaultProvider,
       allowManifestNormalization: false,
       allowPluginNormalization: false,
-    });
+    })?.ref;
     if (parsed) {
-      configuredModelRefs.add(modelKey(parsed.provider, parsed.model));
+      configuredModelRefs.add(buildModelCatalogRef(parsed.provider, parsed.model));
     }
   }
-  // No configured model selects no plugin harness.
   const runtime = primary
     ? resolveAgentHarnessPolicy({
         provider: primary.provider,
@@ -94,7 +103,6 @@ function resolveConfiguredDoctorSessionStateRoute(params: {
   return {
     defaultProvider,
     configuredModelRefs: [...configuredModelRefs],
-    // An absent policy is not an explicit unrestricted selection policy.
     modelPolicy:
       resolveConfiguredModelPolicyAllow({ cfg: params.cfg, agentId }).configPath === null
         ? undefined
@@ -162,23 +170,6 @@ type DoctorSessionRouteEntryScan = {
   manualReview?: DoctorSessionRouteStateManualReview;
 };
 
-function resolvePersistedOverrideModelRef(params: {
-  defaultProvider: string;
-  overrideProvider?: unknown;
-  overrideModel?: unknown;
-}): ReturnType<typeof parseModelRef> {
-  const overrideModel = normalizeString(params.overrideModel);
-  if (!overrideModel) {
-    return null;
-  }
-  const overrideProvider = normalizeString(params.overrideProvider);
-  return parseModelRef(
-    overrideProvider ? `${overrideProvider}/${overrideModel}` : overrideModel,
-    params.defaultProvider,
-    { allowManifestNormalization: false, allowPluginNormalization: false },
-  );
-}
-
 function addReason(reasons: string[], reason: string) {
   if (!reasons.includes(reason)) {
     reasons.push(reason);
@@ -200,7 +191,7 @@ function hasOwnedCliSession(params: {
 }
 
 function modelRefKey(provider: string, model: string): string {
-  return modelKey(provider, model).toLowerCase();
+  return buildModelCatalogRef(provider, model).toLowerCase();
 }
 
 function scanEntryForOwner(params: {
@@ -208,6 +199,7 @@ function scanEntryForOwner(params: {
   entry: Record<string, unknown>;
   owner: DoctorSessionRouteStateOwner;
   route: DoctorSessionRouteState;
+  directOverride: ModelRef | null;
 }): DoctorSessionRouteEntryScan {
   const providerIds = normalizeIdSet(params.owner.providerIds);
   const runtimeIds = normalizeIdSet(params.owner.runtimeIds);
@@ -222,11 +214,7 @@ function scanEntryForOwner(params: {
     });
   const reasons: string[] = [];
   const pinnedRuntimeKeys: string[] = [];
-  const directOverride = resolvePersistedOverrideModelRef({
-    defaultProvider: params.route.defaultProvider,
-    overrideProvider: params.entry.providerOverride,
-    overrideModel: params.entry.modelOverride,
-  });
+  const { directOverride } = params;
   const directOverrideKey = directOverride
     ? modelRefKey(directOverride.provider, directOverride.model)
     : undefined;
@@ -257,7 +245,6 @@ function scanEntryForOwner(params: {
           params.entry.modelOverrideFallbackOriginModel,
         ),
       });
-      // Child selections carry self-origin provenance; only a moved origin is fallback residue.
       if (activeFallback || !params.route.modelPolicy?.allows(directOverride)) {
         addReason(reasons, "auto model override");
       }
@@ -285,12 +272,16 @@ function scanEntryForOwner(params: {
     }
   }
   if (!routeAllowsOwner && !explicitOwnedOverride) {
-    const runtimeRef = resolvePersistedOverrideModelRef({
-      defaultProvider: "",
-      overrideProvider: params.entry.modelProvider,
-      overrideModel: params.entry.model,
-    });
-    if (runtimeRef && providerIds.has(normalizeProviderId(runtimeRef.provider))) {
+    // A bare runtime model with no provider does not identify an owner.
+    const runtimeModel = normalizeString(params.entry.model);
+    const runtimeProvider =
+      runtimeModel &&
+      (normalizeString(params.entry.modelProvider) ??
+        parseModelRef(runtimeModel, "", {
+          allowManifestNormalization: false,
+          allowPluginNormalization: false,
+        })?.provider);
+    if (runtimeProvider && providerIds.has(normalizeProviderId(runtimeProvider))) {
       addReason(reasons, "runtime model state");
     }
     if (hasOwnedCliSession({ entry: params.entry, cliSessionKeys })) {
@@ -318,8 +309,6 @@ function scanEntryForOwner(params: {
   };
 }
 
-/** Streams session entries into compact plugin-owned route-state findings. */
-/** Prepare the route-state owners and model policies the synchronous scanner reads. */
 export async function preparePluginSessionStateDoctorScan(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -381,6 +370,14 @@ export function createPluginSessionStateDoctorScanner(params: {
         });
         routeByAgentId.set(agentId, route);
       }
+      const directOverride = resolvePersistedOverrideModelRef({
+        defaultProvider: route.defaultProvider,
+        overrideProvider: entry.providerOverride,
+        overrideModel: entry.modelOverride,
+        routeResolution: resolveSessionModelOverrideRouteResolution(entry),
+        allowManifestNormalization: false,
+        allowPluginNormalization: false,
+      });
       for (const owner of owners) {
         const runtime = normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride);
         if (
@@ -393,15 +390,11 @@ export function createPluginSessionStateDoctorScanner(params: {
             key,
             ownerLabel: owner.label,
             runtime,
-            model: resolvePersistedOverrideModelRef({
-              defaultProvider: route.defaultProvider,
-              overrideProvider: entry.providerOverride,
-              overrideModel: entry.modelOverride,
-            }),
+            model: directOverride,
           });
           explicitSelections.set(agentId, selections);
         } else {
-          recordScan(scanEntryForOwner({ key, entry, owner, route }));
+          recordScan(scanEntryForOwner({ key, entry, owner, route, directOverride }));
         }
       }
     },
@@ -409,7 +402,6 @@ export function createPluginSessionStateDoctorScanner(params: {
       if (explicitSelections.size === 0) {
         return { repairs, manualReview };
       }
-      // Inspect installed support without making transient auth failures erase user choices.
       const [
         { resolveAgentRuntimePluginLoadPlan },
         { buildAgentHarnessSupportContext },
@@ -475,7 +467,6 @@ export function createPluginSessionStateDoctorScanner(params: {
                         provider: model.provider,
                         modelId: model.model,
                         requestedRuntime: selection.runtime,
-                        contextManagement: harness.contextManagement,
                         config: params.cfg,
                         agentId,
                         sessionKey: selection.key,
@@ -527,14 +518,12 @@ function clearRecordKeys(
   return true;
 }
 
-/** Clears stale plugin-owned routing fields from a session entry and refreshes updatedAt. */
 function applySessionRouteStateRepair(params: {
   sessionKey: string;
   entry: Record<string, unknown>;
   repair: DoctorSessionRouteStateRepair;
   now: number;
 }): boolean {
-  // Revalidate at mutation time: the harness may have claimed and locked this row after the scan.
   if (isValidAgentHarnessSessionStoreEntry(params.sessionKey, params.entry)) {
     return false;
   }
@@ -575,7 +564,6 @@ function applySessionRouteStateRepair(params: {
     changed =
       clearRecordKeys(params.entry, "cliSessionIds", params.repair.cliSessionKeys) || changed;
     if (params.repair.cliSessionKeys.includes("claude-cli")) {
-      // Doctor's later binding migration must not restore a conversation this repair cleared.
       clear("claudeCliSessionId");
     }
   }
@@ -594,7 +582,6 @@ type DoctorSessionStateStore =
   | { kind: "legacy"; path: string }
   | { kind: "sqlite"; agentId: string; path: string };
 
-/** Prompts for and applies plugin-owned session route state repairs to the session store. */
 export async function runPluginSessionStateDoctorRepairs(params: {
   scan: DoctorSessionRouteStateScan;
   store: DoctorSessionStateStore;

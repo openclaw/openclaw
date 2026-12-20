@@ -5,7 +5,6 @@ import { defaultRuntime } from "../runtime.js";
 
 async function runDoctorWorker(): Promise<void> {
   enableConsoleCapture();
-  // These checks admit no persistent resources; the parent owns helper-process reaping.
   const { runHostedDoctorLint } = await import("./doctor-hosted.js");
   exitCliAfterOutput(defaultRuntime, await runHostedDoctorLint(defaultRuntime));
 }

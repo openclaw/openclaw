@@ -6,6 +6,7 @@ import * as version from "../version.js";
 import { createWorkerStartupRuntime } from "./server-worker-environment-startup.runtime.test-support.js";
 import * as bundles from "./worker-environments/bundle.js";
 import * as bootstrapArtifacts from "./worker-environments/node-bootstrap-artifact.js";
+import * as bootstrapDependencies from "./worker-environments/node-bootstrap-dependencies.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import * as support from "./worker-environments/service.test-support.js";
 
@@ -68,9 +69,8 @@ describe("cloud bundle target preflight", () => {
       reserve: true,
     },
   ] as const)(
-    "checks $name before any provider command",
+    "checks $name before preparing artifacts or running provider commands",
     async ({ install, platforms, refused, arch, reserve }) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
       support.getDevelopmentProfile().install = install;
       const providerCommand = vi.fn(async () => {
         throw new Error("provider command reached");
@@ -94,8 +94,14 @@ describe("cloud bundle target preflight", () => {
         createPluginMetadataSnapshotFixture(),
       );
       vi.spyOn(version, "resolveRuntimeServiceBuildId").mockReturnValue("fixture");
-      vi.spyOn(bootstrapArtifacts, "createNodeBootstrapArtifactProvider").mockReturnValue({
-        prepare: async () => ({
+      vi.spyOn(bootstrapDependencies, "collectNodeBootstrapDependencyTargets").mockResolvedValue(
+        platforms.map((target) => ({ ...target, root: "/synthetic", prefix: "" })),
+      );
+      const prepareBootstrap = vi.fn(async () => {
+        if (refused) {
+          throw new Error("bootstrap archive preparation reached");
+        }
+        return {
           tarballPath: "/synthetic/node.tgz",
           tarballSha256: "a".repeat(64),
           tarballBytes: 1,
@@ -104,11 +110,15 @@ describe("cloud bundle target preflight", () => {
           install,
           platforms,
           enabledPluginIds: [],
-        }),
+        };
+      });
+      vi.spyOn(bootstrapArtifacts, "createNodeBootstrapArtifactProvider").mockReturnValue({
+        prepare: prepareBootstrap,
         close: async () => {},
       });
+      const prepareBundle = vi.fn(async () => support.BUNDLE_ARTIFACT);
       vi.spyOn(bundles, "createWorkerBundleProducer").mockReturnValue({
-        prepare: async () => support.BUNDLE_ARTIFACT,
+        prepare: prepareBundle,
         prune: async () => {},
       });
       const runtime = await createWorkerStartupRuntime(
@@ -140,6 +150,8 @@ describe("cloud bundle target preflight", () => {
           : "provider command reached",
       );
       if (refused) {
+        expect(prepareBootstrap).not.toHaveBeenCalled();
+        expect(prepareBundle).not.toHaveBeenCalled();
         expect(providerCommand).not.toHaveBeenCalled();
         expect(support.testState.store.list()).toMatchObject(
           reserve ? [] : [{ state: "failed", leaseId: null }],

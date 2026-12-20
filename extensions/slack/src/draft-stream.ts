@@ -19,11 +19,8 @@ type SlackDraftStreamUpdate =
   | string
   | {
       text: string;
-      // Compact progress can mix rendered commentary with raw legacy Markdown.
       escapeMentions?: true;
       blocks?: (Block | KnownBlock)[];
-      // Partial preambles can edit a visible draft, but must never create a
-      // fresh Slack notification after an intervening human reply rotates it.
       allowNewMessage?: boolean;
     };
 
@@ -97,8 +94,6 @@ export function createSlackDraftStream(params: {
       params.warn?.(`slack stream preview stopped (text length ${trimmed.length} > ${maxChars})`);
       return;
     }
-    // Preserve the no-ping policy through the final Markdown conversion while
-    // keeping URLs and ordinary partial drafts on their existing render paths.
     const visibleUpdate: SlackVisibleDraftUpdate = {
       text: update.escapeMentions
         ? normalizeSlackOutboundText(trimmed, {
@@ -149,7 +144,6 @@ export function createSlackDraftStream(params: {
           }
           const { channelId, messageId } = sentMessage;
           streamMessage = sentMessage;
-          const sessionKey = params.replyRootSessionKey;
           sentMessage.stopTracking = trackSlackDraftMessage({
             accountId: params.accountId,
             teamId: params.eventScope?.teamId,
@@ -157,16 +151,17 @@ export function createSlackDraftStream(params: {
             threadTs,
             messageTs: messageId,
             onInterveningMessage: () => {
-              if (streamMessage === sentMessage) {
+              if (
+                streamMessage === sentMessage &&
+                (!streamState.stopped || params.replyRootSessionKey)
+              ) {
                 forceNewMessage("human");
               }
             },
-            onThreadReply: sessionKey
-              ? () => {
-                  sentMessage.retained = true;
-                  return sessionKey;
-                }
-              : undefined,
+            onThreadReply: () => {
+              sentMessage.retained = true;
+              return params.replyRootSessionKey;
+            },
           }).stop;
           return true;
         },
@@ -206,7 +201,6 @@ export function createSlackDraftStream(params: {
   const { loop, update, discardPending, seal } = lifecycle;
 
   const stopTrackingConversationBoundary = () => {
-    // A rotated top-level preview can still get replies until cleanup releases that message.
     if (!params.replyRootSessionKey) {
       streamMessage?.stopTracking?.();
     }
@@ -217,15 +211,14 @@ export function createSlackDraftStream(params: {
       preserveHumanReplies = false;
     });
 
-  const discardPendingAndStopTracking = async () => {
+  const stop = async () => {
     await discardPending();
-    stopTrackingConversationBoundary();
+    streamMessage?.stopTracking?.();
   };
 
   const clear = async (options?: { preserveHumanReplies?: boolean }) => {
-    // Cleanup is best effort if a caller starts another turn before it finishes.
     await lifecycle.clearWithStop(async () => {
-      await discardPendingAndStopTracking();
+      await stop();
       preserveHumanReplies = options?.preserveHumanReplies === true;
     });
   };
@@ -233,13 +226,9 @@ export function createSlackDraftStream(params: {
   const forceNewMessage = (reason: "turn" | "human" = "turn") => {
     stopTrackingConversationBoundary();
     if (streamMessage && (!streamMessage.retained || params.replyRootSessionKey)) {
-      // Slack decides whether human-replied context may be removed; the shared
-      // lifecycle retains deletion custody until that decision is made.
       streamMessage.detachedByHuman = reason === "human";
       void lifecycle.retire(streamMessage, { defer: true });
     }
-    // Human boundaries change the target without reopening a stream that is
-    // closing. Only explicit admission of another turn resumes delivery.
     if (reason === "turn") {
       lifecycle.reset("discard", "keep");
     } else {
@@ -257,7 +246,6 @@ export function createSlackDraftStream(params: {
       return false;
     }
     await editFinal();
-    // An accepted final stays final even if a human replied during the edit.
     currentMessage.retained = true;
     currentMessage.stopTracking?.();
     return true;
@@ -267,7 +255,8 @@ export function createSlackDraftStream(params: {
     update,
     flush: loop.flush,
     clear,
-    discardPending: discardPendingAndStopTracking,
+    discardPending,
+    stop,
     seal,
     forceNewMessage,
     dropDetachedMessages,

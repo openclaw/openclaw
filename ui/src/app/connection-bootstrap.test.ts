@@ -99,10 +99,10 @@ describe("connection bootstrap coordinator", () => {
     expect(coordinator.foregroundReady).toBe(false);
 
     coordinator.setForegroundPane(retiredPane, { sessionKey, client, ready: true });
-    expectStarted(); // An unresolved route has not selected that transcript.
+    expectStarted();
     coordinator.setForegroundPane(retiredPane, null);
     coordinator.setForegroundRoute(sessionKey);
-    expectStarted(); // A retired pane cannot satisfy the newly resolved route.
+    expectStarted();
     for (const state of [
       { sessionKey, client: null, ready: true },
       { sessionKey, client: {}, ready: true },

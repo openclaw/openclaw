@@ -1,7 +1,3 @@
-// Re-adding an owner device keeps who approved it and cannot raise its caps: a delegated device
-// cannot move itself or another device out from under its approver, or attach its peer key to a
-// device outside its own approval subtree, to survive that approver's revocation. An old
-// R-signed certificate carried by an owner device's change grants nothing.
 import { describe, expect, it } from "vitest";
 import { fingerprint } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";
@@ -25,7 +21,6 @@ type Key = World["device1"];
 type Signer = Key["signer"];
 type Cert = SignedStatement<"OwnerDeviceCert">;
 
-// Submits `cert` in an add_owner_device change signed by `changeSigner`.
 async function submitCert(state: AuthorityState, changeSigner: Signer, cert: Cert) {
   return submitStatement(
     state,
@@ -34,7 +29,6 @@ async function submitCert(state: AuthorityState, changeSigner: Signer, cert: Cer
   );
 }
 
-// `approver` certifies `device` with `caps` and submits the change itself.
 async function grant(
   state: AuthorityState,
   approver: Signer,
@@ -45,7 +39,6 @@ async function grant(
   return submitCert(state, approver, cert);
 }
 
-// Unwraps an accepted write's state; fails loudly when it was refused.
 function accepted(result: Awaited<ReturnType<typeof submitStatement>>): AuthorityState {
   if (!result.ok) {
     throw new Error(`refused: ${result.code} ${result.detail}`);
@@ -53,7 +46,6 @@ function accepted(result: Awaited<ReturnType<typeof submitStatement>>): Authorit
   return result.state;
 }
 
-// R revokes `device` (and, by the cascade, every device it approved).
 async function rootRevokes(world: World, state: AuthorityState, device: Key) {
   const revocation = await signRevocation(state, world.root, await fingerprint(device.pub));
   return accepted(await submitStatement(state, revocation, local));
@@ -64,7 +56,6 @@ describe("owner device approval lineage", () => {
     const world = await buildWorld();
     const fp1 = await fingerprint(world.device1.pub);
     const fp2 = await fingerprint(world.device2.pub);
-    // device-2 (approved by device-1) re-adds itself; the update is allowed, the reparent is not.
     const state = accepted(await grant(world.state, world.device2.signer, world.device2));
     expect(state.owner_devices[fp2]?.approved_by).toBe(fp1);
     const revoked = await rootRevokes(world, state, world.device1);
@@ -94,7 +85,6 @@ describe("owner device approval lineage", () => {
     const world = await buildWorld();
     const independent = await worldKey("independent");
     const state = accepted(await grant(world.state, world.root, independent));
-    // device-2 (under device-1) lowers the independent device's caps and adds its own peer key.
     const grafted = {
       ...certBody(independent, ["approve_device"]),
       peer_keys: [independent.peer, world.device2.peer],
@@ -137,19 +127,15 @@ describe("certificates carried by an owner device's change", () => {
     const world = await buildWorld();
     const device = await worldKey("reduced");
     const fp = await fingerprint(device.pub);
-    // R grants every cap with a certificate that never expires; the device keeps it.
     const original = await signStatement("OwnerDeviceCert", certBody(device), world.root);
     let state = accepted(await submitCert(world.state, world.root, original));
-    // R lowers the device to caps that still include approve_device.
     state = accepted(await grant(state, world.root, device, ["approve_device"]));
     expect(state.owner_devices[fp]?.caps).toEqual(["approve_device"]);
-    // The device signs a fresh, correctly sequenced change carrying the original certificate.
     await expect(submitCert(state, device.signer, original)).resolves.toMatchObject({
       ok: false,
       code: "wrong_signer",
       state,
     });
-    // A fresh R-signed change can still raise the caps.
     const raised = accepted(await grant(state, world.root, device));
     expect(raised.owner_devices[fp]?.caps).toEqual(certBody(device).caps);
   });
@@ -162,7 +148,6 @@ describe("certificates carried by an owner device's change", () => {
     state = await rootRevokes(world, state, removed);
     const limited = await worldKey("limited");
     state = accepted(await grant(state, world.root, limited, ["approve_device"]));
-    // Without the check this would list the device with every cap, approved by R.
     await expect(submitCert(state, limited.signer, original)).resolves.toMatchObject({
       ok: false,
       code: "wrong_signer",

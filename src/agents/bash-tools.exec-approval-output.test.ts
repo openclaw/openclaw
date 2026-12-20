@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
   buildExecApprovalContinuationPrompt as buildPrompt,
@@ -102,8 +103,9 @@ describe("approved exec continuation producer", () => {
     async () => {
       const spillOwner = { agentId: "main", sessionId: randomUUID() };
       const handle = await runExecProcess({
-        command:
-          "/usr/bin/printf '%0200000d\\n' 0; /usr/bin/printf 'first line\\n\\tindented\\n\\n'; /usr/bin/printf '%017000d' 0",
+        command: `${quoteCliArg(process.execPath)} -e ${quoteCliArg(
+          'process.stdout.write("0".repeat(200_000) + "\\nfirst line\\n\\tindented\\n\\n" + "0".repeat(17_000))',
+        )}`,
         spillOwner,
         workdir: process.cwd(),
         env: {

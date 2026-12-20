@@ -4,13 +4,16 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { normalizeSidebarEntries } from "../app-navigation.ts";
 import { isRouteId, locationForRoute, routePageSpec, type RouteId } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import * as toast from "../lib/toast.ts";
+import { normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import {
   createContext,
@@ -98,10 +101,20 @@ function tooltip() {
     ":scope > openclaw-tooltip",
   )!;
 }
+function railOrder(sidebar: Sidebar) {
+  return Array.from(
+    sidebar.querySelectorAll<HTMLElement>(".sidebar-rail__pin, .sidebar-rail [data-rail-more]"),
+    (element) => element.dataset.sidebarEntry ?? "more",
+  );
+}
 async function openAgentMenu(sidebar: Sidebar) {
   await click(sidebar, ".sidebar-agent-card__main");
   await vi.dynamicImportSettled();
   await sidebar.updateComplete;
+}
+function openPinMenu(sidebar: Sidebar, pin: Element) {
+  pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  return sidebar.updateComplete;
 }
 async function removePin(sidebar: Sidebar) {
   expect(sidebar.querySelector(".sidebar-rail-pin-menu")).not.toBeNull();
@@ -178,11 +191,49 @@ describe("personal navigation rail", () => {
     }
   });
 
+  it("marks rail Home as the current page while the chat page shows Home", async () => {
+    const { sidebar, dom } = await fixture();
+    sidebar.setSessionOwnerFilter("self");
+    const current = () =>
+      dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-current") ?? "none";
+    for (const [activeRouteId, sessionKey, expected] of [
+      ["chat", "agent:main:main", "page"],
+      ["chat", "main", "page"],
+      ["chat", "agent:main:mine", "none"],
+      ["usage", "agent:main:main", "none"],
+    ] as const) {
+      await update(sidebar, { activeRouteId, sessionKey });
+      expect(current(), `${activeRouteId} ${sessionKey}`).toBe(expected);
+    }
+  });
+
+  it("presses rail Home while the Home dock is open", async () => {
+    const { context, dom } = await fixture();
+    const pressed = () => dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-pressed");
+    let homeOpen = true;
+    context.assistantDock.attach({
+      get homeOpen() {
+        return homeOpen;
+      },
+      openSessionKey: null,
+      openSession: vi.fn(),
+      closeSession: vi.fn(),
+      openHomePage: vi.fn(),
+    });
+    await waitForSolid(() => expect(pressed()).toBe("true"));
+    homeOpen = false;
+    context.assistantDock.notify();
+    await waitForSolid(() => expect(pressed()).toBe("false"));
+  });
+
   it("spins rail Home only after a child is confirmed running", async () => {
     const { sidebar, sessions, result, dom } = await fixture();
     const key = "agent:main:main";
     const childKey = "agent:main:subagent:worker";
-    const childWindow = { ...childSessionListQuery(key), source: "sidebar" as const };
+    const childWindow = {
+      ...childSessionListQuery(key, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      source: "sidebar" as const,
+    };
     const firstRead = createDeferred<typeof result>();
     let children = { ...result, count: 0, sessions: [] as GatewaySessionRow[] };
     sessions.list.mockImplementation(async (query) => {
@@ -365,10 +416,156 @@ describe("personal navigation rail", () => {
     expect(rail(sidebar, "person:offline")).toBe(person);
     expect(pin.querySelector("a")).toBe(pinLink);
     await sidebar.sidebarMenus.preloadMenuRenderer();
-    pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, pin);
     await removePin(sidebar);
     expect(sidebar.sidebarEntries).toEqual(retained);
+  });
+
+  const notesPortal = {
+    id: "p8080",
+    title: "Notes app",
+    port: 8080,
+    listenPort: 41_000,
+    publicUrl: "http://127.0.0.1:41000/",
+    permanent: { name: "notes" },
+    createdAtMs: 1,
+  };
+
+  it.each([false, true])(
+    "opens a pinned portal expanded, marks it current, and unpins it like any rail pin (mobile: %s)",
+    async (mobile) => {
+      mockMobile((query) => query.includes("max-width") && mobile);
+      const originalLocation = window.location.href;
+      onTestFinished(() => window.history.replaceState(null, "", originalLocation));
+      const { sidebar, gateway } = await fixture({
+        sidebarEntries: ["route:cron", "portal:notes"],
+      });
+      const navigate = vi.fn();
+      sidebar.onNavigate = navigate;
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(rail(sidebar, "portal:notes")?.querySelector("a")).not.toBeNull(),
+      );
+      gateway.publishEvent("portal.changed", { portals: [notesPortal] });
+      await sidebar.updateComplete;
+      await waitForSolid(() =>
+        expect(link(sidebar, "portal:notes").textContent).toContain("Notes app"),
+      );
+      expect(link(sidebar, "portal:notes").getAttribute("href")).toBe(
+        "/portals?portal=notes&view=expanded",
+      );
+      expect(railOrder(sidebar)).toEqual(["route:cron", "portal:notes", "more"]);
+      link(sidebar, "portal:notes").click();
+      expect(navigate).toHaveBeenCalledWith("portals", { search: "?portal=notes&view=expanded" });
+      window.history.replaceState(null, "", "/portals?portal=notes&view=expanded");
+      await update(sidebar, { activeRouteId: "portals" });
+      await waitForSolid(() =>
+        expect(link(sidebar, "portal:notes").getAttribute("aria-current")).toBe("page"),
+      );
+      expect(sidebar.querySelector("[data-rail-more]")?.getAttribute("aria-pressed")).not.toBe(
+        "true",
+      );
+      await sidebar.sidebarMenus.preloadMenuRenderer();
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
+      await removePin(sidebar);
+      expect(sidebar.sidebarEntries).toEqual(["route:cron"]);
+      expect(rail(sidebar, "portal:notes")).toBeNull();
+    },
+  );
+
+  it("orders portal pins among page pins by menu and drag, keeps the order, and re-pins at the end", async () => {
+    const { sidebar, gateway } = await fixture({
+      sidebarEntries: ["route:cron", "route:plugins", "route:usage", "portal:notes"],
+    });
+    await vi.dynamicImportSettled();
+    gateway.publishEvent("portal.changed", { portals: [notesPortal] });
+    await sidebar.updateComplete;
+    expect(railOrder(sidebar)).toEqual([
+      "route:cron",
+      "route:plugins",
+      "route:usage",
+      "portal:notes",
+      "more",
+    ]);
+    await sidebar.sidebarMenus.preloadMenuRenderer();
+    for (let step = 0; step < 2; step += 1) {
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
+      await click(sidebar, '.sidebar-rail-pin-menu [data-value="before"]');
+    }
+    expect(sidebar.sidebarEntries).toEqual([
+      "route:cron",
+      "portal:notes",
+      "route:plugins",
+      "route:usage",
+    ]);
+    expect(railOrder(sidebar)).toEqual([
+      "route:cron",
+      "portal:notes",
+      "route:plugins",
+      "route:usage",
+      "more",
+    ]);
+    const transfer = createDataTransferStub();
+    drag(link(sidebar, "route:cron"), "dragstart", transfer);
+    const target = rail(sidebar, "route:plugins")!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 40, 40));
+    drag(target, "dragover", transfer, 30);
+    drag(target, "drop", transfer, 30);
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual([
+      "portal:notes",
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+    ]);
+    const reloaded = await fixture({ sidebarEntries: [...sidebar.sidebarEntries] });
+    expect(railOrder(reloaded.sidebar)).toEqual([
+      "portal:notes",
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+      "more",
+    ]);
+    await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
+    await removePin(sidebar);
+    await click(sidebar, "[data-rail-more]");
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(
+        sidebar.querySelector('.sidebar-pages-menu [data-sidebar-entry="portal:notes"]'),
+      ).not.toBeNull(),
+    );
+    sidebar
+      .querySelector('.sidebar-pages-menu [data-sidebar-entry="portal:notes"]')!
+      .parentElement!.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!
+      .click();
+    await sidebar.updateComplete;
+    expect(railOrder(sidebar)).toEqual([
+      "route:plugins",
+      "route:cron",
+      "route:usage",
+      "portal:notes",
+      "more",
+    ]);
+  });
+
+  it("keeps a pin whose portal is closed and pins open portals from More", async () => {
+    const { sidebar, gateway, dom } = await fixture({ sidebarEntries: ["portal:gone"] });
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(link(sidebar, "portal:gone").textContent).toContain("gone"));
+    gateway.publishEvent("portal.changed", {
+      portals: [{ ...notesPortal, id: "p3000", title: "Scratch app", permanent: undefined }],
+    });
+    await click(sidebar, "[data-rail-more]");
+    await vi.dynamicImportSettled();
+    const row = () => dom.query('.sidebar-pages-menu [data-sidebar-entry="portal:p3000"]');
+    await waitForSolid(() => expect(row()?.textContent).toContain("Scratch app"));
+    row()!.parentElement!.querySelector<HTMLButtonElement>(".sidebar-pages__pin")!.click();
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual(["portal:gone", "portal:p3000"]);
+    expect(
+      row()!.parentElement!.querySelector(".sidebar-pages__pin")?.getAttribute("aria-label"),
+    ).toBe("Unpin");
   });
 
   it("retires pending pin hints while a context menu owns keyboard focus", async () => {
@@ -431,7 +628,6 @@ describe("personal navigation rail", () => {
       );
     }
     expect(toggle).not.toHaveBeenCalled();
-    // A view control reopens a collapsed panel.
     await update(sidebar, { navigationCollapsed: true });
     await click(sidebar, '[data-navigation-view="online"]');
     expect(sidebar).toMatchObject({ navigationView: "online", navigationCollapsed: false });
@@ -553,7 +749,6 @@ describe("personal navigation rail", () => {
         expect(shortcut).not.toBeNull();
         shortcut!.click();
         await sidebar.updateComplete;
-        // The opened page decides whether a sidebar shows; only Home's panel collapses it.
         const home = selector === ".sidebar-footer-bar__home";
         expect(sidebar.navigationCollapsed, selector).toBe(home && !mobile);
       }
@@ -724,7 +919,6 @@ describe("personal navigation rail", () => {
     expect(describeRead).toHaveBeenCalledTimes(1);
     await seed(sidebar, [cached]);
     expect(loaded.getAttribute("aria-label")).toBe("Release notes");
-    // Once the authoritative row loads, it wins over the scoped descriptor snapshot.
     append({ key, label: "Current title", icon: "🚀" });
     await settleLitElement(sidebar);
     expect(link(sidebar, `session-rail:${key}`).getAttribute("aria-label")).toBe("Current title");
@@ -745,7 +939,6 @@ describe("personal navigation rail", () => {
       drag(source, "dragstart", transfer);
       drag(target, "dragover", transfer);
       drag(target, "drop", transfer);
-      // DOM dispatch discards the category assignment promise.
       return assignCategory.mock.results.findLast((result) => result.type === "return")!.value;
     };
     const patch = vi.spyOn(sessions.sessions, "patch");
@@ -814,6 +1007,45 @@ describe("personal navigation rail", () => {
       expect(sessions.patch).not.toHaveBeenCalled();
     },
   );
+
+  it("rejects nesting in either direction for visible cron rows", async () => {
+    const { sidebar, gateway, sessions, result, dom } = await fixture({ sessionsShowCron: true });
+    gateway.publish({
+      hello: gatewayHelloForMethods(["sessions.list", "sessions.patch"], ["operator.admin"]),
+    });
+    const cron = "agent:main:cron:daily",
+      first = "agent:main:dashboard:first",
+      second = "agent:main:dashboard:second";
+    sessions.publishList({
+      agentId: "main",
+      result: {
+        ...result,
+        sessions: [first, second, cron].map((key) =>
+          Object.assign({}, result.sessions[1]!, {
+            key,
+            sessionId: key,
+            sharingRole: "owner" as const,
+          }),
+        ),
+      },
+    });
+    await sidebar.updateComplete;
+    const row = (key: string) => dom.query(`.sidebar-recent-session[data-session-key="${key}"]`)!;
+    const over = (from: string, to: string) => {
+      const transfer = createDataTransferStub();
+      drag(row(from), "dragstart", transfer);
+      const allowed = drag(row(to), "dragover", transfer).defaultPrevented;
+      if (!allowed) {
+        drag(row(to), "drop", transfer);
+      }
+      drag(row(from), "dragend", transfer);
+      return allowed;
+    };
+    expect(over(first, second)).toBe(true);
+    expect(over(first, cron)).toBe(false);
+    expect(over(cron, first)).toBe(false);
+    expect(sessions.patch).not.toHaveBeenCalled();
+  });
 
   it("reorders a descriptor-only personal pin without requiring a loaded roster row", async () => {
     const { sidebar, gateway, sessions, result, key, pending, read, dom } =

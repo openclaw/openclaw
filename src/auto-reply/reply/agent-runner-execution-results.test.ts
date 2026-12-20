@@ -19,6 +19,7 @@ import type { GetReplyOptions } from "../types.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
 import {
   createRunAgentTurnParams,
+  createCliFollowupRun,
   getRawExecuteAgentTurnForTest,
   createFollowupRun,
   initialFallbackAttemptOptions,
@@ -33,10 +34,18 @@ import type {
 } from "./agent-runner-execution.test-support.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import { createTurn } from "./followup-delivery.test-helpers.js";
+import {
+  createAccounting,
+  createSettledExecution,
+  createTurn,
+} from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import {
+  bindSourceReplyDeliveryRuntime,
+  createSourceReplyDeliveryRuntime,
+} from "./source-reply-delivery-runtime.js";
 import { createMockReplyOperation } from "./test-helpers.js";
-const { state, runTurn } = await setupExecutionSuite();
+const { state, runTurn, runRawTurn } = await setupExecutionSuite();
 
 function primaryRun() {
   const followupRun = createFollowupRun();
@@ -89,6 +98,68 @@ it.each([
       getReplyPayloadMetadata(result.terminalFailurePayload)?.deliverDespiteSourceReplySuppression,
     ).toBe(true);
   }
+});
+
+it("updates a follow-up through provider completion and releases it before the next turn", async () => {
+  const source: GetReplyOptions = { sourceReplyDeliveryMode: "automatic" };
+  const runtime = createSourceReplyDeliveryRuntime({
+    origin: "runtime_default",
+    initialMode: "automatic",
+    projections: [source],
+    promptComponentByMode: { automatic: "", message_tool_only: "" },
+    promptComponentOffset: undefined,
+  });
+  const followupRun = primaryRun();
+  const opts: GetReplyOptions = {
+    runId: "source-delivery-turn",
+    sourceReplyDeliveryMode: "automatic",
+    onToolResult: vi.fn(),
+  };
+  bindSourceReplyDeliveryRuntime(followupRun.run, runtime);
+  state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+    await Promise.resolve();
+    runtime.applyPreparedMode(source, "message_tool_only");
+    return { payloads: [{ text: "done" }], meta: {} };
+  });
+  expect((await runTurn({ followupRun, opts })).kind).toBe("success");
+  expect(opts.sourceReplyDeliveryMode).toBe("message_tool_only");
+  runtime.applyPreparedMode(source, "automatic");
+  expect(source.sourceReplyDeliveryMode).toBe("automatic");
+  expect(followupRun.run.sourceReplyDeliveryMode).toBe("message_tool_only");
+  expect(opts.sourceReplyDeliveryMode).toBe("message_tool_only");
+});
+
+it("keeps a backup's unsent final private on a stranded recovery", async () => {
+  const queued = createCliFollowupRun("claude-cli", "claude-opus-5");
+  queued.strandedReplyRetry = true;
+  queued.toolsAllow = ["message"];
+  queued.originatingChannel = "whatsapp";
+  queued.originatingTo = "user";
+  queued.run.sourceReplyDeliveryMode = "message_tool_only";
+  queued.run.terminalReplyExpectation = "required";
+  bindSourceReplyDeliveryRuntime(
+    queued.run,
+    createSourceReplyDeliveryRuntime({
+      origin: "runtime_default",
+      initialMode: "message_tool_only",
+      projections: [queued.run],
+      promptComponentByMode: { automatic: "", message_tool_only: "" },
+      promptComponentOffset: undefined,
+    }),
+  );
+  const result = createSettledExecution("Private backup answer").outcome.result;
+  state.runCliAgentMock.mockResolvedValueOnce(result);
+  const execution = await runRawTurn({ followupRun: queued });
+  assert(execution.outcome.kind === "settled" && execution.outcome.status === "ok");
+  const decision = await resolveFollowupDeliveryDecision({
+    turn: createTurn({ queued }),
+    execution,
+    accounting: createAccounting(result.payloads),
+  });
+  expect(decision).toMatchObject({
+    kind: "deliver",
+    payloads: [{ text: MISSING_REPLY_NOTICE_TEXT }],
+  });
 });
 
 it.each([
@@ -222,8 +293,6 @@ it.each([
   );
 });
 
-// A person who steered into an automatic run gets the card; an internal run admitted
-// result-required on its own keeps the background policy (no card).
 it.each([
   { queued: "optional", steered: true, card: true },
   { queued: "result-required", steered: true, card: true },

@@ -1,5 +1,3 @@
-// Narrow IO/runtime facade re-exported for memory host helpers.
-
 export {
   configureSqliteConnectionPragmas,
   configureSqliteWalMaintenance,

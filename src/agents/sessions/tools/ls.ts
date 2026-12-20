@@ -2,6 +2,8 @@ import { readdir } from "node:fs/promises";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import type { DirectoryEntry } from "../../../infra/directory-entries.js";
 import { toErrorObject } from "../../../infra/errors.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../../openclaw-id-key-path.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
@@ -15,10 +17,6 @@ import { DEFAULT_MAX_BYTES } from "./truncate.js";
 
 const DEFAULT_LIMIT = 500;
 
-/**
- * Pluggable operations for the ls tool.
- * Override these to delegate directory listing to remote systems (for example SSH).
- */
 export interface LsOperations {
   readDirectory: (
     absolutePath: string,
@@ -41,7 +39,6 @@ function formatLsContinuation(after: string): string {
 export function createLsTool(
   cwd: string,
   options?: {
-    /** Custom operations for directory listing. Default: local filesystem */
     operations?: LsOperations;
     modelBudget?: ToolResultBudget;
   },
@@ -60,10 +57,15 @@ export function createLsTool(
       const runListing = async () => {
         try {
           const dirPath = resolvePath(path || ".", cwd);
+          assertNotOpenClawIdKey(dirPath);
+          const directory = options?.operations
+            ? dirPath
+            : await resolveIdentityPathViaExistingAncestor(dirPath);
+          assertNotOpenClawIdKey(directory);
           const effectiveLimit = normalizePositiveLimit(limit, DEFAULT_LIMIT);
           const directoryEntries = await ops.readDirectory(dirPath, signal);
           assertFileToolNotAborted(signal);
-          const entries = directoryEntries
+          const entries = omitOpenClawIdKeys(directory, directoryEntries)
             .filter((entry) => after === undefined || entry.name > after)
             .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           if (entries.length === 0) {
@@ -89,8 +91,6 @@ export function createLsTool(
             lines.push(line);
             content = candidate;
           }
-          // Complete final pages need no footer. Reserve continuation only after
-          // selection, and advance past only the entries that remain visible.
           while (lines.length > 0) {
             const nextAfter =
               lines.length < entries.length ? entries[lines.length - 1]!.name : undefined;

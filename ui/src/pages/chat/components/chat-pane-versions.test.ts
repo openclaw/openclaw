@@ -47,6 +47,7 @@ afterEach(() => {
 it("lists versions in the session menu only when the session has them", async () => {
   const header = mountChatPaneHeader(containers, {
     sessionMenuAction: chatPaneHeaderSessionMenu(),
+    hasVersions: false,
     branches: [branch("only", "Only path", true, 1)],
   });
   const menu = header.container.querySelector("openclaw-chat-header-session-menu")!;
@@ -54,6 +55,7 @@ it("lists versions in the session menu only when the session has them", async ()
   expect(menu.querySelector('[data-value="submenu:versions"]')).toBeNull();
 
   header.update({
+    hasVersions: true,
     branches: [
       branch("active", "Current work", true, 4),
       {
@@ -68,7 +70,6 @@ it("lists versions in the session menu only when the session has them", async ()
   expect(items[0]?.textContent).toContain("Current work");
   expect(items[0]?.getAttribute("data-active")).toBe("true");
   expect(items[1]?.textContent).toContain("Earlier idea");
-  expect(header.container.querySelector(".chat-pane__branches-trigger")).toBeNull();
 
   await selectNativeMenu(menu, "version:other");
   expect(header.props.onBranchSelect).toHaveBeenCalledExactlyOnceWith("other");
@@ -92,8 +93,13 @@ it.each([false, true])("keeps version choices live with merged chrome %s", async
     branchSwitchDisabledReason: "Busy",
   });
   const versions = menu.querySelector<HTMLButtonElement>('[data-value="submenu:versions"]');
-  await waitForSolid(() => expect(versions?.disabled).toBe(true));
+  await waitForSolid(() => expect(versions?.disabled).toBe(false));
   expect(versions?.title).toBe("Busy");
+  const blocked = menu.querySelector<HTMLButtonElement>('[data-value="version:after"]')!;
+  expect(blocked.disabled).toBe(true);
+  expect(menu.textContent).toContain("Busy");
+  blocked.click();
+  expect(next).not.toHaveBeenCalled();
   update({ branchSwitchDisabledReason: null });
   await selectNativeMenu(menu, "submenu:versions");
   expect(menu.querySelector('[data-value="version:before"]')).toBeNull();

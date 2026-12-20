@@ -34,7 +34,6 @@
 }
 
 .shell {
-  /* One fixed canvas shared by routes; panels keep their own reading surfaces. */
   background-color: var(--bg-content, var(--bg));
 
   --shell-nav-expanded-width: 258px;
@@ -42,19 +41,14 @@
   --shell-chrome-controls-inset: 10px;
   --shell-chrome-control-size: 32px;
   --shell-chrome-controls-gap: 4px;
-  /* Settings takeover and the main sidebar share the same bottom divider geometry. */
   --shell-sidebar-footer-height: 53px;
   --shell-native-titlebar-controls-inset: var(--openclaw-native-controls-inset, 92px);
   --shell-native-titlebar-controls-width: 60px;
   --shell-content-leading-inset: 20px;
   --shell-native-titlebar-controls-left: var(--shell-native-titlebar-controls-inset);
   --shell-chrome-controls-left: calc(var(--shell-nav-width) + var(--shell-chrome-controls-inset));
-  /* Collapsed navigation restores toggle, new-thread, and search outside the
-     hidden sidebar. Optional controls contribute only while mounted. */
   --shell-controls-width: 104px;
   --shell-chrome-safe-area-left: 12px;
-  /* Desktop has no topbar row — the sidebar owns navigation. Narrow viewports
-     (layout.mobile.css) and the chat split toolbar restore the row height. */
   --shell-topbar-height: 0px;
   --shell-dock-reserve-bottom: calc(
     var(--oc-terminal-reserve-bottom, 0px) + var(--oc-browser-reserve-bottom, 0px) +
@@ -70,16 +64,18 @@
   display: grid;
   grid-template-columns: var(--shell-nav-width) minmax(0, 1fr);
   grid-template-rows: var(--shell-topbar-height) auto minmax(0, 1fr);
-  /* The unsized status row is intrinsic: zero until a failed Settings save occupies it. */
   grid-template-areas:
     "nav topbar"
     "nav notice"
     "nav content"
     "nav save-status";
   gap: 0;
-  /* Route chrome changes atomically; only explicit sidebar resizing animates. */
   transition: grid-template-columns var(--shell-focus-duration) var(--shell-focus-ease);
   overflow: hidden;
+}
+
+.shell--nav-resizing {
+  transition: none;
 }
 
 .control-ui-environment-stripe {
@@ -137,18 +133,11 @@
   --shell-content-leading-inset: 12px;
 }
 
-/* Collapsing hides the sidebar entirely; shell chrome and Cmd+B bring it back.
-   Keep --shell-nav-width in sync for fixed-position consumers (e.g. the
-   docked terminal panel). */
 .shell--nav-collapsed {
   --shell-nav-width: 0px;
-  /* The collapsed strip shows all three base controls, so unlike the expanded
-     safe edge this keeps the complete collapsed width. */
   --shell-chrome-safe-area-left: calc(var(--shell-controls-width) + 18px);
 }
 
-/* The collapsed sidebar restores its controls in the content header. On
-   native macOS hosts without the full strip, they sit below the drag region. */
 .shell-chrome-controls {
   position: fixed;
   top: calc((var(--rail-header-height) - var(--shell-chrome-control-size)) / 2);
@@ -219,13 +208,6 @@ html.openclaw-native-macos .shell-chrome-controls {
   top: 52px;
 }
 
-/* Newer Mac apps host a native sidebar toggle in the titlebar next to
-   back/forward and add openclaw-native-nav; the in-page nav toggles would
-   duplicate it, so they disappear (⌘B and the accessible titlebar button
-   cover keyboard/screen-reader use). Search stays: native-nav-only hosts
-   provide native search/new-thread controls only while the rail is
-   collapsed, so expanded sidebar search keeps the pointer path to the palette.
-   Older apps only add openclaw-native-macos and keep all web controls. */
 html.openclaw-native-nav:not(.openclaw-native-web-chrome) .shell-chrome-controls__nav-toggle,
 html.openclaw-native-nav:not(.openclaw-native-web-chrome)
   .shell--nav-collapsed
@@ -234,7 +216,6 @@ html.openclaw-native-nav .topbar .topbar-nav-toggle {
   display: none;
 }
 
-/* One shell cluster serves web and native hosts; only native geometry differs. */
 html.openclaw-native-web-chrome .shell:not(.shell--mobile-nav) {
   --shell-chrome-control-border: 0;
   --shell-chrome-control-background: transparent;
@@ -271,8 +252,6 @@ html.openclaw-native-web-chrome .shell:not(.shell--mobile-nav, .shell--settings)
   }
 }
 
-/* Desktop adapters provide window-control geometry; the shared shell owns
-   clearance for both navigation surfaces and page actions. */
 html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   .sidebar-shell,
   .settings-sidebar__header {
@@ -290,9 +269,7 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
 .macos-titlebar-controls {
   position: fixed;
   top: 0;
-  /* History follows the content column; Settings keeps the window-control inset. */
   left: var(--shell-native-titlebar-controls-left);
-  /* Above app chrome (<=45), below dropdowns/dialogs (>=100). */
   z-index: 50;
   display: flex;
   align-items: center;
@@ -302,19 +279,14 @@ html.openclaw-native-desktop .shell:not(.shell--mobile-nav) {
   height: var(--openclaw-native-titlebar-height, 52px);
 }
 
-/* The standard macOS window keeps navigation in its continuous titlebar.
-   The existing sidebar and route outlet retain their state beneath it. */
 html.openclaw-native-macos.openclaw-native-web-chrome
   .shell:not(.shell--mobile-nav, .shell--embed, .shell--onboarding) {
-  /* Older apps publish only their toolbar height: compact 40pt uses 80px,
-     unified 52pt needs 87px. Updated apps supply the measured native inset. */
   --shell-native-titlebar-controls-inset: var(
     --openclaw-native-controls-inset,
     clamp(80px, calc(var(--rail-header-height) + 40px), 87px)
   );
   --shell-native-titlebar-controls-left: var(--shell-native-titlebar-controls-inset);
   --shell-native-titlebar-controls-width: 124px;
-  /* With the sidebar collapsed, the session title continues the controls row. */
   --shell-titlebar-inset: max(
     12px,
     calc(
@@ -326,8 +298,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   position: relative;
   border-inline-end: 1px solid var(--sidebar-rail-surface);
 
-  /* One contour follows the workspace across routes and sidebar collapse.
-     Corner cutouts clear pane backgrounds without clipping their menus. */
   &::after {
     position: absolute;
     z-index: 30;
@@ -360,7 +330,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
       0 1;
   }
 
-  /* Paint the title mark on the sidebar border itself so resizing can't misalign them. */
   &.shell--session:not(.shell--nav-collapsed) .shell-nav {
     --titlebar-center: calc(var(--rail-header-height) / 2);
     border-image-source: linear-gradient(
@@ -376,7 +345,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   }
 
   .settings-sidebar__header {
-    /* Override the titlebar inset injected by installed native hosts. */
     padding-top: 8px !important;
   }
 
@@ -385,7 +353,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     border-radius: 0;
   }
 
-  /* Chat loading shares the native band and its window-control clearance. */
+  .assistant-panel--right > .assistant-panel-header {
+    --rail-header-background: var(--sidebar-rail-surface);
+  }
+
   .content--workbench .lazy-view-state--route[data-chat] .loading-skeleton__header {
     height: var(--rail-header-height);
     padding-left: var(--shell-titlebar-inset);
@@ -406,7 +377,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     display: none;
   }
 
-  /* New session has no chat header, but keeps the same native titlebar surface. */
   .content--new-session .new-session-page::before {
     flex: 0 0 var(--rail-header-height);
     margin-inline: calc(0px - var(--content-inline-padding));
@@ -422,7 +392,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   .new-session-page__incognito-rail {
     top: calc((var(--rail-header-height) - var(--rail-header-action-size)) / 2);
   }
-  /* Keep the native drag band outside page scrollports, including Settings. */
   background-image: linear-gradient(
     var(--sidebar-rail-surface) var(--rail-header-height),
     transparent var(--rail-header-height)
@@ -467,7 +436,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   --icon-button-glyph: var(--macos-titlebar-glyph-size);
 }
 
-/* A full divider marks an open sidebar without a persistent selected pill. */
 .macos-titlebar-sidebar-toggle[aria-expanded="false"] .macos-sidebar-open,
 .macos-titlebar-sidebar-toggle:not([aria-expanded="false"]) .macos-sidebar-closed {
   display: none;
@@ -477,7 +445,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
   display: none;
 }
 
-/* Settings still needs an exit when titlebar Back is hidden or disabled. */
 html.openclaw-native-macos
   .shell--settings:not(.shell--mobile-nav)
   > openclaw-macos-titlebar-controls:has(.macos-titlebar-controls__back:enabled)
@@ -488,11 +455,9 @@ html.openclaw-native-macos
 
 .shell--onboarding {
   --shell-nav-width: 0px;
-  /* The incoming page already fills the viewport; do not sweep it through the old sidebar. */
   transition: none;
 }
 
-/* Keep mobile's one-column layout, but never restore its app-header row during setup. */
 div.shell.shell--onboarding {
   grid-template-rows: 0 auto minmax(0, 1fr);
 }
@@ -506,8 +471,6 @@ div.shell.shell--onboarding {
   padding-top: 0;
 }
 
-/* Settings replaces the adjacent sidebar; the desktop rail stays available.
-   On phones the settings sidebar still occupies the navigation drawer. */
 .shell--settings.shell--navigation-rail {
   .shell-nav {
     flex-direction: row;
@@ -557,7 +520,6 @@ div.shell.shell--onboarding {
 
 .settings-sidebar,
 .sidebar {
-  /* Both navigation sidebars and their sticky headers share one surface. */
   --sidebar-bg: color-mix(in srgb, var(--bg) 96%, var(--bg-elevated) 4%);
   display: flex;
   flex-direction: column;
@@ -571,9 +533,6 @@ div.shell.shell--onboarding {
   background: var(--sidebar-bg);
 }
 
-/* Back, title and agent avatar share one row. 8px top pad centers the 32px
-   controls on the shared 24px chrome centerline, mirroring .sidebar-shell;
-   macOS overrides with titlebar clearance. */
 .settings-sidebar__header {
   flex-shrink: 0;
   display: flex;
@@ -583,9 +542,6 @@ div.shell.shell--onboarding {
   padding: 8px 12px 6px;
 }
 
-/* Search and nav rows share the 12px panel inset, a 32px control height and the
-   field radius; text and glyphs start 10px inside each row (the nav rows reach it
-   with a 1px border plus 9px padding). */
 .settings-sidebar__title {
   flex: 1 1 auto;
   min-width: 0;
@@ -616,7 +572,6 @@ div.shell.shell--onboarding {
   border-radius: var(--field-radius);
 }
 
-/* Matches the header trigger: a 24px avatar and chevron in a 32px pill. */
 .settings-sidebar__agent--header .settings-sidebar__loading-agent {
   width: 54px;
   border-radius: var(--radius-full);
@@ -668,7 +623,6 @@ div.shell.shell--onboarding {
   margin: 0;
 }
 
-/* Loading skeleton reuses __nav/__group/__item geometry; only the fills are placeholders. */
 .settings-sidebar__loading-search {
   display: block;
   width: 100%;
@@ -737,10 +691,6 @@ div.shell.shell--onboarding {
     color var(--duration-fast) ease;
 }
 
-/* Hidden by default: on desktop the sidebar owns navigation, so no topbar row
-   renders. Narrow viewports show it as the drawer/search header
-   (layout.mobile.css), and desktop chat split view brings it back as the
-   backdrop for the fixed split toolbar (see below). */
 .topbar {
   grid-area: topbar;
   position: sticky;
@@ -845,7 +795,6 @@ div.shell.shell--onboarding {
     color var(--duration-fast) ease;
 }
 
-/* Creation has one compact header equivalent when the navigation rail is hidden. */
 .header-new-session {
   display: inline-flex;
   align-items: center;
@@ -909,8 +858,6 @@ div.shell.shell--onboarding {
   transition: clip-path var(--shell-focus-duration) var(--shell-focus-ease);
 }
 
-/* A page without a sidebar drops it at once, and the next page with one opens it at once;
-   only the explicit collapse toggle animates. */
 .shell--nav-page-hidden,
 .shell--nav-page-hidden .shell-nav,
 .shell--nav-page-shown .shell-nav {
@@ -921,8 +868,6 @@ div.shell.shell--onboarding {
   display: none;
 }
 
-/* Keep the native-width target on the content side so it clears the sidebar
-   scrollbar without covering controls at the content edge. The shell owns the line. */
 .sidebar-resizer {
   --resize-handle-rest-color: transparent;
   --resize-handle-line-inline: 0%;
@@ -939,8 +884,6 @@ div.shell.shell--onboarding {
 }
 
 .sidebar {
-  /* One rhythm for every group boundary in the sidebar (Pages and each
-     session section) so the column reads as separate shelves, not one list. */
   --sidebar-group-gap: var(--space-4);
   position: relative;
   background: var(--sidebar-bg);
@@ -968,7 +911,6 @@ div.shell.shell--onboarding {
         var(--sidebar-session-link-padding-block)
     )
   );
-  /* Both gutters are content insets; the footer strip negates them to bleed. */
   --sidebar-pad-bottom: 8px;
   display: flex;
   flex-direction: column;
@@ -987,9 +929,6 @@ div.shell.shell--onboarding {
   }
 }
 
-/* Desktop list fills run flush with the panel's content box in every view
-   (Pages, Sessions, Users); the lead column sits 12px and the text column 40px
-   inside that edge. The mobile drawer keeps its own 8px inset rhythm. */
 .shell:not(.shell--mobile-nav) .sidebar-shell {
   --sidebar-inset: 10px;
 }
@@ -1031,25 +970,18 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-shell__body {
-  /* Ease row backgrounds to clear before the clip instead of leaving an edge. */
   --sidebar-fade-in:
     transparent 2px, rgb(0 0 0 / 12%) 8px, rgb(0 0 0 / 50%) 16px, rgb(0 0 0 / 88%) 24px, black 32px;
   --sidebar-fade-out:
     black calc(100% - 32px), rgb(0 0 0 / 88%) calc(100% - 24px), rgb(0 0 0 / 50%) calc(100% - 16px),
     rgb(0 0 0 / 12%) calc(100% - 8px), transparent calc(100% - 2px);
 
-  /* Keep the pre-unification horizontal clip: with only overflow-y set,
-     overflow-x would compute to auto and overwide rows would mint a
-     horizontal scrollbar beside the divider. */
   overflow-x: hidden;
   overflow-y: auto;
-  /* Cancel the shell's horizontal padding so the thumb hugs its right edge;
-     both values share --sidebar-pad-x so they cannot drift. */
   margin-right: calc(-1 * var(--sidebar-pad-x));
   padding-right: var(--sidebar-pad-x);
 }
 
-/* The whole sidebar counts as the scroller's hover zone, header and footer included. */
 @supports selector(::-webkit-scrollbar) {
   .sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
     background-color: var(--scrollbar-thumb-near);
@@ -1067,7 +999,6 @@ div.shell.shell--onboarding {
   }
 }
 
-/* The footer bleeds past the sidebar gutters without moving the content frame. */
 .sidebar-shell__footer {
   flex-shrink: 0;
   min-height: var(--shell-sidebar-footer-height);
@@ -1077,7 +1008,6 @@ div.shell.shell--onboarding {
   border-block-start: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 
-/* Keep the live session tree mounted while a route owns the lower region. */
 .sidebar-session-content {
   display: contents;
 }
@@ -1102,6 +1032,11 @@ div.shell.shell--onboarding {
 .sidebar-sessions {
   position: relative;
   margin-top: var(--sidebar-session-link-padding-block);
+}
+
+.sidebar-recent-session--nest {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .sidebar-session-root-drop {
@@ -1215,7 +1150,6 @@ div.shell.shell--onboarding {
   height: 22px;
 }
 
-/* A failed child load reads as one line in the child column, not a boxed alert. */
 .sidebar-session-tree__children > .sidebar-session-error.callout.danger {
   display: flex;
   align-items: baseline;
@@ -1244,14 +1178,10 @@ div.shell.shell--onboarding {
   display: flex;
   flex-direction: column;
   gap: var(--sidebar-group-gap);
-  /* The scroll body already keeps rows clear of a classic scrollbar. Reclaim
-     both section insets so overlay scrollbars do not leave a trailing gap. */
   margin-inline: -8px;
-  /* Sessions are stateful app chrome, not navigation links. */
   cursor: var(--cursor-action);
 }
 
-/* Pinned renders in its own list container above the chip list or agent roster. */
 .sidebar-recent-sessions--pinned {
   margin-block-end: var(--sidebar-group-gap);
 }
@@ -1259,7 +1189,6 @@ div.shell.shell--onboarding {
 .sidebar-shell__body--scroll-top,
 .sidebar-shell__body--scroll-middle,
 .sidebar-shell__body--scroll-bottom {
-  /* Keep the scrollbar opaque; changing inherited mask tokens restyles every row. */
   mask:
     none,
     linear-gradient(black, black) right / var(--scrollbar-size) 100% no-repeat;
@@ -1320,8 +1249,6 @@ div.shell.shell--onboarding {
   transition: color var(--duration-fast) ease;
 }
 
-/* Pointer hover shares the session-row fill so the whole header reads as one
-   grabbable row; keyboard focus keeps the label lift and its own focus ring. */
 .sidebar-recent-sessions__head:hover {
   background: var(--surface-hover);
 }
@@ -1430,7 +1357,6 @@ div.shell.shell--onboarding {
   flex: 0 0 14px;
 }
 
-/* Keep counts on the trailing edge, after any running and attention indicators. */
 .sidebar-session-group-status {
   justify-content: flex-end;
   gap: 8px;
@@ -1473,8 +1399,6 @@ div.shell.shell--onboarding {
   box-shadow: 0 0 6px color-mix(in srgb, var(--danger) 48%, transparent);
 }
 
-/* The wrapper keeps the shared presence dot outside the avatar's clipping.
-   Self is excluded as an always-on signal. */
 .sidebar-session-group-toggle__person {
   position: relative;
   display: inline-flex;
@@ -1517,9 +1441,6 @@ div.shell.shell--onboarding {
   content: "";
 }
 
-/* Group header kebab: hidden until hover/keyboard focus like row actions, but always
-   reachable on touch pointers where hover does not exist. Box, glyph and tone match
-   the row's actions; a button's default padding would otherwise shrink the glyph. */
 .sidebar-session-group-actions {
   width: var(--sidebar-session-group-action-size);
   height: var(--sidebar-session-group-action-size);
@@ -1540,8 +1461,6 @@ div.shell.shell--onboarding {
   opacity: 1;
 }
 
-/* Trailing header actions sit edge to edge like row actions, not the 8px header gap.
-   The new-session link sits inside its tooltip host, so match that wrapper too. */
 .sidebar-recent-sessions__head
   > :is(.sidebar-session-group-actions, openclaw-tooltip:has(> .sidebar-session-group-actions))
   + :is(.sidebar-session-group-actions, openclaw-tooltip:has(> .sidebar-session-group-actions)) {
@@ -1549,8 +1468,6 @@ div.shell.shell--onboarding {
 }
 
 @media (hover: none), (pointer: coarse) {
-  /* Touch has no hover, so the chevron must be the resting state or
-     catalog collapsibility becomes undiscoverable. */
   .sidebar-session-group-toggle__lead--branded .sidebar-session-catalog-provider-icon {
     opacity: 0;
   }
@@ -1580,7 +1497,6 @@ div.shell.shell--onboarding {
   flex: 1 1 0;
 }
 
-/* A resting group title ends in an ellipsis. Hovering still scrolls the full title. */
 .sidebar-session-group-toggle
   > .sidebar-recent-sessions__label-text.hover-marquee:not(.hover-marquee--scrolling),
 .sidebar-session-group-person
@@ -1595,9 +1511,6 @@ div.shell.shell--onboarding {
   }
 }
 
-/* Flex, not grid: WebKit does not re-run a grid flex-item's intrinsic sizing
-   when rows stream in or grow a second subtitle line after first layout, so a
-   grid list keeps a stale height and the next section paints over its rows. */
 .sidebar-recent-sessions__list,
 .sidebar-session-window,
 .sidebar-session-tree,
@@ -1626,11 +1539,9 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-session-window {
-  /* The virtual window owns anchoring while its rows mount and unmount. */
   overflow-anchor: none;
 }
 
-/* Let the browser anchor the focused group, not an earlier group growing above it. */
 .sidebar-recent-sessions:focus-within > .sidebar-recent-sessions__group:not(:focus-within) {
   overflow-anchor: none;
 }
@@ -1672,8 +1583,6 @@ div.shell.shell--onboarding {
   gap: 0;
 }
 
-/* Catalogs sit on the session list grid: provider heading, quiet host subtitle,
-   28px project rows, then sessions indented like child sessions. */
 [data-session-section^="catalog:"] > .sidebar-recent-sessions__head .session-run-spinner {
   position: absolute;
   top: 50%;
@@ -1687,7 +1596,6 @@ div.shell.shell--onboarding {
   opacity: 0;
 }
 
-/* Open groups show their own rows; count and run state only summarize a closed one. */
 [data-session-section^="catalog:"]:not(.sidebar-recent-sessions__group--collapsed)
   > .sidebar-recent-sessions__head
   .session-run-spinner,
@@ -1743,10 +1651,8 @@ div.shell.shell--onboarding {
 .sidebar-session-catalog-host__label,
 .session-menu__text,
 .sidebar-session-catalog-project__label,
-.activity-feed__selected-person,
 .activity-feed__git-label,
 .activity-feed__session-headline,
-.activity-feed__session-owner,
 .agent-chat__goal-copy,
 .agent-chat__goal-label,
 .agent-chat__goal-objective,
@@ -1817,9 +1723,6 @@ div.shell.shell--onboarding {
   stroke-width: 1.75px;
 }
 
-/* Structural label, not content: at the session row's 13px/500 a group reads as
-   just another session. Type carries the whole split because the head color
-   stays near `--text` for readability; case stays as authored (project names). */
 .sidebar-session-catalog-project__label {
   font-size: calc(12.5px * var(--control-ui-text-scale));
   font-weight: 600;
@@ -1862,7 +1765,6 @@ div.shell.shell--onboarding {
   color: var(--text);
 }
 
-/* Hints start on the rows' title column in every sidebar view. */
 .sidebar-session-empty-hint {
   display: block;
   padding: 4px 10px 10px calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
@@ -1870,12 +1772,10 @@ div.shell.shell--onboarding {
   font-size: var(--control-ui-text-xs);
 }
 
-/* The startup hint sits beside the list, so it reclaims the same section inset. */
 .sidebar-sessions > .sidebar-session-empty-hint {
   margin-inline: -8px;
 }
 
-/* A section's empty hint reads as part of its heading. */
 .sidebar-recent-sessions__group > .sidebar-session-empty-hint {
   margin: 0;
   padding-block: 2px 14px;
@@ -1908,8 +1808,6 @@ div.shell.shell--onboarding {
   vertical-align: -2px;
 }
 
-/* Every sidebar session source renders a thread. Keep density and text styling
-   here so gateway threads and native coding catalogs cannot drift apart. */
 .sidebar-recent-session {
   --sidebar-child-session-toggle-width: max(30px, calc(30px * var(--control-ui-text-scale)));
   --session-row-bg: var(--session-row-tint, transparent);
@@ -1924,11 +1822,9 @@ div.shell.shell--onboarding {
   border-radius: var(--radius-md);
   color: var(--muted);
   cursor: var(--cursor-action);
-  /* Inherited color would restyle every row descendant on each animation frame. */
   transition: background var(--duration-fast) ease;
 }
 
-/* Inset only the paint: 32px rows carry 30px fills, leaving 2px between neighbors. */
 .sidebar-recent-session.sidebar-recent-session,
 .sidebar-recent-session::after {
   border-radius: var(--radius-md);
@@ -1946,8 +1842,6 @@ div.shell.shell--onboarding {
   transition: inherit;
 }
 
-/* A wash makes tags scannable without coloring the title or replacing the
-   active/selected fill. Pinned rows consume the same tint variables. */
 .sidebar-recent-session--colored {
   --session-row-tint: color-mix(
     in srgb,
@@ -1962,7 +1856,6 @@ div.shell.shell--onboarding {
   --session-row-muted: color-mix(in srgb, var(--text) 30%, var(--muted));
 }
 
-/* Muted text must not lose contrast as the row surface becomes stronger. */
 .sidebar-recent-session--colored:is(
   :hover,
   :focus-within,
@@ -1973,8 +1866,6 @@ div.shell.shell--onboarding {
   --session-row-muted: var(--text);
 }
 
-/* An open row menu moves the pointer off the row; keep its hover fill so the
-   menu's target stays identifiable. */
 .sidebar-recent-session:hover,
 .sidebar-recent-session.sidebar-recent-session--menu-open {
   --session-row-bg: var(--session-row-hover-tint, var(--surface-hover));
@@ -1982,11 +1873,6 @@ div.shell.shell--onboarding {
   color: var(--text);
 }
 
-/* Selection is a filled neutral pill (hover fill, one step stronger), not an
-   accent border: 1px accent outlines read as focus/error chrome on the
-   red-leaning themes. Derive from --text so it holds in light + dark.
-   Doubled class outranks .sidebar-recent-session:hover so the selection fill
-   does not degrade to the weaker hover fill while the row is under pointer. */
 .sidebar-recent-session.sidebar-recent-session--active {
   --session-row-bg: var(--surface-selected);
 
@@ -2005,14 +1891,10 @@ div.shell.shell--onboarding {
   color: inherit;
 }
 
-/* Session rows sit flush with the horizontal clip that protects the sidebar
-   scroller. Keep their focus outline inside the link box so its leading edge
-   remains visible. */
 .sidebar-recent-session__link:focus-visible {
   outline-offset: -2px;
 }
 
-/* No section header separates the rows from the owner picker. */
 .sidebar-recent-sessions > .sidebar-recent-sessions__group--inline-owner:first-child {
   margin-top: 0;
 }
@@ -2081,8 +1963,6 @@ div.shell.shell--onboarding {
   margin-left: -5px;
 }
 
-/* Tooltip anchors need a real box. ViewerAvatar deliberately renders through a
-   display:contents host, whose own rect would otherwise resolve at the origin. */
 .viewer-facepile__tooltip-anchor {
   display: inline-flex;
 }
@@ -2093,8 +1973,6 @@ div.shell.shell--onboarding {
   height: 100%;
 }
 
-/* Two classes on purpose: `.viewer-avatar > span` below sets display and
-   outranks a lone class, which showed image + initials side by side. */
 .viewer-avatar > .viewer-avatar__fallback {
   display: none;
 }
@@ -2173,7 +2051,6 @@ div.shell.shell--onboarding {
   transition: opacity var(--duration-normal) ease-out;
 }
 
-/* Reuse the title geometry, not the taller header editor or its accent chrome. */
 .sidebar-recent-session__title-row > .sidebar-recent-session__rename-input {
   flex: 1 1 0;
   field-sizing: fixed;
@@ -2214,8 +2091,6 @@ div.shell.shell--onboarding {
   inset: calc(1px + max(24px, var(--sidebar-title-line-height)) / 2) 6px auto auto;
 }
 
-/* Every depth shares the disclosure endcap. Keep row-host specificity so touch
-   alignment cannot reset its horizontal space. */
 .sidebar-recent-session.session-row-host:has(> .sidebar-child-session-toggle)
   > .sidebar-recent-session__aside {
   right: calc(var(--sidebar-child-session-toggle-width) + 4px);
@@ -2227,7 +2102,6 @@ div.shell.shell--onboarding {
   padding-right: var(--session-row-actions-reserve);
 }
 
-/* Hover actions replace trailing PR badges; leading state and second-line metadata stay visible. */
 .shell:not(.shell--mobile-nav)
   .sidebar-recent-session--single-line:is(:hover, :focus-within)
   :is(
@@ -2242,23 +2116,21 @@ div.shell.shell--onboarding {
   border-radius: 0;
 }
 
-/* Automations section: New automation and Run history, then grouped rows with a byline. */
 .sidebar-automations,
+.sidebar-customize,
+.sidebar-list-group,
+.sidebar-portals,
+.sidebar-row-copy,
 .sidebar-view-loading__rows {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-/* A group starts a new shelf, like the Sessions group boundaries. */
 .sidebar-list-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   margin-block-start: var(--sidebar-group-gap);
 }
 
-/* The failure dot opens the group's first failed automation, so it keeps a tappable box. */
 .sidebar-list-group .sidebar-session-group-status {
   align-self: stretch;
   justify-content: center;
@@ -2266,30 +2138,34 @@ div.shell.shell--onboarding {
   margin-right: 0;
 }
 
-/* Each automation reads as one unit: a strong name tight over a quieter byline, with more
-   room between automations than inside one. The shared nav-item rules own the inline
-   padding (desktop and drawer), so the copy owns the vertical padding. */
-.sidebar-automations__row {
-  --sidebar-automations-row-pad: 6px;
-  --sidebar-automations-name-line: calc(18px * var(--control-ui-text-scale));
-
+.nav-item.sidebar-automations__row {
   align-items: flex-start;
+  padding-inline-end: 30px;
+}
+
+.sidebar-automations__more {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 2px;
+  margin-block: auto;
+  max-height: 100%;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nav-item.sidebar-automations__row {
+    padding-inline-end: 46px;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+.sidebar-row-copy {
+  flex: auto;
+  min-width: 0;
 }
 
 .sidebar-automations__copy {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding-block: var(--sidebar-automations-row-pad);
-}
-
-.sidebar-automations__name,
-.sidebar-automations__byline {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding-block: 6px;
 }
 
 .sidebar-automations__name {
@@ -2297,41 +2173,45 @@ div.shell.shell--onboarding {
   font-size: var(--control-ui-text-md);
   font-weight: 500;
   letter-spacing: -0.008em;
-  line-height: var(--sidebar-automations-name-line);
+  line-height: calc(18px * var(--control-ui-text-scale));
 }
 
-.sidebar-automations__byline {
+.sidebar-row-byline {
   color: color-mix(in srgb, var(--muted) 80%, transparent);
   font-size: var(--control-ui-text-sm);
   line-height: calc(16px * var(--control-ui-text-scale));
 }
 
-/* A failed or auto-disabled automation carries a dot instead of a word, on the name's line. */
+.sidebar-portals__row {
+  align-items: center;
+  gap: 8px;
+  height: auto;
+  padding: 6px 8px 6px calc(var(--sidebar-inset) + 2px);
+}
+.sidebar-portals__name {
+  color: var(--text);
+  font-size: calc(13px * var(--control-ui-text-scale));
+  line-height: calc(18px * var(--control-ui-text-scale));
+}
+
 .sidebar-automations__failed {
-  flex: 0 0 6px;
-  width: 6px;
+  min-width: 6px;
   height: 6px;
-  margin-block-start: calc(
-    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 6px) / 2
-  );
+  margin-block-start: calc(9px * var(--control-ui-text-scale) + 3px);
   border-radius: 50%;
   background: var(--danger);
 }
 
 .sidebar-automations__row > .session-run-spinner {
-  margin-block-start: calc(
-    var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 12px) / 2
-  );
+  margin-block-start: calc(9px * var(--control-ui-text-scale));
 }
 
-/* Customize section: the hub's pages, then shortcuts to installed plugins. */
-.sidebar-customize {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.sidebar-customize__plugins .nav-item__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Plugin artwork keeps its own color; the line icons above dim instead. */
 .sidebar-customize__plugins .nav-item__icon {
   opacity: 1;
 }
@@ -2355,7 +2235,6 @@ div.shell.shell--onboarding {
   object-fit: cover;
 }
 
-/* Noninteractive headings use the same inset and height as Sessions group controls. */
 .sidebar-section-heading {
   display: flex;
   align-items: center;
@@ -2363,12 +2242,10 @@ div.shell.shell--onboarding {
   padding-inline: calc(var(--sidebar-inset) + 2px) 8px;
 }
 
-/* Activity heads the Users section above its people. */
 .sidebar-online__overview {
   margin-block-end: 6px;
 }
 
-/* Share the counter track so missing or shorter counts never move person actions. */
 .sidebar-online__list {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) 24px max-content;
@@ -2460,7 +2337,6 @@ div.shell.shell--onboarding {
   min-width: 0;
   min-height: 32px;
   margin-inline: -8px;
-  /* The avatar shares the session rows' lead column in both reading directions. */
   padding-block: 4px;
   padding-inline: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset)) 8px;
   border: 0;
@@ -2496,8 +2372,6 @@ div.shell.shell--onboarding {
   height: 20px;
 }
 
-/* Both sidebars share one presence dot; a hollow ring means connected without
-   observed activity. */
 .sidebar-session-group-presence,
 .sidebar-online__avatar::after {
   position: absolute;
@@ -2552,7 +2426,6 @@ div.shell.shell--onboarding {
   );
 }
 
-/* Keep the group intrinsic and right-anchored; hover changes paint, not spacing. */
 .sidebar-online__counts {
   display: inline-flex;
   grid-column: 4;
@@ -2580,7 +2453,6 @@ div.shell.shell--onboarding {
 
 .sidebar-online__open-icon {
   display: inline-block;
-  /* The glyph fills about 9/10 of its box, so a 10px box matches the 9px spinner. */
   width: calc(10px * var(--control-ui-text-scale));
   height: calc(10px * var(--control-ui-text-scale));
   margin-inline-end: 4px;
@@ -2629,8 +2501,6 @@ div.shell.shell--onboarding {
   padding-inline-start: 4px;
 }
 
-/* Every sidebar panel title shares one type style, including the Sessions owner
-   picker, whose button host would otherwise reset the inherited letter spacing. */
 .sidebar-panel-header__title,
 .sidebar-session-owner-filter .picker-select__label {
   color: var(--text-strong);
@@ -2645,7 +2515,6 @@ div.shell.shell--onboarding {
   width: 28px;
 }
 
-/* With a pointer, each row sizes around its own counts and the action trails the name. */
 @media (hover: hover) and (pointer: fine) {
   .sidebar-online__list {
     grid-template-columns: minmax(0, 1fr);
@@ -2657,7 +2526,6 @@ div.shell.shell--onboarding {
     anchor-scope: --sidebar-online-name;
   }
 
-  /* Counts end on the header's icon edge. */
   .sidebar-online__person {
     display: flex;
     padding-inline-end: 15px;
@@ -2736,7 +2604,6 @@ div.shell.shell--onboarding {
   box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 75%, transparent);
 }
 
-/* Draw a straight insertion line in the gap between rounded rows. */
 .reorder-drop-before::before,
 .reorder-drop-after::before {
   content: "";
@@ -2756,7 +2623,6 @@ div.shell.shell--onboarding {
   bottom: var(--reorder-edge, -2px);
 }
 
-/* Rows keep their intrinsic height; capped menus scroll instead of squeezing multiline labels. */
 .sidebar-customize-menu__item {
   display: flex;
   flex-shrink: 0;
@@ -2774,9 +2640,6 @@ div.shell.shell--onboarding {
   text-align: left;
 }
 
-/* Popover hosts live in the top layer so menus escape in-page stacking
-   contexts (e.g. the sidebar resizer above the nav); the host itself must
-   stay a zero-size shell around its fixed-position menu. */
 openclaw-menu-surface[popover],
 openclaw-native-link-menu[popover],
 openclaw-session-menu[popover] {
@@ -2831,8 +2694,6 @@ openclaw-session-menu[popover] {
   color: var(--muted);
 }
 
-/* Wrappers can contain multiple keycaps and an alias separator. The shared
-   keyboard stylesheet owns the badge skin, including modifier-glyph coverage. */
 .session-menu__shortcut,
 .side-panel-type-option__shortcut {
   flex: 0 0 auto;
@@ -2840,9 +2701,6 @@ openclaw-session-menu[popover] {
   text-align: center;
 }
 
-/* Sidebar destinations act as app controls, but stay anchors for native
-   modifier/middle-click navigation. Match a[href] specificity; real links
-   and explicit new-tab actions keep the pointer. */
 a:is(
     .nav-item,
     .sidebar-recent-session__link,
@@ -2923,7 +2781,8 @@ a:is(
 }
 
 .settings-sidebar__item:hover,
-.nav-item:hover {
+.nav-item:hover,
+.sidebar-automations__row--menu-open {
   color: var(--text);
   background: var(--surface-hover);
   border-color: color-mix(in srgb, var(--border) 72%, transparent);
@@ -2968,7 +2827,6 @@ a:is(
     inset: 50% 4px auto auto;
   }
 
-  /* Reserve touch actions outside the link, without charging its text twice. */
   .sidebar-recent-session > .sidebar-recent-session__link {
     margin-inline-end: var(--session-row-actions-reserve);
   }
@@ -2983,8 +2841,6 @@ a:is(
   --session-row-bg: var(--surface-selected-hover);
 }
 
-/* An open colored row, listed or pinned, keeps its color one step stronger
-   instead of turning neutral. */
 .sidebar-recent-session--colored.sidebar-recent-session--active:not(
     .sidebar-recent-session--selected
   ) {
@@ -3008,7 +2864,6 @@ a:is(
   );
 }
 
-/* Multi-select overrides both tag and active fills, including pinned rows. */
 .sidebar-recent-session.sidebar-recent-session--selected,
 .sidebar-recent-session.sidebar-recent-session--selected:hover {
   --session-row-bg: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -3167,8 +3022,6 @@ a:is(
   box-shadow: 0 0 0 2px var(--sidebar-bg);
 }
 
-/* Zone 5: product chrome in one slim footer bar. The shell footer's top
-   border is the only divider (and the pet's ledge); no second line here. */
 .sidebar-footer-bar {
   position: relative;
   display: flex;
@@ -3342,7 +3195,6 @@ openclaw-sidebar-attention {
 .sidebar-identity-menu__name,
 .sidebar-identity-menu__email,
 .palette-session-settings__label,
-.palette-session-settings__secondary,
 .sidebar-issues-panel__entity,
 .sidebar-issues-panel__state {
   overflow: hidden;
@@ -3479,7 +3331,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   background: var(--ok);
 }
 
-/* One presentation serves the footer, mobile breadcrumb, and native header. */
 .gateway-status-tooltip,
 .gateway-status,
 .gateway-status__retry,
@@ -3564,6 +3415,7 @@ openclaw-tooltip.sidebar-hover-tooltip {
   all: unset;
 }
 
+.sidebar-automations__item,
 .sidebar-identity-anchor,
 .mobile-nav-toggle {
   position: relative;
@@ -3603,8 +3455,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   padding: 3px 8px;
 }
 
-/* Host elements are display:contents, so the anchor itself is the flex item;
-   min-width 0 lets it yield to the footer icons and ellipsize. */
 .sidebar-footer-build {
   display: flex;
   align-items: center;
@@ -3629,8 +3479,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   text-overflow: ellipsis;
 }
 
-/* Dev-checkout branch strip: only rendered when the gateway runs from a git
-   checkout off main. Keep it on one line; the tooltip exposes the full name. */
 .sidebar-footer-branch {
   display: flex;
   align-items: center;
@@ -3709,7 +3557,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content {
   grid-area: content;
-  /* Keep the focusable frame stable when setup hands off to a sidebar route. */
   grid-column: 1 / -1;
   border-inline-start: var(--shell-nav-width) solid transparent;
   --content-inline-padding: 20px;
@@ -3718,9 +3565,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* Reserve space for the docked operator terminal and browser panels so they
-     reshape the content area (shrink it) instead of overlaying the chat. The
-     panels set these vars; they are 0 when closed. */
   margin-bottom: var(--shell-dock-reserve-bottom);
   margin-right: var(--shell-dock-reserve-right);
   transition:
@@ -3728,13 +3572,10 @@ openclaw-tooltip.sidebar-hover-tooltip {
     margin-right 0.16s ease;
 }
 
-/* Programmatic focus anchor (tabindex="-1") used when collapsing the sidebar
-   with no visible in-page expand control; skip-link-style, so no ring. */
 .content:focus {
   outline: none;
 }
 
-/* Child position preserves spacing without a universal sibling invalidation set. */
 .content > :where(:not(:first-child)) {
   margin-top: 20px;
 }
@@ -3753,7 +3594,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   padding-block: 0;
 }
 
-/* Session routes reserve the final frame before their lazy styles load. */
 .content--chat.content--workbench {
   padding-inline: 0;
 }
@@ -3789,17 +3629,13 @@ openclaw-tooltip.sidebar-hover-tooltip {
 .content--workboard > openclaw-router-outlet,
 .content--custodian > openclaw-router-outlet,
 .content.content--systems > openclaw-router-outlet {
-  /* These pages already fill the shell. A retained outlet box would move when
-     their route inset replaces the previous page's, creating a layout shift. */
   display: contents;
 }
 
-/* Embedded pages own their spacing and scrolling inside the frame. */
 .content.content--plugin-embed {
   gap: 0;
 }
 
-/* The embed owner reports when its authenticated frame actually renders. */
 .content.content--plugin-embed
   > :is(
     openclaw-sidebar-attention,
@@ -3834,18 +3670,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   max-height: 80px;
 }
 
-/* Page toolbar row. Outside chat, settings, and mobile drawers, headers
-   without a stacked layout use one row: title (or hub tabs) centered like a
-   window title, trailing actions at the right edge, intro text below. The
-   row matches the Mac app titlebar (52px injected by DashboardWindowController;
-   50px mirrors .macos-titlebar-controls for older builds) so the traffic lights
-   and hosted buttons share its centerline; browser rows use the shared rail
-   height below to align with sidebar and collapsed-navigation controls. The side
-   columns reserve that cluster on the left and the trailing cell on the right,
-   so the centered cell stays exact at normal widths and merely shifts, never
-   overlaps, in narrow columns. Older Mac builds drop the web cluster below the
-   drag region (top: 52px), so collapsed navigation there keeps an extra band
-   under the row. */
 .shell:not(.shell--mobile-nav):not(.shell--settings) .content:not(.content--chat) {
   --page-toolbar-height: 52px;
   --page-toolbar-clearance: 0px;
@@ -3858,9 +3682,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   .content-header:not(.content-header--stacked) {
     position: relative;
     display: grid;
-    /* Equal side columns center the middle cell; the leading one cannot
-       shrink under floating chrome, the trailing one under its actions
-       (max-content, since action cells opt out of the automatic minimum). */
     grid-template-columns: minmax(var(--page-toolbar-reserve), 1fr) auto minmax(max-content, 1fr);
     grid-template-rows: var(--page-toolbar-height) var(--page-toolbar-clearance) auto;
     align-items: center;
@@ -3870,7 +3691,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
     padding-top: 0;
     max-height: none;
 
-    /* The title block only wraps title and intro; its children become row cells. */
     > :first-child:not(.page-title) {
       display: contents;
     }
@@ -3890,8 +3710,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
       white-space: nowrap;
     }
 
-    /* Hub tabs are the page identity in the row; the heading stays for
-       assistive tech (same recipe as .sr-only). */
     &.hub-page-header .page-title {
       position: absolute;
       width: 1px;
@@ -3915,9 +3733,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
       gap: 10px;
     }
 
-    /* Window and sidebar chrome stays at the physical left in RTL locales, so the
-       reserve and the actions swap grid columns there; the row itself keeps the
-       physical geometry it clears. */
     html[dir="rtl"] & {
       grid-template-columns: minmax(max-content, 1fr) auto minmax(var(--page-toolbar-reserve), 1fr);
 
@@ -3927,7 +3742,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
       }
     }
 
-    /* Desktop webviews draw caption buttons over the row's trailing edge. */
     html.openclaw-native-desktop & {
       padding-right: calc(var(--openclaw-native-window-controls-width, 0px) + 8px);
     }
@@ -3942,16 +3756,12 @@ openclaw-tooltip.sidebar-hover-tooltip {
   }
 }
 
-/* Collapsed navigation floats chrome over the row's leading edge; reserve it
-   (measured from the content column's padding edge). */
 .shell--nav-collapsed:not(.shell--mobile-nav):not(.shell--settings) .content:not(.content--chat) {
   --page-toolbar-reserve: calc(
     var(--shell-chrome-safe-area-left) + var(--shell-attention-width, 0px) -
       var(--content-inline-padding)
   );
 
-  /* Stacked headers and pages without a toolbar clear floating chrome with padding. Only native
-     hosts float chrome there; on the web the rail holds those controls. */
   :is(html.openclaw-native-macos, html.openclaw-native-nav)
     &:not(.content--toolbar-header, .content--plugin-embed) {
     padding-top: calc(var(--page-toolbar-height) + var(--page-toolbar-clearance) + 16px);
@@ -4043,16 +3853,12 @@ html.openclaw-native-web-chrome
   align-items: center;
 }
 
-@media (max-width: 900px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .shell--mobile-nav .topbar {
-    position: static;
-    padding: 6px 12px;
-    gap: 10px;
-  }
+.shell--mobile-nav .topbar {
+  position: static;
+  padding: 6px 12px;
+  gap: 10px;
 }
 
-/* Standalone terminal/desktop documents: centered notice when the gateway
-   refuses or lacks the requested surface. */
 .terminal-view-unavailable,
 .desktop-view-unavailable {
   position: fixed;
@@ -4081,7 +3887,6 @@ html.openclaw-native-web-chrome
   flex-basis: var(--sidebar-lead);
 }
 
-/* Avatars and state own the lead; the dimmed draft row already reads as a draft. */
 .sidebar-session-indicator > .session-row-draft-indicator:not(:only-child) {
   display: none;
 }
@@ -4127,17 +3932,12 @@ html.openclaw-native-web-chrome
   min-width: 0;
 }
 
-/* No-preview rows collapse to one line so the endcap rides beside the title. */
 .sidebar-recent-session--single-line .sidebar-recent-session__text {
   flex-direction: row;
   align-items: center;
-  /* Trailing metadata needs less separation than the leading status icon. */
   gap: 6px;
 }
 
-/* Basis 0 mirrors the two-line subtitle contract: the title absorbs all
-   shrink, so the icon endcap keeps its intrinsic width until it alone
-   exceeds the row. Basis auto let long titles crush the endcap to ~0. */
 .sidebar-recent-session--single-line .sidebar-recent-session__name {
   width: auto;
   flex: 1 1 0;
@@ -4178,10 +3978,6 @@ html.openclaw-native-web-chrome
   margin-left: auto;
 }
 
-/* Trailing state shares the hover-action column: inset visible metadata so a
-   12px badge centers on the 24px archive action instead of crowding the
-   sidebar edge. Touch and drawer rows keep their always-visible actions beside
-   the text, and an empty endcap charges the title nothing. */
 @media (hover: hover) and (pointer: fine) {
   .shell:not(.shell--mobile-nav)
     .sidebar-recent-session:not(.sidebar-recent-session--team)
@@ -4242,7 +4038,6 @@ html.openclaw-native-web-chrome
   border-radius: 0;
 }
 
-/* Only listed sessions get a title skeleton; it does not affect row geometry. */
 .sidebar-recent-session--naming {
   animation: sidebar-session-arrive var(--duration-normal) ease-out;
 }
@@ -4285,14 +4080,10 @@ html.openclaw-native-web-chrome
   }
 }
 
-/* Connection feedback belongs inside the application canvas, not a second app shell. */
 .gateway-connection-view {
   position: relative;
   min-height: 100%;
 }
-/* Every status page shares one anatomy: the OpenClaw mascot stands on its ground above a
-   centred title, and the title holds a fixed height a little above centre, so nothing
-   jumps between states. */
 .gateway-connection-view__body {
   position: absolute;
   top: 38%;
@@ -4336,7 +4127,6 @@ html.openclaw-native-web-chrome
   font-weight: 500;
 }
 
-/* index.html owns shared mascot anatomy and animations before runtime CSS loads. */
 .gateway-mascot {
   --mount-fallback-ground: radial-gradient(
     closest-side,
@@ -4353,7 +4143,6 @@ html.openclaw-native-web-chrome
     transparent
   );
 }
-/* Settled, it looks down toward the button, or up at the update with one blink. */
 .gateway-mascot[data-pose="error"] {
   --mascot-gy: 2.8px;
 }
@@ -4439,7 +4228,6 @@ html.openclaw-native-web-chrome
   background: color-mix(in srgb, var(--muted) 16%, transparent);
 }
 
-/* The agent slot marks where the avatar lands, a step stronger than the other placeholders. */
 .gateway-identity-placeholder[data-kind="agent"] {
   background: color-mix(in srgb, var(--muted) 20%, transparent);
 }
@@ -4454,15 +4242,12 @@ html.openclaw-native-web-chrome
   height: 26px;
 }
 
-/* While connecting, the rail's current controls step back to placeholders. */
 .sidebar:has(.sidebar-connection-skeleton)
   .sidebar-rail__button:is([aria-current="page"], [aria-pressed="true"], .nav-item--active) {
   background: color-mix(in srgb, var(--sidebar-rail-selected-surface) 50%, transparent);
   color: color-mix(in srgb, var(--text-strong) 60%, transparent);
 }
 
-/* Session-row metrics (.sidebar-shell): 32px rows, 18px avatar centered 24px in, title at 42px.
-   The wordmark's mascot sits on that avatar column. */
 .sidebar-connection-skeleton {
   padding-top: 10.3px;
   pointer-events: none;
@@ -4514,7 +4299,6 @@ html.openclaw-native-web-chrome
   width: 58%;
 }
 
-/* Keep the header geometry still; reveal its controls once they can act. */
 .topbar--navigation-locked .topbar-nav-toggle,
 .topbar--navigation-locked .topnav-shell__actions {
   visibility: hidden;

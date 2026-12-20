@@ -1,6 +1,3 @@
-/**
- * Test fixtures for embedded-run overflow compaction scenarios.
- */
 import { vi } from "vitest";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";

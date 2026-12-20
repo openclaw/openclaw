@@ -9,6 +9,7 @@ import { readSourceConfigBestEffort } from "../../config/io.js";
 import { GatewayLockError } from "../../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { updateCleanupCommand } from "./cleanup.js";
 
 vi.mock(import("../../commands/doctor-session-sqlite-recovery-inventory.js"), async (original) => ({
@@ -31,10 +32,7 @@ beforeEach(() => {
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function cleanupReport(status: "preview" | "complete" = "preview") {
   return summarizeRecoveryCleanup(

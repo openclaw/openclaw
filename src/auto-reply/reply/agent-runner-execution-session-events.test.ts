@@ -1,13 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
-import type { CronAgentExecutionPhaseUpdate, CronStoredJob } from "../../cron/types.js";
+import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { onAgentEvent, type AgentEventPayload } from "../../infra/agent-events.js";
 import {
@@ -15,6 +12,11 @@ import {
   createAutomationResultRecorder,
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  captureExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
@@ -22,12 +24,15 @@ import {
   createMinimalRunAgentTurnParams,
   createMockReplyOperation,
   getRawExecuteAgentTurnForTest,
+  makeTestSessionStorePath,
   runInitialFallbackAttempt,
   type FallbackRunnerParams,
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
+import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
@@ -76,15 +81,70 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it("saves a confirmed late result before publishing the continuation completion", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const late = await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
+    const capturedGate = createEnteredGate();
+    const complete = vi.fn(capturedGate.wait);
+    const bind = vi.spyOn(late, "bindLateExecCompletion").mockResolvedValue(complete);
+    onTestFinished(() => {
+      capturedGate.release();
+      bind.mockRestore();
+    });
+    const event = { ...createEventExecution(), execSourceRunId: "original-producer" };
+    const sessionKey = "agent:main:subagent:confirmed-late";
+    const followupRun = createFollowupRun({ sessionKey, internalEventExecution: event });
+    state.runEmbeddedAgentMock.mockResolvedValue({
+      payloads: [{ text: "Confirmed result" }],
+      meta: { terminalReply: { disposition: "visible", text: "Confirmed result" } },
+    });
+    const operation = executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      sessionKey,
+      storePath: makeTestSessionStorePath(),
+    });
+    await capturedGate.waitForEntry(operation, "completion was not captured", signal);
+    expect(bind).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceRunId: "original-producer" }),
+    );
+    expect(event.onTerminal).not.toHaveBeenCalled();
+    capturedGate.release();
+    await operation;
+    expect(event.onTerminal).toHaveBeenCalledOnce();
+  });
+
+  it.for(["external_user", "internal_system"] as const)(
+    "does not infer an exec continuation from %s provenance",
+    async (kind) => {
+      const registry = await import("../../infra/agent-run-registry.js");
+      const registration = vi.mocked(registry.registerAgentRunContext);
+      const followupRun = createFollowupRun({
+        inputProvenance: { kind, sourceTool: "exec", runId: "claimed-launch" },
+        internalEventExecution: createEventExecution(),
+      });
+      state.runEmbeddedAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+      expect(context).toBeDefined();
+      expect(context?.execSourceRunId).toBeUndefined();
+      expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    },
+  );
+
   it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
+      const registry = await import("../../infra/agent-run-registry.js");
+      const registration = vi.mocked(registry.registerAgentRunContext);
       const queue = createQueueCase({ cap: 1 }, 2);
       onTestFinished(() => {
         clearFollowupQueue(queue.key, "reset");
       });
       const completion = createFollowupRun({
-        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        inputProvenance: { kind: "internal_system", sourceTool: "exec", runId: "launch-A" },
+        internalEventExecution: { ...createEventExecution(), execSourceRunId: "launch-A" },
         extraSystemPrompt: "Existing shared session instructions",
         extraSystemPromptStatic: "Stable shared session instructions",
       });
@@ -97,6 +157,7 @@ describe("ordinary session event execution", () => {
         run: {
           ...completion.run,
           inputProvenance: { kind: "internal_system" as const, sourceTool: "plugin" },
+          internalEventExecution: undefined,
         },
       };
       queue.add(completion);
@@ -127,6 +188,11 @@ describe("ordinary session event execution", () => {
               commandBody: followupRun.prompt,
             });
             expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
+            const context = registration.mock.calls.find(([runId]) => runId === result.runId)?.[1];
+            expect(context).toBeDefined();
+            expect(context?.execSourceRunId).toBe(
+              followupRun.run.inputProvenance?.sourceTool === "exec" ? "launch-A" : undefined,
+            );
           } catch (error) {
             failures.push(error);
           } finally {
@@ -139,7 +205,6 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      // The overflowed exec completion keeps its full output.
       expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
@@ -202,7 +267,6 @@ describe("ordinary session event execution", () => {
       });
       const { replyOperation } = createMockReplyOperation();
       if (steered) {
-        // A person's message already joined this operation and is owed an answer.
         markReplyOperationUserReplyAccepted(replyOperation, "result-required");
       }
       const prompts: string[] = [];
@@ -229,47 +293,298 @@ describe("ordinary session event execution", () => {
     },
   );
 
-  const reminder: Partial<CronStoredJob> = {
-    sessionTarget: "main",
-    systemEventAccount: "session",
-    payload: { kind: "systemEvent", text: "Remember the standup" },
-  };
-  it.each([
-    { label: "main-session reminder", job: reminder, follows: true },
-    { label: "session agent turn", job: {}, follows: false },
-    {
-      label: "reminder with an older explicit pin",
-      job: {
-        ...reminder,
-        inferenceBinding: { source: "user", provider: "anthropic", profileId: "anthropic:work" },
-      },
-      follows: false,
-    },
-    {
-      label: "reminder on native runtime authority",
-      job: { ...reminder, runtimeAuthorityRecoveryRequired: true as const },
-      follows: false,
-    },
-  ])(
-    "tells the CLI runner whether a scheduled turn follows its session's account ($label)",
-    async ({ job, follows }) => {
-      const followupRun = createFollowupRun();
-      const automation = createScheduledAutomation();
-      Object.assign(automation.job, job);
-      followupRun.run.scheduledAutomation = automation;
-      useCliFallback(followupRun);
-      const seen: RunCliAgentParams[] = [];
-      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
-        seen.push(params);
-        return { payloads: [{ text: "done" }], meta: {} };
+  it.for(["embedded", "cli"] as const)(
+    "requires a visible reply on %s exec wakes after a silent user turn until delivery settles",
+    async (runtime) => {
+      let capturedOwners: readonly ExecRequestOwner[] | undefined;
+      const userTurn = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "external_user" },
       });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          capturedOwners = captureExecRequestOwners({
+            runId: params.runId,
+            sessionId: params.sessionId,
+          });
+          return { payloads: [], meta: { terminalReply: { disposition: "silent" } } };
+        },
+      );
 
-      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: userTurn }),
+        commandBody: "Run the long build",
+      });
+      expect(capturedOwners?.length).toBeGreaterThan(0);
 
-      expect(seen).toHaveLength(1);
-      expect(seen[0]?.followsSessionAccount).toBe(follows);
+      const seen: Array<{ prompt: string; terminalReplyExpectation?: string }> = [];
+      const runExecWake = async (
+        reply: "silent" | "generated-undelivered" | "delivered",
+        jobId: string,
+      ) => {
+        const wake = createFollowupRun({
+          sessionKey: "agent:main:main",
+          messageProvider: "telegram",
+          inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+          internalEventExecution: {
+            ...createEventExecution(),
+            execRequestOwners: capturedOwners,
+          },
+        });
+        if (runtime === "cli") {
+          useCliFallback(wake);
+        }
+        const inspect = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+          seen.push({
+            prompt: params.prompt,
+            terminalReplyExpectation: params.terminalReplyExpectation,
+          });
+          if (reply === "silent") {
+            return { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+          }
+          return {
+            payloads: [{ text: "Build finished." }],
+            ...(reply === "delivered" ? { sourceReplyDeliveryState: "delivered" as const } : {}),
+            meta: {
+              terminalReply: { disposition: "visible" as const, text: "Build finished." },
+            },
+          };
+        };
+        state.runEmbeddedAgentMock.mockImplementationOnce(inspect);
+        state.runCliAgentMock.mockImplementationOnce(inspect);
+        await executeAgentTurn({
+          ...createMinimalRunAgentTurnParams({ followupRun: wake }),
+          commandBody: `Exec completed (${jobId}, code 0) :: ok`,
+        });
+      };
+
+      await runExecWake("silent", "job-1");
+      await runExecWake("generated-undelivered", "job-2");
+      await runExecWake("delivered", "job-3");
+      await runExecWake("silent", "job-4");
+
+      expect(seen).toHaveLength(4);
+      expect(seen[0]?.terminalReplyExpectation).toBe("result-required");
+      expect(seen[0]?.prompt).not.toContain("NO_REPLY");
+      expect(seen[0]?.prompt).toContain("has not received a visible reply");
+      expect(seen[1]?.terminalReplyExpectation).toBe("result-required");
+      expect(seen[1]?.prompt).not.toContain("NO_REPLY");
+      expect(seen[2]?.terminalReplyExpectation).toBe("result-required");
+      expect(seen[2]?.prompt).not.toContain("NO_REPLY");
+      expect(seen[3]?.terminalReplyExpectation).not.toBe("result-required");
+      expect(seen[3]?.prompt).toContain("reply NO_REPLY only");
     },
   );
+
+  it.each([
+    { delivery: "suppressed" as const, expectsRequired: true },
+    { delivery: "failed" as const, expectsRequired: true },
+    { delivery: "delivered" as const, expectsRequired: false },
+  ])(
+    "clears unanswered user turn state only after settled final delivery ($delivery)",
+    async ({ delivery, expectsRequired }) => {
+      const captured = new Set<ExecRequestOwner>();
+      const dispatcher = createReplyDispatcher({
+        deliver: async () => {
+          if (delivery === "failed") {
+            throw new Error("transport failed");
+          }
+        },
+        onError: () => {},
+      });
+      const ledger = createReplyTurnLedger(dispatcher, {
+        onTerminalDelivered: () => setExecRequestOwnersUnansweredUserReply([...captured], false),
+      });
+      const userTurn = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "external_user" },
+      });
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "Started the build." }],
+        meta: {
+          terminalReply: { disposition: "visible" as const, text: "Started the build." },
+        },
+      });
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({
+          followupRun: userTurn,
+          opts: {
+            onExecRequestOwnersCaptured: (owners) => {
+              for (const owner of owners) {
+                captured.add(owner);
+              }
+            },
+          },
+        }),
+        commandBody: "Run the build",
+      });
+      expect(captured.size).toBeGreaterThan(0);
+
+      if (delivery === "suppressed") {
+        ledger.recordRoutedDelivery(
+          "final",
+          { text: "Started the build." },
+          { ok: true, delivered: false, reason: "cancelled_by_reply_payload_sending_hook" },
+        );
+      } else {
+        ledger.sendQueued("final", { text: "Started the build." });
+        dispatcher.markComplete();
+        await ledger.settleQueued();
+      }
+
+      let wakePrompt = "";
+      let wakeExpectation: string | undefined;
+      const wake = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          execRequestOwners: [...captured],
+        },
+      });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          wakePrompt = params.prompt;
+          wakeExpectation = params.terminalReplyExpectation;
+          return { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: wake }),
+        commandBody: "Exec completed (job-settlement, code 0) :: ok",
+      });
+
+      if (expectsRequired) {
+        expect(wakeExpectation).toBe("result-required");
+        expect(wakePrompt).not.toContain("NO_REPLY");
+      } else {
+        expect(wakeExpectation).not.toBe("result-required");
+        expect(wakePrompt).toContain("reply NO_REPLY only");
+      }
+    },
+  );
+
+  it.each(["settled-visible-user", "silent-scheduled"] as const)(
+    "keeps exec wakes optional after %s turns",
+    async (mode) => {
+      let capturedOwners: readonly ExecRequestOwner[] | undefined;
+      const initialTurn = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance:
+          mode === "settled-visible-user"
+            ? { kind: "external_user" }
+            : { kind: "internal_system", sourceTool: "cron" },
+        ...(mode === "silent-scheduled"
+          ? {
+              scheduledAutomation: createScheduledAutomation(),
+              internalEventExecution: createEventExecution(),
+            }
+          : {}),
+      });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          capturedOwners = captureExecRequestOwners({
+            runId: params.runId,
+            sessionId: params.sessionId,
+          });
+          return mode === "settled-visible-user"
+            ? {
+                payloads: [{ text: "Started the build." }],
+                sourceReplyDeliveryState: "delivered" as const,
+                meta: {
+                  terminalReply: { disposition: "visible" as const, text: "Started the build." },
+                },
+              }
+            : { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: initialTurn }),
+        commandBody: "Run the build",
+      });
+      expect(capturedOwners?.length).toBeGreaterThan(0);
+
+      let wakePrompt = "";
+      let wakeExpectation: string | undefined;
+      const wake = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          execRequestOwners: capturedOwners,
+        },
+      });
+      state.runEmbeddedAgentMock.mockImplementationOnce(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          wakePrompt = params.prompt;
+          wakeExpectation = params.terminalReplyExpectation;
+          return { payloads: [], meta: { terminalReply: { disposition: "silent" as const } } };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun: wake }),
+        commandBody: "Exec completed (job-keep-optional, code 0) :: ok",
+      });
+
+      expect(wakeExpectation).not.toBe("result-required");
+      expect(wakePrompt).toContain("reply NO_REPLY only");
+    },
+  );
+
+  it("propagates progressCardVisibleInChat=false for Telegram streaming.mode off, external exec wakes, and CLI WhatsApp turns", async () => {
+    const seenVisibility: Array<boolean | undefined> = [];
+    const inspect = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+      seenVisibility.push(params.progressCardVisibleInChat);
+      return { payloads: [{ text: "ok" }], meta: {} };
+    };
+    state.runEmbeddedAgentMock.mockImplementation(inspect);
+    state.runCliAgentMock.mockImplementation(inspect);
+
+    const quietTelegramTurn = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      config: { channels: { telegram: { streaming: { mode: "off" } } } },
+    });
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun: quietTelegramTurn }),
+      commandBody: "Check build",
+    });
+
+    const telegramExecWake = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      config: { channels: { telegram: { streaming: { mode: "progress" } } } },
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+    });
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun: telegramExecWake }),
+      commandBody: "Exec completed (job-vis, code 0) :: ok",
+    });
+
+    const whatsappCliTurn = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "whatsapp",
+    });
+    useCliFallback(whatsappCliTurn);
+    await executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({
+        followupRun: whatsappCliTurn,
+        opts: { progressCardVisibleInChat: false },
+      }),
+      commandBody: "Check build",
+    });
+
+    expect(seenVisibility).toEqual([false, false, false]);
+  });
 
   it("captures a structured result and binds the scheduled grant to the policy session", async () => {
     const runId = "automation-result-capture";
@@ -288,7 +603,6 @@ describe("ordinary session event execution", () => {
     let recordResult: ReturnType<typeof createAutomationResultRecorder> | undefined;
     let redeemed: unknown[] = [];
     state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
-      // Tools redeem under this peer's policy key only; the grant names its executing session.
       const lookup = { token: run.messageActionTurnCapability, agentId: "main", runId };
       redeemed = [policySessionKey, "agent:main:irc:default:direct:bob", "main"].map((sessionKey) =>
         resolveMessageActionTurnAuthorization({ ...lookup, sessionKey, sessionId: "session" }),
@@ -364,6 +678,35 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it.each(["spawn", "assistant_output_started", "beforePrompt", "before_agent_reply"] as const)(
+    "keeps a scheduled notice pending on refusal before CLI launch (%s)",
+    async (phase) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      event.onStarted = vi.fn(() => {
+        throw new Error("notice ownership changed");
+      });
+      followupRun.run.internalEventExecution = event;
+      followupRun.run.scheduledAutomation = createScheduledAutomation();
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (phase === "beforePrompt") {
+          await params.beforePrompt?.();
+        } else if (phase !== "spawn") {
+          params.onExecutionPhase?.({ phase });
+        }
+        throw new Error("CLI refused");
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      const reader = phase === "beforePrompt" || phase === "before_agent_reply";
+      expect(event.onStarted).toHaveBeenCalledTimes(reader ? 1 : 0);
+    },
+  );
+
   it.for([
     { runtime: "embedded", outcome: "start" },
     { runtime: "embedded", outcome: "retired" },
@@ -372,7 +715,7 @@ describe("ordinary session event execution", () => {
   ] as const)(
     "keeps $runtime native execution behind final event admission ($outcome)",
     async ({ runtime, outcome }, { signal }) => {
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let current = true;
       const event = createEventExecution();
@@ -447,10 +790,7 @@ describe("ordinary session event execution", () => {
         createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, pending, "final event admission"),
-          signal,
-        );
+        await entered.waitBefore(pending, "final event admission", signal);
         expect(providerWork).not.toHaveBeenCalled();
         expect(onLaneWait.mock.calls.map(([info]) => info?.waiting)).toEqual(
           runtime === "embedded" ? [true, false] : [],
@@ -514,8 +854,7 @@ describe("ordinary session event execution", () => {
   it("waits for source preparation and rejects revoked authority before runtime I/O", async ({
     signal,
   }) => {
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     let current = true;
     const event = createEventExecution();
     event.assertCurrent = () => {
@@ -523,22 +862,19 @@ describe("ordinary session event execution", () => {
         throw new Error("event source retired");
       }
     };
-    event.beforeStart = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    event.beforeStart = enteredGate.wait;
     const followupRun = createFollowupRun();
     followupRun.run.internalEventExecution = event;
     const pending = executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
     const rejected = expect(pending).rejects.toThrow("event source retired");
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(enteredGate.entered, signal);
       current = false;
       expect(state.resolveCurrentTurnImagesMock).not.toHaveBeenCalled();
       expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(event.onTerminal).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      enteredGate.release();
     }
     await rejected;
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();

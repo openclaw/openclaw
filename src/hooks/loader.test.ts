@@ -83,11 +83,7 @@ describe("loader", () => {
     return hookDir;
   }
 
-  function hookConfig(
-    names: string[] = [],
-    enabled?: boolean,
-    extraDirs?: string[],
-  ): OpenClawConfig {
+  function hookConfig(names: string[], enabled?: boolean, extraDirs?: string[]): OpenClawConfig {
     return {
       hooks: {
         internal: {

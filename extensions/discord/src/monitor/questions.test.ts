@@ -93,6 +93,7 @@ describe("Discord question button", () => {
 
   it.each([
     [false, answered, "Answer submitted."],
+    [true, { status: "denied" }, "Only the person who started this turn can answer this question."],
     [true, { status: "already-terminal" }, "This question was already answered."],
     [true, new Error("question service unavailable"), "Could not submit this answer."],
   ] as const)(

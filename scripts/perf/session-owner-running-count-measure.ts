@@ -1,14 +1,3 @@
-/**
- * Owner-only 2071 fixture: 10k sessions, 2k runs, 20 depth-100 chains, 70 profiles.
- * Run from the candidate checkout (frozen source trees share its prepared dependencies):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-owner-running-count-measure.ts \
- *   --repo <base> --compare-repo <candidate> --mode timing --shape all
- * Repeat with --mode allocation and --shape candidates. For A/A use the base twice.
- * Five counterbalanced pairs in separate sequential processes, 100 warmups and
- * 500 warm passes per arm; cold passes exclude index construction.
- * Accept allocation savings beyond A/A spread without
- * a consistent CPU, wall, or cold regression. No Gateway/RPC or storage claim.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -22,6 +11,7 @@ import type {
   SessionEntrySelection,
   SessionListFilterParams,
 } from "../../src/gateway/session-list-filters.js";
+import { readSessionListSelectionFacts } from "../../src/gateway/session-list-target.js";
 import type { EntryRow } from "../../src/gateway/session-row-projection-record.js";
 
 const { values } = parseArgs({
@@ -40,8 +30,6 @@ assert(gc, "Run with --expose-gc");
 const mode = values.mode;
 const shape = values.shape;
 if (!values.sample) {
-  // Sharing a call site across two imported source trees biases V8 optimization.
-  // Each arm gets a fresh process; the coordinator never imports either owner.
   for (let pair = 0; pair < 5; pair++) {
     for (const arm of pair % 2 ? [1, 0] : [0, 1]) {
       const child = spawnSync(
@@ -77,6 +65,7 @@ if (!values.sample) {
   const storeTarget = { agentId: "synthetic", storePath: "/synthetic/owner-counts.sqlite" };
   const profiles = new Map<string, string>();
   function addRow(key: string, parent?: string) {
+    const entry = { sessionId: key, updatedAt: now, spawnedBy: parent };
     rows.set(key, {
       key,
       agentId: storeTarget.agentId,
@@ -85,16 +74,8 @@ if (!values.sample) {
       databaseFactsRevision: 0,
       membership: new Set(),
       parents: new Set(parent ? [parent] : []),
-      entry: { sessionId: key, updatedAt: now, spawnedBy: parent },
-      selection: {
-        agentId: "synthetic",
-        isCronRun: false,
-        isCron: false,
-        isDock: false,
-        isSystem: false,
-        isSubagent: key.includes(":subagent:"),
-        isPhantom: false,
-      },
+      entry,
+      selection: readSessionListSelectionFacts(key, entry),
     });
   }
   for (let chain = 0; chain < 20; chain++) {
@@ -147,7 +128,6 @@ if (!values.sample) {
     open,
     running,
   }));
-  // Each chain's root and 99 non-leaf children have one running descendant.
   for (let chain = 0; chain < 20; chain++) {
     for (let level = 0; level < depth; level++) {
       expected[(chain * (depth + 1) + level) % 70]!.running++;
@@ -206,7 +186,6 @@ if (!values.sample) {
       if (shape === "all") {
         return rows.keys();
       }
-      // Compare the former requester filter with the maintained owner fact.
       const prior = context.subagentRuns as typeof index & {
         requesterSessionKeys?: () => Iterable<string>;
       };
@@ -227,7 +206,6 @@ if (!values.sample) {
       },
       selectEntries(query) {
         assert(query?.candidateSessionIdsOrKeys);
-        // The fixture uses each session key as its session ID.
         return Array.from(query.candidateSessionIdsOrKeys, (key) => rows.get(key)!);
       },
       readLinkedWorkParents(row) {
@@ -301,7 +279,6 @@ if (!values.sample) {
       loadAfter: loadavg(),
     };
   }
-  // Compile this source before measuring fresh owner state, separate from process startup.
   {
     const rehearsal = createPass();
     for (let warmup = 0; warmup < 100; warmup++) {

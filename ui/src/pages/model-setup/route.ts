@@ -8,8 +8,6 @@ export function canonicalModelSetupLocation(
   location: RouteLocation,
   basePath: string,
 ): RouteLocation {
-  // Models owns setup. First-run links keep their mode; other bookmarks open
-  // the one connection entry point.
   const firstRun = new URLSearchParams(location.search).get("firstRun") ?? "";
   return {
     pathname: pathForRoute("model-providers", basePath),
@@ -23,6 +21,5 @@ export const page = definePage({
   loaderDeps: (_context: ApplicationContext, location: RouteLocation) => location.search,
   loader: (context: ApplicationContext, { location }) =>
     redirect(canonicalModelSetupLocation(location, context.basePath)),
-  // Redirect routes still require a module by contract, but never render page content.
   component: async () => ({ renderSolid: () => null }),
 });

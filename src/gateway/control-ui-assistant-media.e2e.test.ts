@@ -28,10 +28,15 @@ test("serves local assistant media through scoped tickets over the gateway HTTP 
     async ({ port }) => {
       const route = `http://127.0.0.1:${port}/__openclaw__/assistant-media`;
       const url = (params: Record<string, string>) => `${route}?${new URLSearchParams(params)}`;
-      const preview = (token: string) => readHttp(url({ meta: "1", source: filePath, token }));
-      expect((await preview(auth.token)).status).toBe(200);
-      expect((await preview("retired-test-credential")).status).toBe(401);
-      expect((await preview(auth.token)).status).toBe(429);
+      const queryTokenUrl = url({ source: filePath, token: auth.token });
+      expect((await readHttp(queryTokenUrl)).status).toBe(401);
+      expect(await readHttp(queryTokenUrl, authorized)).toMatchObject({
+        status: 200,
+        text: mediaBody,
+      });
+      expect((await readHttp(url({ meta: "1", source: filePath, token: auth.token }))).status).toBe(
+        401,
+      );
       const metadata = await readHttp(url({ meta: "1", source: filePath }), authorized);
       expect(metadata.status).toBe(200);
       const payload = metadata.json() as {
@@ -56,6 +61,7 @@ test("serves local assistant media through scoped tickets over the gateway HTTP 
       );
       expect(refresh).toMatchObject({ status: 401, text: expect.stringContaining("Unauthorized") });
       const delivered = { status: 200, text: mediaBody };
+      expect(await read(authorized, filePath, null)).toMatchObject(delivered);
       expect(await read()).toMatchObject({
         ...delivered,
         headers: {

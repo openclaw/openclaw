@@ -31,7 +31,6 @@ export function hasHistoricalImageReserveSnapshots(db: DatabaseSync): boolean {
   );
 }
 
-/** Doctor owns this data cutover even when an earlier import already published schema 22. */
 export function migrateHistoricalImageReserveSnapshots(db: DatabaseSync): string[] {
   if (!tableExists(db, "worker_environments")) {
     return [];
@@ -55,12 +54,9 @@ export function migrateHistoricalImageReserveSnapshots(db: DatabaseSync): string
     ) {
       throw new Error("Historical image reserve snapshot has conflicting or invalid preparation");
     }
-    // Main models non-repository preparation as empty; the image identity remains archived.
     profile.runtimePreparation = { ...project.preparation, source: "empty" };
     delete profile.project;
     readWorkerPreparation(profile);
-    // Retain original serialized evidence, including the retired image-project key.
-    // The current profile owners never consume this archive as preparation authority.
     profile.historicalProfileSnapshotJson = row.profile_snapshot_json;
     executeSqliteQuerySync(
       db,

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Projects plugin-owned provider names for server and client readers before metadata loads.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { format } from "oxfmt";
@@ -20,7 +19,6 @@ try {
       continue;
     }
     const manifest = JSON.parse(readFileSync(manifestUrl, "utf8"));
-    // Same rule as the Gateway: a plugin names only the provider ids it declares.
     const declared = new Set(
       [
         ...(manifest.providers ?? []),
@@ -41,7 +39,6 @@ try {
   const sorted = Object.fromEntries(
     [...names].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   );
-  // A default-only source module avoids Vite emitting a binding per JSON key.
   const source = `// Generated from plugin manifests by scripts/generate-provider-display-names.mts.\nexport default ${JSON.stringify(sorted, null, 2)};\n`;
   const formatted = await format(outputPath, source);
   if (formatted.errors.length > 0) {
