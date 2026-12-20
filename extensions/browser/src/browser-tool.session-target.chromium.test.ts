@@ -5,18 +5,45 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempHomeEnv } from "../test-support.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { getPlaywrightCore } from "./browser/playwright-core.runtime.js";
 import { closeTrackedBrowserTabsForSessions } from "./browser/session-tab-registry.js";
-import { installSessionTabRegistrySqliteHarness } from "./browser/session-tab-registry.sqlite.test-harness.js";
+import {
+  cdpMocks,
+  installSessionTabRegistrySqliteHarness,
+} from "./browser/session-tab-registry.sqlite.test-harness.js";
 import { getFreePort } from "./browser/test-port.js";
 import { stopBrowserControlService } from "./control-service.js";
 
 const PROFILE = "session-target-fixture";
 
 let restoreHome: (() => Promise<void>) | undefined;
+
+async function configureFixtureBrowser(): Promise<number> {
+  restoreHome = (await createTempHomeEnv("openclaw-browser-session-target-")).restore;
+  const cdpPort = await getFreePort();
+  setRuntimeConfigSnapshot({
+    browser: {
+      enabled: true,
+      defaultProfile: PROFILE,
+      headless: true,
+      noSandbox: true,
+      executablePath:
+        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
+        getPlaywrightCore().chromium.executablePath(),
+      profiles: { [PROFILE]: { cdpPort, color: "#FF4500" } },
+    },
+  });
+  return cdpPort;
+}
+
+async function listPageTargetIds(cdpPort: number): Promise<string[]> {
+  const response = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+  const targets = (await response.json()) as Array<{ id: string; type: string }>;
+  return targets.filter((target) => target.type === "page").map((target) => target.id);
+}
 
 afterEach(async () => {
   await stopBrowserControlService();
@@ -30,20 +57,15 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
   () => {
     installSessionTabRegistrySqliteHarness();
 
+    beforeEach(async () => {
+      const real = await vi.importActual<typeof import("./browser/cdp.helpers.js")>(
+        "./browser/cdp.helpers.js",
+      );
+      cdpMocks.closeTrackedCdpTarget.mockImplementation(real.closeTrackedCdpTarget);
+    });
+
     it("drives each session's own tab when the call carries no targetId", async () => {
-      restoreHome = (await createTempHomeEnv("openclaw-browser-session-target-")).restore;
-      setRuntimeConfigSnapshot({
-        browser: {
-          enabled: true,
-          defaultProfile: PROFILE,
-          headless: true,
-          noSandbox: true,
-          executablePath:
-            process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
-            getPlaywrightCore().chromium.executablePath(),
-          profiles: { [PROFILE]: { cdpPort: await getFreePort(), color: "#FF4500" } },
-        },
-      });
+      const cdpPort = await configureFixtureBrowser();
       const server = createServer((_req, res) => {
         res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
       });
@@ -97,6 +119,55 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         });
 
         expect(afterCleanup.details).toMatchObject({ targetId: tabB, url: `${origin}/b-next` });
+        const livePages = await listPageTargetIds(cdpPort);
+        expect(livePages).not.toContain(tabA);
+        expect(livePages).toContain(tabB);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
+    it("follows a uniquely reconciled replacement tab on the next targetless call", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const session = createBrowserTool({
+          agentSessionKey: "agent:main:session-a",
+          allowLocalLoopback: true,
+          assertInvocationCurrent: () => {},
+          assertLocalLoopbackCurrent: () => {},
+        });
+        await session.execute("start", { action: "start", profile: PROFILE });
+        const opened = await session.execute("open", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const replacedTab = (opened.details as { targetId?: string }).targetId as string;
+        const before = await listPageTargetIds(cdpPort);
+        await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/a`)}`, {
+          method: "PUT",
+        });
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${replacedTab}`);
+        const replacement = (await listPageTargetIds(cdpPort)).find(
+          (id) => id !== replacedTab && !before.includes(id),
+        );
+        expect(replacement).toBeTypeOf("string");
+
+        const navigated = await session.execute("nav", {
+          action: "navigate",
+          url: `${origin}/a-next`,
+          profile: PROFILE,
+        });
+
+        expect(navigated.details).toMatchObject({
+          targetId: replacement,
+          url: `${origin}/a-next`,
+        });
       } finally {
         server.close();
       }
