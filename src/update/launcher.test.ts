@@ -710,9 +710,12 @@ describe("resident update launcher", () => {
     };
     await writeTrial(trial, prefix);
     await switchLink(trial.target, prefix);
+    const configDir = path.join(state, "other-config");
+    await fs.mkdir(configDir);
+    await fs.writeFile(path.join(configDir, ".env"), `OPENCLAW_CONFIG_PATH=${trial.config}\n`);
     const run = start(launcher, undefined, clock, {
       OPENCLAW_STATE_DIR: path.join(state, "other"),
-      OPENCLAW_CONFIG_PATH: "",
+      OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
     });
     await output(run.child, "READY", run.stdout);
     expect(run.stdout()).toContain("READY null");

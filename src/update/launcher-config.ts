@@ -5,6 +5,7 @@ import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { parse as parseDotEnv } from "dotenv";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { isNamedProfile, resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 
@@ -41,7 +42,7 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
   for (const [file, kind] of [
     ...(pathsPinned ? [] : [[selection.config, "config"] as const]),
     [stateEnvPath, "dotenv"],
-    [path.join(path.dirname(selection.config), ".env"), "dotenv"],
+    [path.join(resolveConfigDir(env), ".env"), "dotenv"],
     ...(gatewayEnvPath ? [[gatewayEnvPath, "dotenv"] as const] : []),
   ] as const) {
     let text: string;
