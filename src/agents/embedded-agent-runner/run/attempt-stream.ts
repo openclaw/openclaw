@@ -479,11 +479,8 @@ export function installEmbeddedAttemptStreamGuards(
         (adjacent && request.prefixUnchanged ? previous : undefined) ??
         (request.requestIndex === 1 &&
         request.prefixUnchanged &&
-        request.systemPromptSeries === "pinned" &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        )
-          ? resolvePersistedRequestAnchor(context.messages, model)
+        request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(context.messages, model, request.minimumAnchorIndex)
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({

@@ -146,6 +146,52 @@ it("reuses the fresh post-compaction measurement without forgetting missing cach
   }
 });
 
+it.each([true, false])(
+  "prices a pinned next turn using only measurements after compaction (fresh=%s)",
+  async (fresh) => {
+    const { attempt, streamGuards, input, controller } = await createFixture(() => {
+      const stream = createAssistantMessageEventStream();
+      stream.end(createAssistant(testModel, "measured"));
+      return stream;
+    });
+    const user = { role: "user" as const, content: "continue", timestamp: 1 };
+    const retained = createAssistant(testModel, "retained", "stop", 22000);
+    const messages = [{ ...user, content: "summary" }, retained, user];
+    clearPromptCacheObservations(attempt.sessionId);
+    try {
+      await streamGuards.onModelRequest(testModel, { messages: [user] });
+      declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      await streamGuards.onModelRequest(testModel, { messages });
+      const stream = await input.prepared.sessionRuntime.agentSession.activeSession.agent.streamFn(
+        testModel,
+        { messages },
+        { signal: controller.signal },
+      );
+      await stream.result();
+      if (fresh) {
+        const answer = createAssistant(testModel, "measured", "stop", 1100);
+        streamGuards.onModelUsage({
+          input: 1100,
+          output: 1,
+          cacheTelemetry: { state: "unavailable" },
+          contextUsage: answer.usage.contextUsage,
+        });
+        messages.push(answer);
+      } else {
+        streamGuards.onModelUsage(undefined);
+      }
+      const next = await createFixture(() => createAssistantMessageEventStream());
+      next.input.prepared.sessionRuntime.state.systemPromptSeries = "pinned";
+      const observed = await next.streamGuards.onModelRequest(testModel, {
+        messages: [...messages, { ...user, content: "next" }],
+      });
+      expect(observed.previousRequest?.contextTokens).toBe(fresh ? 1101 : undefined);
+    } finally {
+      clearPromptCacheObservations(attempt.sessionId);
+    }
+  },
+);
+
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {
     const source = createAssistantMessageEventStream();
