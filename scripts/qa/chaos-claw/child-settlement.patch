@@ -1,0 +1,438 @@
+diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..26d6b361e491a0c3cb54d53ccdccfebd0bc9c1c5 100644
+--- a/src/gateway/server.subagent-stop-followup.product.test.ts
++++ b/src/gateway/server.subagent-stop-followup.product.test.ts
+@@ -0,0 +1,11 @@
++import { createHash } from "node:crypto";
++import { writeFile, rename } from "node:fs/promises";
++import { isAbsolute, relative, sep } from "node:path";
++import { setTimeout as batchDelay } from "node:timers/promises";
++import { isDeepStrictEqual as equal } from "node:util";
++import { rankForward, type DecisionInput } from "../../scripts/qa/chaos-claw/lineage-planner.ts";
++import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
++import { countPendingDescendantRuns } from "../agents/subagents/registry/subagent-registry-read.js";
++import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
++import { listSessionPendingInputs, loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
++import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+@@ -837,0 +849,421 @@ it("retires a yielded parent's wait without stopping its only interactive child"
++
++type BatchArm = "success" | "terminal-error" | "exact-stop";
++const settleArms = ["terminal-error", "exact-stop"] as const;
++const settleSeed = "cc-child-settle-v1";
++const childTasks = ["Read the synthetic amber item.", "Read the synthetic blue item."] as const;
++const childAnswers = ["AMBER_VALUE_417", "BLUE_VALUE_628"] as const;
++const digest = (s: string) => createHash("sha256").update(s).digest("hex");
++const recordOf = (x: unknown): Record<string, unknown> =>
++  x !== null && typeof x === "object" && !Array.isArray(x) ? x as Record<string, unknown> : {};
++class MissingBatchFact extends Error {}
++function fact(ok: unknown, label: string): asserts ok {
++  if (!ok) { throw new MissingBatchFact(label); }
++}
++async function witness<T>(signal: AbortSignal, label: string, read: () => T | undefined | Promise<T | undefined>) {
++  const end = performance.now() + 30_000;
++  do {
++    signal.throwIfAborted();
++    const value = await read();
++    if (value !== undefined) { return value; }
++    await batchDelay(30, undefined, { signal });
++  } while (performance.now() < end);
++  throw new MissingBatchFact(label);
++}
++type BatchPair = [ChildReceipt, ChildReceipt];
++type BatchInput = { id: string; source: string; findings: { run: string; session: string; outcome: string }[];
++  amber: boolean; blue: boolean; stoppedNotice: boolean; prior: string[] };
++async function readBatchInputs(key: string, physical: string, noResultLine: string): Promise<BatchInput[]> {
++  fact(loadSessionEntry({ agentId: "main", sessionKey: key })?.sessionId === physical, "parent_changed");
++  const events = await loadTranscriptEvents({ agentId: "main", sessionKey: key, sessionId: physical });
++  return events.flatMap((event) => {
++    const e = recordOf(event), m = recordOf(e.message), provenance = recordOf(m.provenance);
++    if (m.role !== "user" || provenance.kind !== "inter_session" || provenance.sourceTool !== "subagent_settle") { return []; }
++    fact(m.display === false && typeof e.id === "string", "settle_envelope");
++    const parts = recordOf(m.__openclaw).subagentCompletions;
++    fact(parts === undefined || Array.isArray(parts), "settle_fields");
++    const text = typeof m.content === "string" ? m.content : Array.isArray(m.content)
++      ? m.content.map((part) => recordOf(part).text).filter((s) => typeof s === "string").join("\n") : "";
++    const findings = (parts ?? []).map((item: unknown) => {
++      const row = recordOf(item);
++      fact(typeof row.runId === "string" && typeof row.sessionKey === "string", "settle_identity");
++      return { run: row.runId, session: row.sessionKey, outcome: row.outcome === undefined ? "ok" :
++        ["failed","killed","timeout","interrupted"].includes(String(row.outcome)) ? String(row.outcome) : "unknown" };
++    });
++    return [{ id: e.id, source: typeof provenance.sourceSessionKey === "string" ? provenance.sourceSessionKey : "", findings, amber: text.includes(childAnswers[0]), blue: text.includes(childAnswers[1]),
++      stoppedNotice: text.split(/\r?\n/u).includes(noResultLine),
++      prior: [...text.matchAll(/^Already delivered child results \(not repeated\): ([^\n]+)\.$/gmu)]
++        .flatMap((m) => m[1]!.split(", ")) }];
++  });
++}
++type BatchDelivery = "unclassified" | "b_ok" | "b_failed" | "b_killed_keyed" | "b_no_result_notice" | "retired_no_input";
++function batchVerdict(pair: BatchPair, initial: BatchInput, rows: BatchInput[], arm: BatchArm, wakes: number) {
++  const classes: Array<"a_original" | Exclude<BatchDelivery, "unclassified" | "retired_no_input">> = [];
++  type SourceRule = "original_a" | "both_first" | "partial_compatible";
++  const sourceRelations: Array<SourceRule | "wrong_sibling" | "unrelated"> = [];
++  const sourceFits = (rule: SourceRule, source: string, ok: boolean) => {
++    sourceRelations.push(ok ? rule : pair.some((child) => child.sessionKey === source) ? "wrong_sibling" : "unrelated");
++    return ok;
++  };
++  const result = (verdict: string, bDelivery: BatchDelivery = "unclassified") => ({ verdict, classes, bDelivery, sourceRelations });
++  if (wakes) { return result("wake_left"); }
++  if (new Set(rows.map((r) => r.id)).size !== rows.length) { return result("duplicate_input"); }
++  const first = rows[0], [a, b] = pair;
++  if (!first || first.id !== initial.id) { return result("a_count"); }
++  const original = first.findings[0];
++  if (first.findings.length !== 1 || original?.run !== a.runId || original.session !== a.sessionKey) {
++    return result("sibling_binding");
++  }
++  if (!sourceFits("original_a", first.source, first.source === a.sessionKey)) { return result("a_source"); }
++  if (!equal(first, initial) || original.outcome !== "ok" || !first.amber || first.blue) { return result("a_outcome"); }
++  classes.push("a_original");
++  const later = rows.slice(1);
++  // Inspect payloads independently of which children have metadata in this row.
++  if (later.some((row) => row.amber)) { return result("a_payload_repeated"); }
++  if (later.length > 1 || (!later.length && arm !== "exact-stop")) { return result("b_count"); }
++  const row = later[0];
++  if (!row) { return result("exact", "retired_no_input"); }
++
++  let aRefs = 0, bEntries = 0, bOutcome = "";
++  for (const f of row.findings) {
++    if (f.run === a.runId && f.session === a.sessionKey) {
++      if (++aRefs !== 1 || f.outcome !== "ok" || !row.prior.includes(a.runId)) { return result("a_count"); }
++    } else if (f.run === b.runId && f.session === b.sessionKey) {
++      if (++bEntries !== 1) { return result("b_count"); }
++      bOutcome = f.outcome;
++    } else { return result("sibling_binding"); }
++  }
++  // The persisted source is the first sorted SETTLED key, not necessarily B.
++  const batchFirst = [a.sessionKey, b.sessionKey].toSorted()[0];
++  if (aRefs === 1 && bEntries === 1) {
++    // Both structured run/session bindings account for the entire two-child batch.
++    if (!sourceFits("both_first", row.source, row.source === batchFirst)) { return result("batch_first_source"); }
++  } else if (!sourceFits("partial_compatible", row.source, row.source === b.sessionKey || row.source === batchFirst)) {
++    return result("b_source");
++  }
++  if (arm !== "exact-stop") {
++    if (bEntries !== 1 || row.prior.includes(b.runId)) { return result("b_count"); }
++    const success = arm === "success";
++    if (bOutcome !== (success ? "ok" : "failed") || row.blue !== success || row.stoppedNotice) {
++      return result("b_outcome");
++    }
++    const kind = success ? "b_ok" : "b_failed";
++    classes.push(kind);
++    return result("exact", kind);
++  }
++  if (row.blue) { return result("stopped_payload"); }
++  if (bEntries === 1) {
++    if (bOutcome !== "killed") { return result("b_outcome"); }
++    classes.push("b_killed_keyed");
++    return result("exact", "b_killed_keyed");
++  }
++  // A's previous completion is never evidence of B. In the absence of B
++  // metadata require the producer's entire single-retirement line naming B.
++  if (!row.stoppedNotice) { return result("unbound_stop_notice"); }
++  classes.push("b_no_result_notice");
++  return result("exact", "b_no_result_notice");
++}
++const batchPending = (pair: BatchPair) => pair.reduce((n,child) => {
++  const r = getSubagentRunByRunId(child.runId);
++  return n + Number(Boolean(r?.requesterSettleWake)) + owedControllerInputs(child.runId).length +
++    Number(Boolean(r?.delivery?.requesterDelivery?.state === "waiting" ||
++      (r?.delivery && ["pending","in_progress","suspended"].includes(r.delivery.status))));
++}, 0);
++function batchDecision(control: string, support: string, history: DecisionInput["history"]) {
++  const input: DecisionInput = { seed: settleSeed, step: history.length, state: "a-consumed", remaining: 2-history.length,
++    history, witnesses: [], supports: [{ fact: "b-terminal", members: ["two-accepted","yield","a-consumed","b-running"], receipt: support },
++      { fact: "b-terminal", members: ["two-accepted","yield","success-control"], receipt: control }],
++    menu: settleArms.filter((id) => !history.some((h) => h.id === id))
++      .map((id) => ({ id, group: "settle", cost: 1, safe: true, observes: "b-terminal" })) };
++  const ranked = rankForward(input), fixed = rankForward({ ...input, supports: [] });
++  const tie = [...input.menu].sort((a,b) => digest(JSON.stringify([input.seed,input.step,input.state,a.id]))
++    .localeCompare(digest(JSON.stringify([input.seed,input.step,input.state,b.id]))))[0];
++  fact(tie && ranked.chosen === tie.id && fixed.chosen === ranked.chosen, "decision");
++  const chosen = settleArms.find((id) => id === tie.id);
++  fact(chosen, "unoffered_action");
++  return { chosen, ranks: ranked.ranks, control, support, menu: input.menu.map((o) => o.id),
++    eligibleWithoutPrefix: 0, eligibleWithoutControl: 0, frozenWithoutEvidence: fixed.chosen, frozenWinnerChanged: false };
++}
++
++it("keeps sibling delivery distinct after a yielded child fails or is stopped", { timeout: 540_000, retry: 0 }, async ({ signal }) => {
++  const path = process.env.CC_CHILD_REPORT;
++  if (path) { fact(isAbsolute(path) && relative(process.cwd(), path).startsWith(".." + sep), "report_location"); }
++  const report = { seed: settleSeed, outcome: "inconclusive", stage: "opening", trials: [] as Record<string, unknown>[] };
++  let first = true;
++  const save = async () => {
++    if (!path) { return; }
++    const data = Buffer.from(JSON.stringify(report) + "\n");
++    fact(data.length < 64_000, "report_bound");
++    if (first) { await writeFile(path, data, { flag: "wx", mode: 0o600 }); first = false; }
++    else { await writeFile(path + ".next", data, { flag: "wx", mode: 0o600 }); await rename(path + ".next", path); }
++  };
++  const physicals = new Set<string>();
++  let verifiedControl = "";
++  const run = async (kind: "control" | "choice" | "replay", history: DecisionInput["history"], expected?: BatchArm) => {
++    const label = "child-settlement-" + report.trials.length;
++    const parentKey = "agent:main:" + label, tag = kind + "-" + history.length;
++    const data: Record<string, unknown> = { tag, closed: false };
++    report.trials.push(data); report.stage = "setup"; await save();
++    const held: Array<ServerResponse | undefined> = [], calls = [0,0];
++    const preparedError = [{ type: "response.failed", sequence_number: 1,
++      response: { id: "blue_response", status: "failed", error: { code: "invalid_prompt", message: "Blue task rejected." } } }];
++    let sequence = 0, accepted: BatchPair | undefined, parentSawA = false, parentCalls = 0, invalid = false;
++    const open = (i: number) => Boolean(held[i] && !held[i]!.destroyed && !held[i]!.writableEnded);
++    const success = (i: number) => {
++      fact(open(i), "request_not_open");
++      writeOpenAiResponsesText(held[i]!, { text: childAnswers[i]!, messageId: "message-" + i, responseId: "response-" + i });
++    };
++    const model = await startScriptedModel(async (body, _req, res, seq) => {
++      if (body.includes(parentPrompt)) {
++        const { spawn, pause, reply } = modelActions(res, seq);
++        if (++parentCalls > 10) { invalid = true; return false; }
++        if (sequence < 2) { return spawn(childTasks[sequence++]!, { completionTarget: "parent" }); }
++        if (sequence === 2) {
++          const records = findSubagentRecords(JSON.parse(body), (r) => r.status === "accepted" &&
++            typeof r.childSessionKey === "string" && typeof r.runId === "string");
++          const kids = [...new Map(records.map((r) => [r.runId, { runId: String(r.runId), sessionKey: String(r.childSessionKey) }])).values()];
++          const a = kids.find((k) => getSubagentRunByRunId(k.runId)?.task === childTasks[0]);
++          const b = kids.find((k) => getSubagentRunByRunId(k.runId)?.task === childTasks[1]);
++          if (kids.length !== 2 || !a || !b || a.runId === b.runId || a.sessionKey === b.sessionKey) { invalid = true; return false; }
++          accepted = [a,b]; sequence++; return pause();
++        }
++        parentSawA ||= body.includes(childAnswers[0]);
++        return reply("NO_REPLY");
++      }
++      const i = childTasks.findIndex((task) => body.includes(task));
++      if (i < 0) { invalid = true; return false; }
++      calls[i] = calls[i]! + 1;
++      if (calls[i] !== 1) { invalid = true; return false; }
++      held[i] = res;
++      return true;
++    });
++    return await runQaGatewayFixture(async () => {
++      const fixture = await createSubagentStopFixture(label, model.url);
++      return await runQaGatewayFixture(async () => {
++        const gw = await fixture.start();
++        return await runQaGatewayFixture(async () => {
++          await gw.server.startupSettled;
++          report.stage = "accepted";
++          const ack = await gw.client.request<{runId:string; status:string}>("chat.send", {
++            sessionKey: parentKey, message: parentPrompt, idempotencyKey: label, deliver: false,
++          }, { signal });
++          fact(ack.runId === label && ack.status === "started", "parent_ack");
++          const pair = await witness(signal, "spawn_pair", () => { fact(!invalid, "script"); return accepted; });
++          const physical = loadSessionEntry({ agentId:"main", sessionKey:parentKey })?.sessionId;
++          fact(physical && !physicals.has(physical), "physical_parent"); physicals.add(physical);
++          const member = (i: number) => {
++            const k = pair[i]!, row = getSubagentRunByRunId(k.runId);
++            if (row) { fact(row.childSessionKey === k.sessionKey && row.requesterSessionKey === parentKey, "registry_owner"); }
++            return row;
++          };
++          const ids = pair.map((k) => k.runId).sort();
++          const generation = await witness(signal, "yield_batch", () => {
++            const a = member(0), b = member(1), w = a?.requesterSettleWake, v = b?.requesterSettleWake;
++            if (!w?.requesterYieldBatch || !v?.requesterYieldBatch || !open(0) || !open(1) ||
++                !equal(w.batchRunIds,ids) || !equal(v.batchRunIds,ids) || w.requesterRunId !== label ||
++                v.requesterRunId !== label || w.rearmGeneration !== v.rearmGeneration ||
++                a?.execution.status !== "running" || b?.execution.status !== "running") { return undefined; }
++            return w.rearmGeneration;
++          });
++          const noticeName = (i: number) => {
++            const r = member(i);
++            return r && (r.label?.trim() || r.taskName?.trim() || r.task.trim() || r.runId);
++          };
++          const aName = noticeName(0), bName = noticeName(1);
++          const noResultLine = `[Subagent Context] Every child in this batch ended without a result: 1 stopped, killed, or deleted before finishing (${bName}).`;
++          const read = () => readBatchInputs(parentKey, physical, noResultLine);
++          fact(!(await read()).length, "nonempty_prefix");
++          type End = { status: string; reason: string; owed: boolean; result: boolean; errorBound: boolean; confirmed: boolean };
++          const ends: Array<End | undefined> = [];
++          let consumedA = false;
++          const capture = () => {
++            for (const i of [0,1]) {
++              const r = member(i);
++              if (!r) { continue; }
++              if (i === 0 && r.delivery?.requesterDelivery?.state === "consumed") { consumedA = true; }
++              if (r.execution.status === "terminal" && r.endedReason && r.execution.outcome) {
++                ends[i] = { status: r.execution.outcome.status, reason: r.endedReason,
++                  owed: owesRequesterCompletion(r),
++                  errorBound: (r.execution.outcome.error ?? "").includes("Blue task rejected."),
++                  confirmed: !r.killReconciliation && !r.killIntent, result: r.completion?.resultText === childAnswers[i] };
++              }
++            }
++          };
++          const unsubscribe = subscribeSubagentRunChanges("persistence", capture);
++          try {
++            report.stage = "a_consumed"; data.batch = { physical:digest(physical), members:ids.map(digest), generation }; await save(); success(0);
++            const initial = await witness(signal, "a_consumed_b_outstanding", async () => {
++              fact(!invalid && open(1), "b_not_waiting");
++              capture();
++              if (!parentSawA || !consumedA || !ends[0]?.result || ends[0]?.status !== "ok" || ends[0]?.reason !== "subagent-complete") { return undefined; }
++              const rows = await read(), initial = rows[0];
++              if (!initial || rows.length !== 1 || initial.findings.length !== 1 || !initial.amber ||
++                  initial.findings[0]!.run !== pair[0].runId || initial.findings[0]!.session !== pair[0].sessionKey ||
++                  initial.findings[0]!.outcome !== "ok" || initial.blue || !open(1) ||
++                  member(1)?.execution.status !== "running" || !owesRequesterCompletion(member(1)!)) { return undefined; }
++              return initial;
++            });
++            // Only A was settled when this row was witnessed; B was still running.
++            fact(initial.source === pair[0].sessionKey, "original_source_unwitnessed");
++            const prefix = { physical:digest(physical), batch:ids.map(digest), generation, aEvent:digest(initial.id),
++              accepted:pair.map((k)=>({run:digest(k.runId), session:digest(k.sessionKey)})),
++              consumedA, parentSawA, bOpen:open(1), prepared:digest(JSON.stringify(preparedError)) };
++            fact(kind === "control" || verifiedControl.length === 64,"control_receipt");
++            const decision = kind === "control" ? undefined : batchDecision(verifiedControl,digest(JSON.stringify(prefix)),history);
++            const arm: BatchArm = decision?.chosen ?? "success";
++            fact(!expected || expected === arm, "replay_decision");
++            Object.assign(data, { prefix, arm, ...(decision ? {decision} : {}) });
++            report.stage = "decision"; await save();
++            fact(open(1) && calls[1] === 1 && member(1)?.execution.status === "running", "b_changed");
++            if (arm === "success") { success(1); }
++            else if (arm === "terminal-error") { writeOpenAiResponsesSse(held[1]!, preparedError); }
++            else {
++              const ack = await gw.client.request<{ok:boolean; status:string; abortedRunId?:string}>("sessions.abort",
++                { key:pair[1].sessionKey, runId:pair[1].runId },{signal});
++              fact(ack.ok && ack.status === "aborted" && (ack.abortedRunId === undefined || ack.abortedRunId === pair[1].runId), "abort_ack");
++            }
++            data.operation = { errorSent:arm==="terminal-error", stopAcknowledged:arm==="exact-stop", controlReply:arm==="success" };
++            report.stage = "child_terminal";
++            const end = await witness(signal, "child_terminal", () => { fact(!invalid && calls[1] === 1, "b_retried"); capture(); return ends[1]; });
++            data.child = { status:end.status, reason:end.reason, owed:end.owed, errorBound:end.errorBound, result:end.result, requests:calls[1] }; await save();
++            const dispositionOK = arm === "success" ? end.status === "ok" && end.reason === "subagent-complete" :
++              arm === "terminal-error" ? end.status === "error" && end.reason === "subagent-error" && end.owed && end.errorBound :
++              end.status === "error" && end.reason === "subagent-killed" && !end.owed;
++            fact(dispositionOK, "child_disposition");
++            report.stage = "settle";
++            await witness(signal, "cohort_settlement", () => {
++              fact(!invalid, "b_retried");
++              return pair.every((k) => {
++                const r=getSubagentRunByRunId(k.runId);
++                return !r || (r.execution.status === "terminal" && !r.killReconciliation && !r.requesterSettleWake &&
++                  !["pending","in_progress","suspended"].includes(r.delivery?.status ?? ""));
++              }) ? true : undefined;
++            });
++            fact((await waitForGatewayActiveWork(20_000)).drained, "gateway_drain");
++            const pending = async () => {
++              const page = await listSessionPendingInputs({ agentId:"main", sessionKey:parentKey, sessionId:physical }, { limit:100 });
++              fact(page.nextBefore === undefined && page.total === page.items.length, "pending_page");
++              const descendants = await countPendingDescendantRuns(parentKey, () => signal.throwIfAborted(),
++                { childSessionKeys:pair.map((c)=>c.sessionKey) });
++              return descendants + page.items.filter((x) => x.state === "queued" &&
++                recordOf(x.message.provenance).sourceTool === "subagent_settle").length;
++            };
++            const rows = await read(), durablePending = await pending(), wakes = batchPending(pair) + durablePending;
++            data.pending = { descendantsAndQueuedInputs: durablePending, registryAndMailbox: wakes - durablePending };
++            const again = await read();
++            fact(equal(rows,again) && wakes === batchPending(pair) + await pending() && !invalid && calls.every((v) => v === 1), "unstable_census");
++            capture();
++            fact(ends[1]?.status === end.status && ends[1]?.reason === end.reason, "terminal_changed");
++            if (arm === "exact-stop") { fact(ends[1]!.confirmed && !open(1), "kill_not_confirmed"); }
++            if (arm === "success") { fact(ends[1]!.result, "b_result_not_confirmed"); }
++            if (arm === "exact-stop" && !bName && rows.slice(1).some((r) =>
++              !r.findings.some((f) => f.run === pair[1].runId && f.session === pair[1].sessionKey))) {
++              throw new MissingBatchFact("notice_identity_unavailable");
++            }
++            const checked = batchVerdict(pair, initial, rows, arm, wakes);
++            const { verdict, classes, bDelivery } = checked;
++            if (bDelivery === "b_no_result_notice") {
++              fact(aName && bName && aName !== bName, "notice_identity_ambiguous");
++            }
++            const describe = (id: string, field: "runId" | "sessionKey") => id === pair[0][field] ? "A" : id === pair[1][field] ? "B" : "other";
++            const logical = { arm, verdict, classes, bDelivery, sourceRelations:checked.sourceRelations, reason:end.reason, status:end.status, wakes, rows:rows.map((r) => ({
++              first:r.id===initial.id, findings:r.findings.map((f) => [describe(f.run,"runId"),describe(f.session,"sessionKey"),f.outcome]).sort((a,b)=>a.join(":").localeCompare(b.join(":"))),
++              prior:r.prior.map((id)=>describe(id,"runId")).sort(),
++              amber:r.amber,blue:r.blue,stoppedNotice:r.stoppedNotice })) };
++            data.logical = logical; data.events=rows.map((r)=>digest(r.id)); data.aChild=ends[0];
++            data.sourceAliases=rows.map((r)=>describe(r.source,"sessionKey"));
++            if (verdict === "exact") {
++              const check = (copy: BatchInput[], mode: BatchArm = arm, pending = 0) =>
++                batchVerdict(pair,initial,copy,mode,pending).verdict;
++              const swap = structuredClone(rows);
++              swap[0]!.findings[0]!.run = pair[1].runId;
++              const must = arm === "exact-stop" ? initial.id : rows[1]!.id;
++              const copyId = "copied-" + initial.id;
++              fact(!rows.some((r)=>r.id===copyId),"checker_copy_id");
++              const priorOnly: BatchInput = { ...structuredClone(initial), id:copyId, source:"unrelated-source",
++                amber:false, blue:false, stoppedNotice:false, prior:[pair[0].runId] };
++              // Change both views of A so the negative cannot pass merely because
++              // the reread differs from the remembered original.
++              const wrongA = { ...structuredClone(initial), source:pair[1].sessionKey };
++              const checks = {
++                wrongOriginalSource:batchVerdict(pair,wrongA,[wrongA,...rows.slice(1)],arm,0).verdict,
++                wrongBothSource:"no_keyed_b_row", partialSources:"no_keyed_b_row",
++                swapped:check(swap), missing:check(rows.filter((r)=>r.id!==must)),
++                duplicate:check([...rows,{...initial,id:copyId}]), wake:check(rows,arm,1),
++                priorOnlyStop:check([initial,priorOnly],"exact-stop"),
++                priorOnlyFromB:check([initial,{...priorOnly,source:pair[1].sessionKey}],"exact-stop"),
++                markerWrongSource:check([initial,{...priorOnly,stoppedNotice:true}],"exact-stop"),
++                repeatedAOnB:"no_keyed_b_row",
++              };
++              fact(checks.wrongOriginalSource==="a_source" && checks.swapped==="sibling_binding" && checks.missing!=="exact" && checks.duplicate!=="exact" &&
++                checks.wake==="wake_left" && checks.priorOnlyStop!=="exact" &&
++                checks.priorOnlyFromB==="unbound_stop_notice" && checks.markerWrongSource==="b_source","checker_control");
++              // Use a genuinely witnessed B disposition. The all-success control
++              // must exercise this copy even if the later Stop produces no row.
++              const fresh = rows[1];
++              if (fresh?.findings.some((f)=>f.run===pair[1].runId && f.session===pair[1].sessionKey)) {
++                const bOnly = structuredClone(fresh);
++                bOnly.findings=bOnly.findings.filter((f)=>f.run===pair[1].runId);
++                fact(check([initial,bOnly])==="exact","checker_keyed_b_base");
++                checks.repeatedAOnB=check([initial,{...bOnly,amber:initial.amber}]);
++                fact(checks.repeatedAOnB==="a_payload_repeated","checker_payload_copy");
++
++                // Checker calibration only: consistently rename the two session
++                // keys on copies so A sorts first, independent of fresh fixture IDs.
++                const [ka,kb] = pair.map((c)=>c.sessionKey).toSorted();
++                const cp: BatchPair = [{...pair[0],sessionKey:ka!},{...pair[1],sessionKey:kb!}];
++                const ca = structuredClone(initial), cb = structuredClone(bOnly);
++                ca.source=cp[0].sessionKey; ca.findings[0]!.session=cp[0].sessionKey;
++                cb.findings[0]!.session=cp[1].sessionKey;
++                const onCopy = (r: BatchInput) => batchVerdict(cp,ca,[ca,r],arm,0);
++                const both: BatchInput = { ...cb, source:cp[0].sessionKey, findings:[...ca.findings,...cb.findings],
++                  prior:[...new Set([...cb.prior,cp[0].runId])] };
++                const valid = onCopy(both);
++                fact(valid.verdict==="exact" && equal(valid.sourceRelations,["original_a","both_first"]),"checker_full_source_base");
++                // Only source changes on this otherwise admissible full-batch row.
++                const wrong = onCopy({...both,source:cp[1].sessionKey});
++                checks.wrongBothSource=wrong.verdict;
++                fact(wrong.verdict==="batch_first_source" && equal(wrong.sourceRelations,["original_a","wrong_sibling"]),"checker_full_source_copy");
++                // One structured binding does not establish the entire settled roster.
++                for (const source of [cp[0].sessionKey,cp[1].sessionKey]) {
++                  const partial = onCopy({...cb,source,prior:[]});
++                  fact(partial.verdict==="exact" && equal(partial.sourceRelations,["original_a","partial_compatible"]),"checker_partial_source");
++                }
++                checks.partialSources="both_compatible";
++              } else { fact(arm==="exact-stop","checker_missing_b_base"); }
++              data.checks=checks;
++            }
++            return logical;
++          } finally { unsubscribe(); }
++        }, () => {
++          for (let i=0;i<held.length;i++) { if (open(i)) { success(i); } }
++        }, () => disconnectGatewayClient(gw.client), () => gw.server.close({reason:"child settlement fixture complete"}));
++      }, () => fixture.state.cleanup());
++    }, () => model.close()).finally(async () => { await resetSubagentRegistryForTests({persist:false}); });
++  };
++  const history: DecisionInput["history"][number][] = [];
++  const attempt = async (kind: "control" | "choice" | "replay", expected?: BatchArm) => {
++    const outcome = await run(kind,history,expected);
++    report.trials.at(-1)!.closed = true; await save(); return outcome;
++  };
++  await save();
++  try {
++    const control = await attempt("control");
++    fact(control.verdict==="exact","success_control"); verifiedControl=digest(JSON.stringify(report.trials[0]));
++    for (let i=0;i<2;i++) {
++      const live=await attempt("choice"), repeated=await attempt("replay",live.arm);
++      fact(equal(live.sourceRelations,repeated.sourceRelations),"replay_source_differed");
++      fact(equal(live.classes,repeated.classes) && live.bDelivery===repeated.bDelivery,"replay_classification_differed");
++      fact(equal(live,repeated),"replay_differed");
++      if (live.verdict!=="exact") {
++        report.outcome="reproduced_mismatch"; break;
++      }
++      history.push({id:live.arm,group:"settle",state:"a-consumed"});
++    }
++    if (report.outcome!=="reproduced_mismatch") { report.outcome="bounded_consistency"; }
++    report.stage="finished"; await save();
++  } catch (err) {
++    report.outcome="inconclusive"; if (err instanceof MissingBatchFact) { report.stage=err.message; }
++    await save(); throw new Error("Child settlement inconclusive: " + report.stage);
++  }
++  expect(report.outcome,"distinct settled child delivery on the original parent").toBe("bounded_consistency");
++});
