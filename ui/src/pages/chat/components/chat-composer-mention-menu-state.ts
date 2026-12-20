@@ -343,10 +343,10 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   }
 
   function activeId(menu: MentionMenuState, paneId: string, host?: HumanMentionMenuHost) {
-    if (menu.search?.kind !== "ready") {
+    if (menu.search && menu.search.kind !== "ready") {
       return null;
     }
-    const users = menu.search.result.users;
+    const users = menu.search?.kind === "ready" ? menu.search.result.users : [];
     const invite = host ? canInviteNew(menu, host) : directory?.inviteNew === true;
     const base = users.length + (invite ? 1 : 0);
     return users[menu.index]
