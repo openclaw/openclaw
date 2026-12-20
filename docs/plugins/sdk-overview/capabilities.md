@@ -328,14 +328,19 @@ conversion helpers for adapters and saved fixtures. They run no provider, HTTP,
 auth, or accounting, and a validated result is never permission to act. The V1
 `api.runtime.decisions.evaluate` contract remains available.
 
-`DecisionContentV2` distinguishes text, JSON, image data, and stable-ID lists.
+`DecisionContentV2` accepts text, JSON, stable-ID lists, or one inline attachment.
+For `image`, `audio`, `video`, or `document`, send a base64 `dataUri` and optional
+`text`. PDFs use `type: "document"` with MIME type `application/pdf`. The host
+accepts up to 4 MiB of decoded media, subject to any stricter provider limit.
+Declare text and image in `inference.decision.input`. For other attachments, set
+the `audio`, `video`, or `document` flag in `inference.decision.mediaInput`.
 Answers keep explicit Boolean decisions separate from P(true), and can carry
 nullable choices, fractional scores, sort/tag results, per-question errors, and
 reported usage. Missing estimates and costs stay missing.
 
 | Helper                                                                                       | Use                                                                                                                                                             |
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `validateDecisionBatchV2`, `validateDecisionResultV2`                                        | Enforce the bounded data contract. Result validation optionally takes the route's declared capabilities.                                                        |
+| `validateDecisionBatchV2`, `validateDecisionResultV2`                                        | Check bounded data. Validate inputs with `validateDecisionBatchV2(batch, { capabilities })`. Result validation accepts the route's answer capabilities.         |
 | `decisionBatchV1ToV2`, `decisionBatchV2ToV1`, `decisionResultV1ToV2`, `decisionResultV2ToV1` | Lossless conversion. Unrepresentable data returns `undefined`; malformed batch input throws `DecisionContractError`.                                            |
 | `isDecisionBatchV1Representable(batch)`                                                      | Returns `false` for unsupported kinds, explicit JSON scalars, or V1 limits such as 256 questions. Malformed input throws `DecisionContractError`.               |
 | `encodeSystemOneQuestions`, `decodeSystemOneResponse`                                        | System One codec. Boolean questions are sent as native `noul`. Always call `validateDecisionResultV2(batch, candidate, capabilities)` on the decoded candidate. |
@@ -367,9 +372,9 @@ selection never falls through to another account.
   zero, win over token rates; unknown pricing stays unknown.
 
 The core `decision_evaluate` tool uses V2 execution. Omit `contractVersion` for
-the Boolean/Choice/Score input shape, or set `contractVersion: 2` for tagged text,
-JSON, image, or list state and the provider's native question types. Box questions
-require image state and return normalized `top`, `bottom`, `left`, and `right`
+the Boolean/Choice/Score input shape, or set `contractVersion: 2` for the
+[tagged state shapes](#versioned-decision-data) and the route's native question
+types. Box questions require image state and return normalized `top`, `bottom`, `left`, and `right`
 edges; check presence with a separate Boolean question.
 
 V1 and V2 callers can use either provider version when the batch and result
