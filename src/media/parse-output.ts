@@ -65,9 +65,14 @@ function mediaFilenameLines(lines: readonly string[]): Set<number> {
       continue;
     }
     const payload = unwrapMediaDirective(line)?.trimStart().slice("MEDIA:".length).trim();
+    if (!payload) {
+      continue;
+    }
+    const candidate = cleanCandidate(payload);
     if (
-      payload &&
-      isValidMedia(unwrapQuoted(payload) ?? payload, { allowSpaces: true, allowBareFilename: true })
+      beginsIndependentMediaSource(candidate) ||
+      looksLikeLocalFilePath(candidate) ||
+      HAS_FILE_EXT.test(candidate)
     ) {
       filenames.add(i / 2 + 1);
     }

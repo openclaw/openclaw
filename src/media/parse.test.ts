@@ -113,6 +113,16 @@ describe("splitMediaFromOutput", () => {
     );
   });
 
+  it.each(["http://example.com/a`b.png", "../a`b.png"])(
+    "rejects %s without hiding the next attachment",
+    (rejected) => {
+      const result = expectParsedMediaOutputCase(`MEDIA:"${rejected}"\n${secondLine}`, {
+        mediaUrls: [secondTickPath],
+      });
+      expect(result.rejectedMediaCount).toBe(1);
+    },
+  );
+
   it("keeps filename backticks out of the next Markdown code span", () => {
     const first = 'MEDIA:"/tmp/a`b.png"';
     const example = "`example\n**MEDIA:deliveries/clip.mp4**\n`";

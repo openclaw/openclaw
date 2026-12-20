@@ -27,6 +27,8 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages as project } from "./chat-display-projection.js";
 import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "./chat-history-budget.js";
+import { publicSessionMessageText } from "./control-ui-public-session-message.js";
+import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
 import { SessionHistorySseState } from "./session-history-state.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 import { readRecentSessionMessagesWithStatsAsync } from "./session-transcript-readers.js";
@@ -362,6 +364,27 @@ describe("correlated channel mirrors in Gateway history", () => {
       openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))),
       scope.sessionId,
     );
+
+  it("projects stored wrapped media without rewriting the original transcript", async () => {
+    const caption = "Playback copy";
+    const example = "```md\n**MEDIA:deliveries/example.mp4**\n```";
+    const raw = `${caption}\n**MEDIA:deliveries/clip.mp4**\n${example}`;
+    await appendAssistant("wrapped", [text(raw)], 1000);
+    const before = storedRows();
+    const history = await readRecentSessionMessagesWithStatsAsync(scope, { maxMessages: 20 });
+    expect(history.messages).toHaveLength(1);
+    const message = asOptionalRecord(history.messages[0]);
+    expect(message).toBeDefined();
+    if (!message) {
+      throw new Error("Stored attachment message missing");
+    }
+    expect(message.content).toEqual([text(raw)]);
+    expect(sessionFileAttachmentMessage(message, new Map())?.content).toEqual([
+      text("MEDIA:deliveries/clip.mp4"),
+    ]);
+    expect(publicSessionMessageText(message)).toBe(`${caption}\n${example}`);
+    expect(storedRows()).toEqual(before);
+  });
 
   it("hides new correlated mirrors while preserving old bytes and distinct identical turns", async () => {
     const oldThinking = thinking("Checking the old timetable.");
