@@ -298,7 +298,12 @@ it("offers personal sign-in with write access, without requiring admin access", 
   expect(h.text()).toContain("New sessions use the shared default account.");
   await h.openSignIn();
   expect(h.query(auth("link-input"))).toBeNull();
-  expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(false);
+  const provider = h.button(auth("provider .picker-select__trigger"));
+  expect(provider.disabled).toBe(false);
+  expect(document.activeElement).toBe(provider.closest('[role="group"]'));
+  h.button(auth("connect-cancel")).click();
+  flush();
+  expect(document.activeElement).toBe(h.button(auth("add-account")));
 });
 
 it.each([false, true])(

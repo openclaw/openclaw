@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createDeferred, createMemo, Errored, For, isPending, Loading, Show } from "solid-js";
+import {
+  createDeferred,
+  createMemo,
+  Errored,
+  For,
+  isPending,
+  Loading,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { UserModelAccount } from "../../../../packages/gateway-protocol/src/index.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { Picker } from "../../components/select-picker.ts";
@@ -216,7 +225,9 @@ function SignInContext(props: { readState: () => ModelAccountsState }) {
   );
 }
 
-function SignIn(props: StateProps) {
+function SignIn(
+  props: StateProps & { onClose: () => void; groupRef: (el: HTMLDivElement) => void },
+) {
   const state = () => props.readState();
   const choice = () => state().signIn;
   const provider = () => choice()?.providers.find((entry) => entry.id === choice()?.provider);
@@ -254,7 +265,7 @@ function SignIn(props: StateProps) {
         if (flow()) {
           void props.actions.cancel();
         } else {
-          state().closeSignIn();
+          props.onClose();
         }
       }}
     >
@@ -262,7 +273,12 @@ function SignIn(props: StateProps) {
     </button>
   );
   return (
-    <Show when={choice()}>
+    <div
+      ref={props.groupRef}
+      role="group"
+      aria-label={t("profilePage.modelAccounts.addAccount")}
+      tabindex={-1}
+    >
       <Show
         when={flow()}
         fallback={
@@ -370,7 +386,7 @@ function SignIn(props: StateProps) {
           }
         />
       </Show>
-    </Show>
+    </div>
   );
 }
 
@@ -437,7 +453,6 @@ function ModelAccountActions(props: StateProps) {
   const state = () => props.readState();
   return (
     <>
-      <SignIn readState={props.readState} actions={props.actions} />
       <Show when={state().signIn && state().target?.canAdmin}>
         <SettingsRow
           info
@@ -496,6 +511,8 @@ function ModelAccountActions(props: StateProps) {
 }
 
 export function ModelAccountsSection(props: StateProps & { inventory: JSX.Element }) {
+  let addAccount: HTMLButtonElement | undefined;
+  let signIn: HTMLDivElement | undefined;
   const state = () => props.readState();
   const snapshot = () => state().props.target.read().gateway;
   const person = () =>
@@ -519,7 +536,11 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
               type="button"
               class="btn btn--sm primary profile-auth-add-account"
               disabled={props.actions.saving() || state().busy}
-              onClick={() => state().openSignIn()}
+              ref={(el) => (addAccount = el)}
+              onClick={() => {
+                state().openSignIn();
+                onSettled(() => signIn?.focus());
+              }}
             >
               {t("profilePage.modelAccounts.addAccount")}
             </button>
@@ -567,6 +588,17 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
         }
       >
         {props.inventory}
+        <Show when={state().signIn}>
+          <SignIn
+            readState={props.readState}
+            actions={props.actions}
+            groupRef={(el) => (signIn = el)}
+            onClose={() => {
+              state().closeSignIn();
+              onSettled(() => addAccount?.focus());
+            }}
+          />
+        </Show>
         <ModelAccountActions readState={props.readState} actions={props.actions} />
       </Show>
     </SettingsSection>
