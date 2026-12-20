@@ -134,6 +134,35 @@ export default definePluginEntry({
           !ctx.inputProvenance
         ) {
           scope = digest(["local", agent, ctx.sessionKey, ctx.sessionId, projects]);
+        } else if (
+          // Legacy Memory Core provides the plain turn as prompt on Control UI.
+          audience === undefined &&
+          ctx.turnTainted === false &&
+          ctx.sessionId &&
+          ctx.requesterDeviceId &&
+          ctx.channel === "webchat" &&
+          ctx.messageProvider === "webchat" &&
+          ctx.channelId === ctx.sessionKey &&
+          ctx.chatId === ctx.sessionKey &&
+          (ctx.sessionKey === "agent:" + agent + ":main" ||
+            (ctx.sessionKey.startsWith("agent:" + agent + ":dashboard:") &&
+              /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(
+                ctx.sessionKey.split(":")[3] ?? "",
+              ) &&
+              ctx.sessionKey.split(":").length === 4)) &&
+          !ctx.senderId &&
+          !ctx.senderExternalId &&
+          !ctx.accountId &&
+          !ctx.inputProvenance
+        ) {
+          scope = digest([
+            "dashboard",
+            agent,
+            ctx.sessionKey,
+            ctx.sessionId,
+            ctx.requesterDeviceId,
+            projects,
+          ]);
         } else {
           return;
         }

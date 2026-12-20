@@ -270,3 +270,38 @@ it("never admits a result returned after authority was revoked", async () => {
   });
   expect(compareAndApply).not.toHaveBeenCalled();
 });
+
+it("restricts legacy webchat to one device, session generation and matching chat identifiers", async () => {
+  const { ask, openKeyedStoreV2 } = setup();
+  const key = "agent:main:dashboard:12345678-1234-1234-1234-123456789abc";
+  const dashboard = {
+    memoryAudience: undefined,
+    channel: "webchat",
+    messageProvider: "webchat",
+    requesterDeviceId: "d",
+    sessionKey: key,
+    chatId: key,
+    channelId: key,
+  };
+  const plain = { currentUserMessage: undefined };
+  for (const change of [
+    { requesterDeviceId: undefined },
+    { chatId: "other" },
+    { senderId: "x" },
+    { turnTainted: true },
+    { channelId: "other" },
+    { messageProvider: "other" },
+  ]) {
+    await ask(fact, { ...dashboard, ...change }, plain);
+  }
+  expect(openKeyedStoreV2).not.toHaveBeenCalled();
+  await ask(fact, dashboard, plain);
+  expect(await ask(query, dashboard, plain)).toContain("PostgreSQL");
+  for (const change of [
+    { requesterDeviceId: "other" },
+    { sessionId: "other" },
+    { activeProjectKeys: ["other"] },
+  ]) {
+    expect(await ask(query, { ...dashboard, ...change }, plain)).toBeUndefined();
+  }
+});
