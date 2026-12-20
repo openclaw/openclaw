@@ -410,7 +410,9 @@ Back up Gateway state and the `openclaw-id/` keys together. Store the recovery k
 
 Configure `issuerUrl`, `discoveryUrl`, `loaderDomain` and `relayUrl` or `relayUrls`. Local sign-in also needs `clientId`. Discovery must support v2 ceremonies and use the origin of `discoveryUrl` as its audience. The loader serves the bound claw hostname under `loaderDomain`.
 
-For first setup, sign in on the Gateway computer with a v2 owner client. Choose a name, save the kit and confirm the binding. Use `openclawId.authority` actions `setup_key`, `setup_prepare` and `setup_commit` on one authenticated local admin connection. If first publication stops, sign in again and call `setup_resume` with the same binding digest and a fresh enrollment code.
+For first setup, sign in locally, save the kit and confirm the binding. Run `openclawId.authority` actions `setup_key`, `setup_prepare` and `setup_commit` on one local admin connection.
+
+Until Discovery accepts setup, `openclawId.status` reports `protocol.active: "v2"` but `link.linked: false`. Only local owner admins see `pendingSetup: {hostname, bindingDigest}`. Resume with `setup_resume`, that digest, fresh sign-in and a new code. Otherwise `pendingSetup` is null. Upgrades use `upgrade.state`.
 
 Only one Gateway can hold the registration. Discovery grants five minutes and the Gateway renews after about 100 seconds. A clean shutdown releases the registration. After a crash, another copy may need to wait up to five minutes.
 

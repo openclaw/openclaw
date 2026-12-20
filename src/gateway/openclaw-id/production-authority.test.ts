@@ -44,6 +44,8 @@ async function requestStatus(
   owner: ReturnType<typeof service>,
   settings: GatewayOpenClawIdConfig,
   openclawIdPeerKey?: string,
+  admin = false,
+  isLocalClient = true,
 ) {
   const method = "openclawId.status";
   const context = createContext([], () => ({ gateway: { openclawId: settings } }));
@@ -52,8 +54,8 @@ async function requestStatus(
     req: { type: "req", id: "status", method, params: {} },
     params: {},
     client: {
-      connect: gatewayConnect(["operator.read"]),
-      internal: { isLocalClient: true, openclawIdPeerKey },
+      connect: gatewayConnect([admin ? "operator.admin" : "operator.read"]),
+      internal: { isLocalClient, openclawIdPeerKey },
     },
     context: { ...context, openclawIdService: owner },
     isWebchatConnect: () => false,
@@ -284,6 +286,124 @@ it("requires local sign-in and account confirmation for the exact binding before
     await expectUnavailableStatus(owner, v2, failed);
     await expect(owner.liveAuthority()).rejects.toThrow("keys_missing");
     await expect(fs.stat(endpoint)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("lets only a local admin resume interrupted first publication after restart", async ({
+  state,
+}) => {
+  const hostname = "studio-abcde.example.test";
+  const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
+  const guard = () => {};
+  let owner = service(state.stateDir, v2);
+  let resumed = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const pathname = new URL(input instanceof Request ? input.url : input).pathname;
+    const code = resumed ? "fresh-code" : "first-code";
+    if (pathname === "/v1/sessions") {
+      expect(new Headers(init?.headers).get("authorization")).toBe(
+        `Bearer ${resumed ? "fresh-id" : "first-id"}`,
+      );
+      return Response.json({ account_id: account.sub, session: "session" }, { status: 201 });
+    }
+    if (pathname === "/v2/claws/confirm") {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ code });
+      return new Response(null, { status: 204 });
+    }
+    if (pathname === "/v2/claws") {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ code });
+      if (!resumed) {
+        throw new Error("publication interrupted");
+      }
+      return Response.json((await readStoredClaw())?.client_trust?.delivery?.pending?.target, {
+        status: 201,
+      });
+    }
+    throw new Error("No registration lease in fixture");
+  });
+  try {
+    const first = new AbortController();
+    const setup = (await owner.localSetup())!;
+    setup.signedIn(first.signal, account);
+    const context = await setup.run(first.signal, { action: "setup_key", hostname }, guard);
+    if (!context || !("gatewayKeyId" in context)) {
+      throw new Error("missing setup key");
+    }
+    const issued = await issueOwnerKit(context, context.gatewayKeyId, nativeRecoveryMlDsa87);
+    const approval = await setup.run(
+      first.signal,
+      {
+        action: "setup_prepare",
+        keys: {
+          ownerKey: issued.publicKey,
+          rootPin: issued.context.rootPin,
+          recoveryKey: await clientRecoveryPublicKey(
+            issued.kit,
+            issued.context,
+            nativeRecoveryMlDsa87,
+          ),
+        },
+      },
+      guard,
+    );
+    if (!approval || !("request" in approval)) {
+      throw new Error("missing approval");
+    }
+    const plan = await prepareClawBinding(approval.request);
+    await expect(
+      setup.run(
+        first.signal,
+        {
+          action: "setup_commit",
+          confirmed: true,
+          bindingDigest: plan.bindingDigest,
+          ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
+          idToken: "first-id",
+          enrollmentCode: "first-code",
+        },
+        guard,
+      ),
+    ).rejects.toThrow("publication interrupted");
+    first.abort();
+    await owner.stop();
+    owner = service(state.stateDir, v2);
+    const status = await requestStatus(owner, v2, undefined, true);
+    expect(status).toMatchObject({
+      protocol: { active: "v2" },
+      link: { version: 2, linked: false },
+      upgrade: null,
+      pendingSetup: { hostname, bindingDigest: plan.bindingDigest },
+    });
+    for (const restricted of [
+      await requestStatus(owner, v2),
+      await requestStatus(owner, v2, `iroh:${"ab".repeat(32)}`, true),
+      await requestStatus(owner, v2, undefined, true, false),
+    ]) {
+      expect(restricted).toMatchObject({ pendingSetup: null, link: { linked: false } });
+      expect(JSON.stringify(restricted)).not.toContain(plan.bindingDigest);
+    }
+    const next = new AbortController();
+    const fresh = (await owner.localSetup())!;
+    const resume = {
+      action: "setup_resume",
+      confirmed: true,
+      bindingDigest: status.pendingSetup.bindingDigest,
+      idToken: "fresh-id",
+      enrollmentCode: "fresh-code",
+    };
+    expect(await fresh.run(next.signal, resume, guard)).toBeNull();
+    fresh.signedIn(next.signal, account);
+    resumed = true;
+    expect(await fresh.run(next.signal, resume, guard)).toEqual({
+      published: true,
+      clawId: context.clawId,
+    });
+    expect(await requestStatus(owner, v2, undefined, true)).toMatchObject({
+      pendingSetup: null,
+      link: { linked: true, hostname },
+    });
   } finally {
     await owner.stop();
   }

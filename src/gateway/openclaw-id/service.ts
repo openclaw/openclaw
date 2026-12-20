@@ -14,6 +14,7 @@ import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js"
 import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
+import { pendingInitialSetup } from "./client-trust.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
@@ -1283,6 +1284,10 @@ export function createOpenClawIdService(params: {
       }
     },
 
+    pendingSetup() {
+      const pending = pendingInitialSetup(authority?.current()?.client_trust);
+      return pending ? { hostname: pending.hostname, bindingDigest: pending.bindingDigest } : null;
+    },
     async linkSummary(channel?: Channel) {
       if (!isOpenClawIdEnabled(params.getConfig())) {
         return { linked: false as const };
@@ -1290,7 +1295,7 @@ export function createOpenClawIdService(params: {
       const record = await (await getAuthority()).load();
       if (v2) {
         const binding = record?.client_trust?.publicBinding;
-        return binding
+        return binding && !pendingInitialSetup(record?.client_trust)
           ? {
               version: 2 as const,
               linked: true as const,

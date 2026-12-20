@@ -602,6 +602,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       opts.respond(true, {
         protocol,
         upgrade: channel === "local_operator" ? upgrade : null,
+        pendingSetup: null,
         status: unavailable,
         link: { version: 2, linked: false },
         channel: channel ?? null,
@@ -633,6 +634,13 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
       protocol,
       upgrade: owner ? upgrade : null,
+      pendingSetup:
+        !link.linked &&
+        owner &&
+        channel === "local_operator" &&
+        opts.client?.connect?.scopes?.includes("operator.admin")
+          ? service.pendingSetup()
+          : null,
       status: service.status(),
       link,
       channel: channel ?? null,

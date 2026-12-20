@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { OpenClawIdAccount } from "./claw-store.js";
+import { pendingInitialSetup } from "./client-trust.js";
 import type { BindingApproval } from "./joint-binding.js";
 import { ownerScopeDigest } from "./live-authority-inventory.js";
 import type {
@@ -182,17 +183,13 @@ export function createProductionSetup(
           return null;
         }
         const trust = authority.current()?.client_trust;
-        const pending = trust?.delivery?.pending;
+        const pending = pendingInitialSetup(trust);
         const approval =
           params.action === "setup_resume"
-            ? trust &&
-              !trust.delivery?.accepted &&
-              pending?.request &&
-              pending.receipt &&
-              trust.publicBinding?.accountId === accountId
+            ? pending && trust?.publicBinding?.accountId === accountId
               ? {
                   request: pending.request,
-                  bindingDigest: trust.binding.bindingDigest,
+                  bindingDigest: pending.bindingDigest,
                   expiresAtMs: Date.now() + 120_000,
                 }
               : null
