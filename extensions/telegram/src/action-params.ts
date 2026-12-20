@@ -7,6 +7,7 @@ import {
   asOptionalRecord,
   isRecord,
   normalizeUniqueTrimmedStringList,
+  parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
 import { parseTelegramOutboundThread } from "./outbound-params.js";
@@ -62,10 +63,22 @@ export function resolveTelegramChatIdDeliveryTarget({ args }: { args: Record<str
     : (readStringOrNumberParam(args, "chatId") ?? readStringOrNumberParam(args, "channelId"));
 }
 
+function readTelegramThreadNumber(params: Record<string, unknown>, key: string) {
+  const raw = readStringParam(params, key);
+  if (raw === undefined) {
+    return readTelegramPositiveIntegerParam(params, key);
+  }
+  const id = parseStrictPositiveInteger(raw);
+  if (id === undefined) {
+    throw new Error(`${key} must be a positive integer.`);
+  }
+  return id;
+}
+
 export function readTelegramThreadId(params: Record<string, unknown>) {
   return (
-    readTelegramPositiveIntegerParam(params, "messageThreadId") ??
-    readTelegramPositiveIntegerParam(params, "threadId")
+    readTelegramThreadNumber(params, "messageThreadId") ??
+    readTelegramThreadNumber(params, "threadId")
   );
 }
 
@@ -84,8 +97,8 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
 export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
   const raw = readStringOrNumberParam(params, "threadId");
   const selected =
-    readTelegramPositiveIntegerParam(params, "messageThreadId") ??
-    (raw?.includes(":") ? raw : readTelegramPositiveIntegerParam(params, "threadId"));
+    readTelegramThreadNumber(params, "messageThreadId") ??
+    (raw?.includes(":") ? raw : readTelegramThreadNumber(params, "threadId"));
   if (selected === undefined) {
     return undefined;
   }
@@ -126,7 +139,7 @@ export function readTelegramThreadControlTarget(
   const ids = [
     ...targets.map((target) => target.messageThreadId),
     ...["threadId", "thread_id", "messageThreadId", "message_thread_id"].map((key) =>
-      readTelegramPositiveIntegerParam(params, key),
+      readTelegramThreadNumber(params, key),
     ),
   ].filter((id): id is number => id !== undefined);
   const threadId = ids[0];

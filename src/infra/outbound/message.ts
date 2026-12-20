@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
@@ -283,6 +284,14 @@ async function resolveDirectMessageTarget(
   return target;
 }
 
+function normalizeStandaloneThread<T extends MessageSendParams | MessagePollParams>(params: T): T {
+  if (typeof params.threadId !== "string" || params.preparedThread) {
+    return params;
+  }
+  const threadId = normalizeOptionalString(params.threadId);
+  return threadId === params.threadId ? params : { ...params, threadId };
+}
+
 async function resolveSendChannel(
   action: "send" | "poll",
   params: MessageSendParams | MessagePollParams,
@@ -324,7 +333,8 @@ async function resolveSendChannel(
   return selected;
 }
 
-export async function sendMessage(params: MessageSendParams): Promise<MessageSendResult> {
+export async function sendMessage(input: MessageSendParams): Promise<MessageSendResult> {
+  const params = normalizeStandaloneThread(input);
   const cfg = await resolveMessageConfig(params.cfg);
   const reply = normalizeOutboundReplyFacts({ reply: params.reply, replyToId: params.replyToId });
   const { channel, plugin } = await resolveSendChannel("send", params, cfg);
@@ -557,7 +567,8 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
   );
 }
 
-export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {
+export async function sendPoll(input: MessagePollParams): Promise<MessagePollResult> {
+  const params = normalizeStandaloneThread(input);
   const cfg = await resolveMessageConfig(params.cfg);
   const { channel, plugin } = await resolveSendChannel("poll", params, cfg);
 

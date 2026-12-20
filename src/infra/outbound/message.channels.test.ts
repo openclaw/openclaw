@@ -619,11 +619,46 @@ describe("sendMessage replyToId threading", () => {
     },
   );
 
-  it("rejects an empty thread ID before a send reaches the parent", async () => {
-    const sends = setupThreadChatCapture(true);
-    await expect(sendThreadMessage({ threadId: "  " })).rejects.toThrow(/nonempty string/);
-    expect(sends).toHaveLength(0);
-  });
+  it.each(["send", "poll"] as const)(
+    "omits a blank standalone %s hint before preview, selection and dispatch",
+    async (action) => {
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const sendPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const select = vi.fn(() => " ");
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { [action]: select },
+        },
+        outbound: { deliveryMode: "direct", sendText, sendPoll },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const call = (hint: { threadId?: string }, dryRun = false) => {
+        const params = { channel: plugin.id, to: "room", ...hint, dryRun };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      const delivered = action === "send" ? sendText : sendPoll;
+      for (const hint of [{}, { threadId: undefined }, { threadId: "" }, { threadId: "  " }]) {
+        await expect(call(hint, true)).resolves.toMatchObject({ dryRun: true });
+        expect(delivered).not.toHaveBeenCalled();
+        await call(hint);
+        expect(delivered).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ to: "room", threadId: undefined }),
+        );
+        expect(select).not.toHaveBeenCalled();
+        delivered.mockClear();
+      }
+      await expect(call({ threadId: "7" })).rejects.toThrow(/nonempty string/);
+      expect(select).toHaveBeenCalledOnce();
+      expect(delivered).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["replyToId", "post123", "thread reply"],

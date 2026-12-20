@@ -277,14 +277,14 @@ describe("runMessageAction plugin dispatch", () => {
           channel,
           "reply",
           {
-            target: "chat",
+            target: "channel:chat",
             messageId: "007",
             message: "answer",
           },
           {
             dryRun,
             toolContext: {
-              currentChannelId: "chat",
+              currentChannelId: "channel:chat",
               currentChannelProvider: channel,
               currentThreadTs: "8",
             },
