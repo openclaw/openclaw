@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveAttemptProviderInput } from "../../agents/model-input.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
@@ -465,6 +467,70 @@ it.each([
           }),
         },
       });
+      if (accepted) {
+        assert(result.ok);
+        expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
+      } else {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
+        );
+      }
+    });
+  },
+);
+
+it.each([
+  { saved: "plain", allowed: "voice", locked: false, accepted: true },
+  { saved: "voice", allowed: "plain", locked: false, accepted: false },
+  { saved: "plain", allowed: "voice", locked: true, accepted: false },
+  { saved: "voice", allowed: "plain", locked: true, accepted: false },
+])(
+  "admits a recording against the operator selection $saved -> $allowed (locked: $locked)",
+  async ({ saved, allowed, locked, accepted }) => {
+    await withOpenClawTestState({ label: "operator-recording" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `fixture/${allowed}`,
+          models: { "fixture/voice": {}, "fixture/plain": {} },
+        },
+      };
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "limited-operator",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: [`fixture/${allowed}`] } }),
+      });
+      const params = attachmentParams("operator-recording", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const entry = {
+        providerOverride: "fixture",
+        modelOverride: saved,
+        modelOverrideSource: "user" as const,
+        modelSelectionLocked: locked,
+      };
+      const { result, respond } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: { provider: "fixture", model: saved } },
+        admission: { operatorAuthority },
+        abortCleanup: () => {},
+        context: {
+          getRuntimeConfig: () => cfg,
+          logGateway: createSubsystemLogger("test/native-audio"),
+          readPreparedModelsList: async () => ({
+            models: [
+              { id: "plain", provider: "fixture", name: "Plain", input: ["text"] },
+              { id: "voice", provider: "fixture", name: "Voice", input: ["text", "audio"] },
+            ],
+          }),
+        },
+      });
+      expect(entry.modelOverride).toBe(saved);
       if (accepted) {
         assert(result.ok);
         expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);

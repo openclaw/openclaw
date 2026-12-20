@@ -10,7 +10,7 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { modelKey } from "../agents/model-ref-shared.js";
+import { modelKey, type ModelRef } from "../agents/model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import {
   buildModelAliasIndex,
@@ -428,18 +428,20 @@ export function prepareOperatorModelPolicyPresentation(params: {
         return ref && policy.allows(ref) ? ref : undefined;
       };
       let manualPolicy: ReturnType<typeof createModelVisibilityPolicy> | undefined;
-      const defaultModel = resolveOperatorModelDefault({
-        ...normalization,
-        policy,
-        model: configuredDefault,
-        allows: (ref) =>
-          (manualPolicy ??= createModelVisibilityPolicy({
-            ...normalization,
-            catalog,
-            defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
-            ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
-          })).allows(ref),
-      });
+      const resolveAllowedModel = (model: ModelRef | undefined) =>
+        resolveOperatorModelDefault({
+          ...normalization,
+          policy,
+          model,
+          allows: (ref) =>
+            (manualPolicy ??= createModelVisibilityPolicy({
+              ...normalization,
+              catalog,
+              defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+              ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
+            })).allows(ref),
+        });
+      const defaultModel = resolveAllowedModel(configuredDefault);
       const modelSelectionPolicy = {
         restricted: true as const,
         defaultModel: defaultModel ? modelKey(defaultModel.provider, defaultModel.model) : null,
@@ -475,6 +477,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
         };
       };
       return {
+        resolveAllowedModel,
         catalog(result: ModelsListResult): ModelsListResult {
           const { utilityModel: selectedUtilityModel, ...catalogResult } = result;
           const visibleUtilitySelection =

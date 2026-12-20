@@ -346,6 +346,23 @@ suite.define(() => {
         await gateway.emitGatewayEvent("chat.metadata.changed", {});
         await expect.poll(() => picker.textContent()).toContain(label);
         await expect.poll(() => mic.getAttribute("aria-label")).toBe(action);
+        if (allowed === "voice") {
+          await mic.click();
+          const send = button(page, "Send", true);
+          await expect.poll(() => send.isEnabled()).toBe(true);
+          await send.click();
+          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+            message: "",
+            attachments: [
+              {
+                type: "native-audio",
+                mimeType: "audio/wav",
+                content: expect.stringMatching(/^UklGR/u),
+              },
+            ],
+          });
+          expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+        }
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );

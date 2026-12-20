@@ -1,7 +1,12 @@
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
+import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
+import {
+  prepareOperatorModelPolicyPresentation,
+  prepareOperatorModelPresentation,
+} from "../operator-model-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
@@ -13,11 +18,13 @@ export async function prepareSessionModelsList({
   context,
   client,
   request,
+  authority,
   retained,
   publicationScope,
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
+  authority?: AdmittedRunOperatorAuthority;
   retained?: ModelsListResult;
   publicationScope: ChatMetadataReadParams;
   assertCurrent: () => void;
@@ -63,11 +70,24 @@ export async function prepareSessionModelsList({
             ),
           }
         : result;
-    const policy = prepareOperatorModelPresentation({
-      cfg: currentConfig,
-      policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
-      client,
-    })?.forAgent(agentId, projected.models);
-    return { catalog: policy ? policy.catalog(projected) : projected, restricted: Boolean(policy) };
+    const presentation = authority
+      ? prepareOperatorModelPolicyPresentation({
+          cfg: currentConfig,
+          policy: authority.modelPolicy,
+          rolePolicy: authority.rolePolicy,
+          scopes: authority.scopes,
+          metadataSnapshot: getGatewayPluginMetadataSnapshot(),
+        })
+      : prepareOperatorModelPresentation({
+          cfg: currentConfig,
+          policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
+          client,
+        });
+    const policy = presentation?.forAgent(agentId, projected.models);
+    return {
+      catalog: policy ? policy.catalog(projected) : projected,
+      restricted: Boolean(policy),
+      resolveAllowedModel: policy?.resolveAllowedModel,
+    };
   };
 }

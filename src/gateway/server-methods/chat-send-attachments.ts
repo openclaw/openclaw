@@ -101,12 +101,15 @@ export async function prepareChatSendAttachments(params: {
         sessionKey: session.sessionKey,
         storePath: session.storePath,
         sessionEntry,
-        requesterProfileId: params.client?.authenticatedUserProfile?.profileId,
+        requesterProfileId:
+          admission.operatorAuthority?.profileId ??
+          params.client?.authenticatedUserProfile?.profileId,
         assertCurrent: assertInputCurrent,
       };
       const readModels = await prepareSessionModelsList({
         context,
         client: params.client ?? null,
+        authority: admission.operatorAuthority,
         request: {
           agentId,
           params: { view: "configured", sessionKey: session.sessionKey },
@@ -118,8 +121,18 @@ export async function prepareChatSendAttachments(params: {
         assertCurrent: assertInputCurrent,
       });
       assertInputCurrent();
-      const { models } = readModels(cfg).catalog;
-      const { provider, model } = resolvedSessionModel;
+      const {
+        catalog: { models },
+        resolveAllowedModel,
+      } = readModels(cfg);
+      const selection =
+        !sessionEntry?.modelSelectionLocked && resolveAllowedModel
+          ? resolveAllowedModel(resolvedSessionModel)
+          : resolvedSessionModel;
+      if (!selection) {
+        throw new Error(unsupported);
+      }
+      const { provider, model } = selection;
       const row = findModelInCatalog(models, provider, model);
       const runtime = resolveSessionCatalogRuntime(sessionEntry);
       const selected =
