@@ -510,7 +510,7 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     chat: false,
     decision: {
       protocol: "fixture.decisions",
-      input: ["text"],
+      input: ["text", "image", "audio", "video", "document"],
       questions: { boolean: { probabilities: "boolean", abstention: true } },
       limits: { maxQuestions: 32 },
       billing: { unit: "requests", source: "provider-catalog" },
@@ -578,7 +578,7 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
       row("negative", { pricing: { ...priced, input: -1 } }),
       row("retired", { status: "retired" }),
       row("future-decision", {
-        inference: { chat: false, decision: { ...decision, input: ["audio"] } },
+        inference: { chat: false, decision: { ...decision, input: ["future-modality"] } },
       }),
       row("nulls", { name: null, statusReason: null, pricing: { ...priced, source: null } }),
       row("future-api", { api: "future-api" }),

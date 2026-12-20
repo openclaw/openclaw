@@ -23,6 +23,12 @@ const list: DecisionBatchV2 = {
   questions: { order: { type: "sort" } },
 };
 
+it.each(["audio", "video", "document"] as const)("requires a declared %s input", (type) => {
+  const batch: DecisionBatchV2 = { ...text, state: { type, dataUri: "unused" } };
+  expect(supportsDecisionInput(capability, batch, undefined)).toBe(false);
+  expect(supportsDecisionInput({ ...capability, input: [type] }, batch, undefined)).toBe(true);
+});
+
 it("classifies only an admitted decision route that requires endpoint evidence", () => {
   const resolveEndpointClass = vi.fn(() => "custom");
   const facts = { protocol: "fixture", resolveEndpointClass };

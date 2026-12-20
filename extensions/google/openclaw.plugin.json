@@ -503,7 +503,7 @@
               "chat": false,
               "decision": {
                 "protocol": "gemini-decisions",
-                "input": ["text", "image"],
+                "input": ["text", "image", "audio", "video", "document"],
                 "reasoning": { "modes": ["auto"] },
                 "questions": {
                   "boolean": { "probabilities": "boolean", "abstention": false },

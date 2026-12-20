@@ -46,9 +46,9 @@ export const DecisionRouteCapabilitiesSchema = DecisionAnswerCapabilitiesSchema.
     .max(64)
     .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/),
   input: z
-    .array(z.enum(["text", "image"]))
+    .array(z.enum(["text", "image", "audio", "video", "document"]))
     .min(1)
-    .max(2)
+    .max(5)
     .refine((values) => new Set(values).size === values.length),
   reasoning: reasoning.optional(),
   grounding: z

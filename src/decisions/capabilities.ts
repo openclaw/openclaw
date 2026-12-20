@@ -47,7 +47,9 @@ export function supportsDecisionInput(
 ): boolean {
   if (
     !capability ||
-    !capability.input.includes(batch.state.type === "image" ? "image" : "text") ||
+    !capability.input.includes(
+      batch.state.type === "json" || batch.state.type === "list" ? "text" : batch.state.type,
+    ) ||
     (reasoning !== undefined && !capability.reasoning?.modes.includes(reasoning)) ||
     (capability.limits?.maxQuestions !== undefined &&
       Object.keys(batch.questions).length > capability.limits.maxQuestions)

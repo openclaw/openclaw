@@ -23,7 +23,8 @@ export async function evaluateGeminiDecision(
     context.model.provider !== "google" ||
     capabilities?.protocol !== "gemini-decisions" ||
     (context.reasoning !== undefined && context.reasoning !== "auto") ||
-    !supportsGeminiDecisionBatch(batch)
+    !supportsGeminiDecisionBatch(batch) ||
+    !capabilities.input.includes(batch.state.type === "json" ? "text" : batch.state.type)
   ) {
     return { status: "unavailable", reason: "unsupported-input" };
   }
