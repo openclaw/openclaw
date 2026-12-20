@@ -641,45 +641,73 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests.map(({ fields }) => fields.chat_id)).toEqual(["@fixture", "-100123"]);
   });
 
-  it.each(["veto", "abort", "allowed"] as const)(
-    "only persists a named reaction destination after dispatch for %s",
-    async (decision) => {
-      const read = vi
-        .spyOn(configMutation, "readConfigFileSnapshotForWrite")
-        .mockRejectedValue(new Error("isolated"));
-      const load = vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
-      fixture.responseFor = (method) =>
-        method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
-      const controller = new AbortController();
-      const refused = new Error("reaction refused");
-      const reaction = reactMessageTelegram("@fixture:topic:77", 321, "👍", {
-        cfg,
-        api: bot.api,
-        signal: controller.signal,
-        gatewayClientScopes: ["operator.admin"],
-        onPlatformSendDispatch: async () => {
-          expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
-          if (decision === "veto") {
-            throw refused;
-          }
-          if (decision === "abort") {
-            controller.abort(refused);
-          }
-        },
-      });
-      if (decision === "allowed") {
-        await expect(reaction).resolves.toEqual({ ok: true });
-        expect(requests.map(({ method }) => method)).toEqual(["getChat", "setMessageReaction"]);
-        expect(read).toHaveBeenCalledTimes(1);
-        expect(load).toHaveBeenCalledTimes(1);
-      } else {
-        await expect(reaction).rejects.toBe(refused);
+  it.each([
+    "veto",
+    "abort",
+    "invalid reaction",
+    "forbidden delete",
+    "already deleted",
+    "allowed",
+  ] as const)("only persists a named destination on action success for %s", async (decision) => {
+    const read = vi
+      .spyOn(configMutation, "readConfigFileSnapshotForWrite")
+      .mockRejectedValue(new Error("isolated"));
+    const load = vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
+    const controller = new AbortController();
+    const refused = new Error("reaction refused");
+    const errors = {
+      "invalid reaction": "REACTION_INVALID",
+      "forbidden delete": "MESSAGE_DELETE_FORBIDDEN",
+      "already deleted": "message to delete not found",
+    };
+    const deleting = decision === "forbidden delete" || decision === "already deleted";
+    if (decision === "invalid reaction" || deleting) {
+      // Resolve the name successfully before the action itself is refused.
+      rejections.push("", `Bad Request: ${errors[decision]}`);
+    }
+    const options = {
+      cfg,
+      api: bot.api,
+      signal: controller.signal,
+      gatewayClientScopes: ["operator.admin"],
+      onPlatformSendDispatch: async () => {
         expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
-        expect(read).not.toHaveBeenCalled();
-        expect(load).not.toHaveBeenCalled();
-      }
-    },
-  );
+        if (decision === "veto") {
+          throw refused;
+        }
+        if (decision === "abort") {
+          controller.abort(refused);
+        }
+      },
+    };
+    const action = deleting
+      ? deleteMessageTelegram("@fixture:topic:77", 321, options)
+      : reactMessageTelegram("@fixture:topic:77", 321, "👍", options);
+    const accepted = decision === "allowed" || decision === "already deleted";
+    if (decision === "veto" || decision === "abort") {
+      await expect(action).rejects.toBe(refused);
+      expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+    } else {
+      await expect(action).resolves.toEqual(
+        accepted
+          ? { ok: true }
+          : {
+              ok: false,
+              warning: expect.stringContaining(
+                deleting ? "MESSAGE_DELETE_FORBIDDEN" : "Reaction unavailable",
+              ),
+            },
+      );
+      expect(requests.map(({ method }) => method)).toEqual([
+        "getChat",
+        deleting ? "deleteMessage" : "setMessageReaction",
+      ]);
+    }
+    expect(read).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(load).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
 
   it("resolves topic-qualified mutations to the base chat while preserving reaction variants", async () => {
     fixture.responseFor = (method) =>

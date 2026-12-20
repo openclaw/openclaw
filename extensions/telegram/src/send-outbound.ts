@@ -56,7 +56,10 @@ type TelegramMessageActionContext<T> = TelegramApiContext & {
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 } & (T extends string | number ? { messageId: number } : { messageId?: undefined });
 
-export function withTelegramMessageAction<T, TMessageId extends string | number | undefined>(
+export function withTelegramMessageAction<
+  T extends { ok: boolean },
+  TMessageId extends string | number | undefined,
+>(
   to: string | number,
   messageIdInput: TMessageId,
   opts: TelegramMessageActionOpts & { topicTarget?: TelegramActionTopic },
@@ -87,7 +90,9 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
     } as TelegramMessageActionContext<TMessageId>);
     // Resolving a username only identifies the chat. A refused action must
     // leave the operator's default and scheduled destinations untouched.
-    await persist();
+    if (result.ok) {
+      await persist();
+    }
     return result;
   });
 }
