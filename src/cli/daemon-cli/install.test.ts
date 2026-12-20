@@ -552,6 +552,24 @@ describe("runDaemonInstall", () => {
     );
   });
 
+  it.each([false, "prepared-release"] as const)(
+    "prepares the installed package before activating the service (%s)",
+    async (prepared) => {
+      const adoption = vi
+        .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+        .mockResolvedValue(prepared);
+
+      await runDaemonInstall({ json: true, force: true });
+
+      if (prepared === false) {
+        expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+      } else {
+        expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+        expect(adoption).toHaveBeenCalledBefore(installDaemonServiceAndEmitMock);
+      }
+    },
+  );
+
   it("keeps environment wrapper staging out of resident release adoption", async () => {
     const adoption = vi
       .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
