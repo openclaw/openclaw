@@ -16,7 +16,11 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../config-revision.js";
-import { resolveCronDeliveryAccountRoute } from "../delivery-plan.js";
+import {
+  resolveCronDeliveryAccountRoute,
+  usesLastCronChannel,
+  withKnownLastChannel,
+} from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
@@ -24,7 +28,7 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
-import { retargetFailureDelivery } from "./failure-alerts.js";
+import { clearMovedFailureAlertAccount, retargetFailureDelivery } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -230,7 +234,17 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
+    const plan = await prepareCronJobMutation(
+      state,
+      source,
+      mutation,
+      mutationSnapshot,
+      (previousJob, nextJob) => {
+        if (clearMovedFailureAlertAccount(state, previousJob, nextJob)) {
+          mutation.options.clearFailureAlertAccount = true;
+        }
+      },
+    )
       .then((prepared) => {
         if (prepared.job) {
           opts?.validateJob?.(prepared.job);
@@ -364,6 +378,10 @@ async function updateLoadedJob(params: {
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
   await precondition?.(structuredClone(job), now);
+  const lastChannel =
+    patch.delivery && usesLastCronChannel(job)
+      ? (await state.deps.resolveOriginDeliveryContext?.(job))?.channel
+      : undefined;
   source.assertCurrent();
   const mutation: CronJobMutation = {
     kind: "update",
@@ -400,7 +418,8 @@ async function updateLoadedJob(params: {
     source,
     mutation,
     mutationSnapshot,
-    (previousJob, nextJob) => {
+    (storedJob, nextJob) => {
+      const previousJob = withKnownLastChannel(storedJob, lastChannel);
       if (
         patch.delivery &&
         nextJob.delivery?.accountId &&
