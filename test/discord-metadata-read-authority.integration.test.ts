@@ -465,7 +465,7 @@ describe("registered Discord metadata reads", () => {
     "preserves each visible cursor guide with Matrix and Discord bound (current=%s)",
     async (currentChannelProvider) => {
       const { matrixPlugin } = await import("../extensions/matrix/api.js");
-      const channels = [matrixPlugin, discordPlugin].map(({ id, actions }) => ({
+      const catalogChannels = [matrixPlugin, discordPlugin].map(({ id, actions }) => ({
         id,
         actions,
         reconcilesUnknownSend: false,
@@ -482,15 +482,15 @@ describe("registered Discord metadata reads", () => {
                 accessToken: "synthetic-provider-fixture",
               },
             },
-            bindings: channels.map(({ id }) => ({ agentId: "main", match: { channel: id } })),
+            bindings: catalogChannels.map(({ id }) => ({ agentId: "main", match: { channel: id } })),
           },
           agentId: "main",
           currentChannelProvider,
           isScheduledRun: currentChannelProvider === undefined,
           preparedMessageToolCatalog: {
             version: 1,
-            channels,
-            getChannel: (id) => channels.find((c) => c.id === id),
+            channels: catalogChannels,
+            getChannel: (id) => catalogChannels.find((c) => c.id === id),
           },
         });
         expect(actions).toEqual(expect.arrayContaining(["read", "thread-list"]));
