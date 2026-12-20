@@ -8,6 +8,7 @@ import type {
   WorkerPlacementDispatchContract,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { resolveWorkerRetryProfile } from "./service-validation.js";
 import { canRedispatchFailedWorkerPlacement } from "./session-placement-lifecycle.js";
 
 export function createWorkerPlacementRedispatch(params: {
@@ -45,7 +46,7 @@ export function createWorkerPlacementRedispatch(params: {
     ) {
       throw new Error(`Worker recovery is not ready: ${placement.recoveryError}`);
     }
-    const { profileId, providerId, profileSnapshot, nodeDeviceId } = previousEnvironment;
+    const { profileId, providerId, nodeDeviceId } = previousEnvironment;
     const { sessionId, sessionKey, agentId, executionMode } = placement;
     const identity = { sessionId, sessionKey, agentId, executionMode };
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;
@@ -55,6 +56,11 @@ export function createWorkerPlacementRedispatch(params: {
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
     }
+    const workers = getRuntimeConfig().cloudWorkers;
+    const profileSnapshot = resolveWorkerRetryProfile(previousEnvironment, {
+      configured: workers?.profiles?.[profileId],
+      requiredProfile: workers?.requiredProfile,
+    });
     signal?.throwIfAborted();
     assertCurrent();
     const machineClass =
@@ -67,7 +73,7 @@ export function createWorkerPlacementRedispatch(params: {
         { profileId, providerId, profileSnapshot, executionMode },
         assertCurrent,
       );
-    const requiredProfile = getRuntimeConfig().cloudWorkers?.requiredProfile;
+    const requiredProfile = workers?.requiredProfile;
     return await params.dispatch(
       {
         ...identity,

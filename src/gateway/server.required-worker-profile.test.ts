@@ -724,7 +724,16 @@ test.each(["unchanged", "caller", "runtime"] as const)(
   },
 );
 
-test.each(["unallocated", "missing", "different", "matching"] as const)(
+test.each([
+  "unallocated",
+  "missing",
+  "different",
+  "matching",
+  "repaired",
+  "released",
+  "retargeted",
+  "conflicting",
+] as const)(
   "required retry respects a failed placement with %s recorded environment",
   async (record) => {
     const { storePath } = await createSessionStoreDir();
@@ -735,7 +744,10 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
         profiles: {
           "dedicated-native": {
             provider: "device",
-            settings: { device: "new-node", inference: "worker" },
+            settings: {
+              device: "new-node",
+              inference: record === "matching" ? "worker" : "gateway",
+            },
           },
         },
       },
@@ -767,7 +779,17 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
     const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(async () => {
       throw reached;
     });
-    const profileSnapshot = { settings: { device: "original-node", inference: "worker" } };
+    const repair = record === "repaired" || record === "released";
+    const device = repair || record === "conflicting" ? "new-node" : "original-node";
+    const profileSnapshot = {
+      settings: {
+        device,
+        inference:
+          repair || record === "conflicting" || record === "retargeted" || record === "matching"
+            ? "worker"
+            : "gateway",
+      },
+    };
     const prepare = createRequiredWorkerSessionPreparation({
       getConfig: config.getRuntimeConfig,
       placements,
@@ -776,7 +798,14 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
           record === "missing" || record === "unallocated"
             ? undefined
             : {
-                state: "destroyed",
+                state: record === "released" ? "failed" : "destroyed",
+                leaseId: null,
+                nodeDeviceId:
+                  record === "released"
+                    ? null
+                    : record === "conflicting"
+                      ? "original-node"
+                      : device,
                 profileId: record === "different" ? "original-profile" : "dedicated-native",
                 providerId: "device",
                 profileSnapshot,
@@ -787,16 +816,26 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
     });
     try {
-      if (record === "matching" || record === "unallocated") {
+      if (record === "matching" || record === "unallocated" || repair) {
         await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toBe(
           reached,
         );
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
             profileId: "dedicated-native",
-            ...(record === "matching"
-              ? { inheritedProfile: { providerId: "device", profileSnapshot } }
-              : {}),
+            ...(record === "unallocated"
+              ? {}
+              : {
+                  inheritedProfile: {
+                    providerId: "device",
+                    profileSnapshot: repair
+                      ? {
+                          install: "bundle",
+                          settings: { device: "new-node", inference: "gateway" },
+                        }
+                      : profileSnapshot,
+                  },
+                }),
           }),
           expect.any(Function),
           expect.any(Function),
@@ -806,6 +845,14 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
         if (record === "unallocated") {
           expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty("inheritedProfile");
         }
+      } else if (record === "retargeted" || record === "conflicting") {
+        await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
+          record === "conflicting"
+            ? "repair the recorded device identity"
+            : "Gateway inference on the original device",
+        );
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(placements.get(identity.sessionId)).toEqual(failed);
       } else {
         await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
           record === "missing"

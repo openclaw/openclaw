@@ -25,6 +25,8 @@ import type { WorkerInstallationArtifact } from "./bundle.js";
 import { normalizeWorkerDesktopEndpoint } from "./desktop-endpoint.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
+import { workerInferencePlacement } from "./inference-placement.js";
+import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { normalizeWorkerSshEndpoint } from "./store-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
@@ -43,6 +45,46 @@ export function snapshotWorkerAllocationProfile(profile: CloudWorkerProfileConfi
     settings: requireWorkerProfile(profile.settings ?? {}),
     ...(profile.workspaceDurability ? { workspaceDurability: profile.workspaceDurability } : {}),
   };
+}
+
+export function resolveWorkerRetryProfile(
+  environment: WorkerEnvironmentPlacementFacts,
+  options: {
+    configured?: CloudWorkerProfileConfig;
+    requiredProfile?: string;
+  },
+): WorkerProfile {
+  const { profileId, providerId, profileSnapshot, nodeDeviceId } = environment;
+  const { configured, requiredProfile } = options;
+  // This release still supports worker-local inference. An unspecified preference
+  // must not replace the recorded profile during recovery.
+  if (
+    configured?.settings?.inference !== "gateway" ||
+    workerInferencePlacement(environment) !== "worker"
+  ) {
+    return profileSnapshot;
+  }
+  const settings = profileSnapshot.settings;
+  const recordedDevice =
+    isRecord(settings) && typeof settings.device === "string" ? settings.device.trim() : undefined;
+  if (!recordedDevice || (nodeDeviceId !== null && nodeDeviceId !== recordedDevice)) {
+    throw new Error(
+      "This session's worker-local inference placement has a missing or inconsistent device binding. Ask an operator to repair the recorded device identity before retrying.",
+    );
+  }
+  const configuredDevice = configured.settings.device;
+  if (
+    normalizeCapabilityProviderId(configured.provider) === providerId &&
+    typeof configuredDevice === "string" &&
+    configuredDevice.trim() === recordedDevice
+  ) {
+    return structuredClone(snapshotWorkerAllocationProfile(configured));
+  }
+  throw new Error(
+    requiredProfile === profileId
+      ? `This session was placed with worker-local inference. Ask an operator to configure required profile "${profileId}" for Gateway inference on the original device, then retry.`
+      : `This session was placed with worker-local inference. Dispatch it to another cloud device or run it on the Gateway; an operator can switch profile "${profileId}" to Gateway inference.`,
+  );
 }
 
 export function readWorkerProfileSelection(snapshot: WorkerProfile): {
