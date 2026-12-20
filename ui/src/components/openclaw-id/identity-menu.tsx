@@ -1,5 +1,6 @@
 import { createMemo, createSignal, onSettled, refresh } from "solid-js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
+import { usesMembership } from "../../lib/openclaw-id/membership.ts";
 import type {
   OpenClawIdPeopleLink,
   OpenClawIdPublication,
@@ -44,8 +45,8 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     if (
       !owner ||
       !current?.channel ||
-      current.connection?.kind === "member" ||
       current.link.rootPub ||
+      (current.link.version === 2 && !current.link.linked) ||
       current.status.state === "off"
     ) {
       return null;
@@ -68,7 +69,19 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
   const publication = createMemo(() => {
     const owner = connection();
     const current = status();
-    if (!owner || current?.channel !== "local_operator" || !current.owner || !current.link.linked) {
+    if (!owner || current?.channel !== "local_operator") {
+      return null;
+    }
+    if (current.link.version === 2) {
+      const refreshLink: GatewayEventListener = ({ event }) => {
+        if (event === "openclawId.people.changed") {
+          void refresh(status);
+        }
+      };
+      onSettled(() => context.gateway.subscribeEvents(refreshLink));
+      return null;
+    }
+    if (!current.owner || !current.link.linked || usesMembership(current.link)) {
       return null;
     }
     const read = createMemo<OpenClawIdPublication | null>(

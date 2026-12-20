@@ -42,6 +42,7 @@ import {
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import type { RequestContextObservation } from "./preemptive-compaction.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import {
@@ -116,7 +117,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
-  ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
+  ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   persistToolResultProjections: () => Promise<void>;
   recordPrepWait?: (name: string, startedAt: number) => void;
   startProviderRequestPreparation?: () => void;
@@ -216,7 +217,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
           if (tokenPressureStartedAt !== undefined) {
             recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
           }
-          const requestAnchor = foregroundRequest
+          const observation = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
             : undefined;
           assertRequestCurrent();
@@ -239,8 +240,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 model,
                 context,
                 options,
-                requestAnchor,
+                observation?.previousRequest,
                 fixedTokenPressure,
+                observation?.projectedPressure,
                 assembledView,
               );
               assertRequestCurrent();

@@ -1592,6 +1592,78 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     }
   });
 
+  it.each([
+    { mixed: false, capable: false },
+    { mixed: true, capable: false },
+    { mixed: false, capable: true },
+    { mixed: true, capable: true },
+  ])(
+    "routes native recording steering by actual backend support (image: $mixed, capable: $capable)",
+    async ({ mixed, capable }) => {
+      const { send, respond } = await createSqliteChatRequest("openclaw-audio-cli-steer-");
+      mockState.config.gateway = { controlUi: { experimental: { audioRecordings: true } } };
+      mockState.finalText = "accepted";
+      mockState.modelCatalog = [
+        {
+          provider: TEST_TOOL_AUTHORITY_ROUTE.provider,
+          id: TEST_TOOL_AUTHORITY_ROUTE.model,
+          name: "Audio",
+          api: "openai-responses",
+          input: ["text", "image", "audio"],
+        },
+      ];
+      const clip = {
+        type: "native-audio",
+        mimeType: "audio/wav",
+        fileName: "clip.wav",
+        content: "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA",
+      };
+      setSavedMediaResults(["/tmp/clip.wav", "audio/wav", "clip.wav"]);
+      const queueMessage = vi.fn(
+        async (_text: string, _options?: ReplyBackendQueueMessageOptions) => {},
+      );
+      const operation = beginActiveReplyOperation({
+        bindToolAuthority: true,
+        originatingLeafEntryId: null,
+        backend: {
+          ...createChatDirectiveReplyBackend({
+            runId: capable ? "native-active" : "cli-fallback",
+            supportsQueueMessageImages: true,
+            queueMessage,
+          }),
+          kind: capable ? "embedded" : "cli",
+          supportsQueueMessageAudio: capable,
+        },
+      });
+      try {
+        await send({
+          idempotencyKey: "audio-cli-steer",
+          message: "What is making this sound?",
+          requestParams: {
+            queueMode: "steer",
+            attachments: mixed ? [clip, createImageAttachment()] : [clip],
+          },
+        });
+        if (capable) {
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(queueMessage.mock.calls[0]?.[1]?.media).toContainEqual(
+            expect.objectContaining({ nativeAudio: true, contentType: "audio/wav" }),
+          );
+          expect(mockState.lastDispatchCtx).toBeUndefined();
+          return;
+        }
+        expect(queueMessage).not.toHaveBeenCalled();
+        expect(lastRespondCall(respond)?.[0]).toBe(true);
+        expect(mockState.lastMessageInjectionDisposition).toBe("rejected");
+        expect(mockState.lastDispatchCtx?.media).toContainEqual(
+          expect.objectContaining({ nativeAudio: true, contentType: "audio/wav" }),
+        );
+      } finally {
+        operation.complete();
+      }
+    },
+  );
+
   it("records accepted steering once across transcript, hooks, audit, and finalization", async () => {
     const { context, send } = await createSqliteChatRequest("openclaw-chat-send-steer-accounting-");
     mockState.hasMessageReceivedHooks = true;

@@ -245,7 +245,7 @@ export class TranscriptsStore {
   }
 
   async readLibraryEntry(params: Parameters<typeof read.readTranscriptLibraryEntry>[1]) {
-    return this.readWorker("transcripts.libraryEntry", { params });
+    return createTranscriptStoreOperation(this.databaseOptions).libraryEntry(params);
   }
 
   async streamExport(
@@ -347,7 +347,9 @@ export class TranscriptsStore {
     ) {
       return structuredClone(transcriptListCache.page);
     }
-    const page = await operation.read("transcripts.readEntries", { params: options });
+    const page = writeToken
+      ? await operation.readEntries(options)
+      : await operation.read("transcripts.readEntries", { params: options });
     if (writeToken) {
       transcriptListCache = { key, writeToken, page: structuredClone(page) };
     }

@@ -107,6 +107,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
   root: string;
   baseCommit: string;
   retainedCommit?: string;
+  fastLocalPack?: boolean;
   idleIoPriority?: boolean;
   temporaryRoot: string;
   outputPackPath?: string;
@@ -171,23 +172,45 @@ export async function prepareWorkerWorkspaceGitPack(params: {
       });
       await fsp.appendFile(objectListPath, `${baseCommit}\n`);
     }
-    await runWorkspaceInventoryCommandToFile({
-      idleIoPriority: params.idleIoPriority,
-      argv: [
-        "git",
-        "-C",
-        root,
-        "pack-objects",
-        "--stdout",
-        ...(retainedCommit ? ["--revs", "--thin", "--shallow", "--delta-base-offset"] : []),
-      ],
-      inputPath: objectListPath,
-      baseEnv: params.baseEnv,
-      outputPath: packPath,
-      signal,
-      timeoutMs: GIT_TIMEOUT_MS,
-      maxOutputBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
-    });
+    const runPackObjects = (fast: boolean) =>
+      runWorkspaceInventoryCommandToFile({
+        idleIoPriority: params.idleIoPriority,
+        argv: [
+          "git",
+          "-C",
+          root,
+          ...(fast ? ["-c", "pack.compression=1"] : []),
+          "pack-objects",
+          "--stdout",
+          ...(retainedCommit
+            ? ["--revs", "--thin", "--shallow", "--delta-base-offset"]
+            : fast
+              ? ["--window=0", "--no-reuse-delta"]
+              : []),
+        ],
+        inputPath: objectListPath,
+        baseEnv: params.baseEnv,
+        outputPath: packPath,
+        signal,
+        timeoutMs: GIT_TIMEOUT_MS,
+        maxOutputBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
+      });
+    const useFastLocalPack = !retainedCommit && params.fastLocalPack === true;
+    try {
+      await runPackObjects(useFastLocalPack);
+    } catch (error) {
+      if (
+        !useFastLocalPack ||
+        signal.aborted ||
+        !(error instanceof Error) ||
+        error.name !== "WorkerWorkspacePreflightError" ||
+        !error.message.includes("exceeds the")
+      ) {
+        throw error;
+      }
+      await fsp.rm(packPath, { force: true });
+      await runPackObjects(false);
+    }
     return packPath;
   } catch (error) {
     await fsp.rm(objectListPath, { force: true });

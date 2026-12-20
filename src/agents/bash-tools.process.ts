@@ -267,6 +267,11 @@ export async function awaitRunJob(
         (session) => !session.exited || session.finalizing,
       );
       if (exited().length === 0 && running.length > 0 && !signal?.aborted) {
+        for (const session of running) {
+          if (!session.exited && isWritableStdin(session.stdin)) {
+            session.stdin.end();
+          }
+        }
         await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
       }
     } finally {

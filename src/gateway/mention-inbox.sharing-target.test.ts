@@ -1,8 +1,9 @@
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
@@ -166,7 +167,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
         registerSessionAutomationSource({ getJobs: () => jobs, getDefaultAgentId: () => "main" });
         expect(sessionHasAutomation(SESSION_KEY, cfg, "main")).toBe(false);
       }
-      const prepared = createDeferred();
+      const prepared = createTestCheckpoint();
       const release = createDeferred();
       const commit = mentionWorker.commitMentionChanges;
       const guard = vi.fn<() => void>();
@@ -182,11 +183,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
       const owner = Symbol("mention-presentation");
       const target = { key: SESSION_KEY, agentId: "main" };
       try {
-        await awaitGateBeforeSettlement(
-          prepared.promise,
-          dismissal,
-          "Dismissal did not prepare its commit authority",
-        );
+        await prepared.waitBefore(dismissal, "Dismissal did not prepare its commit authority");
         if (publication === "activity summary") {
           setSessionActivitySummaryState(target, owner, {
             sessionId: SESSION_ID,

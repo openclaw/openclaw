@@ -25,6 +25,11 @@ targets already retained by the lane need no worker cleanup request. Family
 discovery still closes unretained siblings; revocation, native-close qualification,
 worker retirement, and admission byte accounting keep their existing owners.
 
+Subagent registry writes obtain their initial host grant before opening the native
+write transaction. The FIFO row owner and write-ID sequence remain authoritative;
+terminal-event admission and the final commit grant stay inside the transaction.
+The initial host admission wait therefore does not hold the native writer.
+
 Plugin model catalog publication uses the agent database writer queue. Credential
 cleanup joins those same queues before inspecting candidate catalogs, so an earlier
 publication settles before a clean-catalog decision. Later publications revalidate
@@ -5949,11 +5954,14 @@ Physical page reclamation releases the session writer permit between vacuum unit
 so queued foreground writers receive their FIFO turn before the next unit. Each
 connection starts with eight-page units and adjusts toward a 25 ms hold target,
 capped at 512 pages. Periodic and cold reclamation retain their existing total
-page budgets. Archive selection, file
-removal, and row deletion retain their existing shared permit, with disk pressure
-rechecked after admission. Page limits do not bound checkpoint copying or storage
-latency. Slow transaction diagnostics include commit and rollback time on both
-the main thread and workers, naming the database and operation when supplied.
+page budgets. Cold maintenance counts time in the writer queue against its
+one-second budget. When the writer becomes available, an expired request skips
+the checkpoint and vacuum. A later pass can reclaim the remaining pages.
+Archive selection, file removal, and row deletion keep their shared permit.
+Disk pressure is rechecked after admission. Page limits do not bound checkpoint
+copying or storage latency. Slow transaction diagnostics include commit and
+rollback time on both the main thread and workers, naming the database and
+operation when supplied.
 
 Session upstream-link adoption and native initialization writes use the existing
 shared-state writer. Callers capture the physical store and input before yielding;

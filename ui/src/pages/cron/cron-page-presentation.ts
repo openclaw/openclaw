@@ -187,7 +187,9 @@ export function createCronPresentation(deps: CronPresentationDeps) {
           ...options,
           onDefinitionChanged(job) {
             if (
-              deps.readingJob() &&
+              (deps.readingJob() ||
+                job.pendingOwnerProfileId ||
+                current.cronEditingJob?.pendingOwnerProfileId) &&
               !current.cronFormEditedFields.size &&
               !isCronMutationBlocked(current, job.id)
             ) {
