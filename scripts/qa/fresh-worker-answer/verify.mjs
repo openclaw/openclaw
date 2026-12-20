@@ -16,13 +16,17 @@ function incomplete(reason) {
 }
 
 function requireEvidence(condition, reason) {
-  if (!condition) throw new Error(reason);
+  if (!condition) {
+    throw new Error(reason);
+  }
 }
 
 function readStreams(stdout) {
   const streams = new Map();
   for (const line of stdout.split(/\r?\n/)) {
-    if (!line.startsWith(marker)) continue;
+    if (!line.startsWith(marker)) {
+      continue;
+    }
     const part = JSON.parse(line.slice(marker.length));
     requireEvidence(
       arms.includes(part?.arm) &&
@@ -52,7 +56,7 @@ function readStreams(stdout) {
     const stream = streams.get(key);
     requireEvidence(stream && stream.parts.size === stream.total, "incomplete-stream:" + key);
     const encoded = Array.from(stream.parts)
-      .sort(([a], [b]) => a - b)
+      .toSorted(([a], [b]) => a - b)
       .map(([, s]) => s)
       .join("");
     const data = Buffer.from(encoded, "base64");
@@ -102,10 +106,16 @@ function checkArmFiles(arm, files) {
 }
 
 function checkRunner(r) {
-  if (r?.sourcePin !== PIN) return incomplete("unbound-runtime-pin");
+  if (r?.sourcePin !== PIN) {
+    return incomplete("unbound-runtime-pin");
+  }
   for (const name of ["selectorExit", "launcherExit", "supervisorExit"]) {
-    if (!Number.isSafeInteger(r[name])) return incomplete("unknown:" + name);
-    if (r[name] !== 0) return { ...incomplete("unqualified-exit:" + name), actual: r[name] };
+    if (!Number.isSafeInteger(r[name])) {
+      return incomplete("unknown:" + name);
+    }
+    if (r[name] !== 0) {
+      return { ...incomplete("unqualified-exit:" + name), actual: r[name] };
+    }
   }
   if (
     typeof r.containerName !== "string" ||
@@ -115,8 +125,13 @@ function checkRunner(r) {
   ) {
     return incomplete("unknown-final-absence");
   }
-  if (r.finalExists.exit === 0) return incomplete("container-still-present");
-  if (r.finalExists.exit !== 1) return incomplete("unknown-final-absence");
+  if (r.finalExists.exit === 0) {
+    return incomplete("container-still-present");
+  }
+  if (r.finalExists.exit !== 1) {
+    return incomplete("unknown-final-absence");
+  }
+  return undefined;
 }
 
 export function reviewFreshWorkerAnswerFiles(control, replacement) {
@@ -124,7 +139,9 @@ export function reviewFreshWorkerAnswerFiles(control, replacement) {
   try {
     checkArmFiles("control", control);
     checkArmFiles("replacement", replacement);
-    if (pair.status === "REJECTED_EXPORT") return { ...pair, exitCode: 1 };
+    if (pair.status === "REJECTED_EXPORT") {
+      return { ...pair, exitCode: 1 };
+    }
     if (pair.status !== "CONSISTENT_EXPORT_ONLY") {
       return { ...incomplete(pair.reason ?? "unqualified-arm-exports"), arms: pair.arms };
     }
@@ -146,8 +163,9 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
     !invocationId.test(runner.nativeRunId ?? "") ||
     runner.file !== file ||
     runner.title !== title
-  )
+  ) {
     return incomplete("unbound-invocation-or-case");
+  }
   const runtime = checkRunner(runner);
   let observations;
   try {
@@ -160,7 +178,9 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
     const results = observations.arms ?? [];
     const wrongAnswer = (a) =>
       a.status === "REJECTED_EXPORT" &&
-      ["wrong-B-terminal-answer", "wrong-B-active-answer"].includes(a.detail?.type);
+      ["missing-B-terminal", "wrong-B-terminal-answer", "wrong-B-active-answer"].includes(
+        a.detail?.type,
+      );
     const wrong = results.find(wrongAnswer);
     const boundArms =
       results.length === 2 &&
@@ -192,7 +212,9 @@ export function verifyFreshWorkerAnswer(stdoutBytes, runner) {
     }
     return incomplete("unqualified-contradiction");
   }
-  if (observations.exitCode !== 0) return { ...observations, ...(runtime && { runtime }) };
+  if (observations.exitCode !== 0) {
+    return { ...observations, ...(runtime && { runtime }) };
+  }
   return runtime ?? { status: "CONSISTENT_RECEIPTS_ONLY", exitCode: 0 };
 }
 

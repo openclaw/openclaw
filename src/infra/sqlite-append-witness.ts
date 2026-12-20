@@ -92,7 +92,9 @@ function meta(bus: SR01Bus) {
   return new Int32Array(bus.data, 0, SR01_HEADER);
 }
 function lost(bus: SR01Bus) {
-  Atomics.store(meta(bus), 1, 1);
+  const m = meta(bus);
+  Atomics.store(m, 1, 1);
+  if ("lane" in bus.plan && bus.plan.lane === "healthy-answer") Atomics.notify(m, 3);
 }
 function safely<T>(bus: SR01Bus, fn: () => T): T | undefined {
   try {
@@ -186,7 +188,8 @@ function ready(bus: SR01Bus, role: "gateway" | "shared-host" | "thread") {
   });
 }
 export function sr01SubscribeHost(bus: SR01Bus) {
-  if (!validSR01Bus(bus) || local.host) throw new Error("invalid or busy QA witness");
+  if (!validSR01Bus(bus) || local.host || answers.carrier)
+    throw new Error("invalid or busy QA witness");
   const source = ready(bus, "gateway");
   if (!source) throw new Error("no local witness readiness");
   local.host = source;
@@ -198,7 +201,7 @@ export function sr01WriterEndpoint(shared: boolean, offered?: unknown, existing?
   if (isMainThread) return;
   try {
     const value: unknown = offered ?? getEnvironmentData(SR01_KEY);
-    if (validSR01Bus(value) && !Atomics.load(meta(value), 2)) {
+    if ((validSR01Bus(value) || healthyBus(value)) && !Atomics.load(meta(value), 2)) {
       const host = sr01Read(value, 0);
       if (!host || host.kind !== "ready" || host.role !== "gateway" || !uuid(host.source)) return;
       if (existing && !Atomics.load(meta(existing.bus), 2)) {
@@ -212,12 +215,13 @@ export function sr01WriterEndpoint(shared: boolean, offered?: unknown, existing?
   } catch {
     /* A missing writer-ready record is not evidence. */
   }
+  return undefined;
 }
 export function sr01HostEnabled() {
   return local.host !== undefined;
 }
 export function sr01Offer() {
-  return local.host?.bus;
+  return local.host?.bus ?? answers.carrier;
 }
 
 function selected(plan: SR01Plan, msg: unknown) {
@@ -241,6 +245,7 @@ function selected(plan: SR01Plan, msg: unknown) {
     out.conversation.id === plan.room
   )
     return out.id;
+  return undefined;
 }
 
 // Sorted enumerable JSON data, including the entire content and details; no getter/toJSON calls.
@@ -281,6 +286,8 @@ function envelopeDigest(value: unknown): string {
     .update(JSON.stringify(canonicalEnvelope(value)))
     .digest("hex");
 }
+
+export { envelopeDigest as sr01EnvelopeDigest };
 
 function permittedStorage(snapshot: Record<string, unknown>, run: string) {
   const meta = snapshot.__openclaw;
@@ -533,6 +540,11 @@ export function sr01Enter(
   local.flight = undefined;
   safely(s.bus, () => {
     if (Atomics.load(meta(s.bus), 2) || !isRecord(raw) || !isRecord(raw.input)) return;
+    if (healthyBus(s.bus)) {
+      if (raw.type === "session.actor.appendTranscriptEvent")
+        local.flight = { source: s, actor, request, owner, control: true };
+      return; // A healthy bus never selects appendToolResult or opens its observer.
+    }
     const c = raw.input;
     if (!isRecord(c.append) || c.append.kind !== "metadata" || !isRecord(c.append.input)) return;
     const a = c.append.input;
@@ -630,6 +642,17 @@ export function sr01AfterGrant(
       (f.control ? "session.actor.appendTranscriptEvent" : "session.actor.appendToolResult")
     )
       return;
+    const healthy = healthyBus(f.source.bus);
+    const af = answers.flight;
+    if (
+      healthy &&
+      (!af ||
+        !af.healthy ||
+        af.s.source !== f.source.source ||
+        af.facts.actor !== f.actor ||
+        af.facts.request !== f.request)
+    )
+      return;
     const { owner, opened, granted } = read(),
       a = owner?.databaseIdentity,
       auth = owner?.executionAuthority;
@@ -640,7 +663,7 @@ export function sr01AfterGrant(
       !opened ||
       !granted ||
       !a ||
-      opened.identity !== f.source.bus.plan.mainFile ||
+      opened.identity !== (healthy ? af?.facts.mainFile : f.source.bus.plan.mainFile) ||
       !uuid(opened.incarnation) ||
       a.key !== "file:" + opened.identity ||
       a.birthtime !== opened.birthtime ||
@@ -662,6 +685,22 @@ export function sr01AfterGrant(
       generation: opened.incarnation,
       openedRole: "main",
     };
+    if (healthy && af) {
+      if (
+        !af.outer ||
+        af.db !== db ||
+        !af.tx ||
+        af.generation ||
+        af.applied ||
+        (af.requestedBirth !== undefined && af.requestedBirth !== opened.birthtime)
+      ) {
+        af.bad = true;
+        return;
+      }
+      af.generation = opened.incarnation;
+      afEmit(af, "granted", { openedRole: "main" });
+      return;
+    }
     if (f.control) {
       emit(
         f.source,
@@ -763,8 +802,17 @@ export function sr01Recovery(db: object, outcome: "auto-rollback" | "rollback" |
 
 // Independent, bounded, answer-only capture. Not registered as an F host or writer endpoint.
 // Its own header[3] counts dispatched execute/execute-start credits plus a close bit. No writer waits.
-export type SR01Answers = { bus: SR01Bus; key: string; digests: readonly string[] };
+export type SR01Answers = {
+  credit?: Readonly<{ actor: number; request: number; nonce: string; state: SharedArrayBuffer }>;
+  bus: SR01Bus;
+  key: string;
+  digests: readonly string[];
+  readyThrough?: number;
+  selectedReadySlot?: number;
+  selectedSource?: string;
+};
 type AF = {
+  healthy?: boolean;
   s: Source;
   facts: SR01Facts;
   requestedBirth?: string;
@@ -780,16 +828,354 @@ type AF = {
   bad?: boolean;
 };
 const answers = resolveGlobalSingleton(Symbol.for("openclaw.qa.sr01.answer-locals.v1"), () => ({
+  carrier: undefined as SR01Bus | undefined,
   offer: undefined as SR01Answers | undefined,
   flight: undefined as AF | undefined,
 }));
 const hash64 = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/u.test(v);
 const ANSWER_CLOSED = 0x40000000;
-export function srAnswerOffer() {
+// Empty tool selectors are deliberately INVALID for validSR01Bus/sr01SubscribeHost.
+function healthyBus(v: unknown): v is SR01Bus & { plan: SR01Plan & { lane: "healthy-answer" } } {
+  if (
+    !isRecord(v) ||
+    !isRecord(v.plan) ||
+    !(v.data instanceof SharedArrayBuffer) ||
+    v.data.byteLength !== SR01_HEADER * 4 + SR01_SLOTS * SR01_STRIDE
+  )
+    return false;
+  const p = v.plan;
+  return (
+    p.lane === "healthy-answer" &&
+    token(p.attempt) &&
+    uuid(p.nonce) &&
+    p.call === "" &&
+    p.account === "" &&
+    p.room === "" &&
+    hash64(p.controlAnswerDigest) &&
+    ((p.session === "" && p.mainFile === "") ||
+      (token(p.session) &&
+        typeof p.mainFile === "string" &&
+        /^\d{1,20}:\d{1,20}$/u.test(p.mainFile)))
+  );
+}
+
+const CREDIT_COUNT = ANSWER_CLOSED - 1;
+const ISSUED = 0,
+  ENTERED = 1,
+  RETIRING = 2,
+  RETIRED = 3;
+
+function creditCell(o: SR01Answers, actor: number, request: number) {
+  const c = o.credit;
+  if (
+    !c ||
+    c.actor !== actor ||
+    c.request !== request ||
+    c.nonce !== o.bus.plan.nonce ||
+    !(c.state instanceof SharedArrayBuffer) ||
+    c.state.byteLength !== Int32Array.BYTES_PER_ELEMENT
+  ) {
+    lost(o.bus);
+    return;
+  }
+  return new Int32Array(c.state);
+}
+
+function retireCredit(o: SR01Answers, cell: Int32Array, from: number) {
+  if (Atomics.compareExchange(cell, 0, from, RETIRING) !== from) return;
+  const m = meta(o.bus);
+  for (;;) {
+    const word = Atomics.load(m, 3);
+    if (word < 0 || (word & CREDIT_COUNT) === 0) {
+      lost(o.bus);
+      return;
+    }
+    if (Atomics.compareExchange(m, 3, word, word - 1) === word) break;
+  }
+  Atomics.store(cell, 0, RETIRED);
+  Atomics.notify(m, 3);
+}
+
+export function srAnswerNotEntered(o: SR01Answers | undefined, actor: number, request: number) {
+  if (!o?.credit) return;
+  const cell = creditCell(o, actor, request);
+  if (cell) retireCredit(o, cell, ISSUED);
+}
+
+export function srAnswerCheckTerminal(o: SR01Answers | undefined, actor: number, request: number) {
+  if (!o?.credit) return false;
+  const cell = creditCell(o, actor, request);
+  // A reply or a slot failure is not another writer completion.
+  if (cell && Atomics.load(cell, 0) === RETIRED) return true;
+  lost(o.bus);
+  return false;
+}
+
+export function srAnswerSlotLost(o: SR01Answers | undefined) {
+  if (o?.credit) lost(o.bus);
+}
+
+export function srAnswerAfterStop(o: SR01Answers | undefined, actor: number, request: number) {
+  if (!o?.credit) return;
+  const cell = creditCell(o, actor, request);
+  if (!cell) return;
+  const state = Atomics.load(cell, 0);
+  if (state === RETIRED) return;
+  lost(o.bus);
+  // Only called after confirmed retirement of this slot. A half-finished debit is never repeated.
+  if (state === ISSUED || state === ENTERED) retireCredit(o, cell, state);
+}
+
+export function srHealthyAnswerCarrier(attempt: string, key: string, digest: string) {
+  if (
+    !isMainThread ||
+    process.platform !== "linux" ||
+    !token(attempt) ||
+    !token(key) ||
+    !hash64(digest) ||
+    local.host ||
+    answers.offer ||
+    answers.carrier
+  )
+    throw new Error("unavailable healthy witness");
+  const plan = Object.freeze({
+    lane: "healthy-answer",
+    attempt,
+    session: "",
+    mainFile: "",
+    account: "",
+    room: "",
+    call: "",
+    nonce: randomUUID(),
+    controlAnswerDigest: digest,
+  });
+  const bus = { plan, data: new SharedArrayBuffer(SR01_HEADER * 4 + SR01_SLOTS * SR01_STRIDE) };
+  const host = ready(bus, "gateway");
+  if (!host || host.readySlot !== 0) throw new Error("no healthy Gateway readiness");
+  const m = meta(bus),
+    digests = Object.freeze([digest]);
+  answers.carrier = bus;
+  answers.offer = { bus, key, digests }; // Warming requests participate in in-flight accounting too.
+  let armRequested = false,
+    armed = false,
+    closed = false;
+  const snapshot = (n: number) =>
+    Array.from({ length: n }, (_, i) => {
+      const row = sr01Read(bus, i);
+      if (!row) throw new Error("arm-unpublished-slot");
+      return row;
+    });
+  return {
+    async arm(
+      session: string,
+      mainFile: string,
+      untilNs: string,
+      acknowledge: (cut: {
+        prefix: string;
+        count: number;
+        source: string;
+        readySlot: number;
+        routeSlot: number;
+        firstCount: number;
+        finalWord: number;
+        cutNs: string;
+        tid: number;
+        taskBirth: string;
+        nodeThreadId: number;
+        processBirth: string;
+        boot: string;
+        pidNs: string;
+        mountNs: string;
+      }) => void,
+    ) {
+      if (
+        closed ||
+        armRequested ||
+        armed ||
+        answers.carrier !== bus ||
+        !token(session) ||
+        !/^\d{1,20}:\d{1,20}$/u.test(mainFile)
+      )
+        throw new Error("arm-state-or-input");
+      armRequested = true;
+      if (typeof untilNs !== "string" || !/^[1-9]\d{0,19}$/u.test(untilNs))
+        throw new Error("arm-clock-invalid");
+      const end = BigInt(untilNs);
+      if (end - process.hrtime.bigint() > 160_000_000_000n) throw new Error("arm-clock-invalid");
+      const readWord = () => {
+        const word = Atomics.load(m, 3);
+        if (closed || answers.carrier !== bus || Atomics.load(m, 2) || (word & ANSWER_CLOSED) !== 0)
+          throw new Error("arm-ledger-closed");
+        if (Atomics.load(m, 1) || word < 0) throw new Error("arm-ledger-loss");
+        return word;
+      };
+      let firstCount: number | undefined;
+      for (;;) {
+        const word = readWord();
+        firstCount ??= word & CREDIT_COUNT;
+        const left = end - process.hrtime.bigint();
+        if (left <= 0n)
+          throw new Error(word & CREDIT_COUNT ? "arm-drain-unconfirmed" : "arm-work-deadline");
+        if ((word & CREDIT_COUNT) === 0) break;
+        const wake = Atomics.waitAsync(m, 3, word, Number(left) / 1e6);
+        // Loss uses a separate latch; recheck it after registration to cover notify-before-wait.
+        try {
+          readWord();
+        } catch (error) {
+          if (wake.async) Atomics.notify(m, 3);
+          throw error;
+        }
+        if (wake.async) await wake.value;
+      }
+      // No await from this fresh prefix through publication and ACK enqueue. Only the
+      // Gateway isolate issues healthy offers; worker isolates can only finish their existing tickets.
+      const n = Atomics.load(m, 0);
+      if (n < 2) throw new Error("arm-no-writer");
+      if (n >= 32) throw new Error("arm-slot-cap");
+      const prefix = snapshot(n);
+      if (prefix.some((row) => row.kind !== "ready" && row.kind !== "endpoint-target"))
+        throw new Error("arm-prefix-kind");
+      const readyRows = prefix.filter((row) => row.kind === "ready");
+      const routes = prefix.filter((row) => row.kind === "endpoint-target");
+      const route = routes[0];
+      // One completed empty-session creation, not a census of plausible writers.
+      if (!route || routes.length === 0) throw new Error("arm-route-missing");
+      if (routes.length !== 1) throw new Error("arm-route-competing");
+      if (route.operation !== "creation-replace") throw new Error("arm-route-operation");
+      if (route.key !== key) throw new Error("arm-route-key");
+      if (route.session !== session) throw new Error("arm-route-session");
+      if (route.mainFile !== mainFile) throw new Error("arm-route-file");
+      if (
+        !uuid(route.source) ||
+        typeof route.readySlot !== "number" ||
+        !Number.isSafeInteger(route.readySlot) ||
+        typeof route.seq !== "number" ||
+        route.readySlot <= 0 ||
+        route.readySlot >= route.seq ||
+        typeof route.actor !== "number" ||
+        !Number.isSafeInteger(route.actor) ||
+        route.actor < 0 ||
+        typeof route.request !== "number" ||
+        !Number.isSafeInteger(route.request) ||
+        route.request < 0
+      )
+        throw new Error("arm-route-identity");
+      if (new Set(readyRows.map((row) => row.source)).size !== readyRows.length)
+        throw new Error("arm-source-competing");
+      const selected = prefix[route.readySlot];
+      if (
+        !selected ||
+        selected.kind !== "ready" ||
+        selected.seq !== route.readySlot ||
+        (selected.role !== "thread" && selected.role !== "shared-host") ||
+        selected.source !== route.source
+      )
+        throw new Error("arm-ready-mismatch");
+      const gateway = prefix[0];
+      if (
+        !gateway ||
+        gateway.kind !== "ready" ||
+        gateway.role !== "gateway" ||
+        gateway.pid !== process.pid ||
+        selected.pid !== gateway.pid ||
+        typeof selected.processBirth !== "string" ||
+        !/^[1-9][0-9]*$/u.test(selected.processBirth) ||
+        selected.processBirth !== gateway.processBirth ||
+        typeof selected.tid !== "number" ||
+        !Number.isSafeInteger(selected.tid) ||
+        selected.tid <= 0 ||
+        selected.tid === selected.pid ||
+        typeof selected.taskBirth !== "string" ||
+        !/^[1-9][0-9]*$/u.test(selected.taskBirth) ||
+        typeof selected.nodeThreadId !== "number" ||
+        !Number.isSafeInteger(selected.nodeThreadId) ||
+        selected.nodeThreadId <= 0 ||
+        !uuid(selected.boot) ||
+        selected.boot !== gateway.boot ||
+        typeof selected.pidNs !== "string" ||
+        !/^pid:\[\d+\]$/u.test(selected.pidNs) ||
+        selected.pidNs !== gateway.pidNs ||
+        typeof selected.mountNs !== "string" ||
+        !/^mnt:\[\d+\]$/u.test(selected.mountNs) ||
+        selected.mountNs !== gateway.mountNs
+      )
+        throw new Error("arm-ready-mismatch");
+      const prefixSha256 = createHash("sha256").update(JSON.stringify(prefix)).digest("hex");
+      const finalWord = readWord(),
+        cut = process.hrtime.bigint();
+      if (finalWord !== 0 || firstCount === undefined || Atomics.load(m, 0) !== n)
+        throw new Error("arm-boundary-changed");
+      if (cut >= end) throw new Error("arm-work-deadline");
+      const scoped = { data: bus.data, plan: Object.freeze({ ...plan, session, mainFile }) };
+      armed = true;
+      answers.offer = {
+        bus: scoped,
+        key,
+        digests,
+        readyThrough: n - 1,
+        selectedSource: route.source,
+        selectedReadySlot: route.readySlot,
+      };
+      acknowledge({
+        prefix: prefixSha256,
+        count: n,
+        source: route.source,
+        readySlot: route.readySlot,
+        routeSlot: route.seq,
+        firstCount,
+        finalWord,
+        cutNs: cut.toString(),
+        tid: selected.tid,
+        taskBirth: selected.taskBirth,
+        nodeThreadId: selected.nodeThreadId,
+        processBirth: selected.processBirth,
+        boot: selected.boot,
+        pidNs: selected.pidNs,
+        mountNs: selected.mountNs,
+      });
+    },
+    close() {
+      if (closed || answers.carrier !== bus) throw new Error("healthy seal reused");
+      closed = true;
+      answers.offer = undefined;
+      answers.carrier = undefined;
+      const pending = Atomics.or(m, 3, ANSWER_CLOSED);
+      Atomics.store(m, 2, 1);
+      Atomics.notify(m, 3);
+      const n = Atomics.load(m, 0);
+      if (!armed || pending !== 0 || n < 2 || n > 32 || Atomics.load(m, 1))
+        throw new Error("incomplete healthy seal");
+      const rows = snapshot(n);
+      if (Atomics.load(m, 0) !== n || Atomics.load(m, 1)) throw new Error("changed healthy seal");
+      return { complete: true, count: n, rows };
+    },
+  };
+}
+export function srAnswerOffer(actor: number, request: number) {
   const o = answers.offer;
   if (!o) return;
-  const m = meta(o.bus),
-    prev = Atomics.add(m, 3, 1);
+  const m = meta(o.bus);
+  if (answers.carrier && healthyBus(o.bus)) {
+    const copy: SR01Answers = {
+      ...o,
+      credit: {
+        actor,
+        request,
+        nonce: o.bus.plan.nonce,
+        state: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+      },
+    };
+    for (;;) {
+      const word = Atomics.load(m, 3);
+      if ((word & ANSWER_CLOSED) !== 0) return;
+      if (word < 0 || (word & CREDIT_COUNT) === CREDIT_COUNT) {
+        lost(o.bus);
+        return;
+      }
+      if (Atomics.compareExchange(m, 3, word, word + 1) === word) return copy;
+    }
+  }
+  const prev = Atomics.add(m, 3, 1);
   if (prev < 0 || (prev & ANSWER_CLOSED) !== 0) {
     Atomics.sub(m, 3, 1);
     return;
@@ -823,6 +1209,7 @@ export function srAnswerOpen(plan: SR01Plan, key: string, digests: readonly stri
         return Buffer.from(new Uint8Array(bus.data, SR01_HEADER * 4 + i * SR01_STRIDE, n)).toString(
           "utf8",
         );
+      return undefined;
     },
     close() {
       if (answers.offer === offer) answers.offer = undefined;
@@ -855,21 +1242,104 @@ export function srAnswerEnter(
     answers.flight = previous;
   };
   if (!offer) return restore;
+  const b = offer.bus;
+  let cell: Int32Array | undefined;
+  const restoreClaim = () => {
+    restore();
+    if (cell) retireCredit(offer, cell, ENTERED);
+  };
   try {
+    const healthy = healthyBus(b);
+    if (healthy) {
+      const c = creditCell(offer, actor, request);
+      if (!c || Atomics.compareExchange(c, 0, ISSUED, ENTERED) !== ISSUED) {
+        lost(b);
+        return restore;
+      }
+      cell = c;
+    }
     if (
-      !validSR01Bus(offer.bus) ||
+      (!healthy && !validSR01Bus(b)) ||
       !token(offer.key) ||
       !Array.isArray(offer.digests) ||
-      offer.digests.length !== 3
-    )
-      return restore;
+      offer.digests.length !== (healthy ? 1 : 3) ||
+      (!healthy && offer.credit)
+    ) {
+      if (healthy || offer.credit) lost(b);
+      return restoreClaim;
+    }
   } catch {
-    return restore;
+    if (cell) lost(b);
+    return restoreClaim;
   }
-  const b = offer.bus,
-    m = meta(b);
+  const m = meta(b);
   let thisFlight: AF | undefined;
+  let warmReturn: ((returned: boolean, outcome: unknown) => void) | undefined;
   safely(b, () => {
+    if (healthyBus(b) && offer.readyThrough === undefined) {
+      // Observe the already-required empty-session creation. No additional database request.
+      if (
+        !readySource ||
+        readySource.readySlot === undefined ||
+        !healthyBus(readySource.bus) ||
+        readySource.bus.plan.nonce !== b.plan.nonce ||
+        sr01Read(readySource.bus, 0)?.source !== sr01Read(b, 0)?.source ||
+        !isRecord(raw) ||
+        raw.type !== "session.entries.replace" ||
+        !isRecord(raw.input)
+      )
+        return;
+      const init = raw.input.initializeTranscript,
+        replacements = raw.input.replacements;
+      if (!isRecord(init) || init.sessionKey !== offer.key) return;
+      const item =
+        Array.isArray(replacements) && replacements.length === 1 ? replacements[0] : undefined;
+      if (
+        !token(init.sessionId) ||
+        !isRecord(item) ||
+        item.sessionKey !== init.sessionKey ||
+        !isRecord(item.entry) ||
+        item.entry.sessionId !== init.sessionId
+      ) {
+        lost(b);
+        return;
+      }
+      const key = init.sessionKey,
+        session = init.sessionId,
+        source = readySource.source,
+        readySlot = readySource.readySlot;
+      warmReturn = (returned, value) => {
+        if (!returned || !isRecord(value) || !isRecord(value.publication)) {
+          lost(b);
+          return;
+        }
+        const pub = value.publication;
+        const entry: unknown = pub.current instanceof Map ? pub.current.get(key) : undefined;
+        if (
+          pub.kind !== "session-entry-replacements" ||
+          !(pub.previous instanceof Map) ||
+          pub.previous.has(key) ||
+          !isRecord(entry) ||
+          entry.sessionId !== session ||
+          !isRecord(pub.source) ||
+          typeof pub.source.identity !== "string" ||
+          !/^\d{1,20}:\d{1,20}$/u.test(pub.source.identity)
+        ) {
+          lost(b);
+          return;
+        }
+        emit({ bus: b, source }, "endpoint-target", {
+          operation: "creation-replace",
+          key,
+          session,
+          mainFile: pub.source.identity,
+          readySlot,
+          actor,
+          request,
+        });
+      };
+      return;
+    }
     if (
       Atomics.load(m, 2) ||
       !isRecord(raw) ||
@@ -921,7 +1391,10 @@ export function srAnswerEnter(
       return;
     const digest = createHash("sha256").update(msg.content[0].text, "utf8").digest("hex"),
       i = offer.digests.indexOf(digest);
-    if (i < 0) return;
+    if (i < 0) {
+      if (healthyBus(b)) lost(b); // Another final assistant append in the armed session.
+      return;
+    }
     if (Atomics.load(m, 2)) {
       lost(b);
       return;
@@ -938,7 +1411,15 @@ export function srAnswerEnter(
       rr.kind !== "ready" ||
       rr.source !== readySource.source ||
       rr.attempt !== b.plan.attempt ||
-      readySource.bus.plan.mainFile !== b.plan.mainFile ||
+      (healthyBus(b)
+        ? !healthyBus(readySource.bus) ||
+          readySource.bus.plan.nonce !== b.plan.nonce ||
+          sr01Read(b, 0)?.source !== sr01Read(readySource.bus, 0)?.source ||
+          offer.readyThrough === undefined ||
+          readySource.readySlot! > offer.readyThrough ||
+          readySource.source !== offer.selectedSource ||
+          readySource.readySlot !== offer.selectedReadySlot
+        : readySource.bus.plan.mainFile !== b.plan.mainFile) ||
       rr.pid !== process.pid ||
       rr.nodeThreadId !== threadId ||
       (rr.role !== "thread" && rr.role !== "shared-host")
@@ -964,26 +1445,44 @@ export function srAnswerEnter(
       readySlot: readySource.readySlot!,
     };
     const f: AF = {
+      healthy: healthyBus(b),
       s: { bus: b, source: readySource.source },
-      facts,
+      facts: healthyBus(b) ? { ...facts, messageDigest: envelopeDigest(msg) } : facts,
       requestedBirth: typeof t.database.birthtime === "string" ? t.database.birthtime : undefined,
     };
     thisFlight = f;
     answers.flight = f;
     afEmit(f, "candidate");
   });
-  return () => {
+  return (returned?: boolean, outcome?: unknown) => {
     try {
+      if (warmReturn) safely(b, () => warmReturn!(returned === true, outcome));
       if (thisFlight)
         safely(b, () => {
           afEmit(thisFlight!, "end", {
             installed: thisFlight!.installed ? 1 : 0,
             bad: thisFlight!.bad ? 1 : 0,
+            ...(thisFlight!.healthy
+              ? {
+                  executeReturned: returned === true ? 1 : 0,
+                  outcome: !returned
+                    ? "threw"
+                    : !isRecord(outcome)
+                      ? "unknown"
+                      : outcome.kind === "committed"
+                        ? Object.hasOwn(outcome, "failure")
+                          ? "committed-failure"
+                          : "committed"
+                        : outcome.kind === "rolled-back"
+                          ? "rolled-back"
+                          : "unknown",
+                }
+              : {}),
           });
         });
     } finally {
-      answers.flight = previous;
-      Atomics.sub(m, 3, 1);
+      restoreClaim();
+      if (!cell) Atomics.sub(m, 3, 1); // separate legacy answer-only ledger
     }
   };
 }
@@ -1080,6 +1579,7 @@ export function srAnswerFresh(
     const opened = identity();
     if (
       opened.identity !== f.facts.mainFile ||
+      (f.healthy && f.generation !== opened.incarnation) ||
       !uuid(opened.incarnation) ||
       (f.requestedBirth !== undefined && f.requestedBirth !== opened.birthtime) ||
       (target.database.birthtime !== undefined && target.database.birthtime !== opened.birthtime)
@@ -1087,10 +1587,10 @@ export function srAnswerFresh(
       return;
     f.generation = opened.incarnation;
     f.applied = true;
-    afEmit(f, "fresh");
+    afEmit(f, "fresh", f.healthy ? { appended: 1 } : {});
     // Called from THIS staged state's actual commit() only. Do not use callback time for COMMIT.
-    return () =>
-      safely(f.s.bus, () => {
+    return () => {
+      return safely(f.s.bus, () => {
         if (f.bad || f.installed || answers.flight !== f || !db.isOpen || db.isTransaction) {
           f.bad = true;
           return;
@@ -1102,6 +1602,7 @@ export function srAnswerFresh(
         }
         afEmit(f, "installed", { nativeSlot: f.nativeSlot });
       });
+    };
   });
 }
 // Arm only the exact outer managed step. A savepoint release, ad-hoc SQL COMMIT, and another

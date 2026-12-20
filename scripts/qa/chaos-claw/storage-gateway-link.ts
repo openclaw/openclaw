@@ -865,9 +865,10 @@ export function createStorageGatewayLink(input: WriterLinkOptions) {
         must(
           selected.admission === match.pair.admission && selected.identity === match.pair.identity,
         );
+        must(who && digits(who.birth));
         state = "ready-F";
         control = match.proof;
-        return { ...control };
+        return { ...control, processBirth: who.birth };
       });
     },
     finishWriter() {

@@ -1,5 +1,6 @@
 """Fixed target-side job entry. Only the authenticated placement owner may dispatch this file."""
 from contextlib import contextmanager
+import ctypes
 import dataclasses
 import hashlib
 import importlib.util
@@ -117,6 +118,96 @@ class Job:
         self.qa_wait_attempted = False
         self.io_end = None
         self.in_receipt_io = False
+        self.exclusive_family = False
+        self.members = {}
+        self.member_fds = {}
+        self.family_error = None
+        self.qa_term_sent = False
+        self.family_terminal = None
+
+    def take_family_custody(self):
+        require(len(list(Path("/proc/self/task").iterdir()))==1 and
+                not Path("/proc/thread-self/children").read_text().split(), "bootstrap requires exclusive child custody")
+        require(ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0)==0, "cannot adopt orphaned job descendants")
+        self.exclusive_family=True
+
+    def sample_family(self):
+        """Walk pinned QA lineage and direct adoptions of the dedicated job, never the host process table."""
+        if self.qa is None or self.family_terminal is not None:
+            return
+        end=self.clock.end()
+        try:
+            with self.worker.until(end):
+                todo=[(pid,fd,"qa-descendant") for (pid,_),fd in self.member_fds.items()]
+                if self.qa_fd is not None:
+                    todo.append((self.qa.pid,self.qa_fd,"qa-descendant"))
+                if self.exclusive_family:
+                    todo.append((os.getpid(),None,"adopted-job-child"))
+                seen=set()
+                while todo:
+                    parent,pfd,source=todo.pop()
+                    if (parent,pfd) in seen or (pfd is not None and self.dead(pfd)):
+                        continue
+                    seen.add((parent,pfd))
+                    for listing in Path(f"/proc/{parent}/task").glob("*/children"):
+                        try: children=listing.read_text().split()
+                        except (FileNotFoundError,ProcessLookupError):continue
+                        for item in children:
+                            pid=int(item)
+                            if parent==os.getpid() and ((pid==self.qa.pid and self.qa.returncode is None) or
+                                                       (pid==self.child and self.wait is None)):
+                                continue
+                            try:
+                                pp,born=self.module.proc_info(pid)
+                                if pp!=parent or (pid,born) in self.members:continue
+                                fd=os.pidfd_open(pid)
+                                try:
+                                    if self.module.proc_info(pid)!=(pp,born) or (pfd is not None and self.dead(pfd)):
+                                        continue
+                                    key=(pid,born)
+                                    self.members[key]=dict(pid=pid,startTicks=born,observedParent=pp,source=source,
+                                                           wait=None,termAt=None,killAt=None)
+                                    self.member_fds[key]=fd; fd=None
+                                    todo.append((pid,self.member_fds[key],"qa-descendant" if source=="qa-descendant" else "owned-job-descendant"))
+                                finally:
+                                    if fd is not None:os.close(fd)
+                            except (FileNotFoundError,ProcessLookupError):continue
+                for key,fd in self.member_fds.items():
+                    row=self.members[key]
+                    if self.dead(fd) and row["wait"] is None:
+                        try:
+                            info=os.waitid(os.P_PIDFD,fd,os.WEXITED|os.WNOHANG)
+                        except ChildProcessError:
+                            continue  # Another parent owns the wait.
+                        if info is not None:
+                            row["wait"]={"siCode":info.si_code,"status":info.si_status}
+        except (OSError,ValueError) as exc:
+            self.family_error=type(exc).__name__
+            self.stop("QA family inventory incomplete")
+
+    def family_empty(self):
+        if any(not self.dead(fd) for fd in self.member_fds.values()):return False
+        if not self.exclusive_family:return True  # No authority over unrelated children in partial fixtures.
+        try:
+            with self.worker.until(self.clock.end()):
+                return not Path("/proc/thread-self/children").read_text().split()
+        except (OSError,ValueError) as exc:
+            self.family_error=type(exc).__name__
+            return False
+
+    def stop_family(self):
+        now=time.monotonic()
+        for key,fd in self.member_fds.items():
+            if time.monotonic()>=self.clock.end():break
+            if self.dead(fd):continue
+            row=self.members[key]
+            try:
+                if row["termAt"] is None:
+                    signal.pidfd_send_signal(fd,signal.SIGTERM);row["termAt"]=now
+                elif row["killAt"] is None and now-row["termAt"]>=3:
+                    signal.pidfd_send_signal(fd,signal.SIGKILL);row["killAt"]=now
+            except ProcessLookupError:pass
+            except OSError as exc:self.family_error=type(exc).__name__
 
     def stop(self, reason, at=None):
         at = time.monotonic() if at is None else at
@@ -148,6 +239,7 @@ class Job:
             else:self.last_peer_live=now
 
     def poll(self):
+        self.sample_family()
         self.observe_liveness()
         if self.child is not None and self.wait is None:
             pid,bits = os.waitpid(self.child, os.WNOHANG)
@@ -352,6 +444,7 @@ class Job:
         self.conn.close();self.conn=None
 
     def finish(self):
+        if self.family_terminal is not None:return
         # An unfinished exchange ends as unknown; let the producer publish blocked
         # without holding it at a socket read while we join the adapter.
         if self.conn is not None and not self.peer_done:
@@ -359,8 +452,16 @@ class Job:
         if self.qa is not None:
             while time.monotonic()<self.clock.end()-.65:
                 self.poll()
-                if self.qa.poll() is not None and (self.child is None or self.wait is not None):
-                    break
+                joined=self.qa.poll() is not None and (self.child is None or self.wait is not None)
+                if joined and self.family_empty():break
+                if joined:self.stop("QA family still present after direct waits")
+                if self.clock.first_stop() is not None:
+                    self.stop_family()
+                    if not self.qa_term_sent and self.qa_fd is not None and not self.dead(self.qa_fd):
+                        try:
+                            signal.pidfd_send_signal(self.qa_fd,signal.SIGTERM)
+                            self.qa_term_sent=True
+                        except ProcessLookupError:pass
                 time.sleep(max(0,min(.02,self.clock.end()-.65-time.monotonic())))
             for fd,live in ((self.child_fd,self.child is not None and self.wait is None),
                             (self.qa_fd,self.qa.poll() is None)):
@@ -370,11 +471,22 @@ class Job:
                     except ProcessLookupError:pass
             while time.monotonic()<self.clock.end():
                 self.poll()
-                if self.qa.poll() is not None and (self.child is None or self.wait is not None):break
+                if self.qa.poll() is not None and (self.child is None or self.wait is not None) and self.family_empty():break
+                self.stop_family()
                 time.sleep(min(.01,max(0,self.clock.end()-time.monotonic())))
             self.poll()
             try:self.save_wait()
             except (OSError,ValueError):self.stop("unable to retain adapter wait")
+        empty=self.family_empty()
+        joined=(self.qa is not None and self.qa.returncode is not None and
+                (self.child is None or self.wait is not None))
+        survivors=[dict(pid=k[0],startTicks=k[1]) for k,fd in self.member_fds.items() if not self.dead(fd)]
+        self.family_terminal={"exclusiveSubreaper":self.exclusive_family,"finalInventoryEmpty":empty,
+                              "confirmed":self.exclusive_family and joined and empty and not survivors and
+                              self.family_error is None and time.monotonic()<self.clock.end(),
+                              "inventoryError":self.family_error,"survivors":survivors,"members":list(self.members.values())}
+        for fd in self.member_fds.values():os.close(fd)
+        self.member_fds.clear()
         if self.conn is not None:self.conn.close()
         for fd in (self.qa_fd,self.child_fd,self.peer_fd,self.frame_fd):
             if fd is not None:os.close(fd)
@@ -400,6 +512,7 @@ def main():
     require(early_stop is None and not Job.dead(dispatch_fd),"cancelled before QA dispatch")
     os.chdir(g.tooling_root)
     job=Job(module,g,expiry,dispatch_fd,started)
+    job.take_family_custody()
     if early_stop is not None:job.stop("dispatch cancellation",early_stop)
     job.active()
     g.suite.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -449,6 +562,7 @@ def publish_result(job):
     status=(0 if job.wait==0 and qa_wait==0 else 1 if job.wait==1 and qa_wait==1 else 2) if ok else 2
     evidence=None
     closure="unconfirmed"
+    failure_type=None
     if ok:
         try:
             with job.receipt_io() as end:
@@ -470,10 +584,16 @@ def publish_result(job):
                         type(terminal.get("exitCode")) is int and terminal["exitCode"]==job.wait,
                         "cleanup terminal does not bind this joined occurrence")
                 closed=terminal.get("cleanupStatus")=="confirmed" and terminal.get("installClosed") is True
+                verdict=terminal.get("oracleResult")
+                proof=verdict.get("contradiction") if isinstance(verdict,dict) else None
+                missing=(isinstance(proof,dict) and proof.get("type")=="missing-B-terminal" and
+                         type(proof.get("rowCount")) is int and proof["rowCount"]==0 and
+                         proof.get("invocationId")==g.invocation_id and proof.get("file")==g.selector)
                 confirmed_digest=job.module.digest(raw)
             evidence=confirmed_digest
             if closed:
                 closure="confirmed"
+                if status==1 and missing:failure_type="missing-B-terminal"
             else:
                 status=2
         except (OSError,ValueError,KeyError,TypeError,IndexError):
@@ -482,14 +602,28 @@ def publish_result(job):
         with job.receipt_io():
             if job.release_reason is not None or job.clock.first_stop() is not None:
                 status=2;evidence=None;closure="unconfirmed"
-            summary={"releaseSha256":g.release_hash,"releaseRef":g.release_ref,"invocationId":g.invocation_id,
+            family=job.family_terminal
+            family_digest=None
+            if family is not None:
+                try:
+                    family_raw=json.dumps({"invocationId":g.invocation_id,"releaseSha256":g.release_hash,
+                                           **family},separators=(",",":")).encode()
+                    family_path=g.output_dir/"bootstrap-qa-family.json"
+                    job.write_receipt(family_path,family_raw,job.io_end)
+                    family_digest=job.module.digest(family_raw)
+                except (OSError,ValueError):
+                    family_digest=None
+            if family_digest is None or family["confirmed"] is not True:
+                status=2;closure="unconfirmed"
+            summary={"qaFamilySha256":family_digest,"releaseSha256":g.release_hash,"releaseRef":g.release_ref,"invocationId":g.invocation_id,
                      "jobId":g.job_id,"targetId":g.target_id,"qaPid":job.qa.pid if job.qa else None,
                      "qaWait":qa_wait,"adapterWait":job.wait,"frameSha256":job.module.digest(bytes(job.frame)),
                      "waitSaved":job.wait_saved,"adapterWaitObservedOnDisk":job.wait_observation_saved,
                      "qaWaitObservedOnDisk":job.qa_wait_saved,"joined":job.joined,"producerEvidenceSha256":evidence,
                      "bootstrapEvidence":"confirmed" if evidence is not None else "unconfirmed",
-                     "closure":closure,
+                     "closure":closure,"failureType":failure_type if status==1 else None,
                      "stopReason":job.release_reason,"exitCode":status}
+            if time.monotonic() >= min(job.io_end,job.clock.end()):return 2
             payload=json.dumps(summary,separators=(",",":")).encode()+b"\n"
             os.set_blocking(1,False)
             require(len(payload)<=8192 and os.write(1,payload)==len(payload),"incomplete dispatch receipt")

@@ -1,5 +1,6 @@
 """UNEXECUTED, disposable off-Team only. These are not additional frozen case IDs."""
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -13,9 +14,9 @@ HERE=Path(__file__).resolve().parent
 sys.path[:0]=[str(HERE),str(HERE.parent)]
 from bootstrap_fixture import World, ready
 from worker.contract import ARGV, CONFIG, F, IMAGE, TITLE
-from worker.coordinator import classify_result, confirm_cleanup, until
+from worker.coordinator import classify_result, confirm_cleanup, require_source_plan, until
 from worker.selector_mapper import selector_observation
-from worker.stream_receipt import Logs
+from worker.stream_receipt import Logs, container_exit
 from worker.supervisor import ContainerIdentity
 
 
@@ -34,6 +35,14 @@ class ReviewedOwners(unittest.TestCase):
             frame=json.loads(bytes(j.frame))
             self.assertEqual((j.wait,frame["coordinatorPid"],frame["terminalSha256"]),(1,j.child,"d"*64))
             self.assertEqual(json.loads((w.output/"request.json").read_bytes())["invocationId"],w.rid)
+
+    def test_changed_candidate_prevents_any_post_install_planner_import(self):
+        with patch("worker.coordinator.custody", side_effect=ValueError("stage drift")) as seal, \
+             patch("worker.coordinator.subprocess.run") as node:
+            with self.assertRaisesRegex(ValueError, "stage drift"):
+                require_source_plan(Path("/candidate"), Path("/receipt"), "released-index")
+            seal.assert_called_once_with(Path("/candidate"), "released-index")
+            node.assert_not_called()
 
     def test_vitest_list_separates_unattended_and_released_collection(self):
         # Collection only on a separately admitted disposable target. Never use a run as a discovery probe.
@@ -72,6 +81,50 @@ class ReviewedOwners(unittest.TestCase):
                 self.assertEqual(observed["exit"],expected)
                 if expected==0:self.assertEqual(observed["rowStream"],"stdout")
 
+    def test_cancellation_joins_remaining_qa_grandchild_after_launcher_exit(self):
+        with World(self,{"causal":{}}) as w:
+            w.take_family_custody()
+            j=w.job
+            script=("import subprocess,sys,time; "
+                    "p=subprocess.Popen([sys.executable,'-ISB','-c','import time;time.sleep(15)'],"
+                    "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL); "
+                    "print(p.pid,flush=True);sys.stdin.buffer.read(1)")
+            with subprocess.Popen([sys.executable,"-ISB","-c",script],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as qa:
+                j.qa=qa;j.qa_fd=os.pidfd_open(qa.pid)
+                ready(qa.stdout.fileno()); child=int(qa.stdout.readline())
+                child_fd=os.pidfd_open(child)
+                try:
+                    j.sample_family()
+                    self.assertTrue(any(k[0]==child for k in j.member_fds))
+                    qa.stdin.close();ready(j.qa_fd);self.assertEqual(qa.wait(timeout=2),0)
+                    self.assertFalse(j.dead(child_fd))
+                    j.stop("cancelled QA job"); cutoff=j.clock.end()
+                    j.finish()
+                    self.assertLessEqual(j.clock.end(),cutoff)
+                    self.assertTrue(j.dead(child_fd))
+                    closed=j.family_terminal
+                    self.assertTrue(closed["confirmed"])
+                    self.assertEqual(closed["survivors"],[])
+                    [member]=[row for row in closed["members"] if row["pid"]==child]
+                    self.assertEqual(member["observedParent"],qa.pid)
+                    self.assertEqual(member["wait"]["siCode"],os.CLD_KILLED)
+                    self.assertEqual(member["wait"]["status"],signal.SIGTERM)
+                finally:
+                    if not j.dead(child_fd):
+                        signal.pidfd_send_signal(child_fd,signal.SIGKILL)
+                    os.close(child_fd)
+
+    def test_only_one_complete_stock_stderr_marker_qualifies(self):
+        m=b"[vitest:isolated] exit=1; container absence confirmed"
+        for out,err,want in ((b"",m+b"\n",1),(b"",b"",None),(m+b"\n",b"",None),
+                             (b"",b'quote: "'+m+b'"\n',None),(b"",m,None),
+                             (b"",m+b"\n"+m+b"\n",None),(b"",m+b"\n"+m.replace(b"=1",b"=0")+b"\n",None),
+                             (m+b"\n",m+b"\n",None),(b"",m+b"\r\n",None),(b"",m+b" \n",None)):
+            with self.subTest(out=out,err=err), tempfile.TemporaryDirectory() as td:
+                rd=Path(td); logs=Logs(rd,"test")
+                logs.push("stdout",out); logs.push("stderr",err[:12]); logs.push("stderr",err[12:]); logs.close()
+                self.assertEqual(container_exit(rd,dict(stdout=len(out),stderr=len(err))),want)
+
     def test_inspected_image_and_conflicting_name(self):
         a="openclaw-vitest-53acb21c-2115-42fc-b657-612fa8693ef1"
         b="openclaw-vitest-97d38d01-5381-488d-8304-7866ad4b9a77"
@@ -101,12 +154,50 @@ class ReviewedOwners(unittest.TestCase):
                  outerGate=True,failureGate=True,monitorExit=1,oracleExit=1,
                  oracleResult=dict(status="REJECTED_EXPORT",exitCode=1,contradiction=proof))
         self.assertEqual(classify_result(out,term),1)
+        missing={**proof,"type":"missing-B-terminal","rowCount":0,"key":["s",2,"B","turn:1"],"readId":"post-B"}
+        self.assertEqual(classify_result({**out,"oracleResult":{**out["oracleResult"],"contradiction":missing}},term),1)
+        not_empty={**missing,"rowCount":2}
+        self.assertEqual(classify_result({**out,"oracleResult":{**out["oracleResult"],"contradiction":not_empty}},term),2)
         for edit in (dict(oracleResult=dict(status="INCONCLUSIVE",reason="observation deadline",exitCode=2)),
                      dict(cleanupStatus="unknown"),dict(outerGate=False),
                      dict(selectorObservation={**sel,"title":"another test"}),
                      dict(oracleResult={**out["oracleResult"],"contradiction":{**proof,"invocationId":"other"}})):
             self.assertEqual(classify_result({**out,**edit},term),2)
         self.assertEqual(term["wrapperExit"],1)
+
+    def test_public_producer_exports_verified_synthetic_bytes_or_blocks(self):
+        for change in ("intact","missing","swapped","altered","alias","receipt-changed"):
+            with self.subTest(change=change), World(self,{"causal":{}}) as w:
+                ch=w.native_request()
+                proof=dict(type="missing-B-terminal",invocationId=w.rid,file=F,title=TITLE,
+                           key=["s",2,"B","turn:1"],readId="post-B",rowCount=0)
+                w.launch(1,terminal_fields=dict(cleanupStatus="confirmed",installClosed=True,
+                         oracleResult=dict(status="REJECTED_EXPORT",exitCode=1,contradiction=proof)))
+                rd=w.output/w.rid; out=rd/"test.stdout.log"; err=rd/"test.stderr.log"
+                original=[out.read_bytes(),err.read_bytes()]
+                if change=="missing":err.unlink()
+                elif change=="swapped":out.write_bytes(original[1]); err.write_bytes(original[0])
+                elif change=="altered":err.write_bytes(original[1]+b"!")
+                elif change=="alias":err.rename(rd/"real.err"); err.symlink_to(rd/"real.err")
+                elif change=="receipt-changed":
+                    src=rd/"test-streams.json"; src.write_bytes(src.read_bytes()+b" ")
+                w.job.deliver(ch)
+                code,summary=w.finish_publish()
+                self.assertEqual(summary["adapterWait"],1)
+                self.assertEqual(code,1 if change=="intact" else 2)
+                evidence=(w.output/"qa-evidence.json").read_text()
+                if change=="intact":
+                    self.assertEqual(summary["failureType"],"missing-B-terminal")
+                    self.assertEqual(summary["closure"],"confirmed")
+                    self.assertIn("exact-key read returned no terminal row",evidence)
+                    out.write_bytes(b"changed after publication")
+                    for name,expected in zip(("test.stdout.log","test.stderr.log"),original,strict=True):
+                        rel=f"{w.rid}/verified-streams/{name}"
+                        self.assertIn(json.dumps(rel),evidence)
+                        self.assertEqual((w.output/rel).read_bytes(),expected)
+                else:
+                    self.assertNotIn("verified-streams/",evidence)
+                    self.assertNotEqual(summary["closure"],"confirmed")
 
     def test_bootstrap_reports_outcome_and_cleanup_independently(self):
         cases = [

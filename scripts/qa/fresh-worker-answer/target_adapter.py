@@ -20,7 +20,7 @@ from dataclasses import dataclass
 SCENARIO = "cloud-worker-settled-owner-answer"
 SELECTOR = "src/worker/worker.fresh-owner-settled-answer.test.ts"
 PIN = "e033ae5c1b813ddfb172e321def784129d4bc927"
-CANDIDATE = "cbac0e1b46b068ffa05d9c2df8f1fe5f249170b3aeb956f8161c170bde7bd4ec"
+CANDIDATE = "6b3f014fa05d66a883639e16fb3986e4f6c7ea90cfa27783a4cf1e1e8fad4199"
 IMAGE = "sha256:d8e19ba36e1441fcd3f8a6d3d84c1eeb713ed5f1f46476918b9c3c1c6e765ead"
 REPO_DIGEST = "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea"
 PNPM_HASH = "8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942"

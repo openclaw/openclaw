@@ -257,7 +257,16 @@ class World:
             self.peer_processes.append(subprocess.Popen(cmd))
         return self.job.accept_request(server, self.tag)
 
+    def take_family_custody(self):
+        import ctypes
+        prior=ctypes.c_int()
+        libc=ctypes.CDLL(None,use_errno=True)
+        self.check.assertEqual(libc.prctl(37,ctypes.byref(prior),0,0,0),0)
+        self.job.take_family_custody()
+        self.stack.callback(libc.prctl,36,prior.value,0,0,0)
+
     def native_request(self):
+        self.take_family_custody()
         directory = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="oc-fwa-once-", dir="/tmp"))
         path = str(Path(directory)/"occurrence.sock")
         server = self.stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
@@ -285,9 +294,17 @@ class World:
                     terminal = g.output_dir/g.invocation_id/"coordinator-terminal.json"
                     terminal.parent.mkdir()
                     put(g.output_dir/"request.json", {"invocationId":g.invocation_id})
+                    streams = {}
+                    for stream_name in ("stdout","stderr"):
+                        sample = ("synthetic fixture " + stream_name + "\n").encode()
+                        (terminal.parent/("test."+stream_name+".log")).write_bytes(sample)
+                        streams[stream_name] = dict(bytesObserved=len(sample),bytesRetained=len(sample),
+                            sha256Observed=a.digest(sample),sha256Retained=a.digest(sample),sensitiveLinesMasked=0)
+                    stream_file = terminal.parent/"test-streams.json"
+                    put(stream_file, streams)
                     put(terminal, dict(nativeRunId=g.invocation_id, targetId=g.target_id, jobId=g.job_id,
                         releaseRef=g.release_ref, releaseSha256=g.release_hash, outputDir=str(g.output_dir),
-                        receiptHashes={}, exitCode=code, **(terminal_fields or {})))
+                        receiptHashes={"test-streams.json":a.file_hash(stream_file)}, exitCode=code, **(terminal_fields or {})))
                     result = dict(invocationId=g.invocation_id,jobId=g.job_id,targetId=g.target_id,
                         releaseRef=g.release_ref,releaseSha256=g.release_hash,outputDir=str(g.output_dir),
                         selector=a.SELECTOR,sourcePin=a.PIN,coordinatorPid=os.getpid(),terminalSha256=a.file_hash(terminal))

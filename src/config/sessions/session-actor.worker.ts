@@ -565,8 +565,8 @@ export function createSessionActorWorker(
               !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
                 commit() {
                   committed = true;
-                  witness?.();
                   residents.remember(state);
+                  witness?.();
                 },
                 invalidate() {
                   residents.drop(target.sessionKey);

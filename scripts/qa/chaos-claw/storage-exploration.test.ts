@@ -17,6 +17,11 @@ import { it } from "vitest";
 import type { Support, TransitionWitness } from "./lineage-planner.js";
 import type { StorageOffer } from "./storage-driver.ts";
 import type { captureStorage, LiveReaderPlan } from "./storage-fresh-reader.ts";
+import {
+  completeReplayMiss,
+  samePerformedOperand,
+  strictDeletion,
+} from "./storage-replay-boundary.ts";
 
 const file = "scripts/qa/chaos-claw/storage-exploration.test.ts";
 const seed = "CC-BRANCH-01";
@@ -358,7 +363,7 @@ function remainingFrontier(coverage: Coverage) {
 }
 
 type Result = {
-  status: "candidate" | "incomplete" | "counterexample";
+  status: "candidate" | "incomplete" | "counterexample" | "not-reproduced";
   signature: string | null;
   coverage: Coverage;
   demonstratedRoutes: RouteReceipts;
@@ -560,18 +565,15 @@ function sameActions(a: readonly Move[], b: readonly Move[], strict = false) {
     a.length === b.length &&
     a.every(
       (m, i) =>
-        m.actor === b[i]?.actor &&
-        m.cursor === b[i].cursor &&
-        m.makes === b[i].makes &&
-        m.chosen.op === b[i].chosen.op &&
-        m.chosen.alias === b[i].chosen.alias &&
+        b[i] !== undefined &&
+        samePerformedOperand(m, b[i]) &&
         (!strict || (m.from === b[i].from && m.chosen.shape === b[i].chosen.shape)),
     )
   );
 }
 function reproduced(original: Result, replay: Result, actions: readonly Move[], full = true) {
   return (
-    original.status !== "incomplete" &&
+    (original.status === "candidate" || original.status === "counterexample") &&
     replay.status === original.status &&
     original.session !== replay.session &&
     original.first !== null &&
@@ -922,6 +924,10 @@ async function runFixture(
     routes: RouteReceipts = {};
   let pending: Decision | undefined;
   let influenceReceipt: string | null = null;
+  let performed = 0;
+  let result: Result;
+  let rootAbsent = false;
+  let timely = false;
   const end = (status: Result["status"], signature: string | null): Result => ({
     coverage: { ...coverage },
     demonstratedRoutes: { ...routes },
@@ -936,7 +942,7 @@ async function runFixture(
   try {
     log("fixture-start", { pass });
     check();
-    const result = await api.fixture.withSessionState(S, async ({ state, scope }) => {
+    result = await api.fixture.withSessionState(S, async ({ state, scope }) => {
       entered = true;
       root = state.root;
       try {
@@ -1127,6 +1133,9 @@ async function runFixture(
           prefix.push(action);
           function retainPerformed(outcome: Effect) {
             const effect = trace.outcomeRef();
+            if (effect && (outcome.kind === "observed" || outcome.kind === "cursor-only")) {
+              performed++;
+            }
             if (outcome.kind !== "observed" || !effect) return;
             const ranked = choice.live.ranks.find((x) => x.id === choice.live.chosen);
             need(
@@ -1491,24 +1500,36 @@ async function runFixture(
     });
     joined = true;
     check();
-    return result;
   } catch (e) {
     const reason = e instanceof Gap ? e.message : "fixture-or-owner-unavailable";
     log("stopped", { reason, prefixLength: prefix.length });
     return end("incomplete", reason);
   } finally {
-    let gone = false;
     if (root) {
       try {
         lstatSync(root);
       } catch (e) {
-        gone = (e as NodeJS.ErrnoException).code === "ENOENT";
+        rootAbsent = (e as NodeJS.ErrnoException).code === "ENOENT";
       }
     }
-    const timely = performance.now() <= cleanupEnd;
-    log("fixture-cleanup", { entered, callbackDone, joined, rootAbsent: gone, timely });
-    need(entered && callbackDone && joined && gone && timely, "cleanup-unconfirmed");
+    timely = performance.now() <= cleanupEnd;
+    log("fixture-cleanup", { entered, callbackDone, joined, rootAbsent, timely });
+    need(entered && callbackDone && joined && rootAbsent && timely, "cleanup-unconfirmed");
   }
+  if (
+    result.status === "incomplete" &&
+    result.signature === "prefix-exhausted" &&
+    completeReplayMiss(replay, result.prefix, performed, pass === 1, result.first, {
+      entered,
+      callbackDone,
+      joined,
+      rootAbsent,
+      timely,
+    })
+  ) {
+    return { ...result, status: "not-reproduced", signature: null };
+  }
+  return result;
 }
 
 // Try longest contiguous deletions first, then singletons. Never replace a lost operand.
@@ -1540,7 +1561,7 @@ function reduction(prefix: Move[]) {
   return undefined;
 }
 
-type Verdict = "incomplete" | "counterexample" | "rediscovered";
+type Verdict = "incomplete" | "counterexample" | "rediscovered" | "not-reproduced";
 
 // Called only after a confirmed full replay and a joined optional reduction.
 // Legality and the discrepancy signature are supplied by the fixture.
@@ -1553,8 +1574,7 @@ function settleDeletion(
 ) {
   const consumed = reduced.prefix.length;
   const bound =
-    actions.length > 0 &&
-    actions.length < full.prefix.length &&
+    strictDeletion(full.prefix, actions) &&
     reduced.session !== original.session &&
     reduced.session !== full.session &&
     consumed <= actions.length &&
@@ -1572,10 +1592,19 @@ function settleDeletion(
       ["replay-precondition", "replay-dependency"].includes(reduced.signature)
     )
       outcome = "ineligible";
-    else if (consumed === actions.length && reduced.signature === "prefix-exhausted")
-      outcome = "not-reproduced";
   } else if (
     bound &&
+    consumed === actions.length &&
+    reduced.status === "not-reproduced" &&
+    reduced.first === null &&
+    reduced.signature === null &&
+    !reduced.proof.length
+  ) {
+    outcome = "not-reproduced";
+  } else if (
+    bound &&
+    consumed === actions.length &&
+    (reduced.status === "candidate" || reduced.status === "counterexample") &&
     reduced.first &&
     reduced.first.signature !== null &&
     reduced.signature !== null &&
@@ -1753,6 +1782,7 @@ it("explores witnessed branch membership and replays retained choices on fresh s
       if (original.status === "counterexample" || full.status === "counterexample")
         status = "counterexample";
       else if (original.status === "candidate" && fullConfirmed) status = "rediscovered";
+      else if (full.status === "not-reproduced") status = "not-reproduced";
       const shorter = best && reduction(best);
       if (shorter && performance.now() < workEnd) {
         deletion = "unconfirmed";
@@ -2298,17 +2328,25 @@ it("deletes a redundant read without demanding its old ranking or replacing its 
   );
   const settle = (result: Result) =>
     settleDeletion("rediscovered", discovery, full, shorter, result);
-  const miss = { ...absent, session: "deletion", signature: "prefix-exhausted" };
+  const miss: Result = {
+    ...absent,
+    session: "deletion",
+    status: "not-reproduced",
+    signature: null,
+  };
   assert.deepEqual(settle(miss), {
     outcome: "not-reproduced",
     best: full.prefix,
     status: "rediscovered",
   });
-  assert.deepEqual(settle({ ...miss, signature: "replay-precondition", prefix: [created] }), {
-    outcome: "ineligible",
-    best: full.prefix,
-    status: "rediscovered",
-  });
+  assert.deepEqual(
+    settle({ ...miss, status: "incomplete", signature: "replay-precondition", prefix: [created] }),
+    {
+      outcome: "ineligible",
+      best: full.prefix,
+      status: "rediscovered",
+    },
+  );
   assert.deepEqual(settle(witness("deletion", shorter, "B")), {
     outcome: "not-reproduced",
     best: full.prefix,
@@ -2324,7 +2362,7 @@ it("deletes a redundant read without demanding its old ranking or replacing its 
     best: full.prefix,
     status: "counterexample",
   });
-  assert.deepEqual(settle({ ...miss, signature: "trace-write" }), {
+  assert.deepEqual(settle({ ...miss, status: "incomplete", signature: "trace-write" }), {
     outcome: "unconfirmed",
     best: full.prefix,
     status: "incomplete",

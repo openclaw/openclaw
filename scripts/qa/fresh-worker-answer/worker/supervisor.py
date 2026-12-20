@@ -1,6 +1,6 @@
 import os,sys,ctypes,time,json,subprocess as sp,selectors,re,signal,hashlib
 from pathlib import Path
-from .stream_receipt import Logs
+from .stream_receipt import Logs, container_exit
 
 
 class ContainerIdentity:
@@ -169,7 +169,7 @@ def supervise(root, c, shared):
       try:
        with bounded(cleanEnd):
         save("launcher-wait.json",dict(nativeRunId=work["nativeRunId"],wrapperExit=rc,
-             stockContainerAgreedExit=wrapInner,waitObservedMonotonic=clock()))
+             stockContainerAgreedExit=None,waitObservedMonotonic=clock()))
       except Exception as exc:note("launcher-wait.receipt",exc)
     def reap():
      nonlocal rc
@@ -225,15 +225,13 @@ def supervise(root, c, shared):
      x=re.sub(r'(?<![\w])(?:[A-Za-z0-9_/-]{60,}={0,2})(?![\w])','<long value>',x)
      return x[:420]
     def line(txt,stream):
-     nonlocal actualSnap,wrapInner,browserOK,vitestStarted
+     nonlocal actualSnap,browserOK,vitestStarted
      st=stripansi.sub('',txt.decode('utf-8','replace')).strip()
      if not st:return
      m=re.fullmatch(r'\[vitest:isolated\] source sha256:[0-9a-f]{64}; [0-9]+ working-tree files; network=none; container=(openclaw-vitest-[0-9a-f-]{36})',st)
      if stream=="stderr" and m:identity.observe(m[1])
      m=re.search(r'source sha256:([0-9a-f]{64})',st)
      if m:actualSnap=m[1]
-     m=re.search(r'\[vitest:isolated\] exit=(\d+); container absence confirmed',st)
-     if m:wrapInner=int(m[1])
      if 'Chromium OK' in st:browserOK=True
      if re.search(r'\bRUN\s+v?5\.',st):vitestStarted=True
      if '[vitest:isolated]' in st:observed.append(safe(st))
@@ -354,6 +352,10 @@ def supervise(root, c, shared):
         if not f.closed:
          with bounded(cleanEnd-.6):f.close()
        except BaseException as more:note("logs.close-fallback",more)
+     if drainComplete and logClosed:
+      try:
+       with bounded(cleanEnd-.5):wrapInner=container_exit(c,byte)
+      except (ValueError,KeyError,OSError) as exc:note("container.exit-marker",exc)
      lastKnown=[];unjoined=None;newroots=None
      try:
       with bounded(cleanEnd-.4):

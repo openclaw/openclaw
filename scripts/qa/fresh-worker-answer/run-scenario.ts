@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { constants as flags } from "node:fs";
 import fs from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
@@ -77,8 +78,11 @@ async function receiveJoined(repoRoot: string, outputDir: string): Promise<Joine
     socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (chunk: Buffer) => {
       length += chunk.length;
-      if (length > 8192) socket.destroy(new Error("Oversized bootstrap receipt"));
-      else chunks.push(chunk);
+      if (length > 8192) {
+        socket.destroy(new Error("Oversized bootstrap receipt"));
+      } else {
+        chunks.push(chunk);
+      }
     });
     socket.once("error", reject);
     socket.once("end", () => {
@@ -86,7 +90,9 @@ async function receiveJoined(repoRoot: string, outputDir: string): Promise<Joine
       resolve(Buffer.concat(chunks));
     });
     socket.once("close", () => {
-      if (!ended) reject(new Error("Incomplete bootstrap return"));
+      if (!ended) {
+        reject(new Error("Incomplete bootstrap return"));
+      }
     });
     socket.setTimeout(2400000, () => socket.destroy(new Error("Missing bootstrap return")));
   });
@@ -132,11 +138,78 @@ async function receiveJoined(repoRoot: string, outputDir: string): Promise<Joine
   };
 }
 
+async function snapshotStreams(output: string, nonce: string, receipt: unknown): Promise<string[]> {
+  const run = path.join(output, nonce);
+  if (!object(receipt) || (await fs.realpath(run)) !== run) {
+    throw new Error("Unbound stream root");
+  }
+  const root = await fs.open(run, flags.O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW);
+  try {
+    const anchored = `/proc/self/fd/${root.fd}`;
+    const verified: Array<{ name: string; bytes: Buffer }> = [];
+    for (const channel of ["stdout", "stderr"] as const) {
+      const name = `test.${channel}.log`;
+      const row = receipt[channel];
+      const fd = await fs.open(
+        path.join(anchored, name),
+        flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK,
+      );
+      try {
+        const st = await fd.stat();
+        if (
+          !st.isFile() ||
+          st.nlink !== 1 ||
+          !object(row) ||
+          row.sensitiveLinesMasked !== 0 ||
+          row.bytesObserved !== st.size ||
+          row.bytesRetained !== st.size ||
+          row.sha256Observed !== row.sha256Retained
+        ) {
+          throw new Error("Incomplete raw stream");
+        }
+        const bytes = await fd.readFile();
+        if (
+          bytes.length !== st.size ||
+          createHash("sha256").update(bytes).digest("hex") !== row.sha256Observed
+        ) {
+          throw new Error("Raw stream and bound receipt disagree");
+        }
+        verified.push({ name, bytes });
+      } finally {
+        await fd.close();
+      }
+    }
+    const dest = path.join(anchored, "verified-streams");
+    await fs.mkdir(dest, { mode: 0o700 });
+    const dir = await fs.open(dest, flags.O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW);
+    try {
+      for (const { name, bytes } of verified) {
+        await fs.writeFile(`/proc/self/fd/${dir.fd}/${name}`, bytes, { flag: "wx", mode: 0o400 });
+      }
+      const actual = await dir.stat();
+      const finalDir = path.join(run, "verified-streams");
+      const linked = await fs.lstat(finalDir);
+      if (
+        (await fs.realpath(finalDir)) !== finalDir ||
+        actual.ino !== linked.ino ||
+        actual.dev !== linked.dev
+      ) {
+        throw new Error("Export directory changed");
+      }
+      return verified.map(({ name }) => path.join(nonce, "verified-streams", name));
+    } finally {
+      await dir.close();
+    }
+  } finally {
+    await root.close();
+  }
+}
+
 async function readTerminal(
   outputDir: string,
   nonce: string,
   joined: JoinedTarget,
-): Promise<{ code: Exit; receipts: string[] }> {
+): Promise<{ code: Exit; receipts: string[]; missingTerminal: boolean }> {
   if (
     joined.invocationId !== nonce ||
     !joined.targetId ||
@@ -187,6 +260,7 @@ async function readTerminal(
   if (!object(result.receiptHashes)) {
     throw new Error("Missing coordinator receipt bindings");
   }
+  let streamReceipt: unknown;
   for (const name of [
     "invocation.json",
     "test-terminal.json",
@@ -200,18 +274,39 @@ async function readTerminal(
       continue;
     }
     const file = path.join(outputDir, nonce, name);
-    if (
-      (await fs.realpath(file)) !== file ||
-      !(await fs.lstat(file)).isFile() ||
-      createHash("sha256")
-        .update(await fs.readFile(file))
-        .digest("hex") !== digest
-    ) {
-      throw new Error("Receipt artifact does not match the joined coordinator terminal");
+    if ((await fs.realpath(file)) !== file) {
+      throw new Error("Aliased receipt artifact");
+    }
+    const fd = await fs.open(file, flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK);
+    try {
+      const st = await fd.stat();
+      if (!st.isFile() || st.nlink !== 1) {
+        throw new Error("Not a private regular receipt");
+      }
+      const raw = await fd.readFile();
+      if (createHash("sha256").update(raw).digest("hex") !== digest) {
+        throw new Error("Receipt artifact does not match the joined coordinator terminal");
+      }
+      if (name === "test-streams.json") {
+        streamReceipt = JSON.parse(raw.toString("utf8"));
+      }
+    } finally {
+      await fd.close();
     }
     receipts.push(path.join(nonce, name));
   }
-  return { code, receipts };
+  if (code === 0 || code === 1) {
+    receipts.push(...(await snapshotStreams(outputDir, nonce, streamReceipt)));
+  }
+  const missingTerminal =
+    code === 1 &&
+    object(result.oracleResult) &&
+    object(result.oracleResult.contradiction) &&
+    result.oracleResult.contradiction.type === "missing-B-terminal" &&
+    result.oracleResult.contradiction.invocationId === nonce &&
+    result.oracleResult.contradiction.file === selector &&
+    result.oracleResult.contradiction.rowCount === 0;
+  return { code, receipts, missingTerminal };
 }
 
 export async function produceFreshWorkerAnswer(options: QaProducerOptions): Promise<Exit> {
@@ -262,14 +357,23 @@ export async function produceFreshWorkerAnswer(options: QaProducerOptions): Prom
       { filePath: "adapter-wait.json", kind: "process-wait" },
       { filePath: "adapter-frame.bin", kind: "terminal-digest-frame" },
       { filePath: "placement-receipt.json", kind: "execution-receipt" },
-      ...result.receipts.map((filePath) => ({ filePath, kind: "receipt" })),
+      ...result.receipts.map((filePath) => ({
+        filePath,
+        kind: filePath.endsWith("/test.stdout.log")
+          ? "launcher-stdout"
+          : filePath.endsWith("/test.stderr.log")
+            ? "launcher-stderr"
+            : "receipt",
+      })),
     );
     code = result.code;
     details =
       code === 0
         ? "Isolated settled-owner run, durable observations and cleanup qualified."
         : code === 1
-          ? "Bound contradiction or observed execution failure."
+          ? result.missingTerminal
+            ? "B completed, but its successful exact-key read returned no terminal row."
+            : "Bound contradiction or observed execution failure."
           : "The released attempt did not establish every required observation.";
   } catch {
     // Never turn a denied admission, signal, incomplete pipe or stale file into a test verdict.

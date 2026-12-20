@@ -68,6 +68,14 @@ export type QaGatewayChildListeningContext = {
   logs: () => string;
 };
 
+export type QaHealthyChildSnapshot = {
+  readonly pid: number | null;
+  readonly nativeError: Error | null;
+  readonly attachment: "pending" | "attached" | "missing-pid" | "missing-pipe" | "attach-threw";
+  readonly close: { code: number | null; signal: NodeJS.Signals | null } | null;
+  readonly stopResult: { process: string; errors: number } | null;
+};
+
 export type QaGatewayChildParams = {
   repoRoot: string;
   command?: QaGatewayChildCommand;
@@ -95,6 +103,13 @@ export type QaGatewayChildParams = {
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
+  healthyAnswer?: {
+    attempt: string;
+    key: string;
+    digest: string;
+    registered(snapshot: () => QaHealthyChildSnapshot): void;
+    attach(pid: number, pipe: import("node:stream").Duplex): void;
+  };
   storageHttp?: import("./storage-original-http.js").GatewayPostCapture;
   storageWriter?: {
     readonly attempt: string;
@@ -355,7 +370,7 @@ export async function prepareQaGatewayChild(
       : [...runtimePreloadArgs, distEntryPath, ...gatewayArgsPrefix];
   // Fixed QA entry, gateway invocation only: not cliArgsPrefix (also used by helper CLIs).
   const buildGatewayArgs = () => [
-    ...(params.storageWriter
+    ...(params.storageWriter || params.healthyAnswer
       ? [
           "--import",
           pathToFileURL(
@@ -497,6 +512,7 @@ export async function prepareQaGatewayChild(
       delete env.OPENCLAW_SKIP_PROVIDERS;
       delete env.OPENCLAW_SKIP_CRON;
       Object.assign(env, params.runtimeEnvPatch, forcedRuntimeEnvPatch);
+      delete env.OPENCLAW_QA_HEALTHY_ANSWER;
       delete env.OPENCLAW_QA_STORAGE_OWNER;
       delete env.OPENCLAW_QA_ORIGINAL_POST; // only launchReady may install the private descriptor selection
       if (params.runtimeSelection === "configured") {

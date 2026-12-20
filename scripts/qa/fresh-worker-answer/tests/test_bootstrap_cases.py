@@ -55,6 +55,9 @@ def denial(w, cid):
 
 def with_main_input(w,doc,action):
     # Supply actual stdin bytes to read_scope; do not replace it or checked_scope.
+    import ctypes
+    libc=ctypes.CDLL(None,use_errno=True);reaper=ctypes.c_int()
+    w.check.assertEqual(libc.prctl(37,ctypes.byref(reaper),0,0,0),0)
     path=w.tmp/"job-input";put(path,doc);original=os.dup(0);old_mask=os.umask(0o077)
     previous={s:signal.getsignal(s) for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
     cwd=Path.cwd()
@@ -67,6 +70,7 @@ def with_main_input(w,doc,action):
     finally:
         os.dup2(original,0);os.close(original);os.chdir(cwd);os.umask(old_mask)
         for sig,h in previous.items():signal.signal(sig,h)
+        w.check.assertEqual(libc.prctl(36,reaper.value,0,0,0),0)
 
 
 def reused(w,cid):

@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import JSZip from "jszip";
+import { describe, expect, it, vi } from "vitest";
 import {
   bindToolReturn,
   reviewStorageWindow,
@@ -7,6 +8,7 @@ import {
   type StoragePlan,
   type StorageWindow,
 } from "./storage-outcome.js";
+import { compareRecordedStorageEpisodes } from "./storage-replay-comparison.js";
 
 const plan: StoragePlan = {
   attempt: "example-only",
@@ -29,7 +31,7 @@ const plan: StoragePlan = {
   traceFormatHash: "trace-format",
   abi: "v6.12-space-info-flags",
 };
-const sample = <T extends object>(origin: Stamp["origin"], at: number, data: T) => ({
+const sample = <const T extends object>(origin: Stamp["origin"], at: number, data: T) => ({
   origin,
   attempt: plan.attempt,
   ref: origin + ":" + at,
@@ -102,10 +104,12 @@ const envelopeHash = (v: unknown) =>
   hash(
     JSON.stringify(v, (_key, x: unknown) =>
       x && typeof x === "object" && !Array.isArray(x)
-        ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+        ? Object.fromEntries(Object.entries(x).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
         : x,
     ),
   );
+
+const messageMetadataKey = "__openclaw";
 
 function message() {
   return {
@@ -137,7 +141,9 @@ function resultFacts(
   g: GuardCase,
 ) {
   const live = message();
-  if (g.initialRun !== undefined) live.__openclaw.runId = g.initialRun;
+  if (g.initialRun !== undefined) {
+    live[messageMetadataKey].runId = g.initialRun;
+  }
   const pre = structuredClone(live); // snapshot BEFORE the simulated guard mutates the original object
   const form =
     g.initialRun === undefined
@@ -162,13 +168,13 @@ function resultFacts(
       : {
           expectedAppendDigest: envelopeHash({
             ...pre,
-            __openclaw: { ...pre.__openclaw, runId: command.run },
+            __openclaw: { ...pre[messageMetadataKey], runId: command.run },
           }),
         }),
   };
   const raw = JSON.stringify(ret);
   const toolReturn = bindToolReturn(sample("writer", 18.5, {}), ret.seq, raw)!;
-  Object.assign(live.__openclaw, { runId: command.run });
+  Object.assign(live[messageMetadataKey], { runId: command.run });
   g.change?.(live);
   const wire = JSON.stringify(live);
   function measure(bytes: string) {
@@ -196,7 +202,8 @@ function putStored(w: StorageWindow, m: Message, active = true) {
   const r = w.reads.final!,
     E = w.append!.eventId,
     seq = 12;
-  const event = JSON.parse(JSON.stringify({ type: "message", id: E, message: m })) as {
+  const storedJson = JSON.stringify({ type: "message", id: E, message: m });
+  const event = JSON.parse(storedJson) as {
     id: string;
     message: Message;
   };
@@ -219,14 +226,16 @@ function putStored(w: StorageWindow, m: Message, active = true) {
     ...r.rows,
     {
       key: event.id,
-      run: event.message.__openclaw.runId ?? "",
+      run: event.message[messageMetadataKey].runId ?? "",
       kind: "tool-result",
       call: event.message.toolCallId,
       digest: envelopeHash(event.message),
       receiverId: event.message.details.message.id,
     },
   ];
-  if (active) r.lineage = [...r.lineage, event.id];
+  if (active) {
+    r.lineage = [...r.lineage, event.id];
+  }
 }
 function example(g: GuardCase = {}): StorageWindow {
   const c = chat("C", 3),
@@ -251,7 +260,7 @@ function example(g: GuardCase = {}): StorageWindow {
     eventId: "event-at-append",
   };
   const operation = { ...command, fsid: "fsid", volume: "v", io: "controller:22.5" };
-  const message = { id: "out:1", account: plan.account, room: plan.room, nonce: "once" };
+  const outboundMessage = { id: "out:1", account: plan.account, room: plan.room, nonce: "once" };
   const messageDigest = "a".repeat(64);
   const cr = [row("C", "input"), row("C", "assistant"), row("C", "terminal-success")],
     fr = [...cr, row("F", "consumed"), row("F", "input"), row("F", "failure")];
@@ -308,7 +317,7 @@ function example(g: GuardCase = {}): StorageWindow {
       route: "synchronous-task",
     }),
     accepted: sample("receiver", 17, {
-      ...message,
+      ...outboundMessage,
       epoch: "epoch",
       cursor: 6,
       direction: "outbound",
@@ -352,7 +361,7 @@ function example(g: GuardCase = {}): StorageWindow {
       epoch: "epoch",
       cursor: 6,
       complete: true,
-      messages: [message],
+      messages: [outboundMessage],
     }),
     reads: {
       baseline: view(1, []),
@@ -564,7 +573,7 @@ const cases: [string, (w: StorageWindow) => void, string, "violation" | "unknown
     "wrong committed tool result",
     (w) => {
       const m = message();
-      m.__openclaw.runId = "f";
+      m[messageMetadataKey].runId = "f";
       m.details.message.data = "unrelated";
       putStored(w, m);
     },
@@ -638,9 +647,14 @@ const cases: [string, (w: StorageWindow) => void, string, "violation" | "unknown
   [
     "wrong K:user despite correct run and body",
     (w) => {
-      w.reads.final!.rows = w.reads.final!.rows.map((x) =>
-        x.key === "r:user" ? { ...x, key: "wrong:user" } : x,
-      );
+      const final = w.reads.final!;
+      const rows = final.rows.slice();
+      for (const [index, entry] of rows.entries()) {
+        if (entry.key === "r:user") {
+          rows[index] = { ...entry, key: "wrong:user" };
+        }
+      }
+      final.rows = rows;
     },
     "R-admission-custody",
     "violation",
@@ -840,6 +854,31 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     expect(q.findings).toContainEqual(expect.objectContaining({ check, flag }));
     expect(q.disposition).not.toBe("supported-window");
   });
+  it("does not infer usable data capacity from a metadata error or a nonempty sample", () => {
+    const w = example();
+    const selected = { ...plan, dataDemandBytes: 4096 };
+    expect(reviewStorageWindow(selected, w)).toMatchObject({
+      dataReservation: "unknown",
+      qaStatus: "blocked",
+      recovery: true,
+      faultCommit: "original-write-rolled-back",
+    });
+    const allocation = w.allocation!;
+    allocation.dataGrant = sample("allocator", 19.9, {
+      allocationRef: allocation.ref,
+      io: allocation.io,
+      iterationRef: "batch-1",
+      bytes: 4096,
+    });
+    expect(reviewStorageWindow(selected, w)).toMatchObject({
+      dataReservation: "data-reserved",
+      qaStatus: "pass",
+    });
+    expect(reviewStorageWindow({ ...selected, dataDemandBytes: 8192 }, w).qaStatus).toBe("blocked");
+    allocation.dataGrant.allocationRef = "other";
+    expect(reviewStorageWindow(selected, w).qaStatus).toBe("blocked");
+  });
+
   it("can recover on R without resolving F", () => {
     const w = example();
     delete w.rollback;
@@ -858,7 +897,7 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     (receiverId, active, flag) => {
       const w = example(),
         m = message();
-      m.__openclaw.runId = "f";
+      m[messageMetadataKey].runId = "f";
       m.details.message.id = receiverId;
       putStored(w, m, active);
       expect(reviewStorageWindow(plan, w).findings).toContainEqual(
@@ -871,7 +910,7 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     (initialRun) => {
       const w = example({ initialRun }),
         m = message();
-      m.__openclaw.runId = "f";
+      m[messageMetadataKey].runId = "f";
       putStored(w, m);
       expect(w.toolReturn!.digest === w.append!.appendDigest).toBe(initialRun === "f");
       expect(w.toolReturn!.storageForm).toBe(initialRun === "f" ? "already-bound" : "add-run-id");
@@ -924,19 +963,19 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     [
       "sibling metadata",
       (m) => {
-        m.__openclaw.nested.n++;
+        m[messageMetadataKey].nested.n++;
       },
     ],
     [
       "wrong stored run",
       (m) => {
-        m.__openclaw.runId = "other";
+        m[messageMetadataKey].runId = "other";
       },
     ],
     [
       "missing stored run",
       (m) => {
-        delete m.__openclaw.runId;
+        delete m[messageMetadataKey].runId;
       },
     ],
   ];
@@ -960,9 +999,15 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
               },
             })
           : example();
-      if (mode === "host bytes") w.append!.wireSha256 = hash("other bytes");
-      if (mode === "missing worker") delete w.decodedAppend;
-      if (mode === "missing prediction") delete w.toolReturn!.expectedAppendDigest;
+      if (mode === "host bytes") {
+        w.append!.wireSha256 = hash("other bytes");
+      }
+      if (mode === "missing worker") {
+        delete w.decodedAppend;
+      }
+      if (mode === "missing prediction") {
+        delete w.toolReturn!.expectedAppendDigest;
+      }
       expect(reviewStorageWindow(plan, w).disposition).toBe("inconclusive");
     },
   );
@@ -972,11 +1017,19 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
       const w = example(),
         m = message();
       delete w.rollback;
-      m.__openclaw.runId = "f";
-      if (mode === "stored run") m.__openclaw.runId = "other";
-      if (mode === "stored item") m.toolCallId = "call_storage|fc_other";
-      if (mode === "stored data") m.details.message.data = "changed";
-      if (mode === "stored sibling") m.__openclaw.sibling = "changed";
+      m[messageMetadataKey].runId = "f";
+      if (mode === "stored run") {
+        m[messageMetadataKey].runId = "other";
+      }
+      if (mode === "stored item") {
+        m.toolCallId = "call_storage|fc_other";
+      }
+      if (mode === "stored data") {
+        m.details.message.data = "changed";
+      }
+      if (mode === "stored sibling") {
+        m[messageMetadataKey].sibling = "changed";
+      }
       putStored(w, m);
       expect(reviewStorageWindow(plan, w).findings).toContainEqual(
         expect.objectContaining({ check: "fault-commit", flag: "violation" }),
@@ -995,19 +1048,34 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     const w = example();
     delete w.rollback;
     const m = message();
-    m.__openclaw.runId = "f";
+    m[messageMetadataKey].runId = "f";
     putStored(w, m);
     const r = w.reads.final!,
       proof = r.resultRead!;
-    if (proof.kind !== "decoded-message") throw new Error("fixture lacks positive lookup");
-    if (mode === "input key") r.resultEventId = "f:user";
-    if (mode === "wrong decoded E") proof.decodedEventId = "other";
-    if (mode === "wrong seq") proof.eventSeq++;
-    if (mode === "foreign fetch") proof.fetchSession = "other-session";
-    if (mode === "stale read") proof.tx = w.reads.control!.tx;
-    if (mode === "missing digest")
+    if (proof.kind !== "decoded-message") {
+      throw new Error("fixture lacks positive lookup");
+    }
+    if (mode === "input key") {
+      r.resultEventId = "f:user";
+    }
+    if (mode === "wrong decoded E") {
+      proof.decodedEventId = "other";
+    }
+    if (mode === "wrong seq") {
+      proof.eventSeq++;
+    }
+    if (mode === "foreign fetch") {
+      proof.fetchSession = "other-session";
+    }
+    if (mode === "stale read") {
+      proof.tx = w.reads.control!.tx;
+    }
+    if (mode === "missing digest") {
       r.rows = r.rows.map((x) => (x.key === w.append!.eventId ? { ...x, digest: "" } : x));
-    if (mode === "missing read") delete r.resultRead;
+    }
+    if (mode === "missing read") {
+      delete r.resultRead;
+    }
     expect(reviewStorageWindow(plan, w)).toMatchObject({
       faultCommit: "unknown",
       disposition: "inconclusive",
@@ -1047,5 +1115,325 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     w.accepted!.follows = [w.chat.F!.ack!.ref];
     w.stopFiller!.follows = [w.accepted!.ref];
     expect(reviewStorageWindow(plan, w).disposition).toBe("supported-window");
+  });
+});
+
+describe("read-only comparison of retained storage episodes", () => {
+  const encode = (v: unknown) => Buffer.from(JSON.stringify(v));
+  const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  type Case =
+    | "matched"
+    | "omitted demand"
+    | "missing original grant"
+    | "missing replay grant"
+    | "missing both grants"
+    | "duplicate"
+    | "repacked"
+    | "input drift"
+    | "no cleanup"
+    | "no creation"
+    | "same VM"
+    | "same job"
+    | "late seal"
+    | "bad signature"
+    | "one cause unknown"
+    | "both causes unknown"
+    | "other allocation evidence"
+    | "both returns unknown"
+    | "changed materialization"
+    | "contradicted return"
+    | "contradiction"
+    | "substituted revision"
+    | "both demands substituted"
+    | "invalid sealed demand"
+    | "exact member limit"
+    | "over member limit";
+  async function fixture(mode: Case) {
+    const expectedSignedCommit = "1".repeat(40);
+    const revision = mode === "substituted revision" ? "2".repeat(40) : expectedSignedCommit;
+    const dataDemandBytes = [
+      "matched",
+      "missing original grant",
+      "missing replay grant",
+      "missing both grants",
+      "both demands substituted",
+    ].includes(mode)
+      ? 4096
+      : undefined;
+    const inputs = encode({
+      recipe: "fixture-v1",
+      dataDemandBytes:
+        mode === "both demands substituted"
+          ? 8192
+          : mode === "invalid sealed demand"
+            ? null
+            : dataDemandBytes,
+    });
+    const pairKey = generateKeyPairSync("ed25519");
+    async function episode(i: number) {
+      const attempt = mode === "repacked" ? "fixture-copy" : "fixture-" + i;
+      const jobId = "job-" + i,
+        instanceId = "vm-" + i;
+      const creation = encode({ jobId, instanceId, createdAt: i * 100 });
+      const copy = example();
+      if (
+        dataDemandBytes !== undefined &&
+        mode !== "missing both grants" &&
+        !(i === 1 && mode === "missing original grant") &&
+        !(i === 2 && mode === "missing replay grant")
+      ) {
+        const allocation = copy.allocation!;
+        allocation.dataGrant = sample("allocator", 19.9, {
+          ref: "grant-" + i,
+          iterationRef: "iteration-" + i,
+          allocationRef: allocation.ref,
+          io: allocation.io,
+          bytes: dataDemandBytes,
+        });
+      }
+      if (mode !== "repacked") {
+        copy.start!.bootProcess = copy.end!.bootProcess = "proc-" + i;
+      }
+      if (i === 2 && mode === "other allocation evidence") {
+        copy.allocation!.val = 1;
+      }
+      if (i === 2 && mode === "contradicted return") {
+        const final = copy.reads.final!;
+        final.rows = final.rows.filter(
+          (entry) => entry.run !== plan.turns.R.run || entry.kind !== "terminal-success",
+        );
+      }
+      if (mode === "both returns unknown") {
+        delete copy.reads.preReturn;
+      }
+      if ((i === 2 && mode === "one cause unknown") || mode === "both causes unknown") {
+        delete copy.ioLink;
+      }
+      if (i === 2 && mode === "contradiction") {
+        const faultView = copy.chat.F!.view!;
+        copy.priorViews = { F: [{ ...faultView, ref: "unsafe-claim", state: "safe-to-repeat" }] };
+      }
+      const window = JSON.parse(
+        JSON.stringify(copy, (k, v: unknown) => (k === "attempt" ? attempt : v)),
+      ) as StorageWindow;
+      const report = encode({
+        plan: {
+          ...plan,
+          attempt,
+          dataDemandBytes: i === 2 && mode === "changed materialization" ? 4096 : dataDemandBytes,
+        },
+        window,
+        cleanupFailed: false,
+        review: { disposition: i === 1 ? "pass" : "fail" },
+        archiveNote: jobId,
+      });
+      let cleanup = encode({
+        attempt,
+        collectorSequence: i,
+        joined: true,
+        detached: true,
+        removed: !(i === 2 && mode === "no cleanup"),
+      });
+      const padded = i === 2 && (mode === "exact member limit" || mode === "over member limit");
+      if (padded) {
+        const bytes = Buffer.alloc(64 * 1024 * 1024 + Number(mode === "over member limit"), 0x20);
+        cleanup.copy(bytes);
+        cleanup = bytes;
+      }
+      const zip = new JSZip()
+        .file("result.json", report)
+        .file(
+          "cleanup.json",
+          cleanup,
+          padded ? { compression: "DEFLATE", compressionOptions: { level: 1 } } : {},
+        );
+      const archive = await zip.generateAsync({ type: "nodebuffer" });
+      return {
+        archive,
+        creation,
+        entry: {
+          revision,
+          jobId,
+          instanceId,
+          attempt,
+          startedMs: 100 * i,
+          finishedMs: 100 * i + 30,
+          archiveSha256: digest(archive),
+          freshInstance: true,
+          creationSha256: digest(creation),
+          consumedInputsSha256: digest(inputs),
+          report: { name: "result.json", sha256: digest(report) },
+          cleanup: { name: "cleanup.json", sha256: digest(cleanup) },
+          cleanupStatus: "confirmed",
+        },
+      };
+    }
+    const a = await episode(1),
+      b = await episode(2);
+    if (mode === "duplicate") {
+      b.archive = a.archive;
+      b.entry.archiveSha256 = a.entry.archiveSha256;
+    }
+    if (mode === "same VM") {
+      b.entry.instanceId = a.entry.instanceId;
+    }
+    if (mode === "same job") {
+      b.entry.jobId = a.entry.jobId;
+    }
+    if (mode === "input drift") {
+      b.entry.consumedInputsSha256 = digest(encode({ recipe: "changed" }));
+    }
+    const seal = encode({
+      kind: "storage-replay-seal/v1",
+      revision,
+      originalArchiveSha256: a.entry.archiveSha256,
+      inputsSha256: digest(inputs),
+      sealedMs: mode === "late seal" ? 201 : 150,
+    });
+    const manifest = encode({
+      kind: "storage-replay-audit/v1",
+      revision,
+      sealSha256: digest(seal),
+      original: a.entry,
+      replay: b.entry,
+    });
+    return compareRecordedStorageEpisodes(
+      { operatorKey: pairKey.publicKey, expectedSignedCommit, preReplaySealSha256: digest(seal) },
+      {
+        manifest,
+        seal,
+        inputs,
+        signature:
+          mode === "bad signature" ? Buffer.alloc(64) : sign(null, manifest, pairKey.privateKey),
+        originalArchive: a.archive,
+        replayArchive: b.archive,
+        originalCreation: a.creation,
+        replayCreation: mode === "no creation" ? Buffer.alloc(0) : b.creation,
+      },
+    );
+  }
+  it("matches storage only with two observed same-write grants for the sealed demand", async () => {
+    expect(await fixture("matched")).toMatchObject({
+      status: "compared",
+      metadata: "match",
+      recovery: "match",
+      storageAttribution: "match",
+      contradictions: "match",
+      dataReservation: "match",
+      original: { dataReservation: "data-reserved" },
+      replay: { dataReservation: "data-reserved" },
+    });
+  });
+  it.each([
+    ["omitted demand", "not-requested", "not-requested", "not-requested"],
+    ["missing original grant", "unknown", "data-reserved", "inconclusive"],
+    ["missing replay grant", "data-reserved", "unknown", "inconclusive"],
+    ["missing both grants", "unknown", "unknown", "inconclusive"],
+  ] as const)(
+    "metadata alone cannot confirm storage attribution: %s",
+    async (mode, original, replay, reservation) => {
+      expect(await fixture(mode)).toMatchObject({
+        status: "compared",
+        metadata: "match",
+        recovery: "match",
+        storageAttribution: "inconclusive",
+        dataReservation: reservation,
+        original: { dataReservation: original },
+        replay: { dataReservation: replay },
+      });
+    },
+  );
+  it.each([
+    ["duplicate", "reused job, VM or evidence"],
+    ["repacked", "repackaged window"],
+    ["input drift", "changed replay inputs"],
+    ["no cleanup", "cleanup unconfirmed"],
+    ["no creation", "provider creation proof"],
+    ["same VM", "reused job, VM or evidence"],
+    ["same job", "reused job, VM or evidence"],
+    ["late seal", "episode chronology"],
+    ["bad signature", "operator authentication"],
+    ["changed materialization", "materialized profile changed"],
+    ["substituted revision", "operator revision mismatch"],
+    ["both demands substituted", "materialized profile changed"],
+    ["invalid sealed demand", "invalid sealed data demand"],
+  ] as const)("refuses a pair with %s", async (mode, reason) => {
+    expect(await fixture(mode)).toMatchObject({ status: "unqualified", reason });
+  });
+  it.each(["one cause unknown", "both causes unknown", "other allocation evidence"] as const)(
+    "keeps recovery separate: %s",
+    async (mode) => {
+      expect(await fixture(mode)).toMatchObject({
+        status: "compared",
+        recovery: "match",
+        storageAttribution: "inconclusive",
+      });
+    },
+  );
+  it("accepts a JSZip member with exactly 64 MiB of decoded bytes", async () => {
+    expect(await fixture("exact member limit")).toMatchObject({
+      status: "compared",
+      recovery: "match",
+    });
+  });
+  it("rejects a JSZip member that exceeds 64 MiB by one decoded byte", async () => {
+    expect(await fixture("over member limit")).toMatchObject({
+      status: "unqualified",
+      reason: "oversize evidence member",
+    });
+  });
+  it.each([
+    ["error", "injected member error"],
+    ["close", "premature evidence member close"],
+  ] as const)("rejects legacy JSZip member %s before end", async (event, reason) => {
+    const member = new JSZip().file("member", "x").file("member")!;
+    const methods: Pick<typeof member, "nodeStream"> = Object.getPrototypeOf(member);
+    const open = methods.nodeStream;
+    let observed = 0;
+    const instrument = vi.spyOn(methods, "nodeStream").mockImplementation(function (
+      this: typeof member,
+      ...args: Parameters<typeof open>
+    ) {
+      const stream = open.apply(this, args);
+      if (this.name === "cleanup.json") {
+        expect(typeof Reflect.get(stream, Symbol.asyncIterator)).not.toBe("function");
+        stream.once("data", () => {
+          observed++;
+          if (event === "close") {
+            stream.emit("close");
+          } else {
+            stream.emit("error", new Error("injected member error"));
+          }
+        });
+      }
+      return stream;
+    });
+    try {
+      expect(await fixture("matched")).toMatchObject({ status: "unqualified", reason });
+      expect(observed).toBe(1);
+    } finally {
+      instrument.mockRestore();
+    }
+  });
+  it("separates a contradicted return from a missing observation", async () => {
+    expect(await fixture("contradicted return")).toMatchObject({
+      status: "compared",
+      recovery: "different",
+      replay: { contradictions: expect.arrayContaining(["return-terminal-contradiction"]) },
+    });
+  });
+  it("two unobserved returns are not a replay match", async () => {
+    expect(await fixture("both returns unknown")).toMatchObject({
+      status: "compared",
+      recovery: "inconclusive",
+    });
+  });
+  it("retains an observed contradiction even when the two returns match", async () => {
+    expect(await fixture("contradiction")).toMatchObject({
+      status: "compared",
+      recovery: "match",
+      contradictions: "different",
+      replay: { contradictions: expect.arrayContaining(["unsafe-effect-claim"]) },
+    });
   });
 });

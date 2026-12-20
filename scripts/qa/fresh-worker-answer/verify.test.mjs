@@ -94,14 +94,7 @@ test("selector consistency and receipt qualification are separate", () => {
   });
 });
 
-for (const [name, reason, change] of [
-  [
-    "missing keyed B row",
-    "row-count:B",
-    (x) => {
-      event(x, "B.terminal.end").v.rows = [];
-    },
-  ],
+for (const [name, reason, change] of /** @type {const} */ ([
   [
     "missing active B answer",
     "answer-branch:B",
@@ -162,7 +155,7 @@ for (const [name, reason, change] of [
       event(x, "admission.B").v.identity[2]++;
     },
   ],
-]) {
+])) {
   test("caller success cannot excuse " + name, () => {
     const replacement = r(change);
     assert.equal(event(JSON.parse(replacement.export), "completed.B").v.status, "completed");
@@ -189,8 +182,9 @@ test("second-stage review rejects synthetic examples and crossed freeze/cleanup 
       ...replacement,
       cleanup: JSON.stringify({ ...JSON.parse(replacement.cleanup), afterFreeze: ["late work"] }),
     },
-  ])
+  ]) {
     assert.equal(reviewFreshWorkerAnswerFiles(control, invalid).exitCode, 2);
+  }
 });
 
 test("consistent-looking export cannot erase a failure recorded at the freeze", () => {
@@ -268,6 +262,58 @@ test("captured stream loss, duplicate chunks, digest changes and stale stdout re
   }
 });
 
+test("only a completed exact-key empty B read is a bound missing answer", () => {
+  const final = (change, alter = {}) => {
+    const files = r((x) => {
+      const end = event(x, "B.terminal.end");
+      end.v.rows = [];
+      change(x, end.v);
+    });
+    const bytes = makeLog(c(), files);
+    return verifyFreshWorkerAnswer(bytes, {
+      ...receipt(bytes),
+      selectorExit: 1,
+      launcherExit: 1,
+      supervisorExit: 1,
+      ...alter,
+    });
+  };
+  const missing = final(noop);
+  assert.equal(missing.exitCode, 1);
+  assert.equal(missing.contradiction.type, "missing-B-terminal");
+  assert.equal(missing.contradiction.rowCount, 0);
+  assert.deepEqual(missing.contradiction.key, [
+    "fault-session",
+    2,
+    "fresh-answer-B",
+    "fault-turn:1",
+  ]);
+  for (const change of [
+    (_, end) => {
+      end.status = "rejected";
+    },
+    (_, end) => {
+      end.args = ["wrong-key"];
+    },
+    (_, end) => {
+      delete end.rows;
+    },
+    (_, end) => {
+      end.rows = [{}, {}];
+    },
+    (x) => {
+      x.events = x.events.filter((e) => e.tag !== "B.terminal.end");
+    },
+    (x) => {
+      event(x, "teardown.end").v.status = "rejected";
+    },
+  ]) {
+    assert.equal(final(change).exitCode, 2);
+  }
+  assert.equal(final(noop, { finalExists: null }).exitCode, 2);
+  assert.equal(final(noop, { selectorExit: null }).exitCode, 2);
+});
+
 test("unbound journal cannot certify a row contradiction", () => {
   const control = c(),
     replacement = r((x) => {
@@ -275,7 +321,7 @@ test("unbound journal cannot certify a row contradiction", () => {
     });
   const result = reviewFreshWorkerAnswerFiles(control, { ...replacement, frozen: control.frozen });
   assert.equal(result.exitCode, 2);
-  assert.equal(result.arms[1].reason, "row-count:B");
+  assert.equal(result.arms[1].reason, "missing-keyed-B-terminal");
 });
 
 test("readiness does not stand in for A's unchanged keyed terminal", () => {
@@ -330,7 +376,9 @@ test("the literal cannot be hidden in longer or multipart assistant content", ()
         },
       };
       branch.unshift(entry);
-      if (branch.length > 1) branch[1].parentId = entry.id;
+      if (branch.length > 1) {
+        branch[1].parentId = entry.id;
+      }
       read.leaf = branch.at(-1).id;
     });
     const result = reviewFreshWorkerAnswerFiles(c(), replacement);

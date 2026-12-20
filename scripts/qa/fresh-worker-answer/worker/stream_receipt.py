@@ -35,7 +35,21 @@ class Logs:
   (self.c/(self.phase+'-streams.json')).write_text(json.dumps(out,indent=2)+'\n')
 
 
-def reporter_capture(rd, terminal):
+def container_exit(rd, stream_bytes):
+    """The stock launcher writes one newline-terminated console.error after attach/inspect/wait."""
+    matches = []
+    for channel, (_, lines) in reporter_capture(rd, {"streamBytes":stream_bytes}, normalize_crlf=False).items():
+        for i, line in enumerate(lines):
+            if "[vitest:isolated] exit=" not in line:
+                continue
+            m = re.fullmatch(r"\[vitest:isolated\] exit=(0|[1-9][0-9]{0,2}); container absence confirmed", line)
+            if channel != "stderr" or i == len(lines)-1 or not m or int(m[1]) > 255:
+                return None
+            matches.append(int(m[1]))
+    return matches[0] if len(matches) == 1 else None
+
+
+def reporter_capture(rd, terminal, *, normalize_crlf=True):
     """Return intact UTF-8 lines from each complete retained stream, never from diagnostic previews."""
     import json
     records=json.loads((rd/"test-streams.json").read_bytes())
@@ -46,5 +60,6 @@ def reporter_capture(rd, terminal):
         if not (r["bytesObserved"]==r["bytesRetained"]==len(raw)==terminal["streamBytes"][channel]
                 and r["sha256Observed"]==r["sha256Retained"]==digest and r["sensitiveLinesMasked"]==0):
             raise ValueError(channel+" incomplete or altered")
-        streams[channel]=(digest,raw.decode("utf-8").replace("\r\n","\n").split("\n"))
+        text=raw.decode("utf-8")
+        streams[channel]=(digest,(text.replace("\r\n","\n") if normalize_crlf else text).split("\n"))
     return streams

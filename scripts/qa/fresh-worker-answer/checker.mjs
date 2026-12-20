@@ -45,16 +45,20 @@ function stop(status, reason) {
   throw Object.assign(new Error(reason), { status, reason });
 }
 function req(condition, id) {
-  if (!condition) stop("INCONCLUSIVE", id);
+  if (!condition) {
+    stop("INCONCLUSIVE", id);
+  }
 }
 function must(condition, id) {
-  if (!condition) stop("REJECTED_EXPORT", id);
+  if (!condition) {
+    stop("REJECTED_EXPORT", id);
+  }
 }
 function parsed(s, id) {
   try {
     return JSON.parse(s);
   } catch {
-    stop("INCONCLUSIVE", id);
+    return stop("INCONCLUSIVE", id);
   }
 }
 
@@ -93,11 +97,12 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
       "envelope",
     );
     const es = x.events;
-    for (let i = 0; i < es.length; i++)
+    for (let i = 0; i < es.length; i++) {
       req(
         map(es[i]) && es[i].n === i + 1 && str(es[i].tag) && str(es[i].src) && map(es[i].v),
         "invalid-or-reordered-journal",
       );
+    }
     const consumed = new Set();
     const one = (tag, src) => {
       const hits = es.filter((e) => e.tag === tag);
@@ -165,13 +170,14 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
         observed.session === p.session,
       "original-capture",
     );
-    for (const j of [ja, jr])
+    for (const j of [ja, jr]) {
       req(
         j.v.capture === observed.capture &&
           j.v.promise === observed.promise &&
           j.v.service === o.service,
         "physical-join-binding",
       );
+    }
     req(jr.v.status === "fulfilled", "physical-join-not-fulfilled");
     seq("capture-before-release", open, A, entA, cap, aRel, retA, jr);
     seq("await-before-join", cap, ja, jr);
@@ -296,7 +302,9 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
           ids.add(e.id);
         }
         must((raw.branch.at(-1)?.id ?? null) === raw.leaf, "branch-leaf:" + stage);
-      } else req(Array.isArray(raw.rows), "sql-result:" + stage);
+      } else {
+        req(Array.isArray(raw.rows), "sql-result:" + stage);
+      }
       return { begin, end, raw };
     }
     function matchesRow(raw, answer, stage) {
@@ -323,12 +331,16 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
     );
     const pre = read("B.absent", ABSENT, [p.session, p.B.run], o.statePath, "sqlite.all");
     const preBr = read("B.beforeBranch", BRANCH, [p.session], o.target, "SessionManager.getBranch");
-    for (const r of [pre, preBr]) seq("pre-B-absence", jr, r.begin, r.end, cb);
+    for (const r of [pre, preBr]) {
+      seq("pre-B-absence", jr, r.begin, r.end, cb);
+    }
     must(pre.raw.rows.length === 0, "B-preexisting-row");
     must(answerCount(preBr.raw.branch, p.B.answer) === 0, "B-preexisting-answer");
     const post = read("B.terminal", ROW, key(p, B.v, "B"), o.statePath, "sqlite.all");
     const postBr = read("B.afterBranch", BRANCH, [p.session], o.target, "SessionManager.getBranch");
-    for (const r of [post, postBr]) seq("post-B-read", ce, r.begin, r.end);
+    for (const r of [post, postBr]) {
+      seq("post-B-read", ce, r.begin, r.end);
+    }
     // Defer the content verdict until all other evidence, including closure, is bound.
     must(ce.v.leaf === postBr.raw.leaf, "fresh-active-answer");
     const wire = one("wire", "harness.requests");
@@ -348,8 +360,11 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
           receipt.v.service === (stage === "A" ? o.service : t.now),
         "admission:" + stage,
       );
-      if (stage === "A") seq("A-admission-window", A, receipt, retA);
-      else seq("B-admission-window", cb, receipt, retB);
+      if (stage === "A") {
+        seq("A-admission-window", A, receipt, retA);
+      } else {
+        seq("B-admission-window", cb, receipt, retB);
+      }
     }
     must(
       wire.v.keys.every((k) => same(k, key(p, A.v, "A")) || same(k, key(p, B.v, "B"))),
@@ -357,14 +372,27 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
     );
     const td = one("teardown.begin", "fixture"),
       closed = one("teardown.end", "harness.close");
-    for (const r of [...reads, wire]) seq("before-teardown", r, td);
+    for (const r of [...reads, wire]) {
+      seq("before-teardown", r, td);
+    }
     seq("wire-through-B-completion", ce, wire, td);
     req(closed.v.status === "fulfilled" && closed.v.root === x.root, "cleanup-not-confirmed");
     seq("cleanup", td, closed);
     req(open.n === 1 && closed.n === es.length, "incomplete-journal");
     req(consumed.size === es.length, "unknown-or-extra-observations");
-    // Only a qualified, successful B terminal with a different literal is this typed contradiction.
     const rows = post.raw.rows;
+    if (rows.length === 0) {
+      return verdict("REJECTED_EXPORT", "missing-keyed-B-terminal", {
+        type: "missing-B-terminal",
+        arm: expectedArm,
+        key: post.raw.args,
+        readId: post.raw.id,
+        rowCount: 0,
+        root: x.root,
+        statePath: o.statePath,
+        target: o.target,
+      });
+    }
     if (
       rows.length === 1 &&
       rows[0]?.state === "terminal" &&
@@ -419,18 +447,20 @@ export function reviewArm(planText, expectedPlanHash, expectedArm, exportText) {
 export function reviewPair(planText, expectedHash, controlText, replacementText) {
   const a = reviewArm(planText, expectedHash, "control", controlText);
   const b = reviewArm(planText, expectedHash, "replacement", replacementText);
-  const ok = ["SYNTHETIC_CONSISTENT", "CONSISTENT_EXPORT_ONLY"];
-  if (!ok.includes(a.status) || !ok.includes(b.status))
+  const ok = new Set(["SYNTHETIC_CONSISTENT", "CONSISTENT_EXPORT_ONLY"]);
+  if (!ok.has(a.status) || !ok.has(b.status)) {
     return {
       status: [a, b].some((x) => x.status === "REJECTED_EXPORT")
         ? "REJECTED_EXPORT"
         : "INCONCLUSIVE",
       arms: [a, b],
     };
+  }
   if (
     a.status !== b.status ||
     ["root", "statePath", "target"].some((k) => a.detail[k] === b.detail[k])
-  )
+  ) {
     return { status: "INCONCLUSIVE", reason: "mixed-source-or-shared-root", arms: [a, b] };
+  }
   return { status: a.status, arms: [a, b] };
 }

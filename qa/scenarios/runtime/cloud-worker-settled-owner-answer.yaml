@@ -19,6 +19,8 @@ scenario:
     - scripts/qa/fresh-worker-answer/vitest.config.ts
   execution:
     kind: script
+    config:
+      requiredProviderMode: mock-openai
     path: scripts/qa/fresh-worker-answer/run-scenario.ts
     args:
       - --repo-root

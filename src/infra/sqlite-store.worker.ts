@@ -24,6 +24,7 @@ import {
   sr01Enter,
   sr01WriterEndpoint,
   srAnswerEnter,
+  srAnswerNotEntered,
   srAnswerActive,
 } from "./sqlite-append-witness.js";
 import {
@@ -192,6 +193,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     if ((request.type === "execute" || request.type === "execute-start") && request.sr01Capture) {
       sr01 = sr01WriterEndpoint(endpoint !== undefined, request.sr01Capture, sr01);
     }
+    const stagedAtReceive = pendingInput;
     const continuation =
       request.type === "execute-frame"
         ? pendingInput
@@ -389,10 +391,15 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                     answerOffer || srAnswerActive()
                       ? srAnswerEnter(answerOffer, sr01, typedCommand, request.actor, request.id)
                       : undefined;
+                  let returned = false,
+                    outcome: unknown;
                   try {
-                    return { result: backend.execute(typedCommand) };
+                    const result = backend.execute(typedCommand);
+                    returned = true;
+                    outcome = result;
+                    return { result };
                   } finally {
-                    leaveAnswer?.();
+                    leaveAnswer?.(returned, outcome);
                     leave?.();
                   }
                 }).result;
@@ -640,6 +647,18 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       const refusedBeforeAgentOpen = error instanceof SqliteWorkerOpenRefusedError;
       if (openNotEntered || (request.type === "open" && refusedBeforeAgentOpen)) {
         stateContexts.delete(request.actor);
+      }
+      // At this cut these inputs are being discarded. A final frame may already
+      // have detached its input before decoding/preparation failed.
+      if (request.type === "execute" || request.type === "execute-start") {
+        srAnswerNotEntered(request.sr01Answers, request.actor, request.id);
+      }
+      if (stagedAtReceive) {
+        srAnswerNotEntered(
+          stagedAtReceive.sr01Answers,
+          stagedAtReceive.actor,
+          stagedAtReceive.requestId,
+        );
       }
       transfers.cancel();
       pendingResult = undefined;

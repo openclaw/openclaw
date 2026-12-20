@@ -16,6 +16,7 @@ import {
   listScenarioMarkdownPaths,
   requireFlowScenario,
 } from "./scenario-catalog.test-utils.js";
+import { scenarioMatchesQaProviderLane } from "./scenario-lane.js";
 import { selectQaFlowSuiteScenarios } from "./suite-planning.js";
 
 it("keeps repo-backed scenarios YAML-only", () => {
@@ -23,7 +24,11 @@ it("keeps repo-backed scenarios YAML-only", () => {
 });
 
 it("routes the settled-owner scenario only through its admitted script producer", () => {
-  expect(readQaScenarioById("cloud-worker-settled-owner-answer").execution).toMatchObject({
+  const scenario = readQaScenarioById("cloud-worker-settled-owner-answer");
+  const lane = { scenario, primaryModel: "fixture-only" };
+  expect(scenarioMatchesQaProviderLane({ ...lane, providerMode: "mock-openai" })).toBe(true);
+  expect(scenarioMatchesQaProviderLane({ ...lane, providerMode: "live-frontier" })).toBe(false);
+  expect(scenario.execution).toMatchObject({
     kind: "script",
     path: "scripts/qa/fresh-worker-answer/run-scenario.ts",
     args: ["--repo-root", "${repoRoot}", "--artifact-base", "${outputDir}"],

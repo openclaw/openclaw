@@ -19,7 +19,7 @@ from .selector_mapper import selector_observation
 
 HERE = Path(__file__).resolve().parent
 mono = time.monotonic
-CANDIDATE_MANIFEST = "cbac0e1b46b068ffa05d9c2df8f1fe5f249170b3aeb956f8161c170bde7bd4ec"
+CANDIDATE_MANIFEST = "6b3f014fa05d66a883639e16fb3986e4f6c7ea90cfa27783a4cf1e1e8fad4199"
 
 
 def boot():
@@ -462,8 +462,8 @@ def post_exit(root,rd,out,r,end):
          "coordinatorFinal":q,"monitorFinal":checks,"streamReceipt":sha(rd/"test-streams.json"),
          "launchClaim":sha(rd/"launch.claim"),"runnerReceipt":sha(rd/"worker-answer-runner.json")})
     script=root/"scripts/qa/fresh-worker-answer/verify.mjs"
-    need(sha(script)=="c11fec45f181b9e23980c8d08e018fc4546cbb465a3bd7f1819adcb3121d6e76" and
-         sha(script.parent/"checker.mjs")=="673e89dbe3a10b5d7129016cbb07bb65238cafa8b9f95deefb36c78dfb29b167" and
+    need(sha(script)=="14e739ad92671893e779fb7b46edf2a92acd38a57d0c9f7f6a0606f273cdb86a" and
+         sha(script.parent/"checker.mjs")=="e5c8a5faf1b24ce97e96294b79666fd9fe7cd04e3d3648432c4463181ab12152" and
          sha(script.parent/"plan.json")==PLAN,"oracle drift")
     cmd=["/usr/bin/node",str(script),str(log),str(rd/"worker-answer-runner.json")]
     remaining=end-mono()-.85
@@ -485,7 +485,9 @@ def classify_result(out, terminal):
     proof=verdict.get("contradiction") or {}
     if (out.get("outerGate") is True and out.get("cleanupStatus")=="confirmed" and out.get("installClosed") is True
         and out.get("failureGate") is True and out.get("oracleExit")==verdict.get("exitCode")==1
-        and verdict.get("status")=="REJECTED_EXPORT" and proof.get("type") in ("wrong-B-terminal-answer","wrong-B-active-answer")
+        and verdict.get("status")=="REJECTED_EXPORT" and proof.get("type") in ("missing-B-terminal","wrong-B-terminal-answer","wrong-B-active-answer")
+        and (proof["type"]!="missing-B-terminal" or (type(proof.get("rowCount")) is int and proof["rowCount"]==0
+             and bool(proof.get("readId")) and isinstance(proof.get("key"),list) and len(proof["key"])==4))
         and proof.get("invocationId")==out.get("nativeRunId")==terminal.get("nativeRunId")
         and bool(out.get("nativeRunId")) and proof.get("file")==sel.get("file")==F
         and proof.get("title")==sel.get("title")==TITLE and sel.get("provenance")=="direct Vitest child wait"
@@ -518,7 +520,8 @@ def outer_gate(rd,out,r,code=0):
     need(out.get("independentFinalProbe",{}).get("result")=="absent","independent absence unknown")
 
 
-def require_source_plan(root, rd):
+def require_source_plan(root, rd, released_index):
+    custody(root, released_index)
     script = """
 import { resolveIsolatedVitestBuild } from './scripts/lib/vitest-isolated-build.mts';
 const {argv, env} = JSON.parse(process.argv[1]);
@@ -588,7 +591,7 @@ def _run_on_admitted_worker(grant, phase_owner):
     try:
         owned=checked_preparation(root,rd,rid,grant,phase_owner)
         phase_owner.require_current_release(grant)
-        require_source_plan(root,rd)
+        require_source_plan(root,rd,grant.raw_index_sha256)
         custody(root,grant.raw_index_sha256)
         phase_owner.require_current_release(grant)
         run_once(root,rd,out,grant,phase_owner)

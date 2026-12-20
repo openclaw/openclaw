@@ -16,7 +16,8 @@ export type WorkerAnswerRunnerReceipt = Readonly<{
 type Diagnostic = {
   reason?: string;
   contradiction?: {
-    type: "wrong-B-terminal-answer" | "wrong-B-active-answer";
+    type: "missing-B-terminal" | "wrong-B-terminal-answer" | "wrong-B-active-answer";
+    rowCount?: 0;
     invocationId: string;
     file: string;
     title: string;
