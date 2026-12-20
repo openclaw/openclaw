@@ -15,6 +15,7 @@ const transportMock = vi.hoisted(() => ({
 vi.mock("./gateway-relay.ts", () => ({ GatewayRelayRealtimeTalkTransport: vi.fn() }));
 // mock-isolation: Queue tests must not connect to a provider.
 vi.mock("./google-live.ts", () => ({ GoogleLiveRealtimeTalkTransport: vi.fn() }));
+// mock-isolation: Queue tests drive a fake WebRTC transport without browser media state.
 vi.mock("./webrtc.ts", () => ({
   WebRtcSdpRealtimeTalkTransport: vi.fn(function (
     _session: unknown,

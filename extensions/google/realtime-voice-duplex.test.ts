@@ -16,7 +16,8 @@ const { interactions, bidiConnect } = vi.hoisted(() => ({
   },
   bidiConnect: vi.fn(),
 }));
-vi.mock("./google-genai-runtime.js", () => ({
+vi.mock("./google-genai-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./google-genai-runtime.js")>()),
   createGoogleGenAI: () => ({ interactions, live: { connect: bidiConnect } }),
 }));
 
