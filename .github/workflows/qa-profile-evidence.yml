@@ -861,13 +861,13 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check projected reply occurrences
+    name: Check normal chat catch-up
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
       needs.authorize_actor.outputs.authorized == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -886,19 +886,16 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 74e15783c97d4735b00b11b01aaf287dd9435188 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 4b0e299e4b7e9831bed11d97045e0e9fcb0ad7a2 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/projection-occurrence.patch | cmp - "$out/changed"
-          test ! -L scripts/qa/chaos-claw/projection-occurrence.patch
-          echo '28f8effbb84cfad06f3cc4c851845988c8cbff2b0d353c9df8876f5ac39cbf30  scripts/qa/chaos-claw/projection-occurrence.patch' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/projection-occurrence.patch > "$out/harness.sha256"
-          test ! -L scripts/qa/chaos-claw/lineage-planner.ts
-          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          cp scripts/qa/chaos-claw/lineage-planner.ts "$RUNNER_TEMP/planner.ts"
-          cp scripts/qa/chaos-claw/projection-occurrence.patch "$RUNNER_TEMP/fixture.patch"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/catchup-route.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/catchup-route.patch
+          echo '5ac2118e6cfad1de5622c695bfb3d1ae8822ef7d9d9baa84b987a3abfe8cd905  scripts/qa/chaos-claw/catchup-route.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/catchup-route.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/catchup-route.patch "$RUNNER_TEMP/fixture.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: e5c877878f0b2c5a156a5b957722c03579566346
@@ -911,7 +908,7 @@ jobs:
           [[ "$(git rev-parse 'HEAD^{tree}')" == 7d05758f4445fa6d3e7a604cb1e4c85b226a5e3a ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
           echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
-          test ! -e packages/gateway-client/src/session-projection-occurrence.test.ts && test ! -L packages/gateway-client/src/session-projection-occurrence.test.ts
+          echo '8555febf919f5062f6b0e190b55ef90b5a828ff64ce2ef4c73f96342e643fe73  ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts' | sha256sum -c -
           git diff --exit-code --quiet HEAD
       - uses: ./.github/actions/setup-node-env
         with:
@@ -919,74 +916,119 @@ jobs:
           frozen-lockfile: "true"
           install-bun: "false"
           cache-mode: "off"
-      - name: Verify occurrence identity across the two delivery paths
+      - name: Build the pinned stock Gateway and Control UI
+        timeout-minutes: 14
+        env:
+          OPENCLAW_BUILD_PRIVATE_QA: "1"
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-viewer"
+          git diff --quiet HEAD
+          google-chrome --version | grep -Eo '[0-9]+(\.[0-9]+){3}' > "$out/browser"
+          printf 'building\n' > "$out/stage"
+          pnpm build > "$RUNNER_TEMP/build-out" 2>&1
+          git diff --quiet HEAD
+          sha256sum dist/index.js dist/control-ui/index.html dist/build-info.json > "$out/assets.sha256"
+          printf 'built\n' > "$out/stage"
+      - name: Observe normal navigation and accepted cursor delta
         timeout-minutes: 10
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/cc-viewer"
-          file=packages/gateway-client/src/session-projection-occurrence.test.ts
-          title="^(?:checks successive equal-text reply occurrences from two witnessed projection histories)$"
+          file=ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts
+          title='accepts a two-row delta after same-tab pane eviction at both retained depths'
           patch="$RUNNER_TEMP/fixture.patch"
-          git diff --exit-code --quiet HEAD
-          echo "28f8effbb84cfad06f3cc4c851845988c8cbff2b0d353c9df8876f5ac39cbf30  $patch" | sha256sum -c -
-          test ! -e "$file" && test ! -L "$file"
+          echo "5ac2118e6cfad1de5622c695bfb3d1ae8822ef7d9d9baa84b987a3abfe8cd905  $patch" | sha256sum -c -
+          echo "8555febf919f5062f6b0e190b55ef90b5a828ff64ce2ef4c73f96342e643fe73  $file" | sha256sum -c -
           git apply --index --check --unidiff-zero --whitespace=error "$patch"
           git apply --index --unidiff-zero --whitespace=error "$patch"
           [[ "$(git diff --name-only HEAD)" == "$file" ]]
-          echo "532d1a41c71a6339f59fa18d35387ae71705f93daeec9c45c6f0c461315a8c5d  $file" | sha256sum -c -
+          echo "9bb79996767d58dedc509f02159aea82f057b3f706f657cf947bde531ddd61c1  $file" | sha256sum -c -
           sha256sum "$file" > "$out/suite.sha256"
-          planner=scripts/qa/chaos-claw/lineage-planner.ts
-          test ! -e "$planner" && test ! -L "$planner"
-          mkdir -p scripts/qa/chaos-claw
-          cp "$RUNNER_TEMP/planner.ts" "$planner"
-          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          sha256sum "$planner" > "$out/planner.sha256"
+          umask 077
           work=$(mktemp -d)
+          printf 'testing\n' > "$out/stage"
           code=0
           env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" TMPDIR="$work" \
             COREPACK_HOME="$COREPACK_HOME" COREPACK_ENABLE_NETWORK=0 npm_config_offline=true \
+            OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 \
+            PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" \
             OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_FS_MODULE_CACHE_PATH="$work/fs-cache" \
-            CC_PROJECTION_REPORT="$work/projection.json" \
-            node scripts/run-vitest.mjs run --config test/vitest/vitest.gateway-client.config.ts \
-            --retry=0 --pool=forks --isolate --configLoader=runner --maxWorkers=1 --no-file-parallelism \
-            "$file" --testNamePattern "$title" --reporter=json --outputFile.json="$work/report.json" \
+            OPENCLAW_CAPTURE_UI_PROOF=0 OPENCLAW_UI_E2E_ARTIFACT_DIR="$work/e2e" \
+            CC_CATCHUP_REPORT="$work/route.json" \
+            node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts \
+            --project ui-e2e-serial-standalone --pool=forks --isolate --maxWorkers=1 --configLoader=runner \
+            --retry=0 --no-file-parallelism --testTimeout 480000 --hookTimeout 90000 \
+            "$file" --testNamePattern "^(?:Chat catchup route(?: > | ))?$title$" --reporter=json --outputFile.json="$work/report.json" \
             >"$work/stdout" 2>"$work/stderr" || code=$?
           printf '%s\n' "$code" > "$out/exit"
-          sha256sum -c "$out/suite.sha256" "$out/planner.sha256"
+          sha256sum -c "$out/suite.sha256" "$out/assets.sha256"
           [[ "$(git diff --name-only HEAD)" == "$file" ]]
-          python3 -I -S - "$work/report.json" "$out" "$file" "$title" <<'PY'
+          git diff --exit-code --quiet
+          python3 -I -S - "$work" "$out" "$file" "$title" <<'PY'
           import json,pathlib,re,sys
           src,out,file,title=sys.argv[1:]
-          p=pathlib.Path(src)
-          if not p.is_file(): sys.exit("no isolated test report")
-          doc=json.loads(p.read_bytes())
-          row,=doc["testResults"]
-          assert pathlib.Path(row["name"]).resolve()==pathlib.Path(file).resolve()
-          attempted=row["assertionResults"]
-          titles=["checks successive equal-text reply occurrences from two witnessed projection histories"]
-          assert sorted(t["title"] for t in attempted)==sorted(titles)
-          records=[]
-          for title in titles:
-              test,=[t for t in attempted if t["title"]==title]
-              status=test["status"]
-              item={"title":title,"suite":file,"status":status if status in ("passed","failed","skipped","pending","todo") else "unknown"}
-              if status!="passed":
-                  errors="\n".join(test.get("failureMessages",[]))
-                  item["locations"]=re.findall(re.escape(pathlib.Path(file).name)+r":(\d{1,5}):(\d{1,4})",errors)[:8]
-                  item["assertion"]="AssertionError" in errors
-                  item["timeout"]="timed out" in errors.lower() or "test timeout" in errors.lower()
-              records.append(item)
-          (pathlib.Path(out)/"result.json").write_text(json.dumps(records)+"\n")
-          evidence=p.parent/'projection.json'
-          assert evidence.is_file() and not evidence.is_symlink() and 0<evidence.stat().st_size<=500000
-          data=evidence.read_bytes()
-          assert isinstance(json.loads(data),dict)
-          assert not re.search(rb'://|[/\\](?:tmp|home|Users|work|runner)[/\\]|\.openclaw|agent:(?!main:occurrence-example")|Bearer |gh[pousr]_|github[_]pat_|PRIVATE[ ]KEY',data,re.I)
-          (pathlib.Path(out)/"projection.json").write_bytes(data)
-          assert all(x["status"]=="passed" for x in records) and row["status"]=="passed" and doc["success"] and doc["numPassedTests"]==len(titles) and doc["numFailedTests"]==0
+          root=pathlib.Path(src)
+          public=pathlib.Path(out)
+          def save(name,data):
+              with (public/name).open('x') as f: json.dump(data,f)
+          report=root/'report.json'
+          route=root/'route.json'
+          status='missing'
+          if report.is_file():
+              doc=json.loads(report.read_bytes())
+              row,=doc['testResults']
+              assert pathlib.Path(row['name']).resolve()==pathlib.Path(file).resolve()
+              results=row['assertionResults']
+              assert all(t['title']==title or (t['title']=="loads the selected tail before restored Home and caches shared avatar bytes" and t['status'] in ('skipped','pending')) for t in results)
+              test,=[t for t in results if t['title']==title]
+              status=test['status']
+              item=dict(title=title,suite=file,status=status if status in ('passed','failed','skipped','pending','todo') else 'unknown')
+              if status!='passed':
+                  errors='\n'.join(test.get('failureMessages',[]))
+                  item['locations']=re.findall(re.escape(pathlib.Path(file).name)+r':(\d{1,5}):(\d{1,4})',errors)[:8]
+                  item['timeout']='timed out' in errors.lower() or 'test timeout' in errors.lower()
+              save('result.json',[item])
+          if route.is_file() and not route.is_symlink() and 0<route.stat().st_size<=32768:
+              def checked_pairs(items):
+                  obj=dict(items)
+                  assert len(items)==len(obj)
+                  return obj
+              assert route.stat().st_size<=8192
+              data=json.loads(route.read_bytes(),object_pairs_hook=checked_pairs)
+              def exactkeys(obj,keys):
+                  assert type(obj)==dict and set(obj)==set(keys)
+              close=["peerClosed","gatewayClosed","providerClosed"]
+              exactkeys(data,['version','status','cells']+close)
+              assert type(data['version'])==int and data['version']==1 and data['status'] in ["not_started","setup","setup_failed","fixture_error","cleanup_failed","qualified","inconclusive"] and all(type(data[x])==bool for x in close)
+              cells=data['cells']
+              assert type(cells)==list and len(cells)==2
+              nums=["depth","seeded","held","cached","disposals","releases","rosterNotices","announcedFresh","readerLive","otherReads","peerSends","providerCalls","peerRows","wireRows","finalRows"]
+              flags=["contextClosed","deltaResponse","sameDocument","sameConnection","oldCursorOffered","restoredBeforeDelta","newCursorAccepted"]
+              hashnames=["seed","held","cached","peer","wire","ledger","final"]
+              for n,c in zip([200,3200],cells):
+                  exactkeys(c,nums+flags+['gate','hashes','status'])
+                  assert all(type(c[k])==bool for k in flags) and all(type(c[k])==int and 0<=c[k]<=9007199254740991 for k in nums)
+                  assert c['depth']==n and c['status'] in ["not_started","running","qualified","inconclusive","setup_failed","fixture_error"] and c['gate'] in ["none","seed","reader","eviction","peer","return","done","initial_pane","paging_idle","paging_edge","paging_depth","held_identity","original_subscription","navigation","release","other_subscription","cache_or_read","connection","peer_shape","away_input","return_navigation","return_rpc","return_shape","roster_notice","acceptance","final_state","seed_session","seed_ledger","handoff","peer_ack","peer_exchange","peer_connect_timeout","peer_closed"]
+                  assert type(c['hashes'])==dict and all(k in hashnames and type(v)==str and re.fullmatch('[a-f0-9]{64}',v) for k,v in c['hashes'].items())
+              save('route.json',data)
+              assert all(data[x] for x in close) and data['status']=='qualified'
+              import hashlib
+              def digest(start,stop):
+                  return hashlib.sha256(json.dumps(list(range(start,stop)),separators=(',',':')).encode()).hexdigest()
+              for c in cells:
+                  n=c['depth']
+                  assert c['status']=='qualified' and c['gate']=='done' and all(c[x] for x in flags)
+                  assert c['seeded']==c['held']==c['cached']==n and c['disposals']==c['releases']==c['peerSends']==c['providerCalls']==1
+                  assert c['peerRows']==c['wireRows']==2 and c['finalRows']==n+2 and c['announcedFresh']==c['readerLive']==c['otherReads']==0
+                  a=c['hashes']
+                  assert a['seed']==a['held']==a['cached']==digest(1,n+1)
+                  assert a['peer']==a['wire']==digest(n+1,n+3) and a['ledger']==a['final']==digest(1,n+3)
+          assert status=='passed' and row['status']=='passed' and doc['success'] and doc['numPassedTests']==1 and doc['numFailedTests']==0 and (public/'route.json').is_file()
           PY
-          git diff --exit-code --quiet
           test "$code" = 0
+          printf 'checked\n' > "$out/stage"
           echo "$GITHUB_SHA" > "$out/checked"
 
       - name: Retain only source bindings and assertion outcomes

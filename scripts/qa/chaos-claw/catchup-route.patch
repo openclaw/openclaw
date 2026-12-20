@@ -1,0 +1,471 @@
+diff --git a/ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts b/ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts
+index 0590c7b80a16c5263ffa7ad7724b3f7d331a9252..accdedc07d2cbf5030f3abfc0e464e22738ded47 100644
+--- a/ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts
++++ b/ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts
+@@ -26,0 +27,8 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
++import { finished } from "node:stream/promises";
++import { inspectTranscriptEventsSync } from "../../../src/config/sessions/session-accessor.transcript.js";
++import { startOpenAiResponsesModelServer } from "../../../test/helpers/openai-responses-model-fixture.ts";
++import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
++import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e-session-urls.ts";
++import { assertServedUi } from "./chat-lifecycle.test-support.ts";
++import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
++
+@@ -723,0 +732,457 @@ suite.define(() => {
++
++const routeReply = "The route fixture reply is complete.";
++const stringField = (value: unknown) => typeof value === "string" ? value : "";
++const fields = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
++const sameIds = (a: string[], b: string[]) =>
++  a.length === b.length && a.every((id, i) => id !== "" && id === b[i]);
++const digestOrdinals = async (ids: number[]) =>
++  Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(ids)))).toString("hex");
++const cellFor = (depth: number) => ({
++  depth, status: "not_started", gate: "none", seeded: 0, held: 0, cached: 0,
++  disposals: 0, releases: 0, rosterNotices: 0, announcedFresh: 0, readerLive: 0, otherReads: 0, peerSends: 0, providerCalls: 0,
++  peerRows: 0, wireRows: 0, finalRows: 0, sameDocument: false, sameConnection: false,
++  contextClosed: false, deltaResponse: false, oldCursorOffered: false, restoredBeforeDelta: false, newCursorAccepted: false,
++  hashes: {} as Partial<Record<"seed" | "held" | "cached" | "peer" | "wire" | "ledger" | "final", string>>,
++});
++type RouteCell = ReturnType<typeof cellFor>;
++const routeReport = {
++  version: 1, status: "not_started", peerClosed: false, gatewayClosed: false, providerClosed: false,
++  cells: [cellFor(200), cellFor(3200)],
++};
++let routeOutput: string;
++let routeOwner: OpenClawTestInstance | undefined;
++let routeCalls = 0;
++const saveRoute = async () => {
++  const next = routeOutput + ".next";
++  await writeFile(next, JSON.stringify(routeReport) + "\n", { flag: "wx", mode: 0o600 });
++  const { rename } = await import("node:fs/promises");
++  await rename(next, routeOutput);
++};
++
++const routeSuite = createControlUiE2eSuite({
++  name: "Chat catchup route",
++  startServerBeforeBrowser: true,
++  async startServer() {
++    const file = process.env.CC_CATCHUP_REPORT;
++    if (!file || !path.isAbsolute(file)) {
++      throw new Error("absolute_report_required");
++    }
++    const rel = path.relative(process.cwd(), file);
++    if (!rel.startsWith(".." + path.sep)) { throw new Error("private_report_required"); }
++    routeOutput = file;
++    routeReport.status = "setup";
++    await writeFile(file, JSON.stringify(routeReport) + "\n", { flag: "wx", mode: 0o600 });
++    const model = await startOpenAiResponsesModelServer({
++      modelId: "echo", bindError: "loopback_bind_failed",
++      onRequest: async (request, response) => {
++        await finished(request.resume());
++        routeCalls++;
++        if (routeCalls > routeReport.cells.reduce((sum, c) => sum + c.peerSends, 0)) {
++          response.writeHead(409).end(); return;
++        }
++        writeOpenAiResponsesText(response, {
++          text: routeReply, messageId: "echo-" + routeCalls, responseId: "reply-" + routeCalls,
++        });
++      },
++    }).catch(async () => {
++      routeReport.status = "setup_failed"; await saveRoute(); throw new Error("loopback_setup_failed");
++    });
++    const close = async () => {
++      try {
++        await runQaGatewayFixture(
++          async () => { await routeOwner?.cleanup(); routeReport.gatewayClosed = Boolean(routeOwner); },
++          async () => { await model.close(); routeReport.providerClosed = true; },
++          () => { if (routeReport.status === "qualified" && routeCalls !== 2) { throw new Error("provider_count"); } },
++        );
++      } catch {
++        routeReport.status = "cleanup_failed";
++        throw new Error("route_cleanup_failed");
++      } finally {
++        await saveRoute();
++      }
++    };
++    try {
++      routeOwner = await createChatGatewayInstance({
++        name: "chat-catchup-route", provider: "route-fixture", identity: "Route fixture",
++        model: "echo", baseUrl: model.baseUrl + "/v1", apiKey: "synthetic-unused",
++        models: [{ id: "echo", name: "Echo", contextWindow: 256_000, maxTokens: 2048 }],
++        defaults: { skipBootstrap: true, skills: [], utilityModel: "" },
++        config: { update: { checkOnStart: false }, tools: { profile: "minimal" } },
++        entrypoint: [path.resolve("dist/index.js")],
++      });
++      ensureGatewayOwnerProfile("Synthetic Viewer", { env: routeOwner.env });
++      await routeOwner.startGateway();
++      return { baseUrl: "http://127.0.0.1:" + routeOwner.port + "/", close };
++    } catch {
++      routeReport.status = "setup_failed";
++      return runQaGatewayFixture(async (): Promise<never> => { throw new Error("route_setup_failed"); }, close);
++    }
++  },
++});
++
++type RoutePage = import("playwright").Page;
++type RoutePane = LoadingPane & { state: LoadingPane["state"] & {
++  currentSessionId?: string;
++  chatHistoryCursor?: { cursor: string; sessionId: string; snapshotKey: string };
++  chatMessagesBySession?: Map<string, { snapshot: {
++    sessionId?: string; messages: unknown[]; deltaCursor?: string;
++  } }>;
++} };
++async function routeWait(signal: AbortSignal, check: () => boolean | Promise<boolean>, ms = 15_000) {
++  const deadline = performance.now() + ms;
++  do {
++    signal.throwIfAborted();
++    if (await check()) { return true; }
++    await new Promise<void>((done) => setTimeout(done, 100));
++  } while (performance.now() < deadline);
++  return false;
++}
++
++type RouteRpc = {
++  method: string; source: number; sent: number; end: number; sub: string; initial: boolean;
++  offered: string; next: string; ids: string[]; ok: boolean; delta: boolean; joined: boolean; released: boolean;
++};
++function readRouteWire(page: RoutePage, key: string, sessionId: string, base: string) {
++  const rpcs: RouteRpc[] = [];
++  const notices: Array<{ at: number; id: string }> = [];
++  let order = 0, sockets = 0, closed = 0, faults = 0, live = 0;
++  page.on("websocket", (ws) => {
++    if (new URL(ws.url()).host !== new URL(base).host) { return; }
++    const source = ++sockets;
++    const pending = new Map<string, RouteRpc>();
++    const read = (bytes: string | Buffer) => {
++      try { return fields(JSON.parse(bytes.toString())); }
++      catch { faults++; return {}; }
++    };
++    ws.on("close", () => { closed++; });
++    ws.on("socketerror", () => { faults++; });
++    ws.on("framesent", ({ payload }) => {
++      const f = read(payload), p = fields(f.params), m = stringField(f.method);
++      if (f.type !== "req" || !["sessions.messages.subscribe", "sessions.messages.unsubscribe", "chat.history", "chat.startup"].includes(m)) { return; }
++      if ((p.sessionKey ?? p.key) !== key) { return; }
++      const row: RouteRpc = {
++        method: m, source, sent: ++order, end: 0, sub: stringField(p.subscriptionId),
++        initial: isRecord(p.initialHistory), offered: stringField((isRecord(p.initialHistory) ? p.initialHistory : p).cursor),
++        next: "", ids: [], ok: false, delta: false, joined: false, released: false,
++      };
++      pending.set(stringField(f.id), row); rpcs.push(row);
++    });
++    ws.on("framereceived", ({ payload }) => {
++      const f = read(payload), p = fields(f.payload);
++      if (f.type === "event") {
++        const relevant = p.sessionKey === key || p.key === key || p.sessionId === sessionId ||
++          (p.sessionKey === undefined && p.key === undefined && p.sessionId === undefined);
++        if (!relevant) { return; }
++        if (f.event === "session.message" || f.event === "sessions.changed") {
++          if (p.message !== undefined) { live++; }
++          else if (f.event === "session.message" || typeof p.messageId === "string") {
++            notices.push({ at: ++order, id: stringField(p.messageId) });
++          }
++        } else if (["chat", "agent", "chat.side_result", "session.narration", "session.tool"].includes(stringField(f.event))) {
++          live++;
++        }
++        return;
++      }
++      const id = stringField(f.id), row = pending.get(id);
++      if (f.type !== "res" || !row) { return; }
++      pending.delete(id); row.end = ++order;
++      row.ok = f.ok === true;
++      row.joined = row.ok && p.key === key && p.subscribed === true;
++      row.released = row.ok && p.key === key && p.subscribed === false;
++      const inner = fields(p.initialHistory);
++      const h = row.initial ? fields(inner.payload) : p;
++      row.delta = row.ok && (!row.initial || inner.ok === true) && h.kind === "delta" && Array.isArray(h.messages);
++      row.next = stringField(h.deltaCursor);
++      if (row.delta && Array.isArray(h.messages)) {
++        row.ids = h.messages.map((item) => {
++          const e = fields(item), meta = fields(fields(e.message).__openclaw);
++          const id = stringField(e.messageId) || stringField(meta.id);
++          return e.sessionKey === key && (!meta.id || meta.id === id) ? id : "";
++        });
++      }
++    });
++  });
++  return { rpcs, notices, mark: () => order, transport: () => ({ sockets, closed, faults, live }) };
++}
++
++function routeLedger(scope: Parameters<typeof inspectTranscriptEventsSync>[0]) {
++  return inspectTranscriptEventsSync(scope).events.flatMap((unknownEvent) => {
++    const e = fields(unknownEvent);
++    if (e.type !== "message") { return []; }
++    const m = fields(e.message);
++    return [{ id: stringField(e.id), role: m.role, content: m.content, send: m.idempotencyKey ?? fields(m.__openclaw).idempotencyKey }];
++  });
++}
++
++function inspectRoutePane(element: Element, snapshotKey: string) {
++  const pane = element as RoutePane, s = pane.state;
++  const held = s?.chatHistoryCursor;
++  const cached = snapshotKey ? s?.chatMessagesBySession?.get(snapshotKey)?.snapshot : undefined;
++
++  return {
++    session: s?.currentSessionId, key: pane.sessionKey, held, ids: (s?.chatMessages ?? []).map((m) =>
++      (m as { __openclaw?: { id?: string } } | null)?.__openclaw?.id ?? ""),
++    cached: (cached?.messages ?? []).map((m) =>
++      (m as { __openclaw?: { id?: string } } | null)?.__openclaw?.id ?? ""), cachedCursor: cached?.deltaCursor, cachedSession: cached?.sessionId,
++    loading: pane.transcriptLoading, older: pane.loadingOlder,
++  };
++}
++
++async function witnessRoute(cell: RouteCell, peer: GatewayClient, owner: OpenClawTestInstance, signal: AbortSignal) {
++  cell.status = "running";
++  cell.gate = "seed";
++  await saveRoute();
++  const stale = (gate: string) => { cell.gate = gate; cell.status = "inconclusive"; };
++  const { depth } = cell;
++  const keys = Array.from({ length: 4 }, (_, i) => "agent:main:route-" + depth + "-" + (i + 1));
++  const a = keys[0]!;
++  const cfg = JSON.parse(await readFile(owner.configPath, "utf8")) as OpenClawConfig;
++  let sessionId = "", seedIds: string[] = [];
++  const ordinal = new Map<string, number>();
++  const digestIds = (ids: string[]) => digestOrdinals(ids.map((id) => ordinal.get(id) ?? 0));
++  for (const [i, key] of keys.entries()) {
++    signal.throwIfAborted();
++    const created = await peer.request("sessions.create", { key, label: "Route " + depth + " " + (i + 1), agentId: "main" }, { signal });
++    if (!created.ok || typeof created.sessionId !== "string") { throw new Error("seed_session"); }
++    const scope = { agentId: "main", sessionKey: key, sessionId: created.sessionId, env: owner.env };
++    const wrote = await appendTranscriptMessages(scope, {
++      config: cfg, messages: Array.from({ length: i === 0 ? depth : 1 }, (_, j) => ({
++        message: chatMessage(j % 2 ? "assistant" : "user", "Route row " + (j + 1) + ".", { timestamp: 1_780_000_000_000 + j }),
++      })),
++    });
++    if (i !== 0) { continue; }
++    sessionId = created.sessionId;
++    seedIds = routeLedger(scope).map((row) => row.id);
++    if (seedIds.length !== depth || new Set(seedIds).size !== depth || !wrote.every((r) => r.appended) ||
++        !sameIds(seedIds, wrote.map((r) => r.messageId))) { throw new Error("seed_ledger"); }
++  }
++  seedIds.forEach((id, i) => ordinal.set(id, i + 1));
++  cell.seeded = seedIds.length;
++  cell.hashes.seed = await digestIds(seedIds);
++  cell.gate = "reader";
++  await saveRoute();
++  const handoff = await owner.cli(["dashboard", "--json"]);
++  if (handoff.code !== 0) { throw new Error("handoff"); }
++  const base = routeSuite.server.baseUrl;
++  const entry = new URL(controlUiSessionUrl(base, a));
++  entry.hash = new URL(JSON.parse(handoff.stdout).browserUrl).hash;
++  const scope = { agentId: "main", sessionKey: a, sessionId, env: owner.env };
++  const onPage = async (page: RoutePage) => {
++    const wire = readRouteWire(page, a, sessionId, base);
++    await page.goto(entry.href);
++    await enterControlUiSession(page);
++    await waitForControlUiGatewayReady(page);
++    await assertServedUi(page, base);
++    const active = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])");
++    const thread = active.locator(".chat-thread");
++    const read = (k = "") => active.evaluate(inspectRoutePane, k);
++    const at = (key: string) => active.evaluate((node, target) =>
++      (node as LoadingPane).sessionKey === target && Boolean((node as LoadingPane).state) &&
++      !(node as LoadingPane).transcriptLoading, key);
++    if (!await routeWait(signal, () => at(a))) { return stale("initial_pane"); }
++    const held = () => active.evaluate((el) => (el as LoadingPane).state.chatMessages.length);
++    await thread.hover();
++    for (let pages = 0; (await held()) < depth && pages < 12; pages++) {
++      const before = await held();
++      if (!await routeWait(signal, () => active.evaluate((el) => !(el as LoadingPane).loadingOlder &&
++          (el as LoadingPane).historyIntentTimer === null))) { return stale("paging_idle"); }
++      await page.mouse.wheel(0, -1_000_000);
++      if (!await routeWait(signal, async () => (await held()) > before || await thread.evaluate((el) => el.scrollTop <= 2))) {
++        return stale("paging_edge");
++      }
++      if (await held() === before && !(await read()).older) { await page.mouse.wheel(0, -500); }
++      if (!await routeWait(signal, async () => (await held()) > before)) { return stale("paging_depth"); }
++    }
++    if (!await routeWait(signal, () => active.evaluate((el) => !(el as LoadingPane).loadingOlder))) { return stale("paging_idle"); }
++    const original = await read();
++    cell.held = original.ids.length;
++    cell.hashes.held = await digestIds(original.ids);
++    const before = original.held;
++    if (!before?.cursor || before.sessionId !== sessionId || original.session !== sessionId ||
++        !sameIds(original.ids, seedIds)) { return stale("held_identity"); }
++    const originalPane = await active.elementHandle();
++    if (!originalPane) { throw new Error("missing_pane_handle"); }
++    const originalDoc = await page.evaluateHandle(() => document);
++    const joined = wire.rpcs.filter((r) => r.joined && r.sub).at(-1);
++    if (!joined) { return stale("original_subscription"); }
++    const transport = wire.transport();
++    const leave = wire.mark();
++    const select = async (key: string) => {
++      const link = page.locator('.sidebar-recent-session[data-session-key="' + key + '"] a');
++      if (!await routeWait(signal, async () => (await link.count()) === 1 && await link.isVisible())) { return false; }
++      await link.click();
++      return routeWait(signal, () => at(key));
++    };
++    cell.gate = "eviction";
++    for (const other of keys.slice(1)) { if (!await select(other)) { return stale("navigation"); } }
++    const absent = async () => !(await originalPane.evaluate((el) => el.isConnected)) &&
++      await page.locator("openclaw-chat-pane").evaluateAll((panes, target) =>
++        panes.every((el) => (el as LoadingPane).sessionKey !== target), a);
++    const releases = () => wire.rpcs.filter((r) => r.sent > leave && r.method === "sessions.messages.unsubscribe" &&
++      r.source === joined.source && r.sub === joined.sub && r.released);
++    if (!await routeWait(signal, async () => await absent() && releases().length === 1)) { return stale("release"); }
++    cell.disposals = 1; cell.releases = releases().length;
++    const release = releases()[0]!.end;
++    const owners = new Set<string>();
++    for (const rpc of wire.rpcs.filter((r) => r.end && r.end <= release && r.source === joined.source)
++      .toSorted((left, right) => left.end - right.end)) {
++      if (rpc.joined) { owners.add(rpc.sub); }
++      if (rpc.released) { owners.delete(rpc.sub); }
++    }
++    if (owners.size !== 0) { return stale("other_subscription"); }
++    const unchangedCache = async () => {
++      const state = await read(before.snapshotKey);
++      cell.cached = state.cached.length;
++      cell.hashes.cached = await digestIds(state.cached);
++      return state.key === keys[3] && state.cachedSession === sessionId &&
++        state.cachedCursor === before.cursor && sameIds(state.cached, seedIds);
++    };
++    if (!await unchangedCache() || wire.rpcs.some((r) => (r.sent <= release && (!r.end || r.end > release)) || r.sent > release)) {
++      return stale("cache_or_read");
++    }
++    const t0 = wire.transport();
++    if (t0.sockets !== transport.sockets || t0.closed !== transport.closed || t0.faults !== 0 || joined.source !== t0.sockets) {
++      return stale("connection");
++    }
++    cell.gate = "peer"; await saveRoute();
++    const prompt = "Confirm the route exchange at " + depth + ".";
++    const runId = randomUUID();
++    const countBefore = routeCalls;
++    cell.peerSends++;
++    const ack = await peer.request("chat.send", { sessionKey: a, message: prompt, idempotencyKey: runId }, { signal });
++    if (fields(ack).runId !== runId) { throw new Error("peer_ack"); }
++    const done = await peer.request("agent.wait", { runId, timeoutMs: 60_000 }, { signal, timeoutMs: 65_000 });
++    cell.providerCalls = routeCalls - countBefore;
++    if (fields(done).status !== "ok" || fields(fields(done).terminalReply).text !== routeReply ||
++        cell.providerCalls !== 1) { throw new Error("peer_exchange"); }
++    const ledger = routeLedger(scope);
++    const finalIds = ledger.map((r) => r.id), added = ledger.slice(depth);
++    const fresh = added.map((r) => r.id);
++    fresh.forEach((id, i) => { if (id && !ordinal.has(id)) { ordinal.set(id, depth + i + 1); } });
++    cell.peerRows = fresh.length; cell.hashes.peer = await digestIds(fresh);
++    cell.hashes.ledger = await digestIds(finalIds);
++    if (!sameIds(seedIds, finalIds.slice(0, depth)) || fresh.length !== 2 ||
++        fresh.includes("") || new Set(finalIds).size !== depth + 2 ||
++        added[0]?.role !== "user" || added[0]?.send !== runId + ":user" || !JSON.stringify(added[0]?.content ?? "").includes(prompt) ||
++        added[1]?.role !== "assistant" || !JSON.stringify(added[1]?.content ?? "").includes(routeReply)) {
++      return stale("peer_shape");
++    }
++    const noticesThrough = (cut: number) => {
++      const during = wire.notices.filter((n) => n.at > release && n.at <= cut);
++      cell.rosterNotices = during.length;
++      cell.announcedFresh = new Set(during.filter((n) => fresh.includes(n.id)).map((n) => n.id)).size;
++      return during.every((n) => n.id !== "") && cell.announcedFresh === 0;
++    };
++    noticesThrough(wire.mark());
++    cell.readerLive = wire.transport().live - t0.live;
++    cell.otherReads = wire.rpcs.filter((r) => r.sent > release).length;
++    if (cell.readerLive || cell.otherReads || !await unchangedCache() || !await absent()) { return stale("away_input"); }
++    cell.gate = "return"; await saveRoute();
++    const restore = await page.evaluateHandle(({ key, ids, cursor, sid }) => {
++      let witnessed = false;
++      const observer = new MutationObserver(() => {
++        for (const host of document.querySelectorAll<RoutePane>("openclaw-chat-pane.chat-pane-cache__pane--active")) {
++          const s = host.state;
++          if (host.sessionKey === key && s?.currentSessionId === sid && s.chatHistoryCursor?.cursor === cursor &&
++              s.chatMessages.length === ids.length && s.chatMessages.every((m, i) =>
++                (m as { __openclaw?: { id?: string } } | null)?.__openclaw?.id === ids[i])) {
++            witnessed = true; observer.disconnect(); break;
++          }
++        }
++      });
++      observer.observe(document, { subtree: true, childList: true, attributes: true });
++      return { result: () => witnessed, stop: () => observer.disconnect() };
++    }, { key: a, ids: seedIds, cursor: before.cursor, sid: sessionId });
++    try {
++      if (!await select(a)) { return stale("return_navigation"); }
++      const returned = () => wire.rpcs.filter((r) => r.sent > release);
++      if (!await routeWait(signal, () => returned().some((r) => r.end > 0))) { return stale("return_rpc"); }
++      const r = returned()[0]!;
++      cell.otherReads = returned().length - 1;
++      cell.oldCursorOffered = r.offered === before.cursor;
++      cell.deltaResponse = r.joined && r.initial && r.delta;
++      cell.wireRows = r.ids.length; cell.hashes.wire = await digestIds(r.ids);
++      cell.restoredBeforeDelta = await restore.evaluate((p) => p.result());
++      const unseenBeforeResponse = noticesThrough(r.end);
++      if (cell.otherReads || !cell.restoredBeforeDelta || !cell.oldCursorOffered || r.source !== joined.source ||
++          r.method !== "sessions.messages.subscribe" || !r.initial || !r.joined || !r.delta ||
++          !r.next || r.next === before.cursor || !sameIds(r.ids, fresh)) { return stale("return_shape"); }
++      if (!await routeWait(signal, async () => {
++        const current = await read();
++        return current.key === a && current.session === sessionId && current.held?.cursor === r.next && !current.loading;
++      })) { return stale("acceptance"); }
++      await active.evaluate(async (el) => { await (el as LoadingPane).updateComplete; });
++      const last = await read();
++      cell.newCursorAccepted = last.held?.cursor === r.next && last.held?.sessionId === sessionId;
++      cell.finalRows = last.ids.length; cell.hashes.final = await digestIds(last.ids);
++      cell.sameDocument = await originalDoc.evaluate((doc) => doc === document);
++      const finish = wire.transport();
++      cell.sameConnection = finish.sockets === t0.sockets && finish.closed === t0.closed && finish.faults === 0;
++      cell.readerLive = finish.live - t0.live; cell.otherReads = returned().length - 1;
++      cell.providerCalls = routeCalls - countBefore;
++      if (cell.providerCalls !== 1 || !cell.sameDocument || !cell.sameConnection || cell.readerLive || cell.otherReads ||
++          !cell.newCursorAccepted || !sameIds(last.ids, finalIds)) { return stale("final_state"); }
++      if (!unseenBeforeResponse) { return stale("roster_notice"); }
++      cell.gate = "done"; cell.status = "qualified";
++    } finally {
++      await restore.evaluate((p) => p.stop());
++      await restore.dispose();
++    }
++  };
++  let pageFailure: "peer_ack" | "peer_exchange" | "browser_fixture" | undefined;
++  await routeSuite.withPage({ viewport, serviceWorkers: "block", locale: "en-US" }, async ({ page }) => {
++    try { await onPage(page); }
++    catch (error) {
++      pageFailure = error instanceof Error && error.message === "peer_ack" ? "peer_ack" :
++        error instanceof Error && error.message === "peer_exchange" ? "peer_exchange" : "browser_fixture";
++    }
++  });
++  cell.contextClosed = true;
++  if (pageFailure) { throw new Error(pageFailure); }
++}
++
++routeSuite.define(() => {
++  it("accepts a two-row delta after same-tab pane eviction at both retained depths", { timeout: 8 * 60_000, retry: 0 }, async (test) => {
++    const owner = routeOwner;
++    if (!owner) { throw new Error("route_setup_failed"); }
++    let peer: GatewayClient | undefined;
++    let failedAcquisitionCleanup: Promise<void> | undefined;
++    try {
++      await routeSuite.runScenario(test, {
++        retainedState: () => owner.stateDir,
++        async run(signal) {
++          peer = await acquireGatewayTestClient({
++            url: owner.url, token: owner.gatewayToken, env: owner.env, clientName: "cli", mode: "cli",
++            instanceId: randomUUID(), role: "operator", scopes: ["operator.write"], deviceIdentity: null,
++            sharedStateMode: "read-only", deviceAuthScope: owner.url, requestTimeoutMs: 10_000,
++          }, {
++            signal, timeoutMs: 10_000, timeoutMessage: "peer_connect_timeout", closeMessage: "peer_closed",
++            verifyCleanup: (cleanup) => (failedAcquisitionCleanup = cleanup()),
++          });
++          for (const cell of routeReport.cells) {
++            await witnessRoute(cell, peer, owner, signal);
++            await saveRoute();
++            if (cell.status !== "qualified") { break; }
++          }
++        },
++        async close() {
++          await failedAcquisitionCleanup;
++          await peer?.stopAndWait();
++          routeReport.peerClosed = Boolean(peer);
++        },
++      });
++    } catch (error) {
++      const known = error instanceof Error && ["seed_session", "seed_ledger", "handoff", "peer_ack",
++        "peer_exchange", "peer_connect_timeout", "peer_closed"].includes(error.message);
++      routeReport.status = known ? "setup_failed" : "fixture_error";
++      const cell = routeReport.cells.find((r) => r.status === "running");
++      if (cell) { cell.status = routeReport.status; if (known && error instanceof Error) { cell.gate = error.message; } }
++      await saveRoute();
++      throw new Error("route_fixture_failed");
++    }
++    const qualified = routeReport.cells.every((r) => r.status === "qualified");
++    routeReport.status = qualified ? "qualified" : "inconclusive";
++    await saveRoute();
++    if (!qualified) { test.skip("route_premise_not_witnessed"); }
++  });
++});
