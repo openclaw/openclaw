@@ -302,7 +302,15 @@ export function captureExecRequestSubagentSelection(params: {
     };
     for (const entry of controlled) {
       if (matchesRequester(entry)) {
-        capture(entry, admittedController, undefined, matchesRequester);
+        const requesterRunId = subagentRuns.resolveRequesterRunId(entry);
+        capture(entry, admittedController, undefined, (current) => {
+          const currentRequester = subagentRuns.resolveRequesterRunId(current);
+          return (
+            (currentRequester === requesterRunId ||
+              (currentRequester !== undefined && turnIds.has(currentRequester))) &&
+            matchesRequester(current)
+          );
+        });
       }
     }
   } else {

@@ -102,7 +102,7 @@ async function settleSubagentKill(
       ? { ...result, completedCleanupError: error }
       : { ...result, cleanupPending: true, error: [result.error, error].filter(Boolean).join(" ") };
   }
-  return result;
+  return stopAcceptance.accepted ? { ...result, stopAccepted: true } : result;
 }
 
 async function killLatestSubagentRun(params: {
@@ -177,14 +177,14 @@ async function killLatestSubagentRun(params: {
         refreshDescendants: scope.refresh,
       })
     : { killed: false, superseded: true };
-  if (result.killed || result.continuationRetired) {
+  if (result.killed || result.continuationRetired || result.stopAccepted) {
     tree.stopAccepted = true;
   }
   tree.completedCleanupError = result.completedCleanupError;
   tree.cleanupPending = result.cleanupPending;
   if (result.superseded && !tree.isCurrent(entry) && tree.canTraverse() && matchesExpected(entry)) {
     result = {
-      killed: false,
+      killed: result.stopAccepted === true,
       targetState: resolveSubagentKillTargetState(tree.entry),
       ...(result.error !== undefined ? { error: result.error } : {}),
       ...(result.completedCleanupError !== undefined

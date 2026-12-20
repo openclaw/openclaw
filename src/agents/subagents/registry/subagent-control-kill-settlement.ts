@@ -143,6 +143,9 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
       }
+      if (marked === 0 && !isCurrent()) {
+        return { killed: false, superseded: true };
+      }
       const action =
         marked > 0 ? "finish subagent kill cleanup" : "persist subagent kill tombstone";
       return {

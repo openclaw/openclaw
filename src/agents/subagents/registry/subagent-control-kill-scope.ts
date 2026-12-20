@@ -147,7 +147,7 @@ export async function withSubagentKillScope<T>(
       if (
         parent &&
         (params.exactRunSelection || !isCurrentSubagentRun(parent.entry, params.cfg)) &&
-        snapshot.requesterTurnRunId !== parent.entry.runId
+        subagentRuns.resolveRequesterRunId(snapshot) !== parent.entry.runId
       ) {
         continue;
       }
@@ -199,11 +199,11 @@ export async function withSubagentKillScope<T>(
       ) {
         continue;
       }
-      const ownerCurrent = (candidate: SubagentRunRecord) =>
+      const ownerCurrent = (candidate: SubagentRunRecord, stopAccepted = false) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
         (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
-        ownsRoot?.(candidate) !== false &&
+        (stopAccepted || ownsRoot?.(candidate) !== false) &&
         (!controller ||
           !ensureSubagentControllerOwnsRun({ cfg: params.cfg, controller, entry: candidate }));
       if (!ownerCurrent(entry) || (!exact && !isCurrentSubagentRun(entry, params.cfg))) {
@@ -236,7 +236,7 @@ export async function withSubagentKillScope<T>(
       };
       const canTraverse = () => {
         const current = selectedEntry();
-        if (!current || !ownsRun() || (!tree.stopAccepted && !ownerCurrent(current))) {
+        if (!current || !ownsRun() || !ownerCurrent(current, tree.stopAccepted === true)) {
           return false;
         }
         const replacement = latest();
@@ -375,8 +375,11 @@ export async function withSubagentKillScope<T>(
       if (!tree.canTraverse()) {
         return;
       }
-      if (tree.isCurrent(tree.entry)) {
+      const current = tree.isCurrent(tree.entry);
+      if (current) {
         hold(tree);
+      }
+      if (current || tree.stopAccepted) {
         const controller = controllerFor(tree);
         const candidates = await withSubagentRunReadSnapshot(
           subagentRuns,
@@ -402,8 +405,14 @@ export async function withSubagentKillScope<T>(
           await pending;
           assertCurrent();
         }
+        const hasRetainedWork = captureSubagentRetainedWork();
         await select(
-          candidates.filter(captureSubagentRetainedWork()),
+          candidates.filter(
+            (candidate) =>
+              (!tree.stopAccepted ||
+                subagentRuns.resolveRequesterRunId(candidate) === tree.entry.runId) &&
+              hasRetainedWork(candidate),
+          ),
           tree.children,
           controller,
           tree,

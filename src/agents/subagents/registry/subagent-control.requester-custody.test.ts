@@ -38,6 +38,46 @@ import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-id
 const fixture = useSubagentControlFixture();
 const { seed, register, writeSession } = createControlRunFixture(() => fixture.stateDir);
 
+async function seedRequesterChild(prefix: string) {
+  const parent = await seed(`${prefix}-parent`);
+  const child = await seed(`${prefix}-child`, {
+    requesterSessionKey: parent.sessionKey,
+    requesterTurnRunId: parent.runId,
+    expectsCompletionMessage: true,
+  });
+  return { parent, child };
+}
+
+function stopRequester(
+  parent: { runId: string; sessionKey: string },
+  options: Pick<Parameters<typeof abortControlledSubagents>[0], "beforeKill"> = {},
+) {
+  return abortControlledSubagents({
+    cfg: getRuntimeConfig(),
+    sessionKey: parent.sessionKey,
+    agentId: "main",
+    requesterTurnRunId: parent.runId,
+    ...options,
+  });
+}
+
+function captureRequesterSelection(
+  parent: { runId: string; sessionKey: string },
+  runId = parent.runId,
+  owners: Parameters<typeof captureExecRequestSubagentSelection>[0]["owners"] = [],
+) {
+  return captureExecRequestSubagentSelection({
+    cfg: getRuntimeConfig(),
+    controller: {
+      ...controlController,
+      controllerSessionKey: parent.sessionKey,
+      callerSessionKey: parent.sessionKey,
+    },
+    requesterTurnRunId: runId,
+    owners,
+  });
+}
+
 async function returnChild(
   parent: { runId: string; sessionKey: string },
   childRunId: string | string[],
@@ -120,12 +160,7 @@ async function adoptChild(
 it.each(["returned", "adopted"] as const)(
   "keeps exact Stop with its %s requester child",
   async (state) => {
-    const parent = await seed("custody-parent");
-    const child = await seed("custody-child", {
-      requesterSessionKey: parent.sessionKey,
-      requesterTurnRunId: parent.runId,
-      expectsCompletionMessage: true,
-    });
+    const { parent, child } = await seedRequesterChild("custody");
     const interrupted = vi.fn(() => {
       admission.release();
       return { runId: child.runId };
@@ -146,11 +181,7 @@ it.each(["returned", "adopted"] as const)(
       if (state === "returned") {
         await returnChild(parent, child.runId);
       }
-      const result = await abortControlledSubagents({
-        cfg: getRuntimeConfig(),
-        sessionKey: parent.sessionKey,
-        agentId: "main",
-        requesterTurnRunId: parent.runId,
+      const result = await stopRequester(parent, {
         beforeKill:
           state === "adopted"
             ? async () => {
@@ -198,16 +229,11 @@ it("retains separately captured command ownership after requester adoption", asy
       },
       withExecRequestOwners({}, captureExecRequestOwners(identity)),
     );
-    const selection = captureExecRequestSubagentSelection({
-      cfg: getRuntimeConfig(),
-      controller: {
-        ...controlController,
-        controllerSessionKey: parent.sessionKey,
-        callerSessionKey: parent.sessionKey,
-      },
-      requesterTurnRunId: parent.runId,
-      owners: captureExecRequestOwners(identity) ?? [],
-    });
+    const selection = captureRequesterSelection(
+      parent,
+      parent.runId,
+      captureExecRequestOwners(identity) ?? [],
+    );
     await returnChild(parent, child.runId);
     await adoptChild(parent, child.runId, "command-replacement-parent");
     expect(
@@ -217,15 +243,10 @@ it("retains separately captured command ownership after requester adoption", asy
   expectControlIdle();
 });
 
-it.each(["prepare", "run"] as const)(
+it.each(["prepare", "run", "write"] as const)(
   "releases an unaccepted claim superseded during %s without withdrawing work",
   async (phase) => {
-    const parent = await seed("superseded-parent");
-    const child = await seed("superseded-child", {
-      requesterSessionKey: parent.sessionKey,
-      requesterTurnRunId: parent.runId,
-      expectsCompletionMessage: true,
-    });
+    const { parent, child } = await seedRequesterChild("superseded");
     await returnChild(parent, child.runId);
     const entry = expectDefined(subagentRuns.get(child.runId), "returned child");
     const session = await prepareSubagentKillSession(
@@ -253,7 +274,15 @@ it.each(["prepare", "run"] as const)(
       const result = await mutateSubagentRunForKill(
         {
           entry,
-          session,
+          session: {
+            ...session,
+            withPublication<T>(run: () => Promise<T>) {
+              if (phase === "write") {
+                subagentRuns.releaseCompletionAuthority(entry);
+              }
+              return session.withPublication(run);
+            },
+          },
           stateContext: captureOpenClawStateWorkerContext(),
           cancellationControl: { assertCurrent() {} },
           isCurrent: (current) => subagentRuns.resolveRequesterRunId(current) === parent.runId,
@@ -269,8 +298,8 @@ it.each(["prepare", "run"] as const)(
         { accepted: false },
         () => {},
       );
-      expect(result).toMatchObject({ killed: false, superseded: true });
       expect(subagentRuns.get(child.runId)?.killIntent).toBeUndefined();
+      expect(result).toMatchObject({ killed: false, superseded: true });
       expect(loadSubagentRegistryFromSqlite().get(child.runId)?.killIntent).toBeUndefined();
       expect(withdraw).not.toHaveBeenCalled();
     } finally {
@@ -282,19 +311,9 @@ it.each(["prepare", "run"] as const)(
 );
 
 it("finishes a returned child's registry-only kill and session abort marker", async () => {
-  const parent = await seed("registry-parent");
-  const child = await seed("registry-child", {
-    requesterSessionKey: parent.sessionKey,
-    requesterTurnRunId: parent.runId,
-    expectsCompletionMessage: true,
-  });
+  const { parent, child } = await seedRequesterChild("registry");
   await returnChild(parent, child.runId);
-  const result = await abortControlledSubagents({
-    cfg: getRuntimeConfig(),
-    sessionKey: parent.sessionKey,
-    agentId: "main",
-    requesterTurnRunId: parent.runId,
-  });
+  const result = await stopRequester(parent);
   expect(result).toMatchObject({ killed: 1, status: "ok" });
   expect(
     loadSessionEntry({ storePath: child.storePath, sessionKey: child.sessionKey })?.abortedLastRun,
@@ -329,16 +348,7 @@ it("keeps an unchanged sibling in a captured generated wake after retirement", a
     retainedWake: wake,
     hasPrivateCompletion: second.completionTarget === "parent",
   });
-  const selection = captureExecRequestSubagentSelection({
-    cfg: getRuntimeConfig(),
-    controller: {
-      ...controlController,
-      controllerSessionKey: parent.sessionKey,
-      callerSessionKey: parent.sessionKey,
-    },
-    requesterTurnRunId: runId,
-    owners: [],
-  });
+  const selection = captureRequesterSelection(parent, runId);
   expect(selection.runs).toHaveLength(2);
   await subagentRegistry.markSubagentRunTerminated({
     runId: first.runId,
@@ -357,21 +367,28 @@ it("keeps an unchanged sibling in a captured generated wake after retirement", a
   expectControlIdle();
 });
 
-it("stops a returned child's captured helpers after stopping the child", async () => {
-  const parent = await seed("tree-parent");
-  const child = await seed("tree-child", {
-    requesterSessionKey: parent.sessionKey,
-    requesterTurnRunId: parent.runId,
-    expectsCompletionMessage: true,
-  });
-  const helper = await seed("tree-helper", {
-    requesterSessionKey: child.sessionKey,
-    requesterTurnRunId: child.runId,
-    expectsCompletionMessage: true,
-  });
-  const admissions = [];
-  try {
-    for (const run of [child, helper]) {
+it.each(["captured", "late", "retired", "replacement"] as const)(
+  "keeps a returned child's helper cancellation bounded after %s",
+  async (mode) => {
+    const { parent, child } = await seedRequesterChild("tree");
+    type Run = typeof child;
+    const admissions: Awaited<ReturnType<typeof beginSessionEffect>>[] = [];
+    const retirements: Promise<unknown>[] = [];
+    const interrupted = new Map<string, ReturnType<typeof vi.fn>>();
+    const start = async (run: Run) => {
+      const interrupt = vi.fn(() => {
+        if (mode === "retired" && run.runId === child.runId) {
+          const retirement = mutateSubagentRuns([run.runId], () => ({
+            value: undefined,
+            postimages: new Map([[run.runId, null]]),
+          }));
+          retirements.push(retirement);
+          void retirement.finally(() => admission.release()).catch(() => {});
+        } else {
+          admission.release();
+        }
+        return { runId: run.runId };
+      });
       const admission = await beginSessionEffect({
         scope: run.storePath,
         identities: [run.sessionKey, run.sessionId],
@@ -382,37 +399,81 @@ it("stops a returned child's captured helpers after stopping the child", async (
           agentId: "main",
         },
         assertAllowed() {},
-        onInterrupt: () => {
-          admission.release();
-          return { runId: run.runId };
-        },
+        onInterrupt: interrupt,
       });
       admissions.push(admission);
+      interrupted.set(run.runId, interrupt);
+    };
+    const addHelper = async () => {
+      const helper = await seed("tree-helper", {
+        requesterSessionKey: child.sessionKey,
+        requesterTurnRunId: child.runId,
+        expectsCompletionMessage: true,
+      });
+      await start(helper);
+      return helper;
+    };
+    const terminate = subagentRegistry.markSubagentRunTerminated;
+    const claiming = subagentRegistry.claimSubagentRunKill;
+    let helper: Run | undefined;
+    let leaf: Run | undefined;
+    const termination = vi
+      .spyOn(subagentRegistry, "markSubagentRunTerminated")
+      .mockImplementation(async (params) => {
+        if (mode === "late" && params.runId === child.runId && !helper) {
+          helper = await addHelper();
+        }
+        return terminate(params);
+      });
+    const claim = vi
+      .spyOn(subagentRegistry, "claimSubagentRunKill")
+      .mockImplementation(async (params) => {
+        if (mode === "replacement" && params.runId === leaf?.runId) {
+          await register("replacement-root", child.storePath, {
+            childSessionKey: child.sessionKey,
+            requesterSessionKey: parent.sessionKey,
+            requesterTurnRunId: "replacement-requester",
+            expectsCompletionMessage: true,
+          });
+        }
+        return claiming(params);
+      });
+    try {
+      await start(child);
+      if (mode !== "late") {
+        helper = await addHelper();
+      }
+      if (mode === "replacement") {
+        leaf = await seed("tree-leaf", {
+          requesterSessionKey: helper!.sessionKey,
+          requesterTurnRunId: helper!.runId,
+          expectsCompletionMessage: true,
+        });
+        await start(leaf);
+      }
+      await returnChild(parent, child.runId);
+      const result = await stopRequester(parent);
+      expect(result?.killed).toBe(2);
+      if (mode === "replacement") {
+        expect(interrupted.get(leaf!.runId)).not.toHaveBeenCalled();
+        expect(subagentRuns.get(leaf!.runId)?.killIntent).toBeUndefined();
+      } else {
+        expect(subagentRuns.get(helper!.runId)?.execution.status).toBe("terminal");
+      }
+    } finally {
+      termination.mockRestore();
+      claim.mockRestore();
+      for (const admission of admissions) {
+        admission.release();
+      }
+      await Promise.all(retirements);
     }
-    await returnChild(parent, child.runId);
-    const result = await abortControlledSubagents({
-      cfg: getRuntimeConfig(),
-      sessionKey: parent.sessionKey,
-      agentId: "main",
-      requesterTurnRunId: parent.runId,
-    });
-    expect(result).toMatchObject({ status: "ok", killed: 2 });
-    expect(subagentRuns.get(helper.runId)?.execution.status).toBe("terminal");
-  } finally {
-    for (const admission of admissions) {
-      admission.release();
-    }
-  }
-  expectControlIdle();
-});
+    expectControlIdle();
+  },
+);
 
 it("reports the terminal wake it retired after requester custody disappears", async () => {
-  const parent = await seed("terminal-parent");
-  const child = await seed("terminal-child", {
-    requesterSessionKey: parent.sessionKey,
-    requesterTurnRunId: parent.runId,
-    expectsCompletionMessage: true,
-  });
+  const { parent, child } = await seedRequesterChild("terminal");
   await returnChild(parent, child.runId, true);
   await mutateSubagentRuns([child.runId], (rows) => {
     const entry = expectDefined(rows.get(child.runId), "terminal child");
@@ -434,12 +495,7 @@ it("reports the terminal wake it retired after requester custody disappears", as
       ]),
     };
   });
-  const result = await abortControlledSubagents({
-    cfg: getRuntimeConfig(),
-    sessionKey: parent.sessionKey,
-    agentId: "main",
-    requesterTurnRunId: parent.runId,
-  });
+  const result = await stopRequester(parent);
   expect(result).toMatchObject({ status: "ok", continuationRetired: true });
   expect(subagentRuns.get(child.runId)?.requesterSettleWake).toBeUndefined();
   expectControlIdle();
@@ -455,16 +511,7 @@ it("does not scan requester history for unrelated children without wakes", async
   }
   const list = vi.spyOn(registryRead, "listSubagentRunsForRequester");
   try {
-    const selection = captureExecRequestSubagentSelection({
-      cfg: getRuntimeConfig(),
-      controller: {
-        ...controlController,
-        controllerSessionKey: parent.sessionKey,
-        callerSessionKey: parent.sessionKey,
-      },
-      requesterTurnRunId: parent.runId,
-      owners: [],
-    });
+    const selection = captureRequesterSelection(parent);
     expect(selection.runs).toEqual([]);
     expect(list).not.toHaveBeenCalled();
   } finally {
@@ -473,50 +520,66 @@ it("does not scan requester history for unrelated children without wakes", async
   expectControlIdle();
 });
 
-it("keeps a generated wake selection only until its child is adopted", async () => {
-  const parent = await seed("wake-custody-parent");
-  const child = await seed("wake-custody-child", {
-    requesterSessionKey: parent.sessionKey,
-    requesterTurnRunId: parent.runId,
-    expectsCompletionMessage: true,
-  });
-  await returnChild(parent, child.runId, true);
-  const entry = expectDefined(subagentRuns.get(child.runId), "yielded child");
-  const wake = expectDefined(entry.requesterSettleWake, "requester wake");
-  const { runId } = buildRequesterSettleWakeIdentity({
-    requesterSessionKey: parent.sessionKey,
-    requesterAgentId: "main",
-    batchRunIds: wake.batchRunIds ?? [child.runId],
-    rearmGeneration: wake.rearmGeneration,
-    retainedWake: wake,
-    hasPrivateCompletion: entry.completionTarget === "parent",
-  });
-  const selection = captureExecRequestSubagentSelection({
-    cfg: getRuntimeConfig(),
-    controller: {
-      ...controlController,
-      controllerSessionKey: parent.sessionKey,
-      callerSessionKey: parent.sessionKey,
-    },
-    requesterTurnRunId: runId,
-    owners: [],
-  });
-  expect(selection.runs.map((row) => row.runId)).toContain(child.runId);
-  expect(selection.ownsRoot(entry)).toBe(true);
-  await adoptChild(parent, child.runId, "wake-replacement-parent");
-  expect(
-    selection.ownsRoot(expectDefined(subagentRuns.get(child.runId), "adopted wake child")),
-  ).toBe(false);
-  expectControlIdle();
-});
+it.each(["yielded", "pause", "bound pause"] as const)(
+  "tracks requester ownership for %s wakes",
+  async (mode) => {
+    const { parent, child } = await seedRequesterChild("wake-custody");
+    await returnChild(parent, child.runId, true);
+    if (mode !== "yielded") {
+      await mutateSubagentRuns([child.runId], (rows) => {
+        const current = expectDefined(rows.get(child.runId), "paused child");
+        return {
+          value: undefined,
+          postimages: new Map([
+            [
+              child.runId,
+              {
+                ...current,
+                requesterTurnRunId:
+                  mode === "bound pause" ? parent.runId : current.requesterTurnRunId,
+                pauseReason: "sessions_yield",
+                execution: {
+                  ...current.execution,
+                  status: "terminal" as const,
+                  endedAt: Date.now(),
+                  outcome: { status: "ok" as const },
+                },
+                requesterSettleWake: {
+                  ...expectDefined(current.requesterSettleWake, "pause wake"),
+                  pauseNotice: { acknowledgment: "Paused" },
+                },
+              },
+            ],
+          ]),
+        };
+      });
+    }
+    const entry = expectDefined(subagentRuns.get(child.runId), "yielded child");
+    const wake = expectDefined(entry.requesterSettleWake, "requester wake");
+    const { runId } = buildRequesterSettleWakeIdentity({
+      requesterSessionKey: parent.sessionKey,
+      requesterAgentId: "main",
+      batchRunIds: wake.batchRunIds ?? [child.runId],
+      rearmGeneration: wake.rearmGeneration,
+      retainedWake: wake,
+      pause: mode !== "yielded",
+      hasPrivateCompletion: entry.completionTarget === "parent",
+    });
+    const selection = captureRequesterSelection(parent, runId);
+    expect(selection.runs.map((row) => row.runId)).toContain(child.runId);
+    expect(selection.ownsRoot(entry)).toBe(true);
+    if (mode !== "bound pause") {
+      await adoptChild(parent, child.runId, "wake-replacement-parent");
+      expect(
+        selection.ownsRoot(expectDefined(subagentRuns.get(child.runId), "adopted wake child")),
+      ).toBe(false);
+    }
+    expectControlIdle();
+  },
+);
 
 it("rechecks adoption queued before the kill claim is written", async () => {
-  const parent = await seed("claim-custody-parent");
-  const child = await seed("claim-custody-child", {
-    requesterSessionKey: parent.sessionKey,
-    requesterTurnRunId: parent.runId,
-    expectsCompletionMessage: true,
-  });
+  const { parent, child } = await seedRequesterChild("claim-custody");
   const interrupted = vi.fn(() => {
     admission.release();
     return { runId: child.runId };
@@ -549,11 +612,7 @@ it("rechecks adoption queued before the kill claim is written", async () => {
       return claimed.value;
     });
   try {
-    const result = await abortControlledSubagents({
-      cfg: getRuntimeConfig(),
-      sessionKey: parent.sessionKey,
-      agentId: "main",
-      requesterTurnRunId: parent.runId,
+    const result = await stopRequester(parent, {
       beforeKill: async () => {
         await returnChild(parent, child.runId);
         return true;

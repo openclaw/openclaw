@@ -70,6 +70,7 @@ export type SubagentAdminKillParams = {
 
 export type SubagentRunKillResult = {
   killed: boolean;
+  stopAccepted?: true;
   continuationRetired?: true;
   cleanupPending?: true;
   reason?: "no_controller_record";

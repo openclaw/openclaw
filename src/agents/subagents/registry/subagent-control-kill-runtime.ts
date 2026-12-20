@@ -637,8 +637,9 @@ export async function mutateSubagentRunForKill(
       }
     },
     finalize: async () => {
-      if (killClaim && killSettlement.ownsIntent(currentEntry(), killClaim)) {
-        if (!stopAcceptance.accepted && cancellationSuperseded) {
+      const current = currentEntry();
+      if (killClaim && current && killSettlement.ownsIntent(current, killClaim)) {
+        if (!stopAcceptance.accepted && (cancellationSuperseded || !params.isCurrent(current))) {
           await releaseKillClaim(killClaim);
         } else {
           params.withdrawQueuedReservation();
