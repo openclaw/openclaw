@@ -227,7 +227,7 @@ export async function prepareMessageAgentBinding(params: {
 }
 
 type PreparedMessageRoute = {
-  requestedThreadId?: string | number;
+  scopedThreadId?: string;
   preparedThreadTarget?: ResolvedMessagingTarget;
   threadRecipient?: ReturnType<typeof normalizeMessageActionInput>["threadRecipient"];
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
@@ -511,7 +511,7 @@ export async function prepareMessageRoute(params: {
     params: actionParams,
     preparedThreadTarget,
     threadRecipient: normalized.threadRecipient,
-    requestedThreadId: normalized.requestedThreadId,
+    scopedThreadId: normalized.scopedThreadId,
     channel,
     channelPlugin,
     telegramPostingRestrictions,

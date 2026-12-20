@@ -38,6 +38,7 @@ const CONTENT_SEND = {
   ...NO_CONVERSATION_READ,
   targetMode: "to",
   sendsContent: true,
+  threadTarget: "delivery",
   crossContext: "marker",
 } as const;
 const MARKED_CONTENT = {
@@ -66,7 +67,7 @@ const PROVIDER_WRITE = {
 } as const;
 
 const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
-  { name: "send", ...CONTENT_SEND, threadTarget: "delivery" },
+  { name: "send", ...CONTENT_SEND },
   { name: "broadcast", ...NO_CONVERSATION_READ },
   { name: "poll", ...MARKED_CONTENT, threadTarget: "delivery" },
   { name: "poll-vote", ...CONVERSATION_READ, crossContext: "guard" },
@@ -90,7 +91,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "permissions", ...TARGETED_RETRIEVAL },
   { name: "thread-create", ...THREAD_CREATE },
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
-  { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
+  { name: "thread-reply", ...CONTENT_SEND, preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
   { name: "thread-reopen", ...THREAD_CONTROL },
   { name: "thread-hide", ...THREAD_CONTROL },
@@ -131,7 +132,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "set-profile", ...NO_CONVERSATION_READ },
   { name: "set-presence", ...NO_CONVERSATION_READ },
   { name: "download-file", ...RETRIEVAL, threadTarget: "no-inherit" },
-  { name: "upload-file", ...CONTENT_SEND, threadTarget: "delivery" },
+  { name: "upload-file", ...CONTENT_SEND },
 ] as const satisfies readonly ({ readonly name: string } & ChannelMessageActionFacts)[];
 
 type ActionNames<Definitions extends readonly { readonly name: string }[]> = {

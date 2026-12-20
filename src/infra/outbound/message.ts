@@ -527,7 +527,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       replyToId: reply?.replyToId,
       threadId:
         params.threadId != null
-          ? String(params.preparedThread?.requestedThreadId ?? params.threadId)
+          ? String(params.preparedThread?.scopedThreadId ?? params.threadId)
           : undefined,
       forceDocument: params.forceDocument,
       silent: params.silent,
@@ -632,10 +632,7 @@ export async function sendPoll(params: MessagePollParams): Promise<MessagePollRe
     params: {
       ...normalized,
       to: params.to,
-      threadId:
-        params.preparedThread?.requestedThreadId != null
-          ? String(params.preparedThread.requestedThreadId)
-          : params.threadId,
+      threadId: params.preparedThread?.scopedThreadId ?? params.threadId,
       silent: params.silent,
       isAnonymous: params.isAnonymous,
       channel,

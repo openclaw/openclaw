@@ -586,6 +586,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       const parse = telegramPlugin.threading!.deliveryThreadIds![kind]!;
       const scoped = parse({ threadId: "-100123:topic:77" });
       assert(typeof scoped === "function");
+      expect(scoped.scopedThreadId).toBe("-100123:topic:77");
       expect(() => scoped("-100456")).toThrow(/scoped to the selected chat/);
       const threadId = scoped(to);
       assert(typeof threadId === "string");

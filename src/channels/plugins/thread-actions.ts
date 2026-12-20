@@ -81,6 +81,12 @@ export function prepareActionThreadId(
     ) {
       throw new Error("A scoped thread ID requires a resolvable recipient.");
     }
+    if (
+      selected.scopedThreadId !== undefined &&
+      (typeof selected.scopedThreadId !== "string" || !selected.scopedThreadId.trim())
+    ) {
+      throw new Error("Pass a nonempty scoped thread ID for the selected recipient.");
+    }
     return selected;
   }
   const raw = args.threadId;
@@ -95,7 +101,7 @@ export function prepareActionThreadId(
 export type PreparedDeliveryThread = {
   to: string;
   threadId: string;
-  requestedThreadId?: string | number;
+  scopedThreadId?: string;
 };
 
 export function resolveTransportThreadId<T extends string | number>(
@@ -107,7 +113,9 @@ export function resolveTransportThreadId<T extends string | number>(
 ) {
   if (prepared) {
     if (prepared.to !== to || prepared.threadId !== threadId) {
-      throw new Error("The recipient or thread changed after thread selection.");
+      throw new Error(
+        "The recipient or thread changed after thread selection. Confirm the intended recipient and select a thread in that conversation before trying again.",
+      );
     }
     return threadId;
   }

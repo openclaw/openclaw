@@ -1737,10 +1737,16 @@ describe("gateway send conversation ownership", () => {
     it.each([
       ["poll", { to: "room", pollQuestion: "Ship it?", pollOption: ["Yes", "No"] }, "threadId"],
       ["upload-file", { chatJid: "room", media: "https://example.org/file.txt" }, "thread_id"],
+      ["sendWithEffect", { chatGuid: "room", text: "hello", effect: "echo" }, "threadId"],
+      ["sendAttachment", { chatGuid: "room", filename: "file.txt", buffer: "-_8=" }, "thread_id"],
     ] as const)(
       "checks the thread before direct %s dispatch without rewriting native fields",
       async (action, params, field) => {
-        plugin.capabilities.threads = false;
+        const nativeReplies = action === "sendWithEffect" || action === "sendAttachment";
+        plugin.capabilities.threads = nativeReplies;
+        if (nativeReplies) {
+          plugin.threading = { acceptsThreadId: false };
+        }
         plugin.actions = {
           describeMessageTool: () => ({ actions: [action] }),
           supportsAction: (ctx) => ctx.action === action,

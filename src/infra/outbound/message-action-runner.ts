@@ -718,7 +718,7 @@ export async function runMessageAction(
                 ? {
                     to: resolvedTarget?.to ?? params.to,
                     threadId: params.threadId,
-                    requestedThreadId: route.requestedThreadId,
+                    scopedThreadId: route.scopedThreadId,
                   }
                 : undefined,
             abortSignal: input.abortSignal,

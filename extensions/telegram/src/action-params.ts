@@ -95,7 +95,7 @@ export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
   if (!expectedThreadChatId || !id || id < 0 || !Number.isSafeInteger(id)) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
-  return (to: string) => {
+  const resolve = (to: string) => {
     const chatId = parseTelegramTarget(to).chatId;
     if (normalizeTelegramLookupTarget(chatId)?.startsWith("@")) {
       return raw;
@@ -105,6 +105,8 @@ export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
     }
     return id;
   };
+  resolve.scopedThreadId = raw;
+  return resolve;
 }
 
 export function resolveTelegramActionThread(params: Record<string, unknown>, to: string) {

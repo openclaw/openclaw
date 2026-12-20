@@ -273,6 +273,11 @@ export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
   };
 };
 
+type ChannelThreadIdResolver = {
+  (to: string): string | number;
+  readonly scopedThreadId?: string;
+};
+
 export type ChannelThreadingAdapter = {
   operations?: ChannelThreadOperations;
   discovery?: { source: "native" | "known"; scope: "parent" | "guild" | "current" };
@@ -308,7 +313,7 @@ export type ChannelThreadingAdapter = {
       ChannelMessageActionName,
       (
         args: Readonly<Record<string, unknown>>,
-      ) => string | number | undefined | ((to: string) => string | number)
+      ) => string | number | undefined | ChannelThreadIdResolver
     >
   >;
   resolveAutoThreadId?: (params: {

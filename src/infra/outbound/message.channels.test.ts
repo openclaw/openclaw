@@ -352,12 +352,17 @@ describe("sendMessage replyToId threading", () => {
       const observed: unknown[] = [];
       const parse = ({ threadId }: Readonly<Record<string, unknown>>) => {
         observed.push(threadId);
-        return (to: string) => {
+        if (typeof threadId !== "string") {
+          throw new Error("Missing scoped thread");
+        }
+        const resolve = (to: string) => {
           if (threadId !== to + ":77") {
             throw new Error("Wrong thread recipient");
           }
           return 77;
         };
+        resolve.scopedThreadId = threadId;
+        return resolve;
       };
       const plugin: ChannelPlugin = {
         ...createChannelTestPluginBase({
@@ -392,7 +397,9 @@ describe("sendMessage replyToId threading", () => {
         expect.objectContaining({ to: "room", threadId: "77" }),
       );
       plugin.outbound!.resolveTarget = () => ({ ok: true, to: "other" });
-      await expect(run()).rejects.toThrow("changed after thread selection");
+      await expect(run()).rejects.toThrow(
+        "The recipient or thread changed after thread selection. Confirm the intended recipient and select a thread in that conversation before trying again.",
+      );
       expect(delivered).toHaveBeenCalledOnce();
       plugin.outbound!.deliveryMode = "gateway";
       callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
@@ -407,9 +414,14 @@ describe("sendMessage replyToId threading", () => {
     },
   );
 
-  it.each(["send", "poll"] as const)(
-    "relays the selected thread after discarding a blank or superseded %s hint",
-    async (action) => {
+  it.each([
+    ["send", "scalar"],
+    ["send", "callback"],
+    ["poll", "scalar"],
+    ["poll", "callback"],
+  ] as const)(
+    "relays the selected thread after discarding a blank or superseded %s hint (%s)",
+    async (action, selection) => {
       const { runMessageAction } = await import("./message-action-runner.js");
       const channel = "threadchat";
       const inherit = vi.fn(() => "77");
@@ -423,8 +435,18 @@ describe("sendMessage replyToId threading", () => {
           resolveCurrentChannelId: ({ to }) => to,
           resolveAutoThreadId: inherit,
           deliveryThreadIds: {
-            [action]: ({ nativeId }: Readonly<Record<string, unknown>>) =>
-              typeof nativeId === "number" ? nativeId : undefined,
+            [action]: ({ nativeId }: Readonly<Record<string, unknown>>) => {
+              if (typeof nativeId !== "number") {
+                return undefined;
+              }
+              if (selection === "scalar") {
+                return nativeId;
+              }
+              return (to: string) => {
+                expect(to).toBe("room");
+                return nativeId;
+              };
+            },
           },
         },
         outbound: {

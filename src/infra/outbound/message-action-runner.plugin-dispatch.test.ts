@@ -148,16 +148,30 @@ describe("runMessageAction plugin dispatch", () => {
     expectUncalled(handleAction, mocks.callGatewayLeastPrivilege, mocks.callGateway);
   });
 
-  it.each([false, true])(
-    "rejects explicit threads for a flat channel before dispatch (preview=%s)",
-    async (dryRun) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const)(
+    "rejects explicit threads for a flat channel before dispatch (preview=%s, native replies=%s)",
+    async (dryRun, nativeReplies) => {
       const channel = "flatchat";
+      const actions = [
+        "send",
+        "poll",
+        "upload-file",
+        "sticker",
+        "sendWithEffect",
+        "sendAttachment",
+      ] as const;
       const handleAction = vi.fn(async () => jsonResult({ ok: true }));
       setTestPlugin(
         createActionPlugin(channel, {
-          actions: ["send", "poll", "upload-file", "sticker"],
-          capabilities: { chatTypes: ["direct"], threads: false },
+          actions: [...actions],
+          capabilities: { chatTypes: ["direct"], threads: nativeReplies },
           threading: {
+            acceptsThreadId: nativeReplies ? false : undefined,
             resolveCurrentChannelId: ({ to }) => to,
             resolveAutoThreadId: ({ toolContext }) => toolContext?.currentThreadTs,
             deliveryThreadIds: {
@@ -168,7 +182,7 @@ describe("runMessageAction plugin dispatch", () => {
         }),
         channel,
       );
-      for (const action of ["sticker", "send", "poll", "upload-file"] as const) {
+      for (const action of actions) {
         await expect(
           runMessageAction({
             cfg: createEnabledMessageActionConfig(channel),

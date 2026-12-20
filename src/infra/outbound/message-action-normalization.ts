@@ -273,7 +273,6 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  const requestedThreadId = normalizedArgs.threadId;
   const selected =
     !params.threadAlreadySelected && (explicitThread || threadTarget === "delivery")
       ? prepareActionThreadId(action, normalizedArgs, params.plugin, !explicitThread)
@@ -299,11 +298,6 @@ export function normalizeMessageActionInput(params: {
   return {
     args: normalizedArgs,
     threadRecipient,
-    requestedThreadId:
-      selected &&
-      ((typeof requestedThreadId === "string" && requestedThreadId.trim()) ||
-        typeof requestedThreadId === "number")
-        ? requestedThreadId
-        : undefined,
+    scopedThreadId: selected?.scopedThreadId,
   };
 }

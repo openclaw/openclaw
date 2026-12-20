@@ -158,8 +158,11 @@ recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
 and a single `to` target. Return a nonempty string or a safe integer.
 Standalone sends and polls check the supplied thread ID against the resolved
 recipient too. Core delivery reuses the selected ID for that recipient.
-The Gateway validates the selected ID. For a recipient callback, it validates
-the original scoped ID against its own resolved destination.
+The Gateway validates the selected ID against its own resolved destination.
+If the callback selected a chat-qualified address, set its `scopedThreadId`
+property to that address so the Gateway can check the chat again. Otherwise
+the Gateway receives the ID returned by the callback, even when the caller
+supplied a different thread hint.
 An invalid selection cannot fall through to an inherited thread.
 Direct Gateway actions also check the ID against the native recipient.
 They preserve plugin-specific addresses and implicit destinations.
