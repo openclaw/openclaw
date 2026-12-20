@@ -482,6 +482,17 @@ describe("ModelSetupPage first-run application recovery", () => {
     const original = await interruptedActivation();
 
     const relaunched = createFirstRunContext();
+    const { hello } = relaunched.snapshot;
+    relaunched.publishGatewaySnapshot({
+      ...relaunched.snapshot,
+      hello: {
+        ...hello,
+        features: {
+          ...hello.features,
+          methods: [...hello.features.methods, "openclaw.setup.auto"],
+        },
+      },
+    });
     mockRequests(relaunched.request, {
       "openclaw.setup.detect": () => ({
         ...detection,
@@ -498,6 +509,7 @@ describe("ModelSetupPage first-run application recovery", () => {
     await waitForFast(() => {
       expect(page.textContent).toContain("previous activation is unresolved");
       expect(page.textContent).toContain("Check again");
+      expect(page.textContent).not.toContain("AI setup");
       expect(pageButton(page, '[data-candidate-kind="openai-api-key"] button')?.disabled).toBe(
         true,
       );
@@ -512,6 +524,7 @@ describe("ModelSetupPage first-run application recovery", () => {
     expect(relaunched.request.mock.calls.map(([method]) => method)).toEqual([
       "openclaw.setup.detect",
     ]);
+    await waitForText(page, "AI setup");
     await clickCandidate(page, "openai-api-key");
 
     await waitForFast(() => {
