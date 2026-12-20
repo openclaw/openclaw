@@ -1209,7 +1209,7 @@ src/infra/postgres-sync/transaction.ts	1
 src/infra/push-apns-store.errors.ts	1
 src/infra/restart-sentinel-store.ts	2
 src/infra/restart-sentinel.worker.ts	2
-src/infra/session-cost-usage-refresh-inputs.worker.ts	4
+src/infra/session-cost-usage-refresh-inputs.worker.ts	3
 src/infra/session-cost-usage-reporting.ts	8
 src/infra/session-cost-usage-worker-overview.ts	1
 src/infra/session-cost-usage-worker-refresh.ts	2
