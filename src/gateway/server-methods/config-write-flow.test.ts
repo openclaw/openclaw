@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { createRestartSentinelSessionFixture } from "../server-restart-sentinel.test-support.js";
 
 const configMocks = vi.hoisted(() => ({
   replaceConfigFile: vi.fn(async () => ({ nextConfig: {}, persistedHash: "persisted-hash" })),
@@ -78,6 +80,46 @@ it.each([
         changedPaths: paths,
       }),
     ).toBe(awaited);
+  },
+);
+
+it.each(["work", "other"])(
+  "checks the config restart recipient against the %s account",
+  async (accountId) => {
+    const lookup = await import("../session-utils-store-worker.js");
+    const lifecycle = await import("../../infra/outbound/lifecycle-notice-route.js");
+    const sessionKey = "agent:main:config-notice";
+    using read = vi.spyOn(lookup, "loadGatewaySessionEntryReadOnlyInWorker").mockResolvedValue({
+      ...createRestartSentinelSessionFixture(sessionKey, {
+        sessionId: "config-notice",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "123", accountId: "work", threadId: "89" },
+        }),
+      }),
+      agentId: "main",
+    });
+    using capture = vi.spyOn(lifecycle, "captureRestartNoticeThread").mockResolvedValue(undefined);
+    const result = await resolveGatewayConfigRestartWriteResult({
+      requestParams: { sessionKey, deliveryContext: { channel: "telegram", accountId } },
+      kind: "config-patch",
+      mode: "config.patch",
+      configPath: "openclaw.json",
+      changedPaths: ["gateway.port"],
+      previousConfig: runtimeConfig,
+      nextConfig: authoredConfig,
+      client: null,
+    });
+    expect(capture).toHaveBeenCalledOnce();
+    const [cfg, route] = capture.mock.calls[0] ?? [];
+    expect(cfg).toBe(runtimeConfig);
+    expect(route?.accountId).toBe(accountId);
+    expect(route?.to).toBe(accountId === "work" ? "123" : undefined);
+    expect(route?.threadId).toBe(accountId === "work" ? "89" : undefined);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: sessionKey, cfg: runtimeConfig }),
+    );
+    expect(result.sentinelPersisted).toBe(true);
   },
 );
 

@@ -7,10 +7,8 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
-import { extractDeliveryInfo } from "../../config/sessions/delivery-info.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
-import { captureRestartNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
 import {
   createSafeGatewayRestartPreflight,
   scheduleSafeGatewayRestart,
@@ -151,16 +149,17 @@ export const restartHandlers: GatewayRequestHandlers = {
     const { sessionKey, deliveryContext, threadId, note } =
       parseRestartRequestParams(restartParams);
     assertOwnerCurrent();
-    const sessionDelivery =
-      sessionKey && (!deliveryContext?.to || !threadId)
-        ? await extractDeliveryInfo(sessionKey, { cfg: configAtRequest })
-        : undefined;
     const noticeThread = sessionKey
-      ? await captureRestartNoticeThread(
-          configAtRequest,
-          deliveryContext ?? sessionDelivery?.deliveryContext,
-          threadId ?? sessionDelivery?.threadId,
-        )
+      ? (
+          await (
+            await import("../update-run-notice-target.js")
+          ).prepareRestartNotice({
+            cfg: configAtRequest,
+            sessionKey,
+            explicitDeliveryContext: deliveryContext,
+            threadId,
+          })
+        ).noticeThread
       : undefined;
     let revision: number | undefined;
     const clearNotice = async () => {

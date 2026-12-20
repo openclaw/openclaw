@@ -238,7 +238,7 @@ async function enqueueRestartSentinelNoticeClaimed(
       captured.accountId !== params.accountId ||
       captured.to !== params.to ||
       captured.threadId !== params.threadId ||
-      captured.ownerId !== prepareOwner())
+      captured.ownerId !== (await prepareOwner()))
   ) {
     return {
       id: deliveryIntentId,

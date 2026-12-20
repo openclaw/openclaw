@@ -844,7 +844,7 @@ describe("deliverOutboundPayloads", () => {
   it.each(["saved-owner", null, undefined])(
     "prepares a delivery owner only for an unbound route (%s)",
     async (threadOwnerId) => {
-      const prepareDeliveryThreadOwner = vi.fn(() => "current-owner");
+      const prepareDeliveryThreadOwner = vi.fn(async () => "current-owner");
       const sessionKey = "agent:main:matrix:channel:room";
       const batch = await prepareOutboundPayloadBatch(
         {

@@ -10,7 +10,7 @@ import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./a
 import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
 import { parseTelegramTarget } from "./targets.js";
-import { resolveTelegramAccountBotId } from "./token.js";
+import { prepareTelegramDeliveryBotId } from "./token.js";
 import { resolveTelegramDeliveryThread } from "./topic-conversation.js";
 
 export type TelegramPromptContextSource = { transcriptMessageId: string };
@@ -277,7 +277,7 @@ export const telegramDurableFinalPolicy = {
       if (thread.scope === "dm" || thread.scope === "forum") {
         return {
           status: "allowed",
-          prepareDeliveryThreadOwner: () => {
+          prepareDeliveryThreadOwner: async () => {
             const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
             const endpoint = telegramApiEndpointId(
               mergeTelegramAccountConfig(cfg, account).apiRoot,
@@ -288,7 +288,7 @@ export const telegramDurableFinalPolicy = {
             const owner = telegramTopicOwnerId(
               "dm",
               endpoint,
-              resolveTelegramAccountBotId(cfg, account, "inspect"),
+              await prepareTelegramDeliveryBotId(cfg, account),
             );
             if (!owner) {
               throw new Error(

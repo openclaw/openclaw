@@ -591,11 +591,11 @@ Return `{ status: "permanent_rejection", reason }` to stop before hooks,
 queue creation or dispatch. During recovery this fails the row before
 reconciliation or replay.
 
-For bot-specific or server-specific topics, an allowed live result can supply
-`prepareDeliveryThreadOwner`. Return a non-secret ID, `null` for a verified
-default endpoint, or throw if verification fails. Core captures the owner
-before message hooks when the route lacks one. Restart notices also verify
-the original destination and owner before enqueue. Recovery uses the saved ID.
+An allowed live result can provide an async `prepareDeliveryThreadOwner`.
+Return a non-secret ID or `null` for a verified default endpoint. Throw if
+verification fails. Core awaits it before hooks only when the route lacks
+an owner. Restart notices recheck the original destination and owner
+before enqueue. Recovery uses the saved ID.
 
 Test both phases (`live`, `recovery`) and outcomes via
 `ChannelMessageDurableFinalAdapter` from `openclaw/plugin-sdk/channel-outbound`.

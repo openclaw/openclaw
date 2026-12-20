@@ -290,7 +290,7 @@ export type ChannelMessageUnknownSendReconciliationResult =
 export type ChannelMessageDeferredDeliveryAdmissionResult =
   | {
       status: "allowed";
-      prepareDeliveryThreadOwner?: () => string | null;
+      prepareDeliveryThreadOwner?: () => string | null | Promise<string | null>;
     }
   | { status: "permanent_rejection"; reason: string };
 

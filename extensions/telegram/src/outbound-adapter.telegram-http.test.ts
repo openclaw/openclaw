@@ -734,7 +734,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       ["ordinary group", "-1001", undefined],
       ["ordinary private chat", "123", undefined],
       ["channel inbox", "-1001:direct-topic:89", undefined],
-    ] as const)("selects the delivery owner for a %s", (_, to, owner) => {
+    ] as const)("selects the delivery owner for a %s", async (_, to, owner) => {
       const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
         cfg: {},
         channel: "telegram",
@@ -746,8 +746,44 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         expect(admission).toStrictEqual({ status: "allowed" });
       } else {
         assert("prepareDeliveryThreadOwner" in admission && admission.prepareDeliveryThreadOwner);
-        expect(admission.prepareDeliveryThreadOwner()).toBe(owner);
+        expect(await admission.prepareDeliveryThreadOwner()).toBe(owner);
       }
+    });
+
+    it("prepares a file-backed private owner off the main thread on each selection", async () => {
+      const tokenFile = path.join(mediaDir, "owner.bot");
+      const save = (value: string) => fs.writeFile(tokenFile, value, { mode: 0o600 });
+      const secret = await import("openclaw/plugin-sdk/secret-file-runtime");
+      using sync = vi.spyOn(secret, "tryReadSecretFileSync");
+      const worker = await import("openclaw/plugin-sdk/secret-file");
+      using read = vi.spyOn(worker, "readSecretFile");
+      const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
+        cfg: accountConfig("work", { tokenFile }, { botToken: "111111:parent" }),
+        accountId: "work",
+        channel: "telegram",
+        to: "123",
+        threadId: 89,
+        phase: "live",
+      });
+      assert("prepareDeliveryThreadOwner" in admission && admission.prepareDeliveryThreadOwner);
+      const prepare = admission.prepareDeliveryThreadOwner;
+      expect(read).not.toHaveBeenCalled();
+      for (const [id, label] of [
+        ["123456", "initial"],
+        ["123456", "renewed"],
+        ["654321", "replacement"],
+      ] as const) {
+        await save(id + ":" + label);
+        expect(await prepare()).toBe(id);
+      }
+      await fs.unlink(tokenFile);
+      await expect(prepare()).rejects.toThrow("Cannot verify the Telegram bot");
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(read).toHaveBeenLastCalledWith(tokenFile, "Telegram bot token", {
+        rejectSymlink: true,
+      });
+      expect(sync).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
     });
 
     it.each([

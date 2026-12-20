@@ -138,6 +138,18 @@ type TelegramTokenFile = {
   path: string;
 };
 
+export async function prepareTelegramDeliveryBotId(cfg: OpenClawConfig, accountId: string) {
+  const source = selectTelegramToken(cfg, { accountId }, "inspect");
+  if (!("tokenFile" in source)) {
+    return resolveTelegramBotUserIdFromToken(source.token);
+  }
+  const { readSecretFile } = await import("openclaw/plugin-sdk/secret-file");
+  const token = await readSecretFile(source.tokenFile, "Telegram bot token", {
+    rejectSymlink: true,
+  }).catch(() => undefined);
+  return resolveTelegramBotUserIdFromToken(token);
+}
+
 export function resolveTelegramAccountBotId(
   cfg: OpenClawConfig,
   accountId: string,

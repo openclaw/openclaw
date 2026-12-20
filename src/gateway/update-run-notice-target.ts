@@ -9,6 +9,7 @@ import { resolveSessionThreadInfo } from "../channels/plugins/session-conversati
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  captureRestartNoticeThread,
   resolveLifecycleNoticeAccount,
   resolveLifecycleNoticeRoute,
 } from "../infra/outbound/lifecycle-notice-route.js";
@@ -169,14 +170,16 @@ export async function recordUpdateRunNoticeSkipped(
   }
 }
 
-export async function resolveUpdateRunNoticeTarget(params: {
+type NoticeOriginParams = {
   cfg: OpenClawConfig;
   sessionKey?: string;
   explicitDeliveryContext?: DeliveryContext;
   threadId?: string;
   session?: NoticeSession;
   env?: NodeJS.ProcessEnv;
-}): Promise<NoticeTarget> {
+};
+
+async function resolveNoticeOrigin(params: NoticeOriginParams) {
   const session =
     params.session ??
     (params.sessionKey
@@ -205,6 +208,32 @@ export async function resolveUpdateRunNoticeTarget(params: {
     context = mergeDeliveryContext(context, deliveryContextFromSession(entry));
   }
   const origin = mergeDeliveryContext(params.explicitDeliveryContext, context);
+  return {
+    session,
+    origin,
+    chatType,
+    threadId: params.threadId ?? (params.sessionKey ? threadId : undefined),
+  };
+}
+
+export async function prepareRestartNotice(params: NoticeOriginParams) {
+  const { cfg, explicitDeliveryContext, threadId } = params;
+  const resolved = params.sessionKey
+    ? await resolveNoticeOrigin(params).catch(() => undefined)
+    : undefined;
+  return {
+    deliveryContext: explicitDeliveryContext ?? resolved?.origin,
+    threadId: resolved?.threadId ?? threadId,
+    noticeThread: resolved
+      ? await captureRestartNoticeThread(cfg, resolved.origin, resolved.threadId)
+      : undefined,
+  };
+}
+
+export async function resolveUpdateRunNoticeTarget(
+  params: NoticeOriginParams,
+): Promise<NoticeTarget> {
+  const { session, origin, chatType, threadId } = await resolveNoticeOrigin(params);
   if (
     isInternalMessageChannel(origin?.channel) ||
     (!origin?.channel && session?.entry?.delivery?.kind !== "external")
@@ -213,9 +242,7 @@ export async function resolveUpdateRunNoticeTarget(params: {
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
   }
-  const capturedThread = stringifyRouteThreadId(
-    params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId,
-  );
+  const capturedThread = stringifyRouteThreadId(threadId ?? origin?.threadId);
   const deliveryContext = { ...origin, threadId: capturedThread };
   const route = await resolveLifecycleNoticeRoute({
     cfg: params.cfg,

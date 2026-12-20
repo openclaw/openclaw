@@ -76,7 +76,7 @@ export async function captureLifecycleNoticeThread(
     if (result.status !== "allowed" || !result.prepareDeliveryThreadOwner) {
       return undefined;
     }
-    return { ...target, ownerId: result.prepareDeliveryThreadOwner() };
+    return { ...target, ownerId: await result.prepareDeliveryThreadOwner() };
   } catch {
     // A missing owner records a failed capture. A later config must never
     // supply a replacement bot to a restart that already chose its destination.

@@ -557,7 +557,7 @@ describe("restart sentinel notice recovery", () => {
   ])("retains the live thread owner through a $kind notice", async ({ kind, owner }) => {
     useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
     let endpoint = owner;
-    const prepareDeliveryThreadOwner = vi.fn(() => endpoint);
+    const prepareDeliveryThreadOwner = vi.fn(async () => endpoint);
     const admit = vi.fn<NonNullable<ChannelMessageDurableFinalAdapter["admitDeferredDelivery"]>>(
       () => ({ status: "allowed", prepareDeliveryThreadOwner }),
     );
