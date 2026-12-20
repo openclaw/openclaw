@@ -336,7 +336,9 @@ it.each(["denial", "unserializable replacement"] as const)(
     const { pdf } = await extraction("openai-completions", {
       agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } },
     });
-    const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
+    const analyze = vi
+      .spyOn(pdfNative, "anthropicAnalyzePdf")
+      .mockResolvedValue("must not be sent");
     const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
       if (failure === "denial") {
         throw new Error("Blocked by screening policy");
