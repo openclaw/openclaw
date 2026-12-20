@@ -317,6 +317,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       expect(failures).toEqual([]);
       if (mode !== "fresh") {
         expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
+        await fs.appendFile(saved, "continued task work\n");
         expect(await client.request("sessions.diff", { sessionKey })).toMatchObject({
           files: expect.arrayContaining([expect.objectContaining({ path: "saved-task.txt" })]),
         });
