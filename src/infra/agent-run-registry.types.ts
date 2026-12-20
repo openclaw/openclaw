@@ -1,6 +1,7 @@
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
 import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
+import type { ReplyRunLane } from "../process/lanes.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
@@ -24,6 +25,7 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
