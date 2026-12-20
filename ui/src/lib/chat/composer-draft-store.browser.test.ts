@@ -285,7 +285,9 @@ it.each([false, true])(
   "keeps a goal edit's original pasted text across a reload (temporary storage: %s)",
   async (temporary) => {
     vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", temporary);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     type State = NonNullable<
       ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
     >;
