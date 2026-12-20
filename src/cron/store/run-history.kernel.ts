@@ -213,7 +213,11 @@ export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHist
     last_event_at: input.endedAt ?? input.lastEventAt ?? input.startedAt,
     cleanup_after: input.endedAt === undefined ? null : input.endedAt + RETENTION_MS,
     error: existing?.status === "cancelled" ? (existing.error ?? null) : (input.error ?? null),
-    terminal_summary: input.summary ?? existing?.summary ?? null,
+    terminal_summary:
+      input.summary ??
+      (existing?.status === "running" && input.endedAt !== undefined
+        ? null
+        : (existing?.summary ?? null)),
     detail_json: JSON.stringify(input.detail),
   };
   if (existing) {

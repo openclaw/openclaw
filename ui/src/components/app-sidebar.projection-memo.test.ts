@@ -9,6 +9,11 @@ import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
+import {
+  mountRoster,
+  session as rosterHome,
+  settleRoster,
+} from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   catalogPage,
@@ -194,6 +199,25 @@ it("shares visibility for consecutive linked threads within one catalog projecti
   const refreshed = memoizedSidebarCatalogRows(memo, owner, [...visible]);
   expect([...refreshed.keys()]).toEqual([...rows.keys()]);
   expect(agents()).toEqual(["main", "work", "main"]);
+});
+
+it("shares one navigation read across roster Homes per publication", async () => {
+  const { sidebar } = await mountRoster(undefined, [
+    rosterHome("main", 1),
+    rosterHome("working", 2),
+  ]);
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
+  await settleRoster(sidebar);
+  owner.shouldPublishSessionData();
+  const homes = vi.spyOn(owner, "projectHomeSession");
+  const navigation = vi.spyOn(owner, "getSessionNavigationState");
+
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  expect(homes.mock.calls.map(([, id]) => id)).toEqual(["main", "working"]);
+  const [first, last] = homes.mock.invocationCallOrder;
+  expect(navigation.mock.invocationCallOrder.filter((n) => n > first! && n < last!)).toEqual([]);
 });
 
 it("filters main aliases without comparing each chat to every agent", async () => {
