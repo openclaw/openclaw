@@ -51,6 +51,10 @@ type GoogleProviderConfigLike = GoogleApiCarrier & {
 };
 
 const GOOGLE_MODEL_ID_PROVIDERS = new Set(["google", "google-gemini-cli", "google-vertex"]);
+const GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS: ReadonlyMap<string, "high"> = new Map([
+  ["gemini-4-hydrogen", "high"],
+  ["gemini-helium", "high"],
+] as const);
 
 export function resolveGoogleGenerativeAiTransport<TApi extends string | null | undefined>(params: {
   provider?: string;
@@ -152,16 +156,16 @@ export function normalizeGoogleProviderConfig(
 }
 
 export function resolveGoogleThinkingProfile({
+  provider,
   modelId,
   reasoning,
   thinkingLevelMap,
   modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
+  const catalogId = stripGoogleProviderPrefix(normalizedModelId);
   const effectiveThinkingLevelMap =
-    thinkingLevelMap ??
-    GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(stripGoogleProviderPrefix(normalizedModelId))
-      ?.thinkingLevelMap;
+    thinkingLevelMap ?? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(catalogId)?.thinkingLevelMap;
   const isGeminiThinkingLevelModel = isGoogleThinkingLevelModel({
     id: normalizedModelId,
     thinkingLevelMap: effectiveThinkingLevelMap,
@@ -183,14 +187,23 @@ export function resolveGoogleThinkingProfile({
       : []),
   ];
 
+  const defaultLevel =
+    provider !== undefined &&
+    GOOGLE_MODEL_ID_PROVIDERS.has(provider) &&
+    reasoning === true &&
+    effectiveThinkingLevelMap?.high !== null
+      ? GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS.get(catalogId)
+      : undefined;
   const requestedDefaultLevel =
     reasoning === true &&
-    modelProfileDefaultThinkingLevel === "medium" &&
-    effectiveThinkingLevelMap?.medium !== null
+    ((modelProfileDefaultThinkingLevel === "medium" &&
+      effectiveThinkingLevelMap?.medium !== null) ||
+      modelProfileDefaultThinkingLevel === defaultLevel)
       ? modelProfileDefaultThinkingLevel
       : undefined;
   return {
     levels,
+    ...(defaultLevel ? { defaultLevel } : {}),
     ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGeminiThinkingLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
