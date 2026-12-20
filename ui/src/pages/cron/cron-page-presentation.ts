@@ -190,7 +190,7 @@ export function createCronPresentation(deps: CronPresentationDeps) {
               (deps.readingJob() ||
                 job.pendingOwnerProfileId ||
                 current.cronEditingJob?.pendingOwnerProfileId) &&
-              !current.cronFormEditedFields.size &&
+              !current.cronFormEdited &&
               !isCronMutationBlocked(current, job.id)
             ) {
               startCronEdit(current, job);

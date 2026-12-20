@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -628,64 +627,26 @@ describe("cron trigger evaluation", () => {
         },
       },
     ],
-    ["alert selector clear", { failureAlert: { channel: null, to: null } }],
     ["new prompt", { payload: { kind: "agentTurn", message: "different task" } }, true],
     ["new command", { payload: { kind: "command", argv: ["other"] } }, true],
     ["tool policy", { payload: { kind: "agentTurn", toolsAllow: ["read"] } }, true],
   ])(
     "preserves once completion ownership after a %s edit",
     async (_label, patch, replacement = false) => {
-      const alertClear = patch.failureAlert !== undefined;
-      const options = alertClear
-        ? { operatorSource: writeSource, directGatewayCapture: true }
-        : undefined;
-      const pending = await pendingWatcher(
-        {
-          schedule: { kind: "every", everyMs: 60_000 },
-          payload:
-            patch.payload?.kind === "command"
-              ? { kind: "command", argv: ["check"], timeoutSeconds: 120 }
-              : { kind: "agentTurn", message: "base message", timeoutSeconds: 120 },
-          ...(alertClear
-            ? {
-                agentId: "main",
-                delivery: {
-                  mode: "announce" as const,
-                  channel: "telegram",
-                  to: "42",
-                  accountId: "tg-reports",
-                },
-                failureAlert: { channel: "slack", to: "slack:C123", accountId: "slack-alerts" },
-              }
-            : {}),
-        },
-        options,
-      );
+      const pending = await pendingWatcher({
+        schedule: { kind: "every", everyMs: 60_000 },
+        payload:
+          patch.payload?.kind === "command"
+            ? { kind: "command", argv: ["check"], timeoutSeconds: 120 }
+            : { kind: "agentTurn", message: "base message", timeoutSeconds: 120 },
+      });
       const { h, jobId } = pending;
-      if (options) {
-        const running = h.cron.getJob(jobId)!;
-        const preview = await assertValidCronUpdatePatch({
-          cfg: {},
-          defaultAgentId: "main",
-          currentJob: running,
-          patch,
-        });
-        const edited = await h.cron.update(jobId, patch, {
-          ...options,
-          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
-        });
-        expect(edited.delivery).toEqual(running.delivery);
-        expect(edited.operatorSource?.source).toEqual(running.operatorSource?.source);
-        expect(edited.failureAlert).toEqual({});
-      } else {
-        await h.cron.update(jobId, patch);
-      }
+      await h.cron.update(jobId, patch);
       await finishWatcherRun({ ...pending, recover: false });
 
       const saved = await readStoredJob(h.storePath, jobId);
       expect(saved).toMatchObject({
         ...patch,
-        ...(alertClear ? { failureAlert: {} } : {}),
         enabled: replacement,
         state: { lastRunStatus: "ok" },
       });
@@ -697,14 +658,7 @@ describe("cron trigger evaluation", () => {
       } else {
         expect(saved?.state.nextRunAtMs).toBeUndefined();
         vi.setSystemTime(Date.now() + 60_000);
-        const nextRun = await h.cron.run(jobId, "due");
-        expect(nextRun).toMatchObject({ ran: false });
-        if (alertClear) {
-          expect(nextRun).toEqual({ ok: true, ran: false, reason: "not-due" });
-          expect(readHistory(h.storePath, jobId)).toEqual([
-            expect.objectContaining({ status: "ok", completionStatus: "succeeded" }),
-          ]);
-        }
+        expect(await h.cron.run(jobId, "due")).toMatchObject({ ran: false });
       }
     },
   );
@@ -1418,7 +1372,12 @@ describe("cron trigger save checks", () => {
     [
       "calls a tool the job cannot reach",
       "const page = await fetch_page({ url: 'https://example.com' }); return { fire: !page };",
-      "calls fetch_page(), which is not a built-in tool or a tool in this job's payload.toolsAllow",
+      "calls fetch_page(), which is not in this job's payload.toolsAllow",
+    ],
+    [
+      "calls a built-in tool outside its tool cap",
+      "const page = await web_fetch({ url: 'https://example.com' }); return { fire: !page };",
+      "calls web_fetch(), which is not in this job's payload.toolsAllow",
     ],
     [
       "returns a fire value that is not a boolean",
@@ -1447,6 +1406,36 @@ describe("cron trigger save checks", () => {
     ).rejects.toThrow(`cron trigger script would fail on every run: it ${reason}`);
     expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
   });
+
+  it.each<[string, Partial<CronJobCreate>]>([
+    [
+      "trigger script",
+      {
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: [] },
+      },
+    ],
+    [
+      "script payload",
+      {
+        trigger: undefined,
+        payload: {
+          kind: "script",
+          script: "await exec({ command: 'true' }); return {};",
+          toolsAllow: [],
+        },
+      },
+    ],
+  ])(
+    "refuses a %s that calls a built-in tool with an empty tool cap",
+    async (subject, overrides) => {
+      const h = await createHarness();
+      await expect(h.cron.add(watcher(overrides))).rejects.toThrow(
+        `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`,
+      );
+      expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+    },
+  );
 
   it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
     const h = await createHarness();
@@ -1509,6 +1498,8 @@ describe("cron trigger save checks", () => {
       "await github__whoami({}); await acme_file_read({});",
     ],
     ["a mixed-case entry", ["exec", "GitHub__List_PRs"], "await github__list_prs({});"],
+    ["a tool group", ["group:web"], "await web_fetch({ url: 'https://example.com' });"],
+    ["the write grant", ["write"], "await apply_patch({ input: '' });"],
   ])(
     "saves a trigger whose tool cap names its tool through %s",
     async (_name, toolsAllow, call) => {

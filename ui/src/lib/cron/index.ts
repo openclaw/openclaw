@@ -9,7 +9,6 @@ import type { CronAddResult } from "../../../../packages/gateway-protocol/src/sc
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
-import type { CronFailureAlertPatch } from "../../../../src/cron/types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronRunResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
@@ -26,6 +25,8 @@ import {
 } from "./editor-status.ts";
 import { hasUnchangedCronSchedule, buildCronSchedule } from "./form-schedule.ts";
 import {
+  alertChannel,
+  alertChannelChanged,
   hasCronFormErrors,
   isReadOnlyCronPayload,
   jobToForm,
@@ -46,7 +47,6 @@ export { loadCronScopeStats } from "./scope.ts";
 export { loadCronJobsPage } from "./jobs-full.ts";
 
 const CRON_CHANNEL_LAST = "last";
-const FAILURE_ROUTE_FIELDS = ["channel", "to", "threadId", "accountId", "mode"] as const;
 
 export function isCronMutationBlocked(state: CronState, jobId: string | null): boolean {
   const pending = state.cronMutations;
@@ -162,7 +162,7 @@ function clearCronEditState(state: CronState) {
   state.cronTransferConflict = undefined;
   state.cronEditingDisplayName = false;
   state.cronCloningJob = null;
-  state.cronFormEditedFields = new Set();
+  state.cronFormEdited = false;
 }
 
 function resetCronFormToDefaults(state: CronState, agentId: string | null) {
@@ -184,7 +184,6 @@ function normalizePersistedDeliveryChannel(
 
 function buildFailureAlert(
   form: CronFormState,
-  editedFields: ReadonlySet<string>,
   source?: CronJob["failureAlert"],
   isUpdate = false,
 ) {
@@ -200,7 +199,7 @@ function buildFailureAlert(
   const cooldownMs = parseFailureAlertCooldownMs(form.failureAlertCooldownSeconds);
   const accountId = form.failureAlertAccountId.trim();
   const to = form.failureAlertTo.trim();
-  const alert: CronFailureAlertPatch = {
+  return {
     ...sourceConfig,
     after: after > 0 ? Math.floor(after) : existingConfig?.after !== undefined ? null : undefined,
     channel: normalizePersistedDeliveryChannel(form.failureAlertChannel, {
@@ -213,17 +212,6 @@ function buildFailureAlert(
     threadId:
       form.failureAlertThreadId ?? (existingConfig?.threadId !== undefined ? null : undefined),
   };
-  if (existingConfig) {
-    for (const field of FAILURE_ROUTE_FIELDS) {
-      if (
-        alert[field] === existingConfig[field] &&
-        !(field === "accountId" && editedFields.has("failureAlertAccountId"))
-      ) {
-        delete alert[field];
-      }
-    }
-  }
-  return alert;
 }
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
@@ -237,7 +225,7 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
   ) {
     return;
   }
-  if (state.cronFormEditedFields.size) {
+  if (state.cronFormEdited) {
     state.cronNotice = t("cron.form.transferDraft");
     return;
   }
@@ -248,9 +236,9 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
       return;
     }
     if (state.cronEditingJob === job && saved.id === job.id) {
-      if (state.cronForm === form && !state.cronFormEditedFields.size) {
+      if (state.cronForm === form && !state.cronFormEdited) {
         startCronEdit(state, retireSharedTransferAccess(saved));
-      } else if (state.cronFormEditedFields.size) {
+      } else if (state.cronFormEdited) {
         if (
           saved.ownerProfileId !== job.ownerProfileId ||
           saved.configRevision !== job.configRevision
@@ -313,28 +301,37 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const selectedDeliveryMode = form.deliveryMode;
     const normalizedDeliveryAccountId = form.deliveryAccountId.trim();
     const deliveryAccountId =
-      selectedDeliveryMode === "announce" &&
-      (state.cronFormEditedFields.has("deliveryAccountId") ||
-        normalizedDeliveryAccountId !== editingJob?.delivery?.accountId)
+      selectedDeliveryMode === "announce"
         ? normalizedDeliveryAccountId || (editingJob?.delivery?.accountId ? null : undefined)
         : undefined;
-    let failureDestination = form.deliveryFailureDestination;
-    if (editingJob && failureDestination) {
-      failureDestination = { ...failureDestination };
-      for (const field of FAILURE_ROUTE_FIELDS) {
-        if (failureDestination[field] === editingJob.delivery?.failureDestination?.[field]) {
-          delete failureDestination[field];
-        }
-      }
-      if (Object.keys(failureDestination).length === 0) {
-        failureDestination = undefined;
-      }
-    }
     const ownerTarget = selectedDeliveryMode === "announce" && form.deliveryTarget === "owner";
     const previousDelivery =
       editingJob?.delivery?.mode === "webhook" ? undefined : editingJob?.delivery;
     const ownerChannel =
       form.deliveryChannel !== "last" ? form.deliveryChannel.trim() || undefined : undefined;
+    const failureDestination = { ...form.deliveryFailureDestination };
+    const failureAlert = buildFailureAlert(form, sourceJob?.failureAlert, Boolean(editingJob));
+    if (editingJob) {
+      const nested = editingJob.delivery?.failureDestination;
+      const previous = editingJob.failureAlert;
+      const moved = alertChannelChanged(editingJob, form);
+      const channel = alertChannel(editingJob, form);
+      const uncertain = !channel || channel === "last";
+      for (const key of ["channel", "to", "threadId", "accountId", "mode"] as const) {
+        if (nested && failureDestination[key] === nested[key]) {
+          delete failureDestination[key];
+        }
+        if (failureAlert && previous) {
+          if (key === "accountId" && uncertain && failureAlert.accountId) {
+            continue;
+          }
+          const unchanged = failureAlert[key] === previous[key];
+          if (key === "accountId" && moved ? !failureAlert.accountId : unchanged) {
+            delete failureAlert[key];
+          }
+        }
+      }
+    }
     const delivery = selectedDeliveryMode
       ? {
           mode: selectedDeliveryMode,
@@ -384,15 +381,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           ...(selectedDeliveryMode === "announce" && form.deliveryCompletionDestination
             ? { completionDestination: form.deliveryCompletionDestination }
             : {}),
-          ...(failureDestination ? { failureDestination } : {}),
+          ...(form.deliveryFailureDestination &&
+          (!editingJob || Object.keys(failureDestination).length)
+            ? { failureDestination }
+            : {}),
         }
       : undefined;
-    const failureAlert = buildFailureAlert(
-      form,
-      state.cronFormEditedFields,
-      sourceJob?.failureAlert,
-      Boolean(editingJob),
-    );
     const triggerScript = form.triggerScript.trim();
     const trigger = form.triggerEnabled
       ? editingJob?.trigger?.script === triggerScript &&
@@ -548,7 +542,7 @@ async function updateCronJobDefinition(
           state,
           updatedJob,
           { ...form, enabled: updatedJob.enabled },
-          state.cronFormEditedFields,
+          state.cronFormEdited,
         );
       } else {
         startCronEdit(state, updatedJob);
@@ -740,12 +734,7 @@ export function invalidateCronMutation(state: CronState) {
   state.cronActionFeedback.clear();
 }
 
-function setCronEditState(
-  state: CronState,
-  job: CronJob,
-  form: CronFormState,
-  editedFields = new Set<string>(),
-) {
+function setCronEditState(state: CronState, job: CronJob, form: CronFormState, edited = false) {
   retireCronSelectedJobRead(state);
   if (!state.cronMutations.size && state.cronEditingJob?.id !== job.id) {
     state.cronActionFeedback.clear();
@@ -757,7 +746,7 @@ function setCronEditState(
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
-  state.cronFormEditedFields = editedFields;
+  state.cronFormEdited = edited;
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 

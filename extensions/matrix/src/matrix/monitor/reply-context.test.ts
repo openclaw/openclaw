@@ -99,7 +99,6 @@ describe("matrix reply and thread context", () => {
     expect(body.length).toBe(501);
     const result = await resolveReplyBody(message(body), kind);
     expect(result).toBe(`${"a".repeat(496)}...`);
-    expect(result).not.toContain("\uD83D");
   });
 
   it.each(["reply", "thread"] as const)("handles media-only %s events", async (kind) => {

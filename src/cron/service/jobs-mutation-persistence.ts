@@ -264,7 +264,6 @@ export async function persistUpdatedJob(params: {
       ...saved,
       delivery: previousJob.delivery,
       failureAlert: previousJob.failureAlert,
-      directFailureAlert: previousJob.directFailureAlert,
       schedule: previous,
     };
     const retryReplacement =

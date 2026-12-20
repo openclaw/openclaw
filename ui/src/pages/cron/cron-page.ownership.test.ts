@@ -387,7 +387,7 @@ it.each(["alex", "sam"])(
     await waitForCronPage(() =>
       expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(latest.name),
     );
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(false);
+    expect(page.cron.cronFormEdited).toBe(false);
     expect(page.cron.cronEditingJob?.configRevision).toBe("new");
     button("accept-transfer")!.click();
     await waitForCronPage(() => expect(updates()).toHaveLength(2));
@@ -497,7 +497,7 @@ it.each(["desktop", "phone"])(
     await page.settle();
     expect(page.routeSearch).toBe("");
     expect(page.cron.cronEditingJob).toBeNull();
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(false);
+    expect(page.cron.cronFormEdited).toBe(false);
     expect(page.querySelector("#cron-name")).toBeNull();
     expect(reads()).toBe(before);
     expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
@@ -553,7 +553,7 @@ it.each(["reconnect", "selection change"])(
     await page.settle();
     expect(page.cron.cronEditingJob?.id).toBe(current.id);
     expect(page.cron.cronForm.name).toBe(current.name);
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(false);
+    expect(page.cron.cronFormEdited).toBe(false);
     expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
   },
 );
@@ -690,7 +690,7 @@ it.each([
       expect(page.querySelector('[data-test-id="cron-transfer-pending"]')).toBeNull(),
     );
     expect(page.cron.cronForm.name).toBe("Draft");
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(true);
+    expect(page.cron.cronFormEdited).toBe(true);
     expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
     expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
     current = restored;
@@ -828,7 +828,7 @@ it.each(["alex", "gateway-owner", "sam"])(
     await page.settle();
     expect(updates()).toEqual([]);
     expect(page.cron.cronForm.name).toBe("Draft");
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(true);
+    expect(page.cron.cronFormEdited).toBe(true);
     expect(page.textContent).toContain("Save or discard");
     current = job;
     emitEvent(gateway);
@@ -848,7 +848,7 @@ it.each(["alex", "gateway-owner", "sam"])(
       ],
     ]);
     expect(page.cron.cronForm).toMatchObject({ name: job.name, ownerProfileId: viewer });
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(false);
+    expect(page.cron.cronFormEdited).toBe(false);
   },
 );
 
@@ -918,7 +918,7 @@ it.each(["accept", "cancel", "reopen", "navigate", "access loss"])(
       name: scenario === "reopen" ? "New revision" : "Late draft",
       ownerProfileId: selected.ownerProfileId,
     });
-    expect(page.cron.cronFormEditedFields.size > 0).toBe(scenario !== "reopen");
+    expect(page.cron.cronFormEdited).toBe(scenario !== "reopen");
     expect(request.mock.calls.filter(([method]) => method === "cron.update")).toHaveLength(1);
     if (scenario === "accept" || cancel) {
       expect(button()).toBeNull();

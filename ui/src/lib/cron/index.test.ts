@@ -163,8 +163,7 @@ it("preserves an explicit zero timeout in the saved payload", async () => {
 });
 
 function patchOf(call: Record<string, unknown>) {
-  // oxlint-disable-next-line unicorn/prefer-structured-clone -- verify omitted fields on the wire
-  return requireRecord(JSON.parse(JSON.stringify(call.patch)), "cron.update patch");
+  return requireRecord(call.patch, "cron.update patch");
 }
 
 function sent(request: ReturnType<typeof createMethodRequest>, method = "cron.add") {
@@ -557,7 +556,7 @@ it.each([
   }
 });
 
-it("round-trips hidden delivery destinations through clone and edit", async () => {
+it("clones hidden destinations and leaves failure routing untouched on edit", async () => {
   const sourceJob = createCronJob("job-routing", "Routed job", {
     sessionKey: "agent:ops:main",
     enabled: false,
@@ -586,18 +585,10 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("enabled");
   expect(patch.delivery).not.toHaveProperty("failureDestination");
-  expect({ ...sourceJob.delivery, ...requireRecord(patch.delivery, "delivery patch") }).toEqual({
+  expect(patch.delivery).toEqual({
     ...sourceJob.delivery,
+    failureDestination: undefined,
     threadId: "thread-42",
-  });
-
-  const replacement = editJob(sourceJob);
-  replacement.state.cronForm.deliveryFailureDestination = {
-    ...sourceJob.delivery?.failureDestination,
-    accountId: "ops-next",
-  };
-  expect(patchOf(await replacement.submit()).delivery).toHaveProperty("failureDestination", {
-    accountId: "ops-next",
   });
 });
 
@@ -637,11 +628,13 @@ it("omits an unchanged minute but sends a genuinely changed minute", async () =>
 
 it("preserves inherited alert fields while editing a command with hidden alert controls", async () => {
   const { submit } = editFields(
-    { payload: { kind: "command", argv: ["node", "report.mjs"] }, failureAlert: {} },
+    {
+      payload: { kind: "command", argv: ["node", "report.mjs"] },
+      failureAlert: { after: 1, channel: "slack" },
+    },
     { description: "Only metadata changed" },
   );
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("payload");
-  // oxlint-disable-next-line unicorn/prefer-structured-clone -- hidden controls must not materialize defaults on the wire
-  expect(JSON.parse(JSON.stringify(patch.failureAlert))).toEqual({});
+  expect(patch.failureAlert).toEqual({ after: 1, channel: "slack" });
 });

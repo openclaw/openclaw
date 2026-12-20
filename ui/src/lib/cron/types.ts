@@ -155,7 +155,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   onActionError?: (message: string) => void;
   cronNotice: string | null;
   cronForm: CronFormState;
-  cronFormEditedFields: Set<string>;
+  cronFormEdited: boolean;
   cronCreateOpen: boolean;
   cronFieldErrors: CronFieldErrors;
   cronEditingJob: CronJob | null;

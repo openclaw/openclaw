@@ -23,11 +23,8 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
-import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
-import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
-  cronDeliveryUsesDefaultDestination,
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
@@ -38,12 +35,10 @@ import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
-import { resolveCronDeliverySessionKey } from "../session-target.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
   CronCompletionStatus,
-  CronDelivery,
   CronDeliveryTrace,
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
@@ -56,22 +51,18 @@ import type {
 import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import {
   clearRetargetedCronDeliveryAccount,
-  hasCronFailureDestination,
   mergeCronDelivery,
   mergeCronFailureAlert,
   sameFailureAlertRecipient,
-  setCronDirectFailureAlert,
 } from "./delivery-merge.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronNotificationJob,
-  hasCronDirectFailureAlert,
-  resolveCronFailureAlertSessionRoute,
   type CronNotificationIntent,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
-import type { CronJobPolicyContext, CronServiceDeps, DeferredCronNotifications } from "./state.js";
+import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
 const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
@@ -203,7 +194,7 @@ export function resolveFailureAlert(
         "id" | "owner" | "payload" | "schedule" | "agentId" | "sessionKey" | "sessionTarget"
       >
     > &
-    Partial<Pick<CronStoredJob, "createdActor" | "directFailureAlert">>,
+    Partial<Pick<CronStoredJob, "createdActor">>,
 ): ResolvedFailureAlert | null {
   const prepared = state.preparedFailureAlert;
   if (prepared) {
@@ -259,10 +250,7 @@ export function resolveFailureAlert(
     : undefined;
   const primaryAnnounceRoute =
     primaryRoute?.mode === "announce" && primaryRoute.requested ? primaryRoute : undefined;
-  const explicitlyConfigured =
-    jobConfig !== undefined ||
-    globalConfig !== undefined ||
-    hasCronDirectFailureAlert(job.directFailureAlert);
+  const explicitlyConfigured = jobConfig !== undefined || globalConfig !== undefined;
   if (
     !alternateRoute &&
     !primaryAnnounceRoute &&
@@ -321,6 +309,8 @@ export function resolveFailureAlert(
     sameAccount &&
     (alternateRoute === null ||
       !failureDestination ||
+      (hasDirectAlertTopic(job) && !failureDestination.to) ||
+      (!hasAnnounceRouteSelector && !Object.hasOwn(failureDestination, "threadId")) ||
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =
@@ -351,233 +341,63 @@ export function resolveFailureAlert(
   };
 }
 
-type CronAccountRetargetState = {
-  deps: Pick<
-    CronServiceDeps,
-    "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId" | "resolveStoredDeliveryContext"
-  >;
-};
-
-type CronAccountOrigin = {
-  agentId: string;
-  sessionKey?: string;
-  channel?: CronMessageChannel;
-  usedSharedMainFallback?: boolean;
-};
-type CronAccountOriginKind = "primary" | "failure";
-
-function primaryAccountRoute(job: CronStoredJob) {
-  if (!hasCanonicalCronDeliveryMode(job.delivery)) {
-    return null;
-  }
-  const route = resolveCronDeliveryPlan(
-    job.delivery?.mode === "none" && !cronDeliveryUsesDefaultDestination(job, "announce")
-      ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
-      : job,
-  );
-  return route.target === "owner" && route.channel === "last" ? null : route;
-}
-
-function accountOriginSession(
-  kind: CronAccountOriginKind,
-  job: CronStoredJob,
-  agentId: string,
-  route: Partial<CronDelivery>,
-) {
-  const session =
-    kind === "primary"
-      ? {
-          sessionKey: resolveCronDeliverySessionKey(job),
-          conversationKey: job.sourceConversation?.sessionKey,
-        }
-      : resolveCronFailureAlertSessionRoute(cronNotificationJob(job), agentId, {
-          ...route,
-          mode: "announce",
-          channel: "last",
-        });
-  return {
-    sessionKey: session.sessionKey,
-    bound: job.sessionTarget === "current" || Boolean(session.conversationKey),
-  };
-}
-
-export async function prepareCronAccountRetargeting(
-  state: CronAccountRetargetState,
-  previousJob: CronStoredJob,
-  nextJob: CronStoredJob,
-  patch: CronJobPatch,
-) {
-  const origins: CronAccountOrigin[] = [];
-  const carriesPrimaryAccount = Boolean(
-    previousJob.delivery?.accountId &&
-    nextJob.delivery?.accountId &&
-    !(patch.delivery && "accountId" in patch.delivery),
-  );
-  const carriesAlertAccount = Boolean(
-    previousJob.failureAlert &&
-    nextJob.failureAlert &&
-    previousJob.failureAlert.accountId &&
-    nextJob.failureAlert.accountId &&
-    !(patch.failureAlert && "accountId" in patch.failureAlert),
-  );
-  const carriesDestinationAccount = Boolean(
-    previousJob.delivery?.failureDestination?.accountId &&
-    nextJob.delivery?.failureDestination?.accountId &&
-    !(patch.delivery?.failureDestination && "accountId" in patch.delivery.failureDestination),
-  );
-  if (state.deps.resolveStoredDeliveryContext) {
-    for (const candidate of [previousJob, nextJob]) {
-      const routes = [
-        ["primary", carriesPrimaryAccount ? primaryAccountRoute(candidate) : null],
-        ["failure", carriesAlertAccount ? resolveFailureAlert(state, candidate) : null],
-        [
-          "failure",
-          carriesDestinationAccount
-            ? resolveFailureAlert(state, { ...candidate, failureAlert: {} })
-            : null,
-        ],
-      ] as const;
-      for (const [kind, route] of routes) {
-        if (route?.mode !== "announce" || route.channel !== "last") {
-          continue;
-        }
-        const agentId = tryResolveCronJobEffectiveAgentId(
-          candidate,
-          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-        );
-        if (!agentId) {
-          continue;
-        }
-        const { sessionKey } = accountOriginSession(kind, candidate, agentId, route);
-        if (
-          origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)
-        ) {
-          continue;
-        }
-        const context = await state.deps.resolveStoredDeliveryContext({ agentId, sessionKey });
-        const channel = resolveFailureAlertChannel(context?.channel);
-        origins.push({
-          agentId,
-          sessionKey,
-          channel: channel && isDeliverableMessageChannel(channel) ? channel : undefined,
-          usedSharedMainFallback: context?.usedSharedMainFallback,
-        });
-      }
-    }
-  }
-  return (currentJob: CronStoredJob, job: CronStoredJob, preparedPatch: CronJobPatch) =>
-    clearRetargetedCronAccounts(state, currentJob, job, preparedPatch, origins);
-}
-
-function clearRetargetedCronAccounts(
-  state: Parameters<typeof resolveFailureAlert>[0],
-  previousJob: CronStoredJob,
-  job: CronStoredJob,
-  patch: CronJobPatch,
-  origins: readonly CronAccountOrigin[],
-): CronJobPatch {
-  const withOrigin = (
-    kind: CronAccountOriginKind,
-    routeJob: CronStoredJob,
-    route: Partial<CronDelivery> | null,
-  ): Pick<CronDelivery, "channel"> | null => {
-    if (route?.mode !== "announce" || route.channel !== "last" || origins.length === 0) {
-      return route;
-    }
-    const agentId = tryResolveCronJobEffectiveAgentId(
-      routeJob,
-      state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-    );
-    if (!agentId) {
-      return route;
-    }
-    const { sessionKey, bound } = accountOriginSession(kind, routeJob, agentId, route);
-    const origin = origins.find(
-      (candidate) => candidate.agentId === agentId && candidate.sessionKey === sessionKey,
-    );
-    return origin?.channel && !(bound && origin.usedSharedMainFallback)
-      ? { channel: origin.channel }
-      : route;
-  };
-  const failureAccountRoute = (routeJob: CronStoredJob) =>
-    withOrigin("failure", routeJob, resolveFailureAlert(state, routeJob));
-  let preparedPatch = patch;
-  const clearedFailureAccounts: ("failureAlert" | "failureDestination")[] = [];
-  if (
-    job.delivery?.accountId &&
-    clearRetargetedCronDeliveryAccount(
-      job.delivery,
-      patch.delivery,
-      withOrigin("primary", previousJob, primaryAccountRoute(previousJob)),
-      withOrigin("primary", job, primaryAccountRoute(job)),
-    )
-  ) {
-    preparedPatch = { ...preparedPatch, delivery: { ...patch.delivery, accountId: null } };
-  }
-  const failureDestination = job.delivery?.failureDestination;
-  if (
-    failureDestination &&
-    failureDestination.accountId &&
-    clearRetargetedCronDeliveryAccount(
-      failureDestination,
-      patch.delivery?.failureDestination,
-      failureAccountRoute({ ...previousJob, failureAlert: {} }),
-      failureAccountRoute({ ...job, failureAlert: {} }),
-    )
-  ) {
-    failureDestination.accountId = undefined;
-    clearedFailureAccounts.push("failureDestination");
-    preparedPatch = {
-      ...preparedPatch,
-      delivery: {
-        ...preparedPatch.delivery,
-        failureDestination: { ...patch.delivery?.failureDestination, accountId: null },
-      },
-    };
-  }
-  if (
-    job.failureAlert &&
-    job.failureAlert.accountId &&
-    clearRetargetedCronDeliveryAccount(
-      job.failureAlert,
-      patch.failureAlert,
-      failureAccountRoute(previousJob),
-      failureAccountRoute(job),
-    )
-  ) {
-    clearedFailureAccounts.push("failureAlert");
-    preparedPatch = { ...preparedPatch, failureAlert: { ...patch.failureAlert, accountId: null } };
-  }
-  for (const field of clearedFailureAccounts) {
-    const route = field === "failureAlert" ? job.failureAlert : job.delivery?.failureDestination;
-    if (!hasCronFailureDestination(route)) {
-      setCronDirectFailureAlert(job, field, true);
-    }
-  }
-  return preparedPatch;
-}
-
 function asAnnouncement(job: CronStoredJob): CronStoredJob {
   return job.delivery?.mode === "none"
     ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
     : job;
 }
 
-function hasDirectAlertTopic(job: CronJob) {
+function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   const destination = job.delivery?.failureDestination;
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-export function retargetFailureThread(
+export function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
-  patch: CronJobPatch,
+  requested: CronJobPatch,
 ): CronJobPatch {
-  const { delivery = {} } = patch;
+  let patch = requested;
   const destination = next.delivery?.failureDestination;
-  const nestedTopic =
-    !destination?.to && (destination?.threadId !== undefined || hasDirectAlertTopic(next));
+  const nested = requested.delivery?.failureDestination;
+  function clearAccount(key: "failureDestination" | "failureAlert") {
+    const destinationOnly = key === "failureDestination";
+    const route = destinationOnly ? destination : next.failureAlert;
+    const change = destinationOnly ? nested : requested.failureAlert;
+    if (!route || !route.accountId) {
+      return false;
+    }
+    const resolve = (job: CronStoredJob) => {
+      const report = asAnnouncement(job);
+      return resolveFailureAlert(state, destinationOnly ? { ...report, failureAlert: {} } : report);
+    };
+    const before = resolve(previous);
+    const after = resolve(next);
+    return clearRetargetedCronDeliveryAccount(route, change || {}, before, after, true);
+  }
+  const clearNested = clearAccount("failureDestination");
+  const clearAlert = clearAccount("failureAlert");
+  if (clearAlert) {
+    patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
+  }
+  const direct =
+    (clearNested || clearAlert) &&
+    next.delivery &&
+    hasFailureRepairOwner(next) &&
+    !hasJobFailureDestination(next, "announce");
+  if (clearNested || direct) {
+    const failureDestination = {
+      ...nested,
+      ...(clearNested ? { accountId: null } : {}),
+      ...(direct ? { mode: "announce" as const, threadId: null } : {}),
+    };
+    next.delivery = mergeCronDelivery(next.delivery, { failureDestination }, "announce");
+    patch = { ...patch, delivery: { ...requested.delivery, failureDestination } };
+  }
+
+  const { delivery = {} } = patch;
+  const nestedTopic = !destination?.to && destination?.threadId !== undefined;
   if (
     previous.delivery?.mode === "webhook" ||
     next.delivery?.mode === "webhook" ||
@@ -959,24 +779,22 @@ function recordErrorStreak(
   return count - base;
 }
 
-function canRequestOwnerRepair(
-  job: CronStoredJob,
-  alertConfig: ResolvedFailureAlert,
-  terminal: boolean,
-) {
+function hasJobFailureDestination(job: CronJob, mode: ResolvedFailureAlert["mode"]) {
+  return [job.failureAlert, job.delivery?.failureDestination].some(
+    (route) =>
+      route &&
+      !(route.mode === "webhook" && !normalizeOptionalString(route.to) && mode === "announce") &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        (route === job.delivery?.failureDestination && hasDirectAlertTopic(job)) ||
+        route.accountId !== undefined),
+  );
+}
+
+function canRequestOwnerRepair(job: CronJob, alertConfig: ResolvedFailureAlert, terminal: boolean) {
   return (
-    !hasCronDirectFailureAlert(job.directFailureAlert) &&
-    ![job.failureAlert, job.delivery?.failureDestination].some(
-      (route) =>
-        (hasCronFailureDestination(route) ||
-          (route === job.delivery?.failureDestination && hasDirectAlertTopic(job))) &&
-        !(
-          route &&
-          route.mode === "webhook" &&
-          !normalizeOptionalString(route.to) &&
-          alertConfig.mode === "announce"
-        ),
-    ) &&
+    !hasJobFailureDestination(job, alertConfig.mode) &&
     (terminal || alertConfig.mode === "announce") &&
     hasFailureRepairOwner(job) &&
     (terminal || isJobEnabled(job))
@@ -985,7 +803,7 @@ function canRequestOwnerRepair(
 
 export function finalizeAutomationChecks(
   state: CronJobPolicyContext,
-  job: CronStoredJob,
+  job: CronJob,
   params: {
     checks?: AutomationChecks;
     triggerChecks?: AutomationChecks;
@@ -1063,7 +881,7 @@ export function finalizeAutomationChecks(
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
-    job: CronStoredJob;
+    job: CronJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;

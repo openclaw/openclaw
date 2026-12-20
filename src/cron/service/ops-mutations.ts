@@ -16,18 +16,17 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../config-revision.js";
+import { resolveCronDeliveryAccountRoute } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
-import { findDeclaredCronJob } from "../store/job-mutations.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
-import { cronFailureAlertRoutingPatched } from "./delivery-merge.js";
-import { prepareCronAccountRetargeting, retargetFailureThread } from "./failure-alerts.js";
+import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
+import { retargetFailureDelivery } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
-import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
 import {
   consumeRuntimeAuthorityMutationOptions,
@@ -37,7 +36,6 @@ import {
   cronPatchTouchesDeliveryResolution,
   resolveConfiguredChannelsForValidation,
 } from "./jobs-validation.js";
-import { applyDeclarativeJobSpec, applyJobPatch } from "./jobs.js";
 import {
   getPendingCronSessionCleanup,
   locked,
@@ -232,46 +230,7 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const declaredJob = state.store && findDeclaredCronJob(state.store, mutation);
-    let retargetAccounts: Awaited<ReturnType<typeof prepareCronAccountRetargeting>> | undefined;
-    if (
-      declaredJob?.failureAlert &&
-      declaredJob.failureAlert.accountId &&
-      !opts?.keepDeclarationFor &&
-      !declaredJob.pluginCommand &&
-      !opts?.pluginCommand
-    ) {
-      const routingJob = cloneCronJobForMutation(declaredJob);
-      applyDeclarativeJobSpec(routingJob, mutation.input, {
-        ...mutation.options,
-        defaultAgentId: mutationSnapshot.scheduler?.config.defaultAgentId,
-        cronConfig: mutationSnapshot.scheduler?.config.cronConfig,
-        configuredChannels: mutationSnapshot.scheduler?.config.configuredChannels,
-        scheduledToolPolicy: mutation.options.scheduledToolPolicy ?? undefined,
-        enabledExplicit: opts?.enabledExplicit === true,
-        nowMs: mutationSnapshot.nowMs,
-      });
-      retargetAccounts = await prepareCronAccountRetargeting(state, declaredJob, routingJob, {
-        delivery: mutation.input.delivery,
-      });
-    }
-    const plan = await prepareCronJobMutation(
-      state,
-      source,
-      mutation,
-      mutationSnapshot,
-      (previousJob, nextJob) => {
-        const prepared = retargetAccounts?.(previousJob, nextJob, {
-          delivery: mutation.input.delivery,
-        });
-        if (prepared?.failureAlert && prepared.failureAlert.accountId === null) {
-          mutation.options.clearFailureAlertAccount = true;
-        }
-        if (nextJob.directFailureAlert !== undefined) {
-          mutation.options.directFailureAlert = nextJob.directFailureAlert;
-        }
-      },
-    )
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
       .then((prepared) => {
         if (prepared.job) {
           opts?.validateJob?.(prepared.job);
@@ -401,8 +360,6 @@ async function updateLoadedJob(params: {
   await ensureLoadedForOperation(state);
   const job = findJobOrThrow(state, id);
   const now = state.deps.nowMs();
-  const retargetRequested =
-    cronPatchTouchesDeliveryResolution(patch) || cronFailureAlertRoutingPatched(patch.failureAlert);
   const configuredChannels = cronPatchTouchesDeliveryResolution(patch)
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
@@ -438,38 +395,25 @@ async function updateLoadedJob(params: {
     nowMs: now,
     scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
   };
-  let retargetAccounts: Awaited<ReturnType<typeof prepareCronAccountRetargeting>> | undefined;
-  if (retargetRequested) {
-    const routingJob = cloneCronJobForMutation(job);
-    if (opts?.adoptPersonalOwner) {
-      routingJob.owner = opts.adoptPersonalOwner;
-    }
-    applyJobPatch(routingJob, patch, {
-      ...mutation.options,
-      defaultAgentId: mutationSnapshot.scheduler?.config.defaultAgentId,
-      cronConfig: mutationSnapshot.scheduler?.config.cronConfig,
-      configuredChannels: mutationSnapshot.scheduler?.config.configuredChannels,
-      scheduleValidationNowMs: now,
-    });
-    if (opts?.sourceConversation) {
-      routingJob.sourceConversation = opts.sourceConversation;
-    }
-    if (opts?.bindSourceConversation) {
-      routingJob.sourceConversation = { ...opts.bindSourceConversation };
-    }
-    retargetAccounts = await prepareCronAccountRetargeting(state, job, routingJob, patch);
-  }
   const plan = await prepareCronJobMutation(
     state,
     source,
     mutation,
     mutationSnapshot,
     (previousJob, nextJob) => {
-      mutation.patch = retargetAccounts?.(previousJob, nextJob, mutation.patch) ?? mutation.patch;
-      if (nextJob.directFailureAlert !== undefined) {
-        mutation.options.directFailureAlert = nextJob.directFailureAlert;
+      if (
+        patch.delivery &&
+        nextJob.delivery?.accountId &&
+        clearRetargetedCronDeliveryAccount(
+          nextJob.delivery,
+          patch.delivery,
+          resolveCronDeliveryAccountRoute(previousJob),
+          resolveCronDeliveryAccountRoute(nextJob),
+        )
+      ) {
+        mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
       }
-      mutation.patch = retargetFailureThread(state, previousJob, nextJob, mutation.patch);
+      mutation.patch = retargetFailureDelivery(state, previousJob, nextJob, mutation.patch);
     },
   );
   const nextJob = plan.job;

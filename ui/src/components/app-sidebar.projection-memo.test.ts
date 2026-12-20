@@ -9,6 +9,11 @@ import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
+import {
+  mountRoster,
+  session as rosterHome,
+  settleRoster,
+} from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   catalogPage,
@@ -196,6 +201,75 @@ it("shares visibility for consecutive linked threads within one catalog projecti
   expect(agents()).toEqual(["main", "work", "main"]);
 });
 
+it("reuses live roster IDs while admitting restored cards separately", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+  await settleRoster(sidebar);
+  const roster = owner.sessionData.rosterSnapshot!;
+  const readId = vi.fn((id: string) => id);
+  const cards = roster.cards.map((card) => ({
+    ...card,
+    get id() {
+      return readId(card.id);
+    },
+  }));
+  vi.spyOn(owner.sessionData, "rosterSnapshot", "get").mockReturnValue({ ...roster, cards });
+  const live = owner.rosterSessionSource!;
+  expect(live.agentIds).toEqual(["main", "recent", "working"]);
+  const membership = vi.spyOn(live.collapsedAgentIds, "has");
+  expect(owner.rosterSessionSource).toBe(live);
+  expect(readId).not.toHaveBeenCalled();
+  expect(membership).not.toHaveBeenCalled();
+
+  owner.sidebarSnapshot = sidebarBootSnapshot(null);
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  expect(owner.rosterSessionSource?.agentIds).toBe(live.agentIds);
+  sidebar.navigationVisible = false;
+  owner.sidebarSnapshot = null;
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  sidebar.navigationVisible = true;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
+it("retains membership across reorders and drops agents replaced by duplicate cards", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+  await settleRoster(sidebar);
+  const live = owner.rosterSessionSource!;
+  const reversed = live.agentIds.toReversed();
+  const cards = reversed.map((id) => ({ id, name: id, mainKey: `agent:${id}:main` }));
+  owner.sidebarSnapshot = { ...sidebarBootSnapshot(null), cards };
+  expect(owner.rosterSessionSource).toBe(live);
+
+  cards[0] = cards[1]!;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(["main", "recent"]));
+  owner.sidebarSnapshot = null;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
+it("shares one navigation read across roster Homes per publication", async () => {
+  const { sidebar } = await mountRoster(undefined, [
+    rosterHome("main", 1),
+    rosterHome("working", 2),
+  ]);
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
+  await settleRoster(sidebar);
+  owner.shouldPublishSessionData();
+  const homes = vi.spyOn(owner, "projectHomeSession");
+  const navigation = vi.spyOn(owner, "getSessionNavigationState");
+
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  expect(homes.mock.calls.map(([, id]) => id)).toEqual(["main", "working"]);
+  const [first, last] = homes.mock.invocationCallOrder;
+  expect(navigation.mock.invocationCallOrder.filter((n) => n > first! && n < last!)).toEqual([]);
+});
+
 it("filters main aliases without comparing each chat to every agent", async () => {
   const chat = session("visible");
   const work = session("other", { key: "agent:work:other" });
@@ -323,6 +397,36 @@ describe("sidebar projection memo", () => {
     } finally {
       classify.mockRestore();
     }
+  });
+
+  it("indexes each visible row once before merging saved pins", async () => {
+    const pin = session("visible");
+    const other = session("ordinary");
+    const offPage = session("off-page");
+    const { sidebar } = await mount([pin, other, offPage]);
+    await update(sidebar, {
+      sidebarEntries: [`session:${pin.key}`, `session-rail:${pin.key}`, `session:${offPage.key}`],
+    });
+    const navigation = sidebar.getSessionNavigationState();
+    const first = navigation.toSidebarSession(pin);
+    const last = { ...first, label: "latest" };
+    const read = vi.fn(() => other.key);
+    const ordinary = {
+      ...navigation.toSidebarSession(other),
+      get key() {
+        return read();
+      },
+    };
+    const zone = sidebar.reconciledSidebarZone([first, ordinary, last]);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect([...zone.sessionRows.keys()]).toEqual([pin.key, other.key, offPage.key]);
+    expect(zone.sessionRows.get(pin.key)).toBe(last);
+    expect(zone.entries).toEqual([
+      { type: "session", key: pin.key },
+      { type: "session", key: pin.key, rail: true },
+      { type: "session", key: offPage.key },
+    ]);
   });
 
   it("shares roster visibility across repeated saved-pin consumers", async () => {

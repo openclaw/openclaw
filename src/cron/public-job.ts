@@ -5,7 +5,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     openClawIdSuspension: _openClawIdSuspension,
     requiresOperatorSource,
-    directFailureAlert: _directFailureAlert,
     pluginCommand: _pluginCommand,
     operatorSource,
     inferenceBinding: _inferenceBinding,

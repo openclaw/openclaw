@@ -19,7 +19,7 @@ type CronStatusState = Pick<
   | "cronAgentId"
   | "cronEditingJob"
   | "cronTransferConflict"
-  | "cronFormEditedFields"
+  | "cronFormEdited"
   | "cronStatus"
   | "cronStatusError"
   | "cronError"
@@ -42,7 +42,7 @@ export function retainCronTransferDraft(
   const selected = state.cronEditingJob;
   if (
     !selected ||
-    !state.cronFormEditedFields.size ||
+    !state.cronFormEdited ||
     (!selected.pendingOwnerProfileId &&
       !current?.pendingOwnerProfileId &&
       state.cronTransferConflict === undefined)

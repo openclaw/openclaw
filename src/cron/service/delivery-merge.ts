@@ -10,57 +10,21 @@ import type {
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
-  CronStoredJob,
 } from "../types.js";
-
-export function hasCronFailureDestination(
-  route: CronFailureAlert | CronDelivery["failureDestination"] | false | undefined,
-): boolean {
-  return Boolean(
-    route &&
-    (route.channel !== undefined ||
-      route.to !== undefined ||
-      route.threadId !== undefined ||
-      route.accountId !== undefined),
-  );
-}
-
-export function setCronDirectFailureAlert(
-  job: Pick<CronStoredJob, "directFailureAlert">,
-  field: "failureAlert" | "failureDestination",
-  retained: boolean,
-): void {
-  const current = job.directFailureAlert;
-  const alert =
-    field === "failureAlert" ? retained : current === "failureAlert" || current === "both";
-  const destination =
-    field === "failureDestination"
-      ? retained
-      : current === "failureDestination" || current === "both";
-  if (!alert && !destination) {
-    delete job.directFailureAlert;
-  } else {
-    job.directFailureAlert =
-      alert && destination ? "both" : alert ? "failureAlert" : "failureDestination";
-  }
-}
-
-export function cronFailureAlertRoutingPatched(
-  patch: CronFailureAlertPatch | false | null | undefined,
-): boolean {
-  return Boolean(patch && ("channel" in patch || "to" in patch || "mode" in patch));
-}
 
 export function clearRetargetedCronDeliveryAccount(
   delivery: CronDelivery | CronFailureAlert | false | undefined,
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
   before: Pick<CronDelivery, "channel"> | null,
   after: Pick<CronDelivery, "channel"> | null,
+  inherited = false,
 ): boolean {
   if (
     delivery &&
     delivery.accountId &&
-    (!patch || !("accountId" in patch)) &&
+    patch &&
+    !("accountId" in patch) &&
+    (inherited || "channel" in patch || "to" in patch) &&
     before?.channel &&
     before.channel !== "last" &&
     after?.channel &&
