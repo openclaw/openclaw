@@ -38,6 +38,22 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GatewayBrowserAdmissionTest {
+  @Test fun cancellingAClosedBrowserSocketAlsoStopsItsQueuedReconnect() =
+    runBlocking {
+      val harness = Harness(unauthorized = true)
+      try {
+        harness.connect()
+        assertEquals("AUTH_UNAUTHORIZED", withTimeout(5_000) { harness.failure.await() }.code)
+        harness.session.retireBrowserCredentialEpoch(harness.profile)
+        harness.session.reconnect()
+        val second = kotlinx.coroutines.withTimeoutOrNull(600) { harness.retried.await() }
+        assertNull(second)
+        assertEquals(1, harness.connects.get())
+      } finally {
+        harness.close()
+      }
+    }
+
   @Test fun operatorPairingRequirementIsNativeAdmissionWithoutNodeApproval() =
     runBlocking {
       val harness = Harness(pairing = true)
@@ -165,6 +181,7 @@ class GatewayBrowserAdmissionTest {
     val sent = CompletableDeferred<Unit>()
     val accepts = AtomicInteger()
     val connects = AtomicInteger()
+    val retried = CompletableDeferred<Unit>()
 
     @Volatile var cookie = initialCookie
 
@@ -250,7 +267,7 @@ class GatewayBrowserAdmissionTest {
       override fun send(text: String): Boolean {
         val message = Json.parseToJsonElement(text).jsonObject
         if (message["method"]?.jsonPrimitive?.content == "connect") {
-          connects.incrementAndGet()
+          if (connects.incrementAndGet() > 1) retried.complete(Unit)
           params.complete(message["params"]!!.jsonObject)
           sent.complete(Unit)
           val id = message["id"]!!.jsonPrimitive.content

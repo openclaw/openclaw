@@ -12,6 +12,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,17 +39,39 @@ internal fun BrowserSignInButton(
   val app = activity.application as NodeApp
   var changing by remember(target) { mutableStateOf(false) }
   var error by remember(target) { mutableStateOf<String?>(null) }
+  var confirmReplacement by remember(target) { mutableStateOf(false) }
+
+  fun launch() {
+    error = null
+    onConnect { profile ->
+      check(!activity.isFinishing && !activity.isDestroyed)
+      activity.startActivity(Intent(activity, BrowserSignInActivity::class.java).putExtra(BrowserSignInActivity.ATTEMPT_ID, profile))
+    }
+  }
+
+  if (confirmReplacement) {
+    FoldAwarePrompt(
+      onDismissRequest = { confirmReplacement = false },
+      title = nativeString("Replace browser sign-in?"),
+      text = {
+        Text(nativeString("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact."))
+      },
+      actions = {
+        TextButton(onClick = { confirmReplacement = false }) { Text(nativeString("Cancel")) }
+        TextButton(onClick = {
+          confirmReplacement = false
+          launch()
+        }) { Text(nativeString("Replace sign-in")) }
+      },
+    )
+  }
   Column {
     error?.let { Text(it, color = ClawTheme.colors.warning) }
     ClawSecondaryButton(
       enabled = enabled && !changing,
       text = nativeString("Sign in with browser"),
       onClick = {
-        error = null
-        onConnect { profile ->
-          check(!activity.isFinishing && !activity.isDestroyed)
-          activity.startActivity(Intent(activity, BrowserSignInActivity::class.java).putExtra(BrowserSignInActivity.ATTEMPT_ID, profile))
-        }
+        if (app.browserSessions.hasSession(target)) confirmReplacement = true else launch()
       },
       modifier = Modifier.fillMaxWidth(),
     )

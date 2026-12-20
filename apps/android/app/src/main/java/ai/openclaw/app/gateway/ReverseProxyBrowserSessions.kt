@@ -89,6 +89,7 @@ internal class ReverseProxyBrowserSessions(
     val cookies: CookieManager,
     val previouslyConfigured: Boolean,
     @Volatile internal var replacement: GatewayCredentials?,
+    internal var onCancelled: ((String) -> Unit)?,
     internal var beforeAdmission: (suspend (String) -> Unit)?,
   ) {
     val pairing = CompletableDeferred<Unit>()
@@ -148,6 +149,8 @@ internal class ReverseProxyBrowserSessions(
 
   fun hasSession(target: HttpUrl): Boolean = sessions.containsKey(target.browserSessionOrigin())
 
+  fun ownsAccountData(origin: String): Boolean = pendingByOrigin[origin]?.previouslyConfigured ?: (origin in configuredOrigins)
+
   fun pending(stableId: String): Attempt? = pendingByOrigin.values.firstOrNull { it.endpoint.stableId == stableId }
 
   fun isPending(stableId: String): Boolean = pending(stableId) != null
@@ -157,6 +160,7 @@ internal class ReverseProxyBrowserSessions(
     endpoint: GatewayEndpoint = GatewayEndpoint.manual(target.host, target.port, true, target.encodedPath),
     replacement: GatewayCredentials? = null,
     existingGateways: List<GatewayRegistryEntry> = emptyList(),
+    onCancelled: ((String) -> Unit)? = null,
     beforeAdmission: (suspend (String) -> Unit)? = null,
   ): Attempt {
     checkMainThread()
@@ -177,7 +181,7 @@ internal class ReverseProxyBrowserSessions(
     publishSessions()
     configuredOrigins.add(origin)
     val name = "openclaw-proxy-" + UUID.randomUUID().toString()
-    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, replacement, beforeAdmission)
+    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, replacement, onCancelled, beforeAdmission)
     attempts[name] = attempt
     pendingByOrigin[origin] = attempt
     return attempt
@@ -222,6 +226,7 @@ internal class ReverseProxyBrowserSessions(
     }
     check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, attempt.endpoint.stableId)) { "Could not save the browser session securely." }
     pendingByOrigin.remove(origin, attempt)
+    attempt.onCancelled = null
     sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
     synchronized(epoch.responseCookies) {
       for ((url, headers) in epoch.responseCookies) for (header in headers) attempt.cookies.setCookie(url.toString(), header)
@@ -242,8 +247,10 @@ internal class ReverseProxyBrowserSessions(
     attempt.beforeAdmission = null
     attempt.replacement = null
     val origin = attempt.target.browserSessionOrigin()
-    if (pendingByOrigin.remove(origin, attempt) && restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
-      configuredOrigins.remove(origin)
+    if (pendingByOrigin.remove(origin, attempt)) {
+      attempt.onCancelled?.invoke(attempt.profileName)
+      attempt.onCancelled = null
+      if (restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) configuredOrigins.remove(origin)
     }
     if (!attempt.admission.isCompleted) {
       attempt.admission.complete(false)
@@ -262,6 +269,7 @@ internal class ReverseProxyBrowserSessions(
     val forgotten = entries.firstOrNull { it.stableId == stableId } ?: return
     val origin = forgotten.copy(tls = true).browserOrigin() ?: return
     if (origin !in configuredOrigins) return
+    withContext(Dispatchers.Main.immediate) { pending(stableId)?.let { cancel(it) } }
     val shared = entries.any { it.stableId != stableId && it.browserOrigin() == origin && participates(it.stableId) }
     if (shared) return
     withContext(Dispatchers.Main.immediate) { retireOrigin(origin, forget = true) }

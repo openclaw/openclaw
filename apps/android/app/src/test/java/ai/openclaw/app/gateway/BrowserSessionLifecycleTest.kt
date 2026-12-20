@@ -150,6 +150,27 @@ class BrowserSessionLifecycleTest {
   }
 
   @Test
+  fun forgetRetiresThePendingMountEvenWhenTheOriginStillHasAnotherGateway() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val sibling = GatewayEndpoint.manual(target.host, target.port, true, "/retained")
+    val entries = listOf(endpoint, sibling).map { gatewayRegistryEntry(it, null) }
+    val login = owner.begin(target, endpoint, GatewayCredentials(bootstrapToken = "synthetic"))
+    login.cookies.setCookie(target.toString(), "session=synthetic")
+    val grant = checkNotNull(owner.authorization(endpoint))
+    runBlocking {
+      grant.authorizeUpgrade(request)
+      grant.onBootstrapPairing { true }
+      owner.forgetGateway(endpoint.stableId, entries)
+      assertFalse(owner.isCurrent(login))
+      assertEquals(null, login.replacement)
+      assertFalse(grant.admitGatewayRole("operator") { true })
+    }
+    assertFalse(login.profileName in backend.names())
+    assertFalse(owner.hasSession(target))
+  }
+
+  @Test
   fun choosingNoneDuringPairingInvalidatesThePendingGrant() {
     val (prefs, backend) = fixture()
     val owner = ReverseProxyBrowserSessions(prefs, backend)

@@ -7,6 +7,7 @@ import java.io.IOException
 /** One immutable grant owned by a physical upgrade transaction and its media capabilities. */
 interface GatewayIngressAuthorization {
   val isProxyBasic: Boolean get() = false
+  val pendingBrowserProfile: String? get() = null
 
   /** Internal same-request upgrade retries retain this grant; its owner cancels and drains the socket on retirement. */
   suspend fun authorizeUpgrade(request: Request): Request

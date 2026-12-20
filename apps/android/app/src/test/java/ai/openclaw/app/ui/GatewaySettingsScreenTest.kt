@@ -191,6 +191,13 @@ class GatewaySettingsScreenTest {
       composeRule.onNodeWithText("Sign in with browser").performScrollTo()
       capture("saved-browser-signout")
       composeRule.onNodeWithText("Proxy authentication: Browser sign-in").assertIsDisplayed()
+      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      composeRule.onNodeWithText("Replace browser sign-in?").assertIsDisplayed()
+      composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
+      capture("replace-browser-login", dialog = true)
+      composeRule.onNodeWithText("Cancel").performClick()
+      assertTrue(owner.hasSession(target))
+      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
       composeRule.onNodeWithText("Sign out of saved browser session").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Sign out of saved browser session").performClick()
       drainWithMainLooper {
@@ -348,6 +355,40 @@ class GatewaySettingsScreenTest {
     }
     code.performTextReplacement("correcting the code")
     error.assertDoesNotExist()
+  }
+
+  @Test
+  fun cancelledBrowserReplacementStillRetiresOldDraftsOnDirectLogin() {
+    showGateway()
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val target = "https://gateway.example.test/team".toHttpUrl()
+    val draft = ChatComposerOwner(endpoint.stableId, "main", "main")
+    try {
+      composeRule.runOnIdle {
+        ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Team", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+        val login = owner.begin(target, endpoint)
+        login.cookies.setCookie(target.toString(), "session=synthetic")
+        val grant = checkNotNull(owner.authorization(endpoint))
+        runBlocking {
+          grant.authorizeUpgrade(Request.Builder().url(target).build())
+          assertTrue(grant.admitGatewayRole("operator") { true })
+        }
+        owner.cancel(login)
+        model.chatComposerState.textDrafts[draft] = "Previous account"
+        owner.cancel(owner.begin(target, endpoint))
+      }
+      assertFalse(owner.hasSession(target))
+      drainWithMainLooper { assertEquals(GatewayProxySaveResult.SAVED, model.saveGatewayProxyCredentials(endpoint, null)) }
+      assertEquals("", model.chatComposerState.textDrafts[draft])
+    } finally {
+      composeRule.runOnIdle {
+        owner.signOut(target)
+        ReflectionHelpers.setField(owner, "profiles", platform)
+      }
+    }
   }
 
   @Test

@@ -448,6 +448,8 @@ class GatewaySession(
   ) {
     var recoveringStoredBootstrap = false
 
+    @Volatile var pendingBrowserProfile: String? = null
+
     // Retry state belongs to this connect intent, not a later target whose socket may already be ready.
     @Volatile var pendingDeviceTokenRetry = false
 
@@ -480,13 +482,9 @@ class GatewaySession(
   private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
 
   internal fun retireBrowserCredentialEpoch(profileName: String) {
-    val socket =
-      synchronized(notificationLock) {
-        synchronized(lifecycleLock) {
-          currentConnection?.takeIf { (it.deviceCredentialScope.endsWith(".browser.$profileName") || it.deviceCredentialScope.contains(".browser.$profileName.")) }?.retire()
-        }
-      }
-    socket?.cancel()
+    synchronized(notificationLock) {
+      if (desired?.pendingBrowserProfile == profileName) disconnect()
+    }
   }
 
   /** Starts or replaces the desired gateway connection and launches the reconnect loop. */
@@ -1064,6 +1062,7 @@ class GatewaySession(
       } else {
         try {
           ingressAuthorizationProvider?.invoke(target.endpoint)?.also { authorization ->
+            authorization.pendingBrowserProfile?.let { target.pendingBrowserProfile = it }
             if (authorization.isProxyBasic && !target.tls.requireSystemTrust) {
               throw GatewayExternalAuthorizationException(
                 "Proxy login requires a certificate and hostname verified by Android.",

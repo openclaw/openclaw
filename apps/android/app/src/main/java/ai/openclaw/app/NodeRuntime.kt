@@ -5416,7 +5416,7 @@ class NodeRuntime internal constructor(
   private fun hasBrowserAccount(endpoint: GatewayEndpoint): Boolean {
     val owner = browserSessions ?: return false
     val origin = gatewayRegistryEntry(endpoint, null).browserOrigin() ?: return false
-    return origin in owner.signedInOrigins.value && usesBrowserIdentity(endpoint.stableId)
+    return owner.ownsAccountData(origin) && usesBrowserIdentity(endpoint.stableId)
   }
 
   private suspend fun finishBrowserModeChange(

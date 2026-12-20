@@ -244,7 +244,6 @@ class BrowserSignInActivity : ComponentActivity() {
     attempt = null
     val wasAdmitted = app.browserSessions.isAdmitted(login)
     app.browserSessions.cancel(login, restoreDirect)
-    if (!wasAdmitted) app.ensureRuntime().cancelBrowserCredentialEpoch(login.profileName)
     return wasAdmitted
   }
 

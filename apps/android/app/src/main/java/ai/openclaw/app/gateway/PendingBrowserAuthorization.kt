@@ -18,6 +18,8 @@ internal class PendingBrowserAuthorization(
   private val returnToPairing: () -> Unit = {},
   private val acceptOperator: suspend (() -> Boolean) -> Boolean,
 ) : GatewayIngressAuthorization {
+  override val pendingBrowserProfile: String get() = profileName
+
   private val delegate = BrowserSessionAuthorization(target, { url -> if (accepted()) cookieHeader(url) else expectedCookie }, ::isCurrent, receiveCookies)
 
   override fun deviceCredentialScope(gatewayId: String): String = "$gatewayId.browser.$profileName" + (credentialEpoch?.let { ".$it" } ?: "")
