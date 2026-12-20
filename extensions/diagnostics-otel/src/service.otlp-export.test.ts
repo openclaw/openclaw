@@ -71,7 +71,7 @@ const completed = { outcome: "completed", durationMs: 80 } as const;
 const runBase = { runId: "run-otlp", provider: "openai", model: "gpt-5.6-luna" };
 
 test.each([false, true])(
-  "withholds log identities at both exporters with captureContent=%s",
+  "gates log identities at both exporters on captureContent=%s",
   async (captureContent) => {
     const senderId = "+15550001111";
     const childSessionKey = `agent:main:whatsapp:direct:${senderId}`;
@@ -114,7 +114,7 @@ test.each([false, true])(
     });
     createSubsystemLogger("agents/subagent-registry").warn(
       "failed to persist killed subagent session timing",
-      { childSessionKey },
+      { childSessionKey, child_session_key: childSessionKey, sender_id: senderId },
     );
     await waitForDiagnosticEventsDrained();
     await service.stop?.(ctx);
@@ -133,8 +133,8 @@ test.each([false, true])(
     for (const exported of [receiver.capturedBodyText.logs?.join("\n"), stdout.join("")]) {
       expect(exported).toContain("WARN");
       expect(exported).toContain("queue-full");
-      expect(exported).not.toContain(childSessionKey);
-      expect(exported).not.toContain(senderId);
+      expect(exported?.includes(childSessionKey)).toBe(captureContent);
+      expect(exported?.includes(senderId)).toBe(captureContent);
     }
   },
 );
