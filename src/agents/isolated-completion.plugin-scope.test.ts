@@ -2,6 +2,8 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ensureGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { createAgentRuntimeMetadataPluginIdScope } from "./harness/runtime-plugin-load-plan.js";
 import * as fixtures from "./isolated-completion.test-support.js";
 import { acquirePreparedModelRuntimeSnapshotInvocation } from "./prepared-model-runtime.resources.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
@@ -50,86 +52,133 @@ function useHarness(text: string) {
   });
 }
 
-it("completes without loading configured context/memory or unrelated startup plugins", async () => {
-  useNoBundledPlugins();
-  const engine = unloadedPlugin("expensive-engine");
-  writeFileSync(path.join(engine.dir, "unused-runtime-data.bin"), Buffer.alloc(1024 * 1024));
-  const memory = unloadedPlugin("expensive-memory");
-  writeManifest(memory, { kind: "memory" });
-  const provider = writePlugin({
-    id: "openai",
-    registration: 'api.registerProvider({ id: "openai", label: "Fixture", auth: [] });',
-  });
-  writeManifest(provider, { providers: ["openai"] });
-  const harness = writePlugin({
-    id: "codex",
-    registration: `api.registerAgentHarness({ id: "codex", label: "Fixture",
-      supports: () => ({ supported: true }), runAttempt: async () => {} });`,
-  });
-  writeManifest(harness, { activation: { onAgentHarnesses: ["codex"] } });
-  const config = {
-    plugins: {
-      allow: [engine.id, memory.id, provider.id, harness.id],
-      load: { paths: [engine.file, memory.file, provider.file, harness.file] },
-      slots: { contextEngine: engine.id, memory: memory.id },
-      entries: { [engine.id]: { enabled: true }, [memory.id]: { enabled: true } },
-    },
-  };
-  const metadata = loadPluginMetadataSnapshot({ config, workspaceDir: provider.dir });
-  mocks.acquireAgentRunPreparedModelRuntime.mockImplementationOnce(async (input, options) => {
-    const preparedInput: PreparedModelRuntimeInput = {
-      ...input,
-      workspaceDir: provider.dir,
-      runtimePluginSelections: options.deriveRuntimePluginSelections({
-        config,
-        metadataSnapshot: metadata,
-      }),
-    };
-    const { runtimePluginRegistry: registry } = await prepareWorkspacePluginRegistries(
-      preparedInput,
-      metadata,
-      () => {},
-    );
-    expect(
-      registry?.plugins
-        .filter((record) => record.status === "loaded")
-        .map((record) => record.id)
-        .toSorted(),
-    ).toEqual(["codex", "openai"]);
-    expect(registry?.contextEngines.size).toBe(0);
-    const invocation = acquirePreparedModelRuntimeSnapshotInvocation({ pluginRegistry: registry });
-    return {
-      snapshot: {
-        ...fixtures.preparedModelRuntime,
-        config,
-        metadataSnapshot: metadata,
-        pluginRegistry: registry,
-      },
-      run: <T>(run: () => T): T => invocation.run(run),
-      [Symbol.asyncDispose]: async () => {
-        try {
-          await invocation.release();
-        } finally {
-          if (registry) {
-            await disposePluginRegistryInstances(registry);
-          }
-        }
-      },
-    };
-  });
-  useHarness("Gateway log rotation");
-  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-  try {
-    await expect(
-      fixtures.runIsolatedCompletion({ ...fixtures.isolatedRequest(), config }),
-    ).resolves.toMatchObject({
-      text: "Gateway log rotation",
+it.each([false, true])(
+  "keeps isolated loading narrow with model-request policy opted in: %s",
+  async (allowModelRequest) => {
+    useNoBundledPlugins();
+    const engine = unloadedPlugin("expensive-engine");
+    writeFileSync(path.join(engine.dir, "unused-runtime-data.bin"), Buffer.alloc(1024 * 1024));
+    const memory = unloadedPlugin("expensive-memory");
+    writeManifest(memory, { kind: "memory" });
+    const provider = writePlugin({
+      id: "openai",
+      registration: 'api.registerProvider({ id: "openai", label: "Fixture", auth: [] });',
     });
-    expect(Reflect.get(globalThis, contextEvaluation)).toBeUndefined();
-  } finally {
-    clock.mockRestore();
-  }
-});
+    writeManifest(provider, { providers: ["openai"] });
+    const harness = writePlugin({
+      id: "codex",
+      registration: `api.registerAgentHarness({ id: "codex", label: "Fixture",
+      supports: () => ({ supported: true }), runAttempt: async () => {} });`,
+    });
+    writeManifest(harness, { activation: { onAgentHarnesses: ["codex"] } });
+    const policy = writePlugin({
+      id: "request-policy",
+      registration: 'api.on("before_model_request", () => ({ payload: { input: "screened" } }));',
+    });
+    const config = {
+      plugins: {
+        allow: [engine.id, memory.id, provider.id, harness.id, policy.id],
+        load: { paths: [engine.file, memory.file, provider.file, harness.file, policy.file] },
+        slots: { contextEngine: engine.id, memory: memory.id },
+        entries: {
+          [engine.id]: { enabled: true },
+          [memory.id]: { enabled: true },
+          [policy.id]: {
+            enabled: true,
+            hooks: { allowModelRequest, allowConversationAccess: true },
+          },
+        },
+      },
+    };
+    const metadata = loadPluginMetadataSnapshot({
+      config,
+      workspaceDir: provider.dir,
+      pluginIdScope: createAgentRuntimeMetadataPluginIdScope({
+        config,
+        workspaceDir: provider.dir,
+        selections: [{ provider: "openai", modelId: "fixture-model", runtime: "codex" }],
+      }),
+    });
+    mocks.acquireAgentRunPreparedModelRuntime.mockImplementationOnce(async (input, options) => {
+      const preparedInput: PreparedModelRuntimeInput = {
+        ...input,
+        workspaceDir: provider.dir,
+        runtimePluginSelections: options.deriveRuntimePluginSelections({
+          config,
+          metadataSnapshot: metadata,
+        }),
+      };
+      const { runtimePluginRegistry: registry } = await prepareWorkspacePluginRegistries(
+        preparedInput,
+        metadata,
+        () => {},
+      );
+      expect(
+        registry?.plugins
+          .filter((record) => record.status === "loaded")
+          .map((record) => record.id)
+          .toSorted(),
+      ).toEqual(allowModelRequest ? ["codex", "openai", policy.id] : ["codex", "openai"]);
+      expect(registry?.contextEngines.size).toBe(0);
+      const invocation = acquirePreparedModelRuntimeSnapshotInvocation({
+        pluginRegistry: registry,
+      });
+      return {
+        snapshot: {
+          ...fixtures.preparedModelRuntime,
+          config,
+          metadataSnapshot: metadata,
+          pluginRegistry: registry,
+        },
+        run: <T>(run: () => T): T => invocation.run(run),
+        [Symbol.asyncDispose]: async () => {
+          try {
+            await invocation.release();
+          } finally {
+            if (registry) {
+              await disposePluginRegistryInstances(registry);
+            }
+          }
+        },
+      };
+    });
+    fixtures.registerIsolatedHarness({
+      runIsolatedCompletionV2: async () => {
+        const runner = ensureGlobalHookRunner();
+        expect(runner.hasHooks("before_model_request")).toBe(allowModelRequest);
+        if (allowModelRequest) {
+          await expect(
+            runner.runBeforeModelRequest(
+              {
+                runtime: "embedded",
+                requestKind: "turn",
+                provider: "openai",
+                model: "fixture-model",
+                messages: [],
+                payload: { input: "original" },
+              },
+              {},
+            ),
+          ).resolves.toEqual({ payload: { input: "screened" } });
+        }
+        return {
+          assistant: fixtures.isolatedAssistant([{ type: "text", text: "Gateway log rotation" }]),
+        };
+      },
+    });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      await expect(
+        fixtures.runIsolatedCompletion({ ...fixtures.isolatedRequest(), config }),
+      ).resolves.toMatchObject({
+        text: "Gateway log rotation",
+      });
+      expect(Reflect.get(globalThis, contextEvaluation)).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
 
 it("reports the CLI owner the run dispatches to", async () => {
   mocks.resolveEmbeddedCliBackendDispatchEligibility.mockReturnValue({ provider: "claude-cli" });

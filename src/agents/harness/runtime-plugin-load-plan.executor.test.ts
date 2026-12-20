@@ -137,3 +137,48 @@ it.each(["unrelated endpoint", "declared provider owner"] as const)(
     );
   },
 );
+
+it.each<{
+  name: string;
+  plugins?: OpenClawConfig["plugins"];
+  hooks?: { allowModelRequest?: boolean };
+  purpose?: LoadParams["purpose"];
+  expected: string[];
+}>([
+  { name: "opted in", expected: ["request-policy"] },
+  { name: "unset", hooks: {}, expected: [] },
+  { name: "opted out", hooks: { allowModelRequest: false }, expected: [] },
+  { name: "plugins disabled", plugins: { enabled: false }, expected: [] },
+  { name: "denied", plugins: { deny: ["request-policy"] }, expected: [] },
+  { name: "not allowed", plugins: { allow: ["another-plugin"] }, expected: [] },
+  {
+    name: "plugin disabled",
+    plugins: {
+      entries: { "request-policy": { enabled: false, hooks: { allowModelRequest: true } } },
+    },
+    expected: [],
+  },
+  { name: "catalog-only", purpose: "model-catalog", expected: [] },
+  { name: "ordinary agent", purpose: "agent", expected: [] },
+])("keeps policy selection config-owned: $name", ({ plugins, hooks, purpose, expected }) => {
+  const config: OpenClawConfig = {
+    plugins: {
+      slots: { memory: "none" },
+      entries: { "request-policy": { enabled: true, hooks: hooks ?? { allowModelRequest: true } } },
+      ...plugins,
+    },
+  };
+  const plan = resolveAgentRuntimePluginLoadPlan({
+    config,
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "request-policy", origin: "config" }],
+    }),
+    selections: [],
+    workspaceDir: "/fixture/workspace",
+    basePluginIds: [],
+    purpose: purpose ?? "isolated-completion",
+  });
+  expect(plan.pluginIds).toEqual(expected);
+  expect(plan.config?.plugins?.entries).toEqual(config.plugins?.entries);
+  expect(plan.config?.plugins?.allow ?? []).toEqual(plugins?.allow ?? expected);
+});

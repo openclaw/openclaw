@@ -19,6 +19,7 @@ import type {
   PluginMetadataSnapshot,
   PluginMetadataSnapshotPluginIdScope,
 } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { normalizePluginPolicyId } from "../../plugins/plugin-policy-id.js";
 import { resolveProviderConfigApiOwnerHint } from "../../plugins/provider-config-owner.js";
 import {
   resolveActivatableProviderOwnerPluginIds,
@@ -120,7 +121,9 @@ function resolveAgentRuntimeMetadataPluginIds(params: {
   for (const plugin of params.index.plugins) {
     if (
       plugin.startup.agentHarnesses.length ||
-      plugin.contributions?.contracts.agentToolResultMiddleware?.length
+      plugin.contributions?.contracts.agentToolResultMiddleware?.length ||
+      pluginsConfig.entries[normalizePluginPolicyId(plugin.pluginId)]?.hooks?.allowModelRequest ===
+        true
     ) {
       pluginIds.add(plugin.pluginId);
     }
@@ -407,24 +410,42 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
       )
     : undefined;
   const middlewarePluginIds: string[] = [];
-  if (includeAgentOwners) {
+  const modelRequestPluginIds: string[] = [];
+  if (includeAgentOwners || params.purpose === "isolated-completion") {
     const activationSource = createPluginActivationSource({
       config: params.activationSourceConfig ?? config,
     });
+    const pluginsConfig = normalizePluginsConfigWithResolverCore(
+      config?.plugins,
+      params.metadataSnapshot.normalizePluginId,
+    );
     for (const manifest of params.metadataSnapshot.manifestRegistry.plugins) {
-      if (!manifest.contracts?.agentToolResultMiddleware?.length) {
+      const includeMiddleware =
+        includeAgentOwners && Boolean(manifest.contracts?.agentToolResultMiddleware?.length);
+      const includeModelRequest =
+        params.purpose === "isolated-completion" &&
+        pluginsConfig.entries[normalizePluginPolicyId(manifest.id)]?.hooks?.allowModelRequest ===
+          true;
+      if (!includeMiddleware && !includeModelRequest) {
         continue;
       }
       const activation = resolveEffectivePluginActivationState({
         id: manifest.id,
         origin: manifest.origin,
+        config: pluginsConfig,
         channelIds: manifest.channels,
         rootConfig: config,
         enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
         activationSource,
       });
-      if (activation.enabled && (manifest.origin === "bundled" || activation.explicitlyEnabled)) {
+      if (!activation.enabled) {
+        continue;
+      }
+      if (includeMiddleware && (manifest.origin === "bundled" || activation.explicitlyEnabled)) {
         middlewarePluginIds.push(manifest.id);
+      }
+      if (includeModelRequest) {
+        modelRequestPluginIds.push(manifest.id);
       }
     }
   }
@@ -435,6 +456,7 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
   const pluginIds = [
     ...basePluginIds,
     ...middlewarePluginIds,
+    ...modelRequestPluginIds,
     ...memoryPluginIds,
     ...contextEnginePluginIds,
   ];
@@ -449,7 +471,12 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
   );
   config = withRuntimePluginIdsAllowed(
     config,
-    [...basePluginIds, ...middlewarePluginIds, ...forceActivatedPluginIds],
+    [
+      ...basePluginIds,
+      ...middlewarePluginIds,
+      ...modelRequestPluginIds,
+      ...forceActivatedPluginIds,
+    ],
     params.basePluginIds !== undefined,
   );
   const activatedConfig =
