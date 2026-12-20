@@ -125,11 +125,29 @@ function decodeLocalWorkspaceGitPaths(
       "Local sandbox source paths must be UTF-8; rename the invalid Git path before retrying",
     );
   }
-  // A substring match still needs the caller's whole-path check.
-  if (requiredMarkers && !requiredMarkers.some((marker) => listed.includes(marker))) {
-    return [];
+  let start = 0;
+  let end = listed.length;
+  if (requiredMarkers) {
+    let first = listed.length;
+    let last = -1;
+    for (const marker of requiredMarkers) {
+      const offset = listed.indexOf(marker);
+      if (offset >= 0) {
+        first = Math.min(first, offset);
+        last = Math.max(last, listed.lastIndexOf(marker));
+      }
+    }
+    if (last < 0) {
+      return [];
+    }
+    // Keep whole names so a marker inside a nested path cannot become a root.
+    start = first === 0 ? 0 : listed.lastIndexOf(0, first - 1) + 1;
+    const terminator = listed.indexOf(0, last);
+    if (terminator >= 0) {
+      end = terminator;
+    }
   }
-  return listed.toString("utf8").split("\0").filter(Boolean);
+  return listed.toString("utf8", start, end).split("\0").filter(Boolean);
 }
 
 export function parseLocalWorkspaceSourcePaths(value: string): string[] {

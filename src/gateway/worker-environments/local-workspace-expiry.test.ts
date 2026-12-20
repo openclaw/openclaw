@@ -152,12 +152,22 @@ it("validates archived names without decoding a tree that has no build inputs", 
   inventory.mockResolvedValueOnce(Buffer.from([0xff, 0]));
   await expect(read()).rejects.toThrow("UTF-8");
 
-  inventory.mockResolvedValueOnce(
-    Buffer.from("fixtures/.artifacts/build-cache-inputs/copy\0.artifacts/build-all-cache/source\0"),
-  );
+  const prefix = "docs/résumé.md\0";
+  const span =
+    "fixtures/.artifacts/build-cache-inputs/copy\0.artifacts/build-all-cache/source\0.artifacts/build-cache-inputs/saved";
+  const archived = Buffer.from(prefix + span + "\0src/unrelated.ts\0");
+  using decodeRange = vi.spyOn(archived, "toString");
+  inventory.mockResolvedValueOnce(archived);
   expect((await read()).retained).toEqual([
     ".artifacts",
     ".artifacts/build-all-cache",
     ".artifacts/build-all-cache/source",
+    ".artifacts/build-cache-inputs",
+    ".artifacts/build-cache-inputs/saved",
   ]);
+  expect(decodeRange).toHaveBeenCalledWith(
+    "utf8",
+    Buffer.byteLength(prefix),
+    Buffer.byteLength(prefix + span),
+  );
 });
