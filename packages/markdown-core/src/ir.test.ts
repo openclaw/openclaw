@@ -1,5 +1,7 @@
-import { expect, it } from "vitest";
+import MarkdownIt, { type Token } from "markdown-it";
+import { expect, it, vi } from "vitest";
 import { chunkText } from "./chunk-text.js";
+import * as htmlTags from "./html-tags.js";
 import type { MarkdownIRWithMetadata as IRWithMetadata } from "./ir-metadata.js";
 import { applyMarkdownTextEdits, isAutoLinkedMarkdownLink } from "./ir-spans.js";
 import {
@@ -20,6 +22,7 @@ import {
   style as makeStyle,
 } from "./markdown.test-support.js";
 import { renderMarkdownWithMarkers } from "./render.js";
+import { installStrictBoundaries } from "./strict-boundaries.js";
 
 const markdownToIR: (...args: Parameters<typeof parseMarkdownToIR>) => IRWithMetadata =
   parseMarkdownToIR;
@@ -144,6 +147,167 @@ it("retains zero-length blockquote ownership", () => {
   });
   const withText = markdownToIR("text\n#####", { headingStyle: "rich" });
   expect(sliceMarkdownIR(withText, 0, withText.text.length).blocks).toBeUndefined();
+});
+
+function expectBalanced(tokens: Token[]) {
+  const stack: Token[] = [];
+  for (const token of tokens) {
+    if (token.nesting === -1) {
+      const open = stack.pop();
+      expect(token.type).toBe(open?.type.replace(/_open$/u, "_close"));
+      expect(token.tag).toBe(open?.tag);
+      expect(token.hidden).toBe(open?.hidden);
+      expect(token.markup).toBe(open?.markup);
+    }
+    expect(token.level).toBe(stack.length);
+    expect(token.block).toBe(true);
+    if (token.nesting === 1) {
+      stack.push(token);
+    }
+  }
+  expect(stack).toHaveLength(0);
+}
+
+it.each([
+  "| A | B |\n|---|---|\noutside\n| x | y |",
+  "| A | B |\n|---|---|\n| 1 | 2 |\n||secret||\n| x | y |",
+  "| A | B |\n|---|---|\n||secret\ncontinued||",
+  "| A | B |\n|---|---|\n`x|y\nz`",
+  "| A | B |\n|---|---|\n<b>x|y</b>",
+  "- > - inner\n  > outside",
+  "- first\noutside\n  ===",
+  "3. first\noutside\n1. restarted",
+  "- first  \noutside",
+  "- first\\\noutside",
+  "- first\n  continued",
+  "- first\n\n  second\noutside\n- third",
+  "- first\noutside\n- third",
+  "3) first\noutside\n7) restarted",
+  "- > - inner\n  > outside\n  > - next\n- final",
+  "- `a\nb`\noutside",
+  "- first\n  > inner\n  > inside",
+  "| A | B |\n|---|---|\n<b>x|y\nz</b>",
+])("emits balanced strict blocks and accurate paragraph spans for %j", (source) => {
+  const parse = vi.spyOn(MarkdownIt.prototype, "parse");
+  try {
+    for (const blockBoundaries of ["tables", "tables-and-lists"] as const) {
+      markdownToIRWithMeta(source, {
+        blockBoundaries,
+        tableMode: "block",
+        enableSpoilers: true,
+        headingStyle: "rich",
+      });
+      const result = parse.mock.results.at(-1);
+      if (result?.type !== "return") {
+        throw new Error("Expected Markdown-it tokens");
+      }
+      const tokens: Token[] = result.value;
+      expectBalanced(tokens);
+      for (const [index, token] of tokens.entries()) {
+        if (token.type === "paragraph_open") {
+          const inline = tokens[index + 1];
+          expect(inline?.type).toBe("inline");
+          expect(inline?.map).toEqual(token.map);
+          expect(inline?.content).not.toBe("");
+          expect(inline?.content.split("\n")).toHaveLength(
+            (token.map?.[1] ?? 0) - (token.map?.[0] ?? 0),
+          );
+          expect(tokens[index + 2]?.type).toBe("paragraph_close");
+        }
+      }
+    }
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+it("consumes outdent positions before reusing the same Markdown-it environment", () => {
+  const md = new MarkdownIt();
+  installStrictBoundaries(md, true, true);
+  const env = {};
+  const first = md.parse("- first\noutside", env);
+  const next = md.parse("- next\n  inside", env);
+  expectBalanced(first);
+  expectBalanced(next);
+  const contents = (tokens: Token[]) =>
+    tokens.filter((t) => t.type === "inline").map((t) => t.content);
+  expect(contents(first)).toEqual(["first", "outside"]);
+  expect(contents(next)).toEqual(["next\ninside"]);
+});
+
+it("visits unmatched HTML openers linearly and keeps the following cell separator", () => {
+  const count = 2_000;
+  const cell = "x" + "<b>".repeat(count);
+  let visits = 0;
+  const tokenize = htmlTags.tokenizeHtmlTags;
+  const observer = vi.spyOn(htmlTags, "tokenizeHtmlTags").mockImplementation(function* (source) {
+    for (const tag of tokenize(source)) {
+      visits++;
+      yield tag;
+    }
+  });
+  try {
+    const { tables, ir } = markdownToIRWithMeta("| A | B |\n| --- | --- |\n" + cell + "|y\nTail", {
+      tableMode: "block",
+      blockBoundaries: "tables-and-lists",
+    });
+    expect(tables[0]?.rows).toEqual([[cell, "y"]]);
+    expect(ir.text.trim()).toBe("Tail");
+    expect(visits).toBeGreaterThanOrEqual(count);
+    expect(visits).toBeLessThanOrEqual(3 * count);
+  } finally {
+    observer.mockRestore();
+  }
+});
+
+it("does not change default GFM rows when a strict renderer shares the parser cache", () => {
+  const text = "A|B\n---|---\n1|2\nTail";
+  const standard = { tableMode: "block" } as const;
+  const rows = () => markdownToIRWithMeta(text, standard).tables[0]?.rows;
+  expect(rows()).toEqual([
+    ["1", "2"],
+    ["Tail", ""],
+  ]);
+  const strict = markdownToIRWithMeta(text, { ...standard, blockBoundaries: "tables" });
+  expect(strict.tables[0]?.rows).toEqual([["1", "2"]]);
+  expect(strict.ir.text.trim()).toBe("Tail");
+  expect(rows()).toEqual([
+    ["1", "2"],
+    ["Tail", ""],
+  ]);
+});
+
+it.each(["block", "code", "bullets"] as const)(
+  "parses one strict %s document without paragraph reparses",
+  (tableMode) => {
+    const parse = vi.spyOn(MarkdownIt.prototype, "parse");
+    try {
+      const source = "A|B\n---|---\n1|2\nTail\n\n" + "- ~~first\nsecond~~\nOutside\n".repeat(12);
+      const { ir } = markdownToIRWithMeta(source, {
+        tableMode,
+        blockBoundaries: "tables-and-lists",
+      });
+      expect(ir.listItems).toHaveLength(12);
+      expect(ir.styles.filter((span) => span.style === "strikethrough")).toHaveLength(12);
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  },
+);
+
+it("keeps strict boundaries and resumed ordinals local to the selected render", () => {
+  const source = "9. One\nNote\n1. **Two**";
+  const options = { blockBoundaries: "tables-and-lists" } as const;
+  const standard = markdownToIR(source);
+  const strict = markdownToIR(source, options);
+  expect(strict.text).toContain("1. Two");
+  expect(standard.text).toContain("10. Two");
+  const start = strict.text.indexOf("Two");
+  expect(strict.styles).toContainEqual({ style: "bold", start, end: start + 3 });
+  expect(standard.text).toContain("9. One\nNote");
+  expect(markdownToIR(source)).toEqual(standard);
+  expect(markdownToIR("1. Fresh", options).text).toBe("1. Fresh");
 });
 
 it("retains CommonMark content indentation after wide marker padding", () => {

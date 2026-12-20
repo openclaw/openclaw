@@ -56,6 +56,17 @@ describe("rich-message span work", () => {
     }
   });
 
+  it("parses an unchanged code-mode table once", () => {
+    const parse = vi.spyOn(markdownSdk, "markdownToIRWithMeta");
+    try {
+      const result = buildTelegramRichMarkdownPlan("A|B\n---|---\n1|2", { tableMode: "code" });
+      expect(result.richMessage.blocks[0]?.type).toBe("pre");
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it("does not probe for a table in a single line of prose", () => {
     const parse = vi.spyOn(markdownSdk, "markdownToIRWithMeta");
     try {
