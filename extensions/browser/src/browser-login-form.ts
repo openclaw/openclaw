@@ -7,7 +7,11 @@ import { resolveCdpControlPolicy } from "./browser/cdp-reachability-policy.js";
 import { isLocalManagedProfile, resolveProfile } from "./browser/config.js";
 import { assertBrowserNavigationAllowed } from "./browser/navigation-guard.js";
 import { resolveBrowserNavigationPolicy } from "./browser/navigation-policy.js";
-import { getPageForTargetId, withPageNavigationRequestGuard } from "./browser/pw-session.js";
+import {
+  getPageForTargetId,
+  respondToObservedDialogOnPage,
+  withPageNavigationRequestGuard,
+} from "./browser/pw-session.js";
 import { stopTraceForPrivateEntry } from "./browser/pw-tools-core.trace.js";
 
 const logger = createSubsystemLogger("browser");
@@ -22,7 +26,7 @@ const POST_LOGIN_BLOCKER_SELECTOR =
   'input[type="password"]:visible, input[autocomplete~="one-time-code"]:visible, input[name="otp" i]:visible, input[name="code" i]:visible, input[name="totp" i]:visible, [role="alert"]:visible';
 
 const SENSITIVE_INPUT_SELECTOR =
-  'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code"], input[name*="pass" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])';
+  'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code"], input[name*="pass" i], input[name="totp" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])';
 
 function interactWithLoginForm(params: {
   origin: string;
@@ -137,6 +141,14 @@ export async function clearLoginInputs(tab: BrowserLoginRequest["tab"]): Promise
         frame
           .evaluate((selector) => {
             for (const el of document.querySelectorAll<HTMLInputElement>(selector)) {
+              if (el.type === "password") {
+                const user = el.form?.querySelector<HTMLInputElement>(
+                  'input[autocomplete~="username"],input[name="user" i],input[name="username" i],input[name="email" i],input[name="login" i]',
+                );
+                if (user) {
+                  user.value = "";
+                }
+              }
               if (el.value) {
                 el.value = "";
               }
@@ -222,11 +234,19 @@ export async function browserLoginForm(
         const navigation = page
           .waitForNavigation({ waitUntil: "load", timeout: 12000 })
           .catch(() => null);
-        const action = await page.evaluate(interactWithLoginForm, {
-          origin,
-          values: { username: submit.username, password: submit.password },
-        });
-        if (typeof action !== "string") {
+        let interrupted = false;
+        const dismiss = () => {
+          interrupted = true;
+          void respondToObservedDialogOnPage({ page, accept: false }).catch(() => {});
+        };
+        page.on("dialog", dismiss);
+        const action = await page
+          .evaluate(interactWithLoginForm, {
+            origin,
+            values: { username: submit.username, password: submit.password },
+          })
+          .finally(() => page.off("dialog", dismiss));
+        if (interrupted || typeof action !== "string") {
           return false;
         }
         const response = await navigation;

@@ -845,6 +845,7 @@ it("acknowledges closing a manual sign-in tab and settles even if notification f
     settled: Promise.resolve({ status: "failed", executionStarted: false, delivered: false }),
   });
   await closeBrowserLogin(second.targetId);
+  expect(failNotify).toHaveBeenCalledOnce();
   expect(browserLoginForTab(second.targetId)).toBeUndefined();
 });
 

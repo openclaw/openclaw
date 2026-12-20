@@ -34,7 +34,9 @@ export function refreshBrowserLoginTimeout(login: BrowserLoginRequest) {
     clearTimeout(login.timer);
   }
   login.timer = setTimeout(() => {
-    void closeBrowserLogin(login.tab.targetId);
+    if (browserLoginForTab(login.tab.targetId) === login) {
+      void closeBrowserLogin(login.tab.targetId, "expired");
+    }
   }, LOGIN_REQUEST_TTL_MS);
   login.timer.unref?.();
 }
@@ -102,11 +104,7 @@ export async function requestBrowserLogin(params: {
     throw new Error("The browser restarted. Request sign-in again.");
   }
   const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginRequest>());
-  let pending = browserLoginForSession(sessionKey, runtime);
-  if (pending?.closed && !pending.sending && !pending.submitting) {
-    settleBrowserLogin(runtime, pending);
-    pending = undefined;
-  }
+  const pending = browserLoginForSession(sessionKey, runtime);
   if (
     pending &&
     (pending.closed ||
@@ -214,7 +212,11 @@ export async function finishBrowserLogin(
   } finally {
     login.sending = false;
     if (login.closed && browserLoginForTab(login.tab.targetId, runtime) === login) {
-      await closeBrowserLogin(login.tab.targetId);
+      if (cancelled) {
+        settleBrowserLogin(runtime, login);
+      } else {
+        await closeBrowserLogin(login.tab.targetId);
+      }
     }
   }
 }
@@ -227,13 +229,17 @@ export function cancelStoppedBrowserLogins(profile: string) {
   }
 }
 
-export async function closeBrowserLogin(targetId: string) {
+export async function closeBrowserLogin(targetId: string, reason: "closed" | "expired" = "closed") {
   const runtime = getOptionalBrowserStateRuntime();
   const login = browserLoginForTab(targetId, runtime);
   if (!login || !runtime) {
     return;
   }
   login.closed = true;
+  if (reason === "expired" && login.manual) {
+    const { clearLoginInputs } = await import("./browser-login-form.js");
+    await clearLoginInputs(login.tab);
+  }
   if (login.sending || login.submitting) {
     return;
   }

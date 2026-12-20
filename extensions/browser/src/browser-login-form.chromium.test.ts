@@ -1,13 +1,16 @@
 import { createServer } from "node:http";
+import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { useAutoCleanupTempDirTracker } from "../test-support.js";
 import * as control from "./browser-control-state.js";
 import { browserLoginForm, clearLoginInputs } from "./browser-login-form.js";
+import { refreshBrowserLoginTimeout } from "./browser-login.js";
 import * as state from "./browser-runtime-state.js";
 import { resolveBrowserConfig } from "./browser/config.js";
 import { withChromiumPage } from "./browser/pw-chromium.test-support.js";
+import { initializeBrowserSessionTabStore } from "./browser/session-tab-store.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -89,7 +92,25 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             expectedTarget: await capture("main", sessionKey),
             tab: { profile, targetId, target: "host" },
           };
-          vi.spyOn(state, "browserLoginForSession").mockReturnValue(login);
+          const runtime = initializeBrowserSessionTabStore({
+            state: {
+              openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
+            },
+            system: {
+              captureSessionEventTarget: capture,
+              enqueueSessionEvent: () => ({
+                id,
+                cancel: () => false,
+                accepted: Promise.resolve({ ok: true }),
+                settled: Promise.resolve({
+                  status: "completed",
+                  executionStarted: true,
+                  delivered: true,
+                }),
+              }),
+            },
+          });
+          runtime.loginRequests = new Map([[targetId, login]]);
 
           const submit = (password = "test-only") =>
             browserLoginForm(sessionKey, "submit", { id, username: "member", password }, () => {});
@@ -142,6 +163,42 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(await submit()).toEqual({ readyToCheck: true });
           expect(await page.getByRole("heading", { name: "Dashboard" }).isVisible()).toBe(true);
           expect(posts).toBe(4);
+
+          await page.goto(`http://127.0.0.1:${port}/login`);
+          page.context().on("dialog", () => {});
+          await page.evaluate(() => {
+            document.forms[0]?.addEventListener("submit", (event) => {
+              event.preventDefault();
+              window.alert("Check the form");
+            });
+          });
+          const opened = page.waitForEvent("dialog");
+          const attempt = submit();
+          const dialog = await opened;
+          try {
+            await expect.poll(() => login.submitting).toBe(false);
+          } finally {
+            await dialog.dismiss().catch(() => {});
+          }
+          expect(await attempt).toBeNull();
+
+          login.manual = true;
+          await page.locator("[name=user]").fill("test member");
+          await page.locator("[name=pass]").fill("test password");
+          await page.evaluate(() =>
+            document.body.insertAdjacentHTML("beforeend", '<input name="totp" value="123456">'),
+          );
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          try {
+            refreshBrowserLoginTimeout(login);
+            await vi.advanceTimersToNextTimerAsync();
+          } finally {
+            vi.useRealTimers();
+          }
+          await expect.poll(() => state.browserLoginForTab(targetId)).toBeUndefined();
+          expect.soft(await page.locator("[name=pass]").inputValue()).toBe("");
+          expect.soft(await page.locator("[name=user]").inputValue()).toBe("");
+          expect(await page.locator("[name=totp]").inputValue()).toBe("");
         },
       );
     } finally {

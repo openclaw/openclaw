@@ -772,6 +772,35 @@ describe("Browser panel streaming", () => {
   const status = { available: true, controlled: false, byYou: false, login: signIn };
   const ended = { type: "event" as const, event: "plugin.browser.login_ended", payload: signIn.id };
 
+  it("defers a sign-in from another profile until control is released", async () => {
+    let releases = 0;
+    const login = { ...signIn, tab: { ...otherRoute, targetId: "account" } };
+    const { controller, host } = setup(async ({ path, method }) => {
+      if (path === "/control") {
+        if (method === "DELETE") {
+          releases++;
+        }
+        return { ...status, login, byYou: releases === 0 };
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    controller.setState("controlling", true);
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_view_changed",
+      payload: host.sessionKey,
+    });
+    await flush();
+    expect(releases).toBe(0);
+    expect(controller.login?.id).toBe(login.id);
+    expect(controller.controlling).toBe(true);
+    controller.toggleControl();
+    await flush();
+    expect(releases).toBe(1);
+    expect(controller.operations.route?.profile).toBe(login.tab.profile);
+  });
+
   it("keeps handback final when the reply is lost after notification", async () => {
     const reply = createDeferred<unknown>();
     const { controller, host, calls } = setup(async ({ path }) => {

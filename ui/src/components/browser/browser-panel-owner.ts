@@ -127,6 +127,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (key === "view" && panel.view) {
         viewport.captured();
       }
+      if (key === "controlling" && !value && panel.login && !panel.loginTab) {
+        panel.checkLogin(true);
+      }
       notify();
       if (key === "activeTargetId" || key === "mode") {
         native.presentation.update();
@@ -778,11 +781,19 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       if (login) {
+        const listed = panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
+        if (
+          panel.controlling &&
+          !listed &&
+          browserRouteKey(operations.route) !== browserRouteKey(login.tab)
+        ) {
+          panel.setState("login", login);
+          return;
+        }
         if (panel.mode !== "interact") {
           panel.exitCaptureModes();
         }
         panel.setState("pendingNewTab", false);
-        const listed = panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
         void panel.selectTab(listed?.id ?? login.tab.targetId, listed ? undefined : login.tab, {
           focusBrowserTab: false,
         });
