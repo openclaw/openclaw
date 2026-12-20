@@ -136,6 +136,8 @@ each redirected request must independently pass destination authorization.
 
 Process exit, failed startup, cancellation, and timeout revoke that process's grant and tear down its proxy connections, upstream requests, and bypass tunnels. Cancellation revokes access before native process termination. Stopping one command does not revoke a sibling command's grant. Gateway shutdown revokes every grant; restarting requires starting new commands. New grants cannot revive revoked connections or bindings. Bytes already handed to the upstream transport before revocation cannot be recalled.
 
+A self-daemonizing program started from exec keeps these proxy settings after the command exits, but not the grant, so its later requests are refused with `407`. Durable mode does not apply while Secret Egress is enabled. Start such a program with `env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy <command>`; it bypasses the proxy and gets no substitution.
+
 Each process receives a fixed copy of the owning run's secret snapshot, including each sentinel's secret name and allowed hosts. Later commands cannot change an existing process's grant. After proxy authentication, the proxy looks up the matched sentinel in that process's registration and authorizes the normalized destination hostname before decrypting the sentinel. A sentinel that is unregistered, unresolved, unbound, or bound to another host is refused before its plaintext is forwarded.
 
 <Warning>
