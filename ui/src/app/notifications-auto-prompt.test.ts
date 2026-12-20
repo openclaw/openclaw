@@ -2,6 +2,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support.ts";
 
@@ -19,11 +20,7 @@ function nativeContext() {
     webPush: { snapshot: { supported: false } },
   } as unknown as Parameters<typeof promptOnForegroundSend>[0];
   const chat = (state: string) =>
-    publishEvent({
-      type: "event",
-      event: "chat",
-      payload: { sessionKey: "main", runId: "submitted", state },
-    });
+    publishEvent(gatewayEventFrame("chat", { sessionKey: "main", runId: "submitted", state }));
   return { context, requestPermission, chat };
 }
 

@@ -108,7 +108,6 @@ function makeOpts(
     sessions,
     respond,
     isConnectionActive,
-    isTerminalEnabled,
     resolveTerminalLaunchPolicy,
     runtimeConfig,
   };

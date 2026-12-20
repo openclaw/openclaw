@@ -23,12 +23,16 @@ openclaw connect "openclaw-node://join#<invitation>" --display-name "Build Node"
 ```
 
 The node needs no account sign-in or Gateway token. It generates a private node
-key locally and waits for explicit owner approval. Compare **all six digits**
+key locally and waits for explicit owner approval. Compare the **entire code** (two groups of four characters for v2, six digits for v1)
 in the terminal and browser dialog, review the displayed commands and
 capabilities, then explicitly click **Approve**. If the codes differ, deny the
 request. Merely opening the approval dialog does not approve the node.
 
-The link carries the Gateway's Discovery origin when the Gateway has one
+For v2, use the full invitation, including the hostname and fragment. The node uses
+`--discovery-url`, its configured Discovery URL, or the claw's loader configuration.
+A v2 node needs a fresh invitation after key loss or a full remote-access reset.
+
+A v1 link carries the Gateway's Discovery origin when the Gateway has one
 configured. `--discovery-url` overrides the link's origin, which overrides the
 saved Discovery origin; when none of these exists, this flag is required because
 there is no default origin. Never substitute the claw hostname or relay URL. The origin must

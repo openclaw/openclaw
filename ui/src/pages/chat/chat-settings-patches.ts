@@ -37,6 +37,7 @@ const pendingChatPickerPatches = new WeakMap<
   SessionCapability,
   Map<string, PendingChatPickerPatch>
 >();
+const pickerRejections = new WeakMap<SessionCapability, Set<(key: string) => void>>();
 
 function createChatPickerPatchReceipt(sessions: SessionCapability) {
   const scope = sessions.captureConnectionScope();
@@ -116,6 +117,30 @@ export function getPendingStoredChatPickerPatch(
   return Promise.all(pending).then((results) => results.every(Boolean));
 }
 
+export function observeChatPickerPatches(
+  host: ChatPickerPatchHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  scope: "live" | "stored",
+) {
+  const key = resolveChatPickerPatchKey(host, sessionKey, agentId);
+  const observers = pickerRejections.get(host.sessions) ?? new Set<(key: string) => void>();
+  pickerRejections.set(host.sessions, observers);
+  let rejected = false;
+  const reject = (failedKey: string) => {
+    rejected ||=
+      scope === "stored" ? areStoredUiSessionKeysEquivalent(key, failedKey) : key === failedKey;
+  };
+  observers.add(reject);
+  const readPending =
+    scope === "stored" ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
+  return {
+    pending: () => readPending(host, sessionKey, agentId),
+    rejected: () => rejected,
+    dispose: () => observers.delete(reject),
+  };
+}
+
 export function formatChatSettingError(key: string, error: unknown): string {
   const message = formatUiError(error);
   return message && isGatewayAccessDeniedError(error) ? message : t(key, { error: message });
@@ -162,7 +187,12 @@ export function patchChatSessionSettings(
     receipt,
   };
   pendingBySession.set(patchKey, pending);
-  void pending.ready.finally(() => {
+  void pending.ready.then((ready) => {
+    if (!ready) {
+      for (const reject of pickerRejections.get(sessions) ?? []) {
+        reject(patchKey);
+      }
+    }
     if (pendingBySession.get(patchKey) === pending) {
       pendingBySession.delete(patchKey);
     }

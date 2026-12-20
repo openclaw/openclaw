@@ -11,6 +11,7 @@ import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
@@ -95,11 +96,35 @@ function resolveFailureAlertChannel(channel: unknown, to?: string): CronMessageC
   return normalizeOptionalLowercaseString(resolveTargetPrefixedChannel(to)) ?? normalized;
 }
 
-function normalizeFailureAlertRecipient(channel: CronMessageChannel, to: string): string {
+function matchFailureAlertTarget(
+  channel: CronMessageChannel,
+  primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
+  to: string | undefined,
+  threadId: string | number | undefined,
+) {
+  if (to === primary.to && threadId === primary.threadId) {
+    return "conversation";
+  }
+  if (!to || !primary.to) {
+    return to === primary.to ? "recipient" : undefined;
+  }
   try {
-    return normalizeTargetForProvider(channel, to) ?? to;
+    if (
+      (threadId !== undefined || primary.threadId !== undefined) &&
+      deliveryRoutesShareConversation({
+        channel,
+        left: { to: primary.to, threadId: primary.threadId, transport: true },
+        right: { to, threadId, transport: true },
+      })
+    ) {
+      return "conversation";
+    }
+    const recipient = normalizeTargetForProvider(channel, to) ?? to;
+    return recipient === (normalizeTargetForProvider(channel, primary.to) ?? primary.to)
+      ? "recipient"
+      : undefined;
   } catch {
-    return to;
+    return to === primary.to ? "recipient" : undefined;
   }
 }
 
@@ -233,35 +258,30 @@ export function resolveFailureAlert(
   const to =
     normalizeOptionalString(route?.to) ??
     (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
-  const primaryRecipientMatches =
-    primaryAnnounceRoute !== undefined &&
-    mode === "announce" &&
-    channel === primaryChannel &&
-    (to === primaryAnnounceRoute.to ||
-      (to !== undefined &&
-        primaryAnnounceRoute.to !== undefined &&
-        normalizeFailureAlertRecipient(channel, to) ===
-          normalizeFailureAlertRecipient(channel, primaryAnnounceRoute.to)));
+  const explicitThread =
+    mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
+  const match = routeUsesPrimaryChannel
+    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, to, explicitThread)
+    : undefined;
   const accountId =
     normalizeOptionalString(route?.accountId) ??
-    (primaryRecipientMatches ? primaryAnnounceRoute?.accountId : undefined);
+    (match ? primaryAnnounceRoute?.accountId : undefined);
+  const sameAccount = accountId === primaryAnnounceRoute?.accountId;
   const primaryThreadFallbackMatches =
-    primaryRecipientMatches &&
-    accountId === primaryAnnounceRoute?.accountId &&
+    match &&
+    sameAccount &&
     (alternateRoute === null ||
       !job.delivery?.failureDestination ||
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =
-    mode === "announce"
-      ? (normalizeOptionalThreadValue(route?.threadId) ??
-        (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined))
-      : undefined;
+    explicitThread ?? (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined);
   const primaryRouteMatches =
-    primaryRecipientMatches &&
-    accountId === primaryAnnounceRoute?.accountId &&
-    normalizeOptionalStringifiedId(threadId) ===
-      normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId);
+    sameAccount &&
+    (match === "conversation" ||
+      (match === "recipient" &&
+        normalizeOptionalStringifiedId(threadId) ===
+          normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)));
   const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
 
   return {

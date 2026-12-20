@@ -217,7 +217,17 @@ export class SessionManagerHydration extends SessionManagerCore {
       );
     };
     if (cohort && hydration.readCohort) {
-      await hydration.readCohort(cohort.selection, publish, cohort.readBeforeWriteSettlement);
+      const reuse =
+        cohort.reuse &&
+        sameSessionTranscriptContextVersion(cohort.reuse.snapshot.version, this.transcriptVersion)
+          ? cohort.reuse
+          : undefined;
+      await hydration.readCohort(
+        cohort.selection,
+        publish,
+        cohort.readBeforeWriteSettlement,
+        reuse,
+      );
     } else {
       publish(
         await hydration.read().catch((error: unknown) => {
@@ -234,11 +244,12 @@ export class SessionManagerHydration extends SessionManagerCore {
     consume: (prepared: PreparedSessionTranscriptReload, assertView: () => void) => void,
     signal?: AbortSignal,
     readBeforeWriteSettlement?: boolean,
+    reuse?: SessionManagerTranscriptCohort["reuse"],
   ): Promise<boolean> {
     return this.persistenceTarget && this.boundedContextLimits
       ? this.hydrateSessionTarget(
           this.persistenceTarget,
-          { selection, consume, readBeforeWriteSettlement },
+          { selection, consume, readBeforeWriteSettlement, reuse },
           signal,
         )
       : Promise.resolve(false);

@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
+import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
 import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
@@ -410,9 +412,11 @@ async function checkGitUpdateStatus(params: {
         (await readGit("config", "--get-all", `remote.${fetchTarget.remote}.fetch`))
           ?.split("\n")
           .filter((refspec) => refspec.startsWith("^")) ?? [];
-      const fetched = await runGit(
+      const fetchArgs = (...mode: string[]) => [
         "fetch",
+        ...mode,
         "--quiet",
+        "--no-auto-maintenance",
         "--no-tags",
         "--no-prune",
         "--no-prune-tags",
@@ -421,7 +425,25 @@ async function checkGitUpdateStatus(params: {
         fetchTarget.remote,
         fetchTarget.mergeRef,
         ...exclusions,
-      );
+      ];
+      const objects = await readGit("rev-parse", "--path-format=absolute", "--git-path", "objects");
+      const downloaded = objects
+        ? await withGitFetchQuarantine(objects, async (env) => {
+            const result = await executeGitCommand(root, fetchArgs("--dry-run"), {
+              timeoutMs,
+              signal: params.signal,
+              env,
+              operation: "update.inspect",
+              killProcessTree: true,
+              requireProcessTreeExtinction: true,
+            });
+            if (result.cleanup === "uncertain") {
+              throw new CommandProcessCleanupError();
+            }
+            return result;
+          }).catch(() => null)
+        : null;
+      const fetched = downloaded?.code === 0 ? await runGit(...fetchArgs()) : null;
       fetchedCommit =
         fetched?.code === 0 ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}") : null;
       fetchOk = fetched?.code === 0 && fetchedCommit !== null;

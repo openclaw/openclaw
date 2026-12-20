@@ -364,9 +364,7 @@ function AvailableRow(params: ChannelRowParams) {
   const description = createMemo(() =>
     settingsDraftFor(params.props.configEdits, params.channelId)
       ? t("channels.config.unsaved")
-      : (plugin()?.description ??
-        resolveChannelDetailLabel(params.props, params.channelId) ??
-        t("channels.hub.guidedSetup")),
+      : (plugin()?.description ?? resolveChannelDetailLabel(params.props, params.channelId)),
   );
   return (
     <div class="settings-row channels-item" id={`channelsPage.setup.${params.channelId}`}>
@@ -386,7 +384,9 @@ function AvailableRow(params: ChannelRowParams) {
         />
         <span class="settings-row__text">
           <span class="settings-row__title">{label()}</span>
-          <span class="settings-row__desc">{description()}</span>
+          <Show when={description()}>
+            <span class="settings-row__desc">{description()}</span>
+          </Show>
         </span>
       </button>
       <div class="settings-row__control">
@@ -422,7 +422,6 @@ function renderBrowseAllRow(props: ChannelsProps) {
       </span>
       <div class="settings-row__text">
         <span class="settings-row__title">{t("channels.hub.browseAllTitle")}</span>
-        <span class="settings-row__desc">{t("channels.hub.browseAllSubtitle")}</span>
       </div>
       <div class="settings-row__control">
         <span class="settings-row__chevron">

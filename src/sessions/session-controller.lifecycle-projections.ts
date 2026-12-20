@@ -197,10 +197,16 @@ export function collectSessionControllerTargets(
   owners?: ReadonlySet<object>,
   storeScope?: string,
 ): Map<string, Set<string>> {
-  const result = new Map<string, Set<string>>();
   const entries = storeScope
     ? (controllerStorage.sessionControllerEntriesByStore.get(storeScope) ?? [])
     : sessionControllers.values();
+  return collectTargetsFromEntries(entries, owners);
+}
+function collectTargetsFromEntries(
+  entries: Iterable<SessionControllerEntry>,
+  owners?: ReadonlySet<object>,
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
   for (const entry of entries) {
     const effects = [...(entry.lifecycle?.effects ?? [])].filter(
       (effect) =>
@@ -229,42 +235,56 @@ export function collectSessionControllerTargets(
 }
 export function captureGatewaySessionControllerWork(resolveGatewayContext: GatewayContextResolver) {
   const owners = new Set<object>();
-  for (const effect of allEffects()) {
-    if (
-      isRestartRecoverableEffect(effect) &&
-      effect.generation === getAgentRunLifecycleGeneration() &&
-      hasGatewayContextOwner(effect, resolveGatewayContext)
-    ) {
-      owners.add(effect);
-    }
-  }
+  const entries: SessionControllerEntry[] = [];
   for (const entry of sessionControllers.values()) {
     const claim = entry.mailbox?.claim;
+    const { active, lifecycle } = entry;
+    if (!claim && !active && !lifecycle) {
+      continue;
+    }
+    let hasWork = false;
+    for (const effect of lifecycle?.effects ?? []) {
+      if (
+        isRestartRecoverableEffect(effect) &&
+        effect.generation === getAgentRunLifecycleGeneration() &&
+        hasGatewayContextOwner(effect, resolveGatewayContext)
+      ) {
+        owners.add(effect);
+        hasWork = true;
+      }
+    }
     if (
       claim &&
       isRestartRecoverableClaim(claim) &&
       hasGatewayContextOwner(claim, resolveGatewayContext)
     ) {
       owners.add(claim);
+      hasWork = true;
     }
     if (
-      entry.active &&
-      isRestartRecoverableOperation(entry.active) &&
-      hasGatewayContextOwner(entry.active, resolveGatewayContext)
+      active &&
+      isRestartRecoverableOperation(active) &&
+      hasGatewayContextOwner(active, resolveGatewayContext)
     ) {
-      owners.add(entry.active);
+      owners.add(active);
+      hasWork = true;
     }
-    for (const operation of entry.lifecycle?.operations ?? []) {
+    for (const operation of lifecycle?.operations ?? []) {
       if (
+        operation !== active &&
         isRestartRecoverableOperation(operation) &&
         hasGatewayContextOwner(operation, resolveGatewayContext)
       ) {
         owners.add(operation);
+        hasWork = true;
       }
+    }
+    if (hasWork) {
+      entries.push(entry);
     }
   }
   return {
-    targets: collectSessionControllerTargets(owners),
+    targets: collectTargetsFromEntries(entries, owners),
     isActive: (params: {
       scope: string;
       sessionKey: string;
