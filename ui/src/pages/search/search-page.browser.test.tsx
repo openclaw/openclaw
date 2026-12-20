@@ -390,6 +390,47 @@ describe("Search settings", () => {
     expect(page.calls("webSearch.status")).toHaveLength(1);
   });
 
+  it("keeps large model catalogs searchable without mounting every option", async () => {
+    const models = Array.from({ length: 200 }, (_, index) => ({
+      id: `model-${index}`,
+      name: `Model ${index}`,
+      provider: "example",
+    }));
+    const page = await mount({ modelsResponse: Promise.resolve({ models }) });
+    const picker = page.element.querySelector(".model-picker")!;
+    const trigger = picker.querySelector<HTMLButtonElement>(".picker-select__trigger")!;
+    const options = () => picker.querySelectorAll<HTMLElement>('[role="option"]');
+    trigger.click();
+    await expect.poll(() => options().length).toBeGreaterThan(0);
+    expect(options().length).toBeLessThan(50);
+    expect(options()[0]?.getAttribute("aria-setsize")).toBe("201");
+
+    const search = picker.querySelector<HTMLInputElement>(".picker-select__search")!;
+    editInput(search, "Model 199", false);
+    await expect
+      .poll(() =>
+        document
+          .getElementById(search.getAttribute("aria-activedescendant")!)
+          ?.getAttribute("data-value"),
+      )
+      .toBe("example/model-199");
+    expect(options()).toHaveLength(1);
+    await userEvent.keyboard("{Enter}");
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({
+      agentId: "main",
+      modelProvider: "example",
+      modelId: "model-199",
+    });
+
+    trigger.click();
+    await expect.poll(() => options()[1]?.getAttribute("data-value")).toBe("");
+    options()[1]!.click();
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({ agentId: "main" });
+    expect(page.calls("models.list")).toHaveLength(1);
+  });
+
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({
       result: {

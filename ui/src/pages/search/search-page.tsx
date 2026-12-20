@@ -596,6 +596,7 @@ export function SearchPage() {
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
+                            windowed
                             label={t("searchPage.model")}
                             value={model()}
                             options={searchModelOptions(
