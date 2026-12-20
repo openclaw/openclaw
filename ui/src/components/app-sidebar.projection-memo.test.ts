@@ -399,6 +399,30 @@ describe("sidebar projection memo", () => {
     }
   });
 
+  it("skips unpinned publication indexes while keeping hidden owner changes live", async () => {
+    const target = session("ordinary");
+    const { sidebar } = await mount([target]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const reconcile = vi.spyOn(owner, "reconciledSidebarZone");
+    owner.shouldPublishSessionData();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    await update(sidebar, { navigationView: "online" });
+    owner.shouldPublishSessionData();
+    sidebar.sidebarEntries = [`session-rail:${target.key}`];
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    sidebar.sidebarEntries = [];
+    reconcile.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    owner.sessionData.sessionsResult = { ...owner.sessionData.sessionsResult!, owners: [ada] };
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
   it("skips pin reconciliation for live rows without session shortcuts", async () => {
     const target = session("ordinary");
     const { sidebar } = await mount([target]);
