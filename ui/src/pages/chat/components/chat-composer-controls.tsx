@@ -128,10 +128,12 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
   });
   const record = createMemo(() => {
     const controls = props.recordingControls;
+    const settings = config()?.read();
     return controls &&
       !controls.imagesOnly &&
       !controls.suggestionComposer &&
-      config()?.read().audioRecordingsEnabled &&
+      settings?.audioRecordingsEnabled &&
+      settings.uploadsEnabled &&
       props.supportsAudioInput
       ? controls
       : undefined;
@@ -175,12 +177,7 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
             !active() &&
             (!props.connected ||
               props.disabled ||
-              Boolean(
-                record() &&
-                (config()?.read().uploadsEnabled === false ||
-                  record()?.disabled ||
-                  record()?.cameraActive === false),
-              ))
+              Boolean(record() && (record()?.disabled || record()?.cameraActive === false)))
           }
           aria-disabled={finalizing() ? "true" : "false"}
           aria-label={label()}

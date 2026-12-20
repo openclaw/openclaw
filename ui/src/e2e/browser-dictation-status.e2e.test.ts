@@ -5,7 +5,10 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
 import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import {
@@ -389,6 +392,43 @@ suite.define(() => {
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     }),
+  );
+  it.each(["chat", "new"] as const)(
+    "dictates into the %s draft when uploads are disabled on an audio model",
+    (route) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+          ...recordingScenario,
+          route,
+          historyMessages: [],
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        await page.route("**/control-ui-config.json", (request) =>
+          request.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({
+              ...createControlUiMockBootstrapConfig(),
+              audioRecordingsEnabled: true,
+              uploadsEnabled: false,
+            }),
+          }),
+        );
+        await gateway.emitGatewayEvent("config.changed", { hash: "uploads-disabled" });
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(route === "new" ? "Dictate" : "Dictation");
+        await mic.click();
+        await admit();
+        await button(page, "Stop and keep text").click();
+        await gateway.waitForRequest("talk.session.close");
+        await emit("spoken words", true);
+        await close();
+        await expectDraft(textarea, "spoken words");
+        expect(
+          await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
+        ).toHaveLength(0);
+      }),
   );
   it.each(["chat", "new"] as const)(
     "keeps recording in %s when an unrelated provider fails to refresh",

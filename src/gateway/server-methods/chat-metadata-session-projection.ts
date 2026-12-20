@@ -176,6 +176,13 @@ export async function prepareChatMetadataModelProjection(params: {
   };
 }
 
+export function resolveSessionCatalogRuntime(entry: ChatMetadataSessionEntry | undefined) {
+  const pinned = resolveSessionPinnedHarnessId(entry);
+  return isDefaultAgentRuntimeId(pinned)
+    ? normalizeOptionalAgentRuntimeId(entry?.agentRuntimeOverride)
+    : pinned;
+}
+
 export function resolveSessionCatalogProfiles(
   sessionEntry: ChatMetadataSessionEntry | undefined,
   config: OpenClawConfig,
@@ -187,7 +194,7 @@ export function resolveSessionCatalogProfiles(
   runtimeOverride?: string;
 } {
   const profileId = sessionEntry?.authProfileOverride?.trim();
-  const runtime = sessionEntry?.agentRuntimeOverride?.trim();
+  const runtime = resolveSessionCatalogRuntime(sessionEntry);
   const provider =
     (sessionEntry?.modelOverrideSource === "default"
       ? undefined
@@ -242,9 +249,7 @@ export function resolveRequiredWorkerInferenceProfileId(
 ): string | undefined {
   const required = config.cloudWorkers?.requiredProfile;
   const profile = required ? config.cloudWorkers?.profiles?.[required] : undefined;
-  const runtime =
-    resolveSessionPinnedHarnessId(readParams.sessionEntry) ??
-    normalizeOptionalAgentRuntimeId(readParams.sessionEntry?.agentRuntimeOverride);
+  const runtime = resolveSessionCatalogRuntime(readParams.sessionEntry);
   return (isDefaultAgentRuntimeId(runtime) || runtime === "openclaw") &&
     profile &&
     workerInferenceMetadata({ providerId: profile.provider, profileSnapshot: profile }).inference

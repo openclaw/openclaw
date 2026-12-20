@@ -145,7 +145,7 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 Turn on **Settings → Labs → Audio recordings** (off by default). The microphone in Chat and New Session switches automatically.
 
 - **Record audio** sends your voice to a compatible model through OpenAI Responses or Google Gemini Interactions on the built-in Gateway runtime. Press **Send** while recording, or stop to play or remove the clip first. **Escape** discards it.
-- **Dictation** (or **Dictate** in New Session) puts editable text in the draft when the model or runtime can’t receive recordings. Remote workspaces and device folders also use dictation, even with a compatible model. To record again, choose **This computer** and a local workspace.
+- **Dictation** (or **Dictate** in New Session) puts editable text in the draft when uploads are disabled or the model or runtime can’t receive recordings. Remote workspaces and device folders also use dictation, even with a compatible model. To record again, choose **This computer** and a local workspace.
 
 The model gets the WAV and any typed text, not the optional caption. **Settings → Talk → Voice notes** selects the caption transcriber. **Automatic** can use a ready local Talk transcriber that supports files. Clips over 8 MiB or five minutes use a seek bar instead of a waveform.
 

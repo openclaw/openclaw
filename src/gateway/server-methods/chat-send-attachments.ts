@@ -1,15 +1,11 @@
 import { performance } from "node:perf_hooks";
 import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  isDefaultAgentRuntimeId,
-  normalizeOptionalAgentRuntimeId,
-} from "../../agents/agent-runtime-id.js";
+import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { findModelCatalogEntry, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
-import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
@@ -26,6 +22,7 @@ import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js"
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveGatewayModelSupportsImages } from "../session-utils.js";
 import { recordingAdmissionError } from "./attachment-normalize.js";
+import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
 import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -109,10 +106,7 @@ export async function prepareChatSendAttachments(params: {
       assertInputCurrent();
       const { provider, model } = resolvedSessionModel;
       const row = findModelInCatalog(models ?? [], provider, model);
-      const pinned = resolveSessionPinnedHarnessId(sessionEntry);
-      const runtime = isDefaultAgentRuntimeId(pinned)
-        ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)
-        : pinned;
+      const runtime = resolveSessionCatalogRuntime(sessionEntry);
       const selected =
         isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
           ? row

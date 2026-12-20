@@ -199,6 +199,29 @@ describe("gateway chat metadata native session ownership", () => {
         await harness.read();
         await harness.read({ sessionEntry: native });
         const nativeStartup = await harness.startup({ sessionEntry: native });
+        const locked = { ...native, agentHarnessId: "openclaw", modelSelectionLocked: true };
+        const lockedRow = (await harness.read({ sessionEntry: locked })).models?.[0];
+        expect(lockedRow?.agentRuntime?.id).toBe("openclaw");
+        expect(lockedRow?.runtimeChoices ?? []).toHaveLength(0);
+        const preparedRuntime = async (modelSelectionLocked: boolean) => {
+          const result = await harness.runtime.readModelsList({
+            agentId: "main",
+            params: { view: "configured" },
+            readScope: {
+              agentId: "main",
+              sessionKey: "agent:main:locked",
+              sessionEntry: { ...locked, modelSelectionLocked },
+            },
+          });
+          return result?.models[0]?.agentRuntime?.id;
+        };
+        expect(await preparedRuntime(false)).toBe("copilot");
+        expect(await preparedRuntime(true)).toBe("openclaw");
+        expect(await preparedRuntime(false)).toBe("copilot");
+        expect(
+          (await harness.read({ sessionEntry: { ...locked, modelSelectionLocked: false } }))
+            .models?.[0]?.agentRuntime?.id,
+        ).toBe("copilot");
         expect((await harness.read({ sessionEntry: host })).models?.[0]?.agentRuntime?.id).toBe(
           "openclaw",
         );
