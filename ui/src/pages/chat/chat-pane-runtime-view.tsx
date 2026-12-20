@@ -209,20 +209,26 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         sessionKey: initialState.sessionKey,
       }),
     );
+    const bootComposer = bootComposerElement();
     const splitColdBoot =
       !initialCachedSession &&
       !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
-      bootComposerElement() &&
+      bootComposer &&
       splitChatConstruction;
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    if (
-      !splitColdBoot &&
-      (!initialCachedSession || i18n.getLocale() !== "en") &&
-      bootComposerElement()
-    ) {
+    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
       pendingLayout = yieldAfterLayout(runtime);
+    }
+    const draft = runtime.chatState.composerPersistence.initialRead;
+    if (
+      draft &&
+      runtime.ownsRouteComposer &&
+      bootComposer?.value === "" &&
+      !initialState?.chatMessage
+    ) {
+      pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
     }
     if (!pendingLayout) {
       return <PreparedFrame />;
