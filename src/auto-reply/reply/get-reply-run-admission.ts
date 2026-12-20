@@ -58,6 +58,7 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { formatThreadStarterNote } from "./inbound-meta.js";
 import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -201,8 +202,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const threadHistoryBody = normalizeOptionalString(
     useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
   );
-  const useStarter = !threadHistoryBody && !useTranscriptFilteredHistory && !isNewSession;
-  const readStarter = useStarter && threadStarterBody && opts?.readQueuedThreadStarter;
+  const threadContextNote = threadHistoryBody
+    ? `[Thread history - for context]\n${threadHistoryBody}`
+    : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
+      ? formatThreadStarterNote(threadStarterBody)
+      : undefined;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
     !(
@@ -239,15 +243,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       }
     }
   };
-  const rebuildPromptBodies = (starter = threadStarterBody) =>
+  const rebuildPromptBodies = () =>
     traceRunPhase("reply.build_prompt_bodies", () =>
       context.buildPromptBodies({
         prefixedBody: prefixedBodyBase,
-        threadContextNote: threadHistoryBody
-          ? `[Thread history - for context]\n${threadHistoryBody}`
-          : useStarter && starter
-            ? `[Thread starter - for context]\n${starter}`
-            : undefined,
+        threadContextNote,
         systemEventBlocks: drainedSystemEventBlocks,
         media: opts?.media,
       }),
@@ -635,16 +635,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     thinkingCatalog,
     skillsSnapshot,
     promptBodies,
-    readQueuedThreadContext: readStarter
-      ? async (signal: AbortSignal) => {
-          const latest = await readStarter(signal);
-          if (!latest) {
-            return promptBodies.currentInboundContext;
-          }
-          refreshInboundContextAfterAdmissionWait(latest.label);
-          return (await rebuildPromptBodies(latest.body)).currentInboundContext;
-        }
-      : undefined,
     isRoomEvent,
     providedReplyOperation,
     preparedSessionState,

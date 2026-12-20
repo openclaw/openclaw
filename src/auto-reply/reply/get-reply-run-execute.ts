@@ -501,7 +501,6 @@ export async function executePreparedReplyRun(
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
-    readQueuedThreadContext: state.readQueuedThreadContext,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,

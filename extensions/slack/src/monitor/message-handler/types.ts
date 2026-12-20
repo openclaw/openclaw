@@ -29,7 +29,9 @@ export type PreparedSlackMessage = {
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;
   ctxPayload: FinalizedMsgContext;
-  readQueuedThreadStarter?: GetReplyOptions["readQueuedThreadStarter"];
+  readQueuedThreadStarter?: (
+    signal: AbortSignal,
+  ) => Promise<{ body: string; label: string } | undefined>;
   turn: {
     record: InboundReplyRecordOptions;
   };

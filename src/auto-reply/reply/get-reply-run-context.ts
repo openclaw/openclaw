@@ -533,12 +533,9 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   };
   let { activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =
     buildInboundContextState();
-  const refreshInboundContextAfterAdmissionWait = (threadLabel?: string) => {
+  const refreshInboundContextAfterAdmissionWait = () => {
     if (isInternalEvent) {
       return;
-    }
-    if (threadLabel !== undefined) {
-      inboundUserContextSessionCtx.ThreadLabel = threadLabel;
     }
     inboundContextSessionEntry =
       sessionEntryHandle?.getCurrent() ??

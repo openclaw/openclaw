@@ -277,9 +277,7 @@ export function queuedContextLabel(index: number) {
   return `Queued #${index + 1} context:`;
 }
 
-export function collectCurrentInboundContext(
-  items: readonly FollowupRun[],
-): FollowupRun["currentInboundContext"] {
+function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
   const contexts = items.flatMap((item, index) =>
     item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
   );

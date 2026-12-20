@@ -33,7 +33,8 @@ import {
   sanitizeTranscriptText,
   truncateBodyHeadTail,
 } from "./inbound-meta.text.js";
-import type { QueuedGroupHistory } from "./queue/types.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
+import type { QueuedGroupHistory, QueuedThreadStarter } from "./queue/types.js";
 
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
 export const OPTIONAL_CURRENT_MESSAGE_MARKER =
@@ -140,6 +141,62 @@ export function refreshActiveGoalContext(
       ? { resumableText: refreshedResumableText || undefined }
       : {}),
     injectedGoalContexts: activeGoalContext ? [activeGoalContext] : undefined,
+  };
+}
+
+export function formatThreadStarterNote(body: string) {
+  return `[Thread starter - for context]\n${body}`;
+}
+
+export async function refreshQueuedThreadStarter(
+  context: CurrentInboundPromptContext,
+  starter: QueuedThreadStarter,
+  signal: AbortSignal,
+): Promise<CurrentInboundPromptContext> {
+  const captured = starter.body.trim();
+  const original = formatThreadStarterNote(captured);
+  if (!context.fragments?.some((fragment) => fragment.text === original)) {
+    return context;
+  }
+  let latest;
+  try {
+    latest = await starter.read(signal);
+  } catch {
+    signal.throwIfAborted();
+    return context;
+  }
+  const body = normalizeOptionalString(latest?.body);
+  if (!body || body === captured) {
+    return context;
+  }
+  const replacement = formatThreadStarterNote(normalizeInboundTextNewlines(body));
+  const label = normalizePromptMetadataString(latest?.label);
+  const previousLabel = normalizePromptMetadataString(starter.label);
+  const labelField = (value: string) => `"thread_label":${formatContextJson(value)}`;
+  const from = previousLabel && labelField(previousLabel);
+  const to = label && labelField(label);
+  const update = (text: string) => {
+    if (from && to && text.includes(markInboundContextLabel("Conversation info:"))) {
+      text = text.replace(from, () => to);
+    }
+    return text.replace(original, () => replacement);
+  };
+  function project<T extends CurrentInboundPromptContext>(view: T) {
+    const fragments = view.fragments?.map((fragment) => {
+      if (fragment.kind !== "conversation-data") {
+        return fragment;
+      }
+      const text = update(fragment.text);
+      return text === fragment.text ? fragment : { ...fragment, text };
+    });
+    return { ...view, text: update(view.text), ...(fragments && { fragments }) };
+  }
+  return {
+    ...project(context),
+    ...(context.resumableText && { resumableText: update(context.resumableText) }),
+    ...(context.participationAssessed && {
+      participationAssessed: project(context.participationAssessed),
+    }),
   };
 }
 

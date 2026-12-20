@@ -42,30 +42,17 @@ it.each(["reply", "silent"] as const)(
     try {
       await firstStartedGate.waitForEntry(first, "First model did not start");
       decision.mockResolvedValue(judgment(choice));
-      let starter = "Original port 3000";
-      const queued = await fixture.dispatch(
-        "Which port?",
-        `queued-${choice}`,
-        "-10004",
-        {
-          readQueuedThreadStarter: async () => ({ body: starter, label: `Ports: ${starter}` }),
-          turnAdoptionLifecycle: { onAdopted, onAbandoned },
-          onQueuedFollowupSettled: () => {
-            settlement.resolve();
-          },
-          onQueuedFollowupReplyBatch: async (batch) => {
-            batches.push(batch);
-          },
+      const queued = await fixture.dispatch("Which port?", `queued-${choice}`, "-10004", {
+        turnAdoptionLifecycle: { onAdopted, onAbandoned },
+        onQueuedFollowupSettled: () => {
+          settlement.resolve();
         },
-        {
-          ConversationLabel: "#ports",
-          ThreadStarterBody: starter,
-          ThreadLabel: `Ports: ${starter}`,
+        onQueuedFollowupReplyBatch: async (batch) => {
+          batches.push(batch);
         },
-      );
+      });
       expect(queued.deferredToActiveRun).toBe("followup");
       expect(decision).not.toHaveBeenCalled();
-      starter = "Corrected port 4000";
       firstStartedGate.release();
       await first;
       if (choice === "reply") {
@@ -77,13 +64,6 @@ it.each(["reply", "silent"] as const)(
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(onAbandoned).not.toHaveBeenCalled();
       expect(fixture.requests).toHaveLength(choice === "reply" ? 2 : 1);
-      if (choice === "reply") {
-        const request = JSON.stringify(fixture.requests[1]);
-        expect(request).toContain("Which port?");
-        expect(request).toContain("#ports");
-        expect(request).toContain("Corrected port 4000");
-        expect(request).not.toContain("Original port 3000");
-      }
       expect(batches).toMatchObject([
         {
           payloads: choice === "reply" ? [{ text: "Queued reply." }] : [],

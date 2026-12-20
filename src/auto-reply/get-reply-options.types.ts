@@ -179,9 +179,6 @@ export type GroupHistorySnapshot = {
 };
 
 export type GetReplyOptions = {
-  readQueuedThreadStarter?: (
-    signal: AbortSignal,
-  ) => Promise<{ body: string; label: string } | undefined>;
   pendingGroupHistory?: {
     owner: symbol;
     key: string;

@@ -1295,9 +1295,10 @@ export async function prepareSlackMessage(params: {
     readQueuedThreadStarter:
       ctxPayload.ThreadStarterBody && threadStarter && !shouldSeedInitialThreadContext
         ? async (signal) => {
-            const latest = await readThreadStarter(true, signal);
+            const latest = await readThreadStarter(false, signal);
             if (
               !latest ||
+              latest.text === threadStarter.text ||
               latest.ts !== threadTs ||
               latest.userId !== threadStarter.userId ||
               latest.botId !== threadStarter.botId

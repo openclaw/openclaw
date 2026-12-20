@@ -99,9 +99,17 @@ export type QueuedSteeringContext = SteeringInboundContext & {
   >;
 };
 
+export type QueuedThreadStarter = {
+  body: string;
+  label?: string;
+  read: (signal: AbortSignal) => Promise<{ body: string; label?: string } | undefined>;
+};
+
 export type InternalFollowupRun = FollowupRun & {
+  turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
+    queuedThreadStarter?: QueuedThreadStarter;
+  };
   queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
-  readQueuedThreadContext?: (signal: AbortSignal) => Promise<FollowupRun["currentInboundContext"]>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
