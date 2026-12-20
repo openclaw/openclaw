@@ -1,5 +1,4 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import type { JSX } from "@solidjs/web";
 import {
   action,
@@ -33,6 +32,7 @@ import { projectAgentSelection, projectGateway } from "../../lib/reactive/applic
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
@@ -650,35 +650,40 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         },
         { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
       );
-      if (!value || (value.status !== "failed" && !current())) {
+      if (!value) {
         return;
       }
-      if (value.status === "deferred") {
+      let applied = value.status === "applied";
+      if (value.status === "deferred" && current()) {
         const { runtimeConfig } = application;
-        if (runtimeConfig.state.configNeedsApply) {
+        const pending = () =>
+          runtimeConfig.state.configNeedsApply && !runtimeConfig.state.configSnapshot?.applyFailed;
+        if (pending()) {
           const settled = Promise.withResolvers<void>();
+          const stop = listen(operation.signal, "abort", () => settled.resolve());
           const unsubscribe = runtimeConfig.subscribe(() => {
-            if (!runtimeConfig.state.configNeedsApply) {
+            if (!pending()) {
               settled.resolve();
             }
           });
           try {
-            await racePromiseWithAbortSignal(settled.promise, operation.signal);
+            await settled.promise;
           } finally {
             unsubscribe();
+            stop();
           }
         }
         const config = resolveEditableSnapshotConfig(runtimeConfig.state.configSnapshot);
         if (
-          !current() ||
-          !config ||
-          selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge"
+          current() &&
+          (!config || selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge")
         ) {
           return;
         }
+        applied = !runtimeConfig.state.configNeedsApply;
       }
       let reason: string | undefined;
-      if (value.status !== "failed") {
+      if (applied && current()) {
         try {
           await application.plugins.refresh();
           await runControlUiPluginAction({

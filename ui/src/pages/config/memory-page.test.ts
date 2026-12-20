@@ -78,7 +78,7 @@ it("waits for Knowledge activation and restores Memory Core only on failure", as
             hash: "saved",
             config: patches.length === 5 ? {} : { plugins: { slots: { memory: "knowledge" } } },
           },
-          application: patches.length === 2 ? undefined : { status: "deferred" },
+          application: { status: "deferred" },
         },
       },
     }),
@@ -166,7 +166,24 @@ it("waits for Knowledge activation and restores Memory Core only on failure", as
     },
     "hash-2",
   );
+  const knowledge = { plugins: { slots } };
+  const publishPending = async () => {
+    context.runtimeConfig.state.configSnapshot = configSnapshot(knowledge, "saved");
+    element.configObject = knowledge;
+  };
+  refresh.mockImplementationOnce(publishPending).mockImplementationOnce(async () => {
+    context.runtimeConfig.state.configNeedsApply = false;
+    context.runtimeConfig.state.configSnapshot = configSnapshot({});
+    element.configObject = {};
+  });
   button().click();
+  await waitForSolid(() => expect(element.configObject).toBe(knowledge));
+  await waitText(element, "Switching to Knowledge");
+  context.runtimeConfig.state.configSnapshot = {
+    ...configSnapshot(knowledge, "saved"),
+    applyFailed: true,
+  };
+  element.configObject = knowledge;
   await waitText(element, "Memory Core is back on. Knowledge couldn’t start");
   expect(run).not.toHaveBeenCalled();
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
@@ -186,11 +203,7 @@ it("waits for Knowledge activation and restores Memory Core only on failure", as
   expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
   const running = deferred<void>();
   run.mockReturnValueOnce(running.promise);
-  const knowledge = { plugins: { slots } };
-  refresh.mockImplementationOnce(async () => {
-    context.runtimeConfig.state.configSnapshot = configSnapshot(knowledge, "saved");
-    element.configObject = knowledge;
-  });
+  refresh.mockImplementationOnce(publishPending);
   button().click();
   await waitForSolid(() => expect(element.configObject).toBe(knowledge));
   await waitText(element, "Switching to Knowledge");
@@ -206,6 +219,35 @@ it("waits for Knowledge activation and restores Memory Core only on failure", as
   expect(patches).toHaveLength(6);
   expect(context.navigate).not.toHaveBeenCalled();
   await waitText(element, "Switch to Knowledge", false);
+});
+
+it("restores an applied switch if the page closes during the refresh before import", async () => {
+  const patches: unknown[] = [];
+  const { context, element, refresh } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    selectedAgentId: "main",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      if (method === "config.patch") {
+        patches.push(params);
+        return { hash: "applied" };
+      }
+      return { blocked: null };
+    },
+  });
+  Object.assign(context.runtimeConfig, { canPatch: true });
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  refresh.mockImplementationOnce(async () => element.remove());
+  mountMemoryPage(element);
+  await waitText(element, "Switch to Knowledge");
+  element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
+  await waitForSolid(() =>
+    expect(patches[1]).toEqual({
+      baseHash: "applied",
+      raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+    }),
+  );
 });
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
