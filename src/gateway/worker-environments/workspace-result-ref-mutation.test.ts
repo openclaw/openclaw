@@ -7,6 +7,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { updateRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "../../agents/worktrees/service.js";
+import { finishRetiredCheckoutForExpiryFixture } from "../../agents/worktrees/service.test-support.js";
 import * as processExec from "../../process/exec.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -66,6 +67,7 @@ it("shares ref serialization and deferred retention between snapshots and result
   });
   const worktree = await service.create({ repoRoot: root, name: "snapshot", baseRef: "HEAD" });
   const removed = await service.remove({ id: worktree.id, reason: "test" });
+  await finishRetiredCheckoutForExpiryFixture(worktree);
   const snapshotRef = expectDefined(removed.snapshotRef, "removed worktree snapshot");
   const snapshotHead = await requireGit(root, ["rev-parse", `${snapshotRef}^{commit}`]);
   const linked = path.join(root, "linked");
