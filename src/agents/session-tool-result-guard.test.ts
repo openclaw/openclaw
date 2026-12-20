@@ -94,7 +94,7 @@ describe("installSessionToolResultGuard", () => {
         toJSON: () => ({ type: "text", text: serialized.content }),
       },
     ];
-    const gate = createDeferred<void>();
+    const gate = createDeferred();
     const held = withSessionManagerWrite(sm, () => gate.promise);
     try {
       const append: Promise<string> = sm.appendCustomMessageEntryAsync("context", content, false, {
