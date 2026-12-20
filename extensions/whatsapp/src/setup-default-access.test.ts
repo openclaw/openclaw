@@ -97,6 +97,15 @@ it.each([
     work: { dmPolicy: "disabled" as const, groupPolicy: "open" as const, groupAllowFrom: ["*"] },
   },
   {
+    reason: "Work lists the same Brazilian mobile without the ninth digit",
+    previous: "+5561988881234",
+    work: {
+      dmPolicy: "disabled" as const,
+      groupPolicy: "open" as const,
+      groupAllowFrom: ["+556188881234", ownerNumber],
+    },
+  },
+  {
     reason: "Work inherits the same number",
     previous: ownerNumber,
     work: { dmPolicy: "allowlist" as const },

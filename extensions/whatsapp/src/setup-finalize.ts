@@ -13,6 +13,7 @@ import { resolveWhatsAppInboundPolicy } from "./inbound-policy.js";
 import {
   normalizeWhatsAppAllowFromEntries,
   normalizeWhatsAppAllowFromEntry,
+  resolveWhatsAppCommandOwnerKey,
 } from "./normalize-target.js";
 import {
   isDefaultWhatsAppAccountKey,
@@ -36,9 +37,7 @@ function senderSet(entries: string[] = []) {
   if (entries.some(isWildcardSender)) {
     return new Set(["*"]);
   }
-  return new Set(
-    entries.map((entry) => normalizeWhatsAppAllowFromEntry(entry.trim()) ?? entry.trim()),
-  );
+  return new Set(entries.map((entry) => resolveWhatsAppCommandOwnerKey(entry) ?? entry.trim()));
 }
 
 function resolveAccountAccess(cfg: OpenClawConfig, accountId: string) {
