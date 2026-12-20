@@ -154,6 +154,9 @@ function buildComputerToolDescription(
             ...(hasAccessibilityObservation ? ["accessibility"] : []),
           ].join(" and ")} data.`
         : "",
+    hasAction("run_steps")
+      ? 'When labels suffice, get_window_state with includeScreenshot:false skips capture. Use run_steps with windowRef and observationId, omitting deliveryMode. Every step needs a current elementRef, e.g. [{"type":"notes","elementRef":"fieldRef"},{"click":"buttonRef"}]. Type before clicks. To type after a click, use the returned view in a new call.'
+      : "",
     hasWindowState && hasAccessibilityObservation && hasAction("get_accessibility_tree")
       ? "Use `get_accessibility_tree` for unfiltered desktop discovery. For a window subtree or `query`, `depth`, and `maxElements` filters, use `get_window_state` with `windowRef`."
       : "",
@@ -162,10 +165,13 @@ function buildComputerToolDescription(
       ? "Window inputs follow `details.coordinateSpace`: `image-pixels` uses the delivered image; accessibility bounds retain provider-native units."
       : "",
     hasBackground && hasForeground
-      ? 'For window input, use `deliveryMode:"background"` first. Escalate to foreground only after that attempt reports ineffective or refused.'
+      ? 'For single window actions, try `deliveryMode:"background"` first. Use foreground only if refused or ineffective.'
       : hasBackground
         ? 'For window input, use the advertised `deliveryMode:"background"` path.'
         : "",
+    hasAction("run_steps") && hasAction("bring_to_front")
+      ? "Use bring_to_front before formatting text in an inactive window. Background controls can report success without changing the document."
+      : "",
     hasAction("hold_key")
       ? "Use `hold_key` for a bounded keyboard hold when sustained input is needed."
       : hasAction("key")
@@ -215,6 +221,21 @@ function projectComputerActResultMetadata(result: ComputerActResult) {
     ...result,
     ...(observation ? { observation } : {}),
     ...(details ? { details } : {}),
+  };
+}
+
+function computerFailureDetails(action: ComputerToolAction, result: ComputerActResult) {
+  if (action !== "run_steps" || result.ok) {
+    return {};
+  }
+  const step = result.details?.failedStep;
+  const recovery = result.details?.recovery;
+  return {
+    ok: false,
+    error:
+      typeof step === "number" && typeof recovery === "string"
+        ? `Step ${step} failed. ${recovery}`
+        : "Batch failed. Check the window before continuing.",
   };
 }
 
@@ -515,6 +536,7 @@ export function createComputerTool(options?: {
             details: {
               ...computerTargetDetails(target),
               action: precedingAction?.action ?? observationAction,
+              ...computerFailureDetails(action, precedingAction?.result ?? result),
               screenIndex: target.screenIndex,
               result: precedingAction
                 ? projectComputerActResultMetadata(precedingAction.result)
@@ -601,6 +623,7 @@ export function createComputerTool(options?: {
               action,
               screenIndex: resolved.target.screenIndex,
               result: actResult,
+              ...computerFailureDetails(action, actResult),
               ...(permissionMissing ? { permissionMissing } : {}),
             },
           );

@@ -305,6 +305,20 @@ describe("cron agent setup watchdog", () => {
     return { triggerTimeout, watchdog, runner, phase, advance };
   }
 
+  it("reports the remaining cron budget without counting lane waits", async () => {
+    const { watchdog, runner } = makeWatchdog();
+    const budget = CRON_AGENT_SETUP_WATCHDOG_MS * 3;
+    runner();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(budget - 2_000);
+    watchdog.noteLaneWait();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(budget - 2_000);
+    watchdog.noteLaneAdmitted();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(budget - 3_000);
+  });
+
   it.each(["setup", "execution"] as const)(
     "bounds command %s without expecting agent progress",
     async (phase) => {

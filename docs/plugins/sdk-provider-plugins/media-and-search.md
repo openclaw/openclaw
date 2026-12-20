@@ -199,6 +199,11 @@ merging a nested value such as voice settings.
     provides selection alone for an already-normalized duration and a nonempty list.
     Keep provider-specific bounds in the provider.
 
+    Set a video mode's `supportsDuration: false` when it cannot honor a duration
+    override. The shared runtime omits `durationSeconds` from the provider request
+    and reports it in `ignoredOverrides`. Leaving the capability unset preserves
+    duration forwarding for existing providers.
+
     ```typescript
     api.registerImageGenerationProvider({
       id: "acme-ai",

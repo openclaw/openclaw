@@ -19,7 +19,7 @@ export type PluginGenerationArtifact = {
   frozenSource?: true;
   assertFrozenModule?: (filename: string) => void;
   sharedModule?: (importer: string, specifier: string) => string | undefined;
-  linkHost: (hostRoot: string) => void;
+  linkHost: (hostRoot: string, verifyOnly?: boolean) => void;
   hasSource: (source: string) => boolean;
   resolve: (source: string, rejectHardlinks?: boolean) => string;
   captureRecoverySource: () => PluginSourceCustodyFork["source"];

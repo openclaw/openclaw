@@ -88,7 +88,9 @@ describe("chat pane retained presentation", () => {
       const { pane, state } = createPaneWithRequest(makeRequestMock());
       pane.presented = presentation !== "hidden";
       if (presentation === "no-frame") {
-        vi.stubGlobal("requestAnimationFrame", undefined);
+        // Frames never fire, as in a background tab. Id 0 keeps the shared
+        // layout frame free to request a real frame after this test.
+        vi.stubGlobal("requestAnimationFrame", () => 0);
       }
       const rendered: Array<ChatPageHost["sessionsResult"]> = [];
       pane.render = () => {
@@ -190,47 +192,89 @@ describe("chat pane header state", () => {
     }
   });
 
-  it("skips a no-ID header group move when the session leaves during the catalog write", async () => {
-    const restoreDialogPolyfill = installDialogPolyfill();
-    try {
-      const catalogWrite = createDeferred<"completed">();
+  it.each(["leaves", "becomes nested"])(
+    "skips a header group move when the session %s during the catalog write",
+    async (change) => {
+      const restoreDialogPolyfill = installDialogPolyfill();
+      try {
+        const catalogWrite = createDeferred<"completed">();
+        const patch = vi.fn(async () => ({}));
+        const session =
+          change === "leaves"
+            ? { ...workspaceSession }
+            : { ...workspaceSession, sessionId: "same-chat" };
+        const result = { ...sessionsResult([session]), path: "sessions.json" };
+        const groupsCreate = vi.fn(() => catalogWrite.promise);
+        const sessions = createSessionCapabilityFixture({
+          groupsCreate,
+          patch,
+          state: { error: null, groups: [], result },
+        });
+        const { pane } = createTestChatPane({ sessions });
+
+        const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
+        await waitForInputDialog();
+        await submitInputDialog("Projects");
+        await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
+
+        result.sessions =
+          change === "leaves" ? [] : [{ ...session, sidebarParentKey: "agent:main:parent" }];
+        catalogWrite.resolve("completed");
+        await vi.waitFor(() =>
+          expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+        );
+        expect((await waitForInputDialog()).value).toBe("Projects");
+        document.body
+          .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
+          ?.click();
+        await pending;
+
+        expect(patch).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith({
+          severity: "error",
+          message: t("sessionsView.newGroupMoveSkipped"),
+        });
+      } finally {
+        document.body.replaceChildren();
+        restoreDialogPolyfill();
+      }
+    },
+  );
+
+  it.each(["sidebarParentKey", "parentSessionKey"] as const)(
+    "files an archived child with %s independently without restoring it",
+    async (field) => {
       const patch = vi.fn(async () => ({}));
-      const session = { ...workspaceSession };
-      const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsCreate = vi.fn(() => catalogWrite.promise);
+      const parent = "agent:main:dashboard:parent";
+      const session = sessionRow("agent:main:dashboard:child", {
+        sessionId: "archived-child",
+        archived: true,
+        [field]: parent,
+      });
       const sessions = createSessionCapabilityFixture({
-        groupsCreate,
         patch,
-        state: { error: null, groups: [], result },
+        state: {
+          error: null,
+          groups: ["Projects"],
+          result: { ...sessionsResult([session]), path: "sessions.json" },
+        },
       });
       const { pane } = createTestChatPane({ sessions });
-
-      const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
-      await waitForInputDialog();
-      await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
-
-      result.sessions = [];
-      catalogWrite.resolve("completed");
-      await vi.waitFor(() =>
-        expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+      await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
+      expect(patch).toHaveBeenCalledWith(
+        session.key,
+        {
+          category: "Projects",
+          sidebarRoot: true,
+          expectedArchived: true,
+          expectedSidebarParentKey: field === "sidebarParentKey" ? parent : null,
+          expectedCategory: null,
+          expectedSidebarRoot: false,
+        },
+        expect.anything(),
       );
-      expect((await waitForInputDialog()).value).toBe("Projects");
-      document.body
-        .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
-        ?.click();
-      await pending;
-
-      expect(patch).not.toHaveBeenCalled();
-      expect(showToast).toHaveBeenCalledWith({
-        severity: "error",
-        message: t("sessionsView.newGroupMoveSkipped"),
-      });
-    } finally {
-      document.body.replaceChildren();
-      restoreDialogPolyfill();
-    }
-  });
+    },
+  );
 
   it("skips a no-ID group move after its row was removed", async () => {
     const patch = vi.fn(async () => ({}));

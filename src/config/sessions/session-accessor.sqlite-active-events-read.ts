@@ -15,6 +15,7 @@ import {
 import {
   hasOversizedVisibleMessages,
   iterateVisibleMessageMetadata,
+  readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
@@ -23,7 +24,12 @@ import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visi
 
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: {
+    maxBytes: number;
+    maxLines: number;
+    maxMessages: number;
+    sinceUsageBoundary?: boolean;
+  },
 ): SessionTranscriptMessageEventPage {
   const visible = resolveVisibleMessagePositions(projection);
   const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
@@ -45,9 +51,17 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
     visible.total,
     "desc",
   );
+  // History keeps compacted messages. Status clears usage at each boundary, so stop
+  // before decoding any messages at or before the last reset or compaction.
+  const boundary = options.sinceUsageBoundary
+    ? readLatestUsageBoundaryPosition(projection)
+    : undefined;
   let selectedStart = visible.total;
   let bytes = 0;
   for (const row of candidates) {
+    if (boundary !== undefined && row.active_position <= boundary) {
+      break;
+    }
     if (selectedStart < visible.total && bytes + row.serialized_bytes > maxBytes) {
       break;
     }

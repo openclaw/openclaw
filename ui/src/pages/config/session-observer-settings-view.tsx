@@ -14,7 +14,7 @@ import {
 } from "solid-js";
 import { dedupeByKey } from "../../../../src/shared/dedupe-by-key.js";
 import type { ModelCatalogEntry } from "../../api/types.ts";
-import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { MIN_WINDOWED_MODELS, ModelPicker } from "../../components/solid/model-picker.tsx";
 import {
   SettingsLoadingSkeleton,
   SettingsRow,
@@ -48,7 +48,7 @@ function resolvedModelLabel(status: ConfigProps["sessionObserverResolvedModel"])
   );
 }
 
-function modelOptions(models: readonly ModelCatalogEntry[]) {
+function modelOptions(models: readonly ModelCatalogEntry[], disabled: boolean) {
   return dedupeByKey(
     models
       .filter((model) => model.available !== false)
@@ -58,6 +58,7 @@ function modelOptions(models: readonly ModelCatalogEntry[]) {
           : `${model.provider}/${model.id}`,
         label: model.name || model.id,
         provider: model.provider,
+        disabled,
       })),
     (model) => model.value,
   ).toSorted((a, b) => a.label.localeCompare(b.label));
@@ -242,25 +243,17 @@ function SessionObserverModelPicker(props: {
   resolved: JSX.Element;
 }) {
   const selected = () => (props.value === undefined ? AUTO_VALUE : props.value);
+  const catalog = createMemo(() => modelOptions(props.models, props.unavailable));
   const options = createMemo(() => {
-    const catalog = modelOptions(props.models);
-    const result = [
+    const value = selected();
+    const missing =
+      value !== AUTO_VALUE && value !== "" && !catalog().some((option) => option.value === value);
+    return [
       { value: AUTO_VALUE, label: t("configView.sessionObserver.auto") },
       { value: "", label: t("configView.sessionObserver.disabled") },
-      ...(selected() !== AUTO_VALUE &&
-      selected() !== "" &&
-      !catalog.some((option) => option.value === selected())
-        ? [
-            {
-              value: selected(),
-              label: selected(),
-              disabled: props.unavailable,
-            },
-          ]
-        : []),
-      ...catalog.map((option) => Object.assign({}, option, { disabled: props.unavailable })),
+      ...(missing ? [{ value, label: value, disabled: props.unavailable }] : []),
+      ...catalog(),
     ];
-    return result;
   });
 
   return (
@@ -283,6 +276,7 @@ function SessionObserverModelPicker(props: {
       controlPending={props.pending}
       control={
         <ModelPicker
+          windowed={catalog().length >= MIN_WINDOWED_MODELS}
           label={t("configView.sessionObserver.modelPicker")}
           value={selected()}
           options={options()}

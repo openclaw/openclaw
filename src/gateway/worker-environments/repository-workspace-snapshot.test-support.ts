@@ -11,7 +11,6 @@ import { getSessionRepositoryWorkspaceStore } from "../../state/session-reposito
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createWorkerPlacementNodeWorkspaceBindingResolver } from "../server-worker-placement-session-target.js";
 import { hashWorkerCredential } from "./credential.js";
-import { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import { createNodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import { startNodeWorkspaceTransferTestServer } from "./node-workspace-transfer.test-support.js";
@@ -35,7 +34,7 @@ import { requireWorkspaceResultGit } from "./workspace-result-git.js";
 export async function openRepositoryCaptureTransport(
   wire: Awaited<ReturnType<typeof openDiskCleanupTransport>>,
   retained = false,
-  executionMode: "worker-turn" | "remote-exec" = "worker-turn",
+  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
 ) {
   const assertCurrent = () => {};
   const records = await createWorkerEnvironmentStore({ database });
@@ -152,8 +151,6 @@ export async function openRepositoryCaptureTransport(
     listEnvironments: records.list,
     getTransport: () => wire.transport,
     workspaceTransfer: transfer,
-    launchNodeWorker: createNodeWorkerLaunchAdapter({ getTransport: () => wire.transport }).launch,
-    validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
   });
   const preparation = {
     beforeBuild: async () => {},

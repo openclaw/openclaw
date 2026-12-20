@@ -5,7 +5,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { promiseHooks } from "node:v8";
 import type { wrapGuardedBodyStream as Wrap } from "../../src/infra/net/guarded-body-stream.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "cpu";
 assert(["cpu", "allocation", "promises"].includes(mode));
@@ -83,8 +83,7 @@ await setImmediate();
 observer.disconnect();
 let allocatedBytes: number | undefined;
 if (mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

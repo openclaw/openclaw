@@ -35,7 +35,7 @@ import {
 import {
   applyOllamaSetupLimits,
   buildOllamaModelsConfig,
-  createOllamaSetupModelLookup,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
   mergeUniqueModelNames,
@@ -143,7 +143,7 @@ function applyOllamaProviderConfig(
       ? existing
       : undefined;
   const providerMaxTokens = current?.maxTokens;
-  const configuredModel = createOllamaSetupModelLookup(current?.models ?? [], baseUrl);
+  const configuredModel = createOllamaModelLookup(current?.models ?? [], baseUrl);
   return {
     ...cfg,
     models: {
@@ -160,7 +160,8 @@ function applyOllamaProviderConfig(
           ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
           models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) =>
             applyOllamaSetupLimits(model, baseUrl, {
-              configuredMaxTokens: configuredModel(model.id)?.maxTokens,
+              configuredModel: configuredModel(model.id),
+              providerApi: current?.api,
               providerMaxTokens,
             }),
           ),

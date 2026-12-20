@@ -1571,7 +1571,6 @@ if (scenario !== "plugins.reload") {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
 }
@@ -4306,6 +4305,23 @@ function validateDashboardRpc(method: string, result: unknown) {
     throw new Error(`${method} did not return the expected synthetic dashboard data`);
   }
 }
+class RpcResponseError extends Error {
+  readonly error: unknown;
+
+  constructor(method: string, error: unknown) {
+    super(`${method}: ${JSON.stringify(error)}`);
+    this.error = error;
+  }
+
+  retryAfterMs(): number | undefined {
+    if (!isRecord(this.error) || this.error.code !== "UNAVAILABLE" || !this.error.retryable) {
+      return undefined;
+    }
+    const hint = this.error.retryAfterMs;
+    return typeof hint === "number" && Number.isFinite(hint) && hint > 0 ? hint : 250;
+  }
+}
+
 async function rpc(
   client: ReturnType<typeof createGatewayWsClient>,
   method: string,
@@ -4331,7 +4347,7 @@ async function rpc(
   recordTeamStressRpc(method, rpcDurationMs, response.ok);
   assertGatewayAlive();
   if (!response.ok) {
-    throw new Error(`${method}: ${JSON.stringify(response.error)}`);
+    throw new RpcResponseError(method, response.error);
   }
   if (
     method === "chat.send" &&
@@ -4620,7 +4636,17 @@ async function finishStressSubagent(
   let childCompleted = false;
   while (performance.now() - started < 180_000) {
     assertGatewayAlive();
-    const history = await rpc(client, "chat.history", { sessionKey: stressParentKey, limit: 100 });
+    let history: unknown;
+    try {
+      history = await rpc(client, "chat.history", { sessionKey: stressParentKey, limit: 100 });
+    } catch (error) {
+      const retryAfterMs = error instanceof RpcResponseError ? error.retryAfterMs() : undefined;
+      if (retryAfterMs === undefined) {
+        throw error;
+      }
+      await delay(retryAfterMs);
+      continue;
+    }
     if (!isRecord(history) || !Array.isArray(history.messages)) {
       throw new Error("stress subagent parent history is missing");
     }

@@ -182,26 +182,27 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       extensionFactories,
     });
     await resourceLoader.reload();
-    const createCustomTools = () =>
-      toToolDefinitions(
-        // A fallback can select a tool-free model before the transcript records a model change.
-        // Restore the prior prefix only when this model can accept its tool schemas.
-        supportsModelTools(effectiveModel)
-          ? (readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch]()) ??
-              effectiveTools)
-          : [],
-        {
-          agentId: sessionAgentId,
-          config: params.config,
-          cwd: effectiveCwd,
-          sessionKey: sandboxSessionKey,
-          sessionId: params.sessionId,
-          runId: params.runId,
-          channelId: params.currentChannelId,
-        },
-        undefined,
-      );
-    const customTools = createCustomTools();
+    // A failed primary can persist a prefix before the fallback records a model change.
+    const sentTools = supportsModelTools(effectiveModel)
+      ? readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch](), {
+          provider,
+          modelId,
+          model: effectiveModel,
+        })
+      : [];
+    const customTools = toToolDefinitions(
+      sentTools ?? effectiveTools,
+      {
+        agentId: sessionAgentId,
+        config: params.config,
+        cwd: effectiveCwd,
+        sessionKey: sandboxSessionKey,
+        sessionId: params.sessionId,
+        runId: params.runId,
+        channelId: params.currentChannelId,
+      },
+      undefined,
+    );
 
     while (true) {
       attemptedThinking.add(thinkLevel);
@@ -242,6 +243,11 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             }),
           assertActive,
         );
+        // Keep registered tools available to recovery hooks. A cold summary with
+        // no matching prefix must not spend its history budget on the deferred registry.
+        if (sentTools === undefined) {
+          session.setActiveToolsByName([]);
+        }
         session.setBaseSystemPrompt(systemPromptText.trim());
         const {
           session: streamSession,

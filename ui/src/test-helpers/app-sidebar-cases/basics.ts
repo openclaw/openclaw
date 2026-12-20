@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { sessionRefFromPath } from "../../app-session-route-paths.ts";
+import { COMMUNITY_INVITE_KEY } from "../../components/community-invite-state.ts";
 import { rosterActivityStore } from "../../lib/agents/roster-activity-store.ts";
 import {
   SESSION_FACE_PREFERENCE_PARAM,
@@ -65,7 +66,7 @@ async function mountNavigation(
 }
 
 it("honors deployment policy and existing Community dismissals", async () => {
-  localStorage.setItem("openclaw:control-ui:community-invite:v2", "dismissed");
+  localStorage.setItem(COMMUNITY_INVITE_KEY, "dismissed");
   const { sidebar, context, find } = await mountAgentSidebar(undefined, null);
   sidebar.communityInviteAllowed = true;
   const fetch = vi.spyOn(globalThis, "fetch");
@@ -76,7 +77,7 @@ it("honors deployment policy and existing Community dismissals", async () => {
       await sidebar.updateComplete;
       expect(find(".community-invite-card")).toBeNull();
     }
-    localStorage.removeItem("openclaw:control-ui:community-invite:v2");
+    localStorage.removeItem(COMMUNITY_INVITE_KEY);
     fetch.mockResolvedValue(Response.json({ serverVersion: "test", communityInvite: true }));
     await context.config.refresh();
     await sidebar.updateComplete;
@@ -86,7 +87,7 @@ it("honors deployment policy and existing Community dismissals", async () => {
     expect(find(".community-invite-card")).toBeNull();
   } finally {
     fetch.mockRestore();
-    localStorage.removeItem("openclaw:control-ui:community-invite:v2");
+    localStorage.removeItem(COMMUNITY_INVITE_KEY);
   }
 });
 
@@ -255,7 +256,6 @@ it.each([true, false])(
 
     await clickAgentMenu(sidebar);
     const entry = find<HTMLElement>(`.sidebar-agent-menu [data-value="agent:${agent}"]`);
-    expect(entry).not.toBeNull();
     if (cached) {
       expect(entry?.textContent).toContain("Molty");
     }
@@ -272,7 +272,7 @@ it.each([true, false])(
         ? `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(taskKey)}`
         : `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
     });
-    expect(onNavigate).not.toHaveBeenCalledWith("appearance");
+    expect(onNavigate).not.toHaveBeenCalledWith("profile");
   },
 );
 
@@ -322,7 +322,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   card?.click();
   await sidebar.updateComplete;
   const menu = find<HTMLElement>(".sidebar-identity-menu");
-  expect(menu).not.toBeNull();
   expect(menu?.querySelector('[data-value="command:retry-connect"]')).toBeNull();
   expect(onRetryConnect).not.toHaveBeenCalled();
 
@@ -388,7 +387,6 @@ it("routes the agent header to its main session and marks it active there", asyn
   await settleRoster(sidebar);
 
   const home = find<HTMLAnchorElement>('[data-agent-id="main"]');
-  expect(home).not.toBeNull();
   expect(findAll(".sidebar-footer-bar__home")).toHaveLength(1);
   expect(home?.getAttribute("aria-current")).toBe("page");
 

@@ -97,6 +97,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     | "sessionAgentId"
   > & {
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
+    recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
     getProviderRuntimeHandle: () => import("../../../plugins/provider-hook-runtime.js").ProviderRuntimePluginHandle;
   };
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
@@ -109,12 +110,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   visibleAllowedToolNames?: ReadonlySet<string>;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
-  readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
+  supportsTurnInstructionReferences?: boolean;
   modelToolsEnabled: boolean;
   skillsPrompt: string;
   codeModeActive?: boolean;
   codeModeShellAvailable?: () => boolean;
   getUsageRanking?: () => ToolUsageRankingSnapshot | undefined;
+  toolUsageRankingReady?: Promise<unknown>;
   webSearchUnconfigured?: () => boolean;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   toolSearchDirectoryEnabled: boolean;
@@ -187,6 +189,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     model: attempt.model,
     runtimeHandle: params.setup.getProviderRuntimeHandle(),
   });
+  const hasToolSearchDirectory = () =>
+    params.toolSearchDirectoryEnabled &&
+    Boolean(params.toolSearchCatalogRef?.current?.entries.length);
+  const usesToolDirectoryRanking = () => params.codeModeActive || hasToolSearchDirectory();
   const resolveToolSchemaDirectoryPrompt = () =>
     params.toolSchemaDirectoryPrompt?.() ??
     (params.codeModeActive
@@ -200,7 +206,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           params.toolSearchCatalogRef?.current?.entries ?? [],
           params.getUsageRanking?.(),
         )
-      : params.toolSearchDirectoryEnabled && params.toolSearchCatalogRef?.current?.entries.length
+      : hasToolSearchDirectory()
         ? buildToolSchemaDirectoryPrompt(
             {
               config: attempt.config,
@@ -226,6 +232,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     ? (await policyPreparation.reader?.readEntry(assertPreparationCurrent, "list"))?.entry
     : undefined;
   phases.mark("attempt.system-prompt.runtime-and-references");
+  const runtimeStartedAt = Date.now();
   const [{ runtimeChannel, runtimeCapabilities, ...runtimePrompt }, openClawReferences] =
     await settleCurrentReadPreparations([
       resolveAgentRuntimePrompt({
@@ -267,6 +274,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           moduleUrl: import.meta.url,
         }),
     ] as const);
+  params.setup.recordPrepWait?.("system-prompt.runtime-and-references", runtimeStartedAt);
   const promptDeliveryFacts = {
     config: attempt.config,
     sessionKey: attempt.sessionKey,
@@ -366,6 +374,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     return { preparedMemoryPrompt, preparedWatchedSessions };
   };
   phases.mark("attempt.system-prompt.context");
+  const contextStartedAt = Date.now();
   const activeProjectKeys = attempt.preparedModelRuntime?.activeProjectKeys ?? [];
   const projectMemoryBudget = attempt.projectMemoryBudget ?? new ProjectMemoryBudget();
   const [
@@ -405,16 +414,22 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     attempt.preparedTtsPreferences ??
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
+  params.setup.recordPrepWait?.("system-prompt.context", contextStartedAt);
   let currentWatchedSessions = preparedWatchedSessions;
-  phases.mark("attempt.system-prompt.transcript-inputs");
-  const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
+  if (params.toolUsageRankingReady && usesToolDirectoryRanking()) {
+    phases.mark("attempt.system-prompt.usage-ranking");
+    const rankingStartedAt = Date.now();
+    await params.toolUsageRankingReady;
+    params.setup.recordPrepWait?.("system-prompt.usage-ranking", rankingStartedAt);
+  }
   const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
+  const renderStartedAt = Date.now();
   const extraPrompt = splitExtraSystemPrompt(attempt);
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
-      ? [buildCurrentTurnInstructions(extraPrompt.turn, supportsTurnInstructionReferences)]
+      ? [buildCurrentTurnInstructions(extraPrompt.turn, params.supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     await withSubagentStandingInstructions({
@@ -490,6 +505,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);
+  params.setup.recordPrepWait?.("system-prompt.render", renderStartedAt);
   let currentTurnEnvironment = attemptSystemPrompt.turnEnvironment;
   assertPreparationCurrent();
   phases.mark("attempt.system-prompt.report");
@@ -528,7 +544,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       capabilities: [...readPromptCapabilities()].sort(),
       catalogEntries: params.toolSearchCatalogRef?.current?.entries,
       permissionChanged,
-      usageRanking: params.getUsageRanking?.(),
+      usageRanking: usesToolDirectoryRanking() ? params.getUsageRanking?.() : undefined,
     };
   };
   const transforms: Array<(prompt: string) => string> = [];

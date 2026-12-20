@@ -1,4 +1,4 @@
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { t } from "../../i18n/index.ts";
@@ -7,14 +7,17 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { createPageRequestDelay } from "../../lib/page-request.ts";
-import type { BrowserRequestClient } from "./browser-client.ts";
+import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
 import {
   BrowserTextInsertionError,
   closeBrowserTab,
+  finishBrowserLogin,
   focusBrowserTab,
   goBrowserHistory,
+  hasBrowserErrorCode,
   isBrowserEvaluateDisabledError,
   isBrowserNavigationBlockedError,
+  muteBrowserTab,
   navigateBrowser,
   openBrowserTab,
   requestBrowserOperatorControl,
@@ -37,7 +40,7 @@ import {
 } from "./browser-panel-state.ts";
 import { BrowserPanelStream } from "./browser-panel-stream.ts";
 import { BrowserPanelViewportOwner } from "./browser-panel-viewport-owner.ts";
-import { browserRouteKey, type BrowserRoute } from "./browser-target.ts";
+import { browserRouteKey, browserTabKey, type BrowserRoute } from "./browser-target.ts";
 import {
   normalizeBrowserUrlDraft,
   normalizeChromePageUrlDraft,
@@ -72,8 +75,24 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     get stream(): BrowserPanelStream {
       return stream;
     },
+    handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
+      if (event === "plugin.browser.login_view_changed" && payload === host.sessionKey) {
+        panel.setState("noticeText", null);
+        panel.checkLogin(true);
+        void panel.refreshAll();
+      }
+      if (event === "plugin.browser.login_ended" && typeof payload === "string") {
+        control.loginEnded(payload);
+        if (panel.tabs.some((tab) => tab.urlUnavailableReason === "private")) {
+          void panel.refreshAll();
+        }
+      }
+    },
+
     suspendView(): void {
       pendingCloses.clear();
+      control.invalidateProbe();
+      panel.setState("login", null);
       native.cancelCapture();
       native.presentation.hide();
       input.resetCaptureState();
@@ -108,6 +127,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (key === "view" && panel.view) {
         viewport.captured();
       }
+      if (key === "controlling" && !value && panel.login && !panel.loginTab) {
+        panel.checkLogin(true);
+      }
       notify();
       if (key === "activeTargetId" || key === "mode") {
         native.presentation.update();
@@ -128,6 +150,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const reason = panel.tabs.find(
         (tab) => tab.id === panel.activeTargetId,
       )?.urlUnavailableReason;
+      if (reason === "private") {
+        return t("browser.privateView");
+      }
       return reason
         ? t(
             reason === "navigation_blocked"
@@ -152,6 +177,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
 
     resetBrowserState(): void {
       pendingCloses.clear();
+      panel.setState("login", null);
       invalidateViewOperations();
       panel.setState("running", null);
       panel.setState("canAutoResizeViewport", false);
@@ -268,8 +294,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active) {
-          control.probe(client);
+        if (active || panel.login) {
+          control.probe(client, Boolean(panel.login));
         }
         panel.setState(
           "tabs",
@@ -300,6 +326,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       } catch (error) {
         if (current() && !errorFromAction && !duringClose && pendingCloses.size === 0) {
           panel.reportError(error);
+          panel.checkLogin();
         }
       } finally {
         if (invocation.isCurrent() && !native.activeTab) {
@@ -528,6 +555,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       if (route && browserRouteKey(operations.route) !== browserRouteKey(route)) {
+        if (panel.controlling && options?.focusBrowserTab === false) {
+          return;
+        }
         const controlledClient = panel.controlling ? operations.captureClient() : null;
         if (controlledClient) {
           void requestBrowserOperatorControl(controlledClient, "release").catch(() => {});
@@ -555,6 +585,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
+        let missing = false;
         if (route) {
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
@@ -565,22 +596,33 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           const selected = panel.tabs.find(
             (tab) => tab.id === targetId || tab.targetId === targetId,
           );
+          if (refreshed === "accepted" && !selected && panel.login?.tab.targetId === targetId) {
+            const previousTab = panel.tabs.find((tab) => tab.id === previous.targetId);
+            panel.setState("activeTargetId", previousTab?.id ?? null);
+            if (previousTab) {
+              await panel.refreshView(previousTab.id, epoch);
+            } else {
+              panel.setState("loading", false);
+            }
+            return;
+          }
           panel.setState(
             "activeTargetId",
             panel.running === false ? null : (selected?.id ?? targetId),
           );
-          if (refreshed === "accepted" && panel.running !== false && !selected) {
-            throw new Error(t("browser.tabUnavailable"));
-          }
-          if (panel.clearUnavailableView()) {
-            return;
-          }
+          missing = refreshed === "accepted" && !selected;
         }
         const selectedTargetId = panel.activeTargetId;
         if (!selectedTargetId) {
           return;
         }
         control.probe(actionClient);
+        if (missing) {
+          throw new Error(t("browser.tabUnavailable"));
+        }
+        if (route && panel.clearUnavailableView()) {
+          return;
+        }
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
         }
@@ -610,6 +652,30 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
+    refreshTabAudio(client: BrowserRequestClient): void {
+      void snapshots.refreshTabs(client, () => operations.captureClient() === client);
+    },
+
+    muteTab: async (targetId: string, muted: boolean): Promise<void> => {
+      await panel.runAction(async (client) => {
+        const audio = await muteBrowserTab(client, targetId, muted);
+        if (operations.captureClient() === client) {
+          if (!audio) {
+            panel.setState("errorText", t("browser.errors.audioFailed"));
+            panel.refreshTabAudio(client);
+            return;
+          }
+          if (panel.tabs.some((tab) => tab.id === panel.activeTargetId)) {
+            operations.invalidateSnapshots();
+          }
+          panel.setState(
+            "tabs",
+            panel.tabs.map((tab) => (tab.targetId === targetId ? { ...tab, ...audio } : tab)),
+          );
+        }
+      }, false);
+    },
+
     async closeTab(targetId: string): Promise<boolean | "verified"> {
       if (host.fixedTab) {
         return false;
@@ -619,6 +685,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       let outcome: boolean | "verified" = false;
       await panel.runAction(async (client) => {
+        const closing = panel.tabs.find((tab) => tab.id === targetId)?.targetId ?? targetId;
         const close = closeBrowserTab(client, targetId);
         pendingCloses.add(close);
         const current = () =>
@@ -640,6 +707,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         if (!outcome) {
           return;
+        }
+        if (panel.login?.tab.targetId === closing) {
+          panel.setState("login", null);
+          panel.checkLogin();
         }
         operations.forgetNavigation(client, targetId);
         operations.invalidateSnapshots();
@@ -687,6 +758,78 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }, false);
       await host.updateComplete;
       return pendingCloses.size === 0 && outcome;
+    },
+
+    checkLogin(reopen = false): void {
+      const client = operations.captureClient();
+      if (client && host.sessionKey && !host.dashboardTarget) {
+        if (reopen) {
+          control.invalidateProbe();
+        }
+        control.probe(client, true);
+      }
+    },
+
+    showLogin(request?: BrowserLogin, reveal = false): void {
+      const login =
+        request && host.fixedTab && browserTabKey(host.fixedTab) !== browserTabKey(request.tab)
+          ? undefined
+          : request;
+      if (
+        (!reveal && panel.login?.id === login?.id) ||
+        panel.login?.sending ||
+        !host.sessionKey ||
+        host.dashboardTarget
+      ) {
+        return;
+      }
+      if (login) {
+        const listed = panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
+        if (panel.mode !== "interact") {
+          panel.exitCaptureModes();
+        }
+        panel.setState("pendingNewTab", false);
+        void panel.selectTab(listed?.id ?? login.tab.targetId, listed ? undefined : login.tab, {
+          focusBrowserTab: false,
+        });
+      }
+      panel.setState("login", login ?? null);
+    },
+
+    get loginTab(): BrowserPanelState["tabs"][number] | undefined {
+      const targetId = panel.login?.tab.targetId;
+      return targetId ? panel.tabs.find((entry) => entry.targetId === targetId) : undefined;
+    },
+
+    async finishLogin(cancel: boolean): Promise<void> {
+      const login = panel.login;
+      const client = operations.captureClient();
+      if (!client || !login || login.sending || (!cancel && panel.controlling)) {
+        return;
+      }
+      const sending = { ...login, sending: true };
+      panel.setState("login", sending);
+      panel.setState("errorText", null);
+      try {
+        await finishBrowserLogin(client, login.id, cancel);
+        if (panel.login === sending) {
+          panel.setState("login", null);
+        }
+      } catch (error) {
+        if (panel.login === sending) {
+          if (hasBrowserErrorCode(error, "USER_HAS_CONTROL")) {
+            panel.setState("login", { ...login, releaseElsewhere: true });
+            return;
+          }
+          panel.setState("login", login);
+          panel.setState(
+            "errorText",
+            t(cancel ? "browser.signInNotifyFailed" : "browser.loginNotifyFailed"),
+          );
+          errorFromAction = true;
+          panel.checkLogin();
+        }
+      }
     },
 
     toggleControl(): void {

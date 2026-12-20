@@ -82,7 +82,9 @@ describe("handleBtwCommand", () => {
 
   it("shows the runtime's own reason when this chat's runtime cannot answer side questions", async () => {
     const reason = "/btw can't answer in this chat: its runtime does not support it.";
-    runSessionSideForkMock.mockRejectedValue(new SideQuestionUnavailableError(reason));
+    runSessionSideForkMock.mockRejectedValue(
+      new SideQuestionUnavailableError("runtime-unsupported", reason),
+    );
     expect(await run(activeParams())).toEqual({
       shouldContinue: false,
       reply: { text: reason, btw: { question: "what changed?" }, isError: true },

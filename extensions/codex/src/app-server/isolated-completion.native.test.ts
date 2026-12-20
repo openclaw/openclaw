@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { getChildLogger, resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { type ClientOptions, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it, vi } from "vitest";
@@ -102,6 +103,14 @@ it.skipIf(process.platform === "win32")(
   async (context) => {
     const dirs = useAutoCleanupTempDirTracker(context.onTestFinished);
     const root = await fs.realpath(dirs.make("codex-isolated-native-"));
+    const logFile = path.join(root, "gateway.log");
+    await fs.writeFile(logFile, "");
+    setLoggerOverride({ level: "info", consoleLevel: "silent", file: logFile });
+    getChildLogger();
+    context.onTestFinished(() => {
+      setLoggerOverride(null);
+      resetLogger();
+    });
     const native = await createCodexNativeTestState(root);
     const catalogPath = path.join(root, "models.json");
     await fs.writeFile(
@@ -216,7 +225,11 @@ it.skipIf(process.platform === "win32")(
         },
       },
     };
-    const request = { ...params, allowProcessReuse: true };
+    const request = {
+      ...params,
+      purpose: "session-activity-summary",
+      allowProcessReuse: true,
+    } as const;
     for (let index = 0; index < 5; index++) {
       let finished = false;
       const result = await runCodexIsolatedCompletion(
@@ -297,6 +310,25 @@ it.skipIf(process.platform === "win32")(
     await fs.appendFile(catalogPath, "\n");
     await runCodexIsolatedCompletion(request, options);
     expect(children).toHaveLength(starting + 5);
+    await expect
+      .poll(async () =>
+        (await fs.readFile(logFile, "utf8"))
+          .split("\n")
+          .map((line) =>
+            line
+              .match(/Codex bounded app-server started purpose=([\w-]+) admission=([\w-]+)/u)
+              ?.slice(1),
+          )
+          .filter(Boolean),
+      )
+      .toEqual([
+        ["session-activity-summary", "no-operator-authority"],
+        ["session-activity-summary", "operator"],
+        ["session-activity-summary", "operator"],
+        ["session-activity-summary", "no-operator-authority"],
+        ["session-activity-summary", "no-operator-authority"],
+        ["session-activity-summary", "no-operator-authority"],
+      ]);
     expect(transport.paths.length).toBeGreaterThan(0);
     for (const target of transport.paths) {
       expect(target).toMatch(/^(?:wss|https):\/\/api\.openai\.com\/v1\/responses$/);

@@ -10,21 +10,34 @@ title: "Nodes"
 doc-schema-version: 1
 ---
 
-A **node** is a companion device (macOS/iOS/watchOS/Android/headless) that connects to the Gateway with `role: "node"` and exposes a command surface (e.g. `camera.*`, `device.*`, `notifications.*`, `system.*`) via `node.invoke`. Most nodes use the Gateway WebSocket on the operator port. The optional direct Apple Watch node uses signed HTTPS polling on that same port because watchOS blocks generic low-level networking for ordinary apps. Protocol details: [Gateway protocol](/gateway/protocol).
+A **node** is a companion device (macOS/iOS/watchOS/Android/headless) that connects to the Gateway with `role: "node"` and exposes a command surface (e.g. `camera.*`, `device.*`, `notifications.*`, `system.*`) via `node.invoke`. Most nodes use the Gateway WebSocket on the operator port; the optional direct Apple Watch node uses signed HTTPS polling on that same port. Protocol details: [Gateway protocol](/gateway/protocol).
 
-macOS can also run in **node mode**: the menu bar app connects to the Gateway's
-WS server as one node (so `openclaw nodes …` works against this Mac). The app
-adds native widget-panel, camera, screen, notification, and computer-control commands
-to the same node-host command surface used by `openclaw node run`. Do not start a
-second CLI node on that Mac; the app runs the matching CLI node-host runtime as
-an internal worker and remains the sole Gateway connection and node identity.
-The app's **Instances** UI shows each device under a friendly hardware name; see
-[Device model database](/reference/device-models) for how Apple model
-identifiers are vendored and mapped.
+macOS can also run in **node mode**: the menu bar app connects to the Gateway as
+one node and adds native widget-panel, camera, screen, notification, and
+computer-control commands to the `openclaw node run` command surface. Do not
+start a second CLI node on that Mac; the app already runs one. The app's
+**Instances** UI shows devices by hardware name; see
+[Device model database](/reference/device-models).
 
 Nodes are **peripherals**, not gateways: they don't run the gateway service, and channel messages (Telegram, WhatsApp, etc.) land on the gateway, not on nodes.
 
 Troubleshooting runbook: [/nodes/troubleshooting](/nodes/troubleshooting)
+
+## Disable paired nodes
+
+Set `OPENCLAW_DISABLE_NODES=1` in the Gateway environment to refuse node connections,
+including Watch polling, and disable node commands and node-backed previews. This
+boolean defaults to `false`. Restart to apply the change. To restore nodes, unset
+it and restart. Reloading configuration does not change this setting.
+
+Local chat, terminal, Gateway Systems history, paired device records, and Gateway-host
+[Portals](/gateway/portals) remain available. Session previews (`portal.session.*`)
+require both nodes and Portals. Clients and plugins may still display unavailable controls.
+
+The Gateway pauses node-backed worker reservations and won't wake suspended workers.
+Unused reserves still retire when demand expires or you reduce capacity. You can
+suspend or release workers. Disabling nodes doesn't stop running workers or end
+provider billing.
 
 ## Node pages
 
@@ -63,7 +76,7 @@ Node capabilities in depth:
 
 ## Where each section moved
 
-Every anchor this page used to publish still resolves here. Each entry below carries the original anchor and links to its new home.
+Old links to sections of this page land here and point to the new page.
 
 **[Node pairing and status](/nodes/pairing-and-status)**
 
