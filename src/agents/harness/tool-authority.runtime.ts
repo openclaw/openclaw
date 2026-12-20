@@ -252,12 +252,13 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     internal.bindWatchdogAttempt?.(watchdogAttempt);
   }
   const { hostCapabilities, userTurnTranscriptRecorder } = attempt;
-  let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, {
+  const preparedAttempt = {
     ...attempt,
     abortSignal,
     replyOperation: turn,
     toolAuthorityFingerprint: fingerprint,
-  });
+  };
+  let executeAttempt: (() => Promise<T>) | undefined = run.bind(undefined, preparedAttempt);
   const runPrepared = () =>
     withSessionTranscriptQuestionAnswers(
       userTurnTranscriptRecorder,
@@ -309,8 +310,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
         sessionKey,
         operationalRunInstance: instance,
         personalToolParticipants,
-        webchatMcpRequester: captureRunMcpRequester({
-          ...attempt,
+        webchatMcpRequester: captureRunMcpRequester(preparedAttempt, {
           operatorAuthority,
           assertActive: assertReplyActive,
           participants: operation?.personalToolParticipants,

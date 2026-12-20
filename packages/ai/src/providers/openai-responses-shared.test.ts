@@ -440,6 +440,27 @@ describe("convertResponsesMessages", () => {
     expect(replayMessages([retired, ...messages]).slice(1)).toEqual(input);
   });
 
+  it("does not replay the display-only parent tool call link", () => {
+    const input = replayMessages([
+      assistant(
+        [
+          {
+            type: "toolCall",
+            id: "call_child|fc_child",
+            name: "probe",
+            arguments: {},
+            parentToolCallId: "call_script",
+          },
+        ],
+        { stopReason: "toolUse", timestamp: 2 },
+      ),
+      makeTextToolResult("call_child|fc_child", "probe", "ok", false, 3),
+    ]);
+
+    expect(input).toContainEqual(expect.objectContaining({ type: "function_call", name: "probe" }));
+    expect(JSON.stringify(input)).not.toMatch(/parentToolCallId|call_script/u);
+  });
+
   it("keeps the early turn identity when a response ID arrives later", () => {
     const early = assistant([text("Working")], { turnId: "turn_early", timestamp: 2 });
     expect(replayMessages([{ ...early, responseId: "resp_late" }])).toEqual(

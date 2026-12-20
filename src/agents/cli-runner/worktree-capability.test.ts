@@ -37,7 +37,7 @@ async function fixture(scopes = ["operator.write"], stateInsideRepository = fals
   context.backendResolved.pluginId = "anthropic";
   const controller = new AbortController();
   const makeCapability = () => prepareCliWorktreeCapability({ context, signal: controller.signal });
-  return { root, repo, context, admission, controller, makeCapability };
+  return { root, repo, context, admission, makeCapability };
 }
 
 it("uses an unattended task's admitted authority and preserves dirty or foreign work", async () => {

@@ -9,6 +9,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import {
@@ -178,6 +179,18 @@ it.each(["canonical", "projection"] as const)(
 );
 
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
+
+it("cleans checkout files with the enclosing projection staging directory", async () => {
+  const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
+  const projection = await prepare();
+  const parent = path.dirname(projection);
+  const stagingRemovals = remove.mock.calls
+    .map(([destination]) => destination)
+    .filter((destination) => destination.startsWith(path.join(parent, ".prepare-")));
+  expect(stagingRemovals.map(path.dirname)).toEqual([parent]);
+  expect((await fs.readdir(parent)).filter((entry) => entry.startsWith(".prepare-"))).toEqual([]);
+  await expectText(projection, "source.txt", "original\n");
+});
 
 it("isolates cold capacity", ({ signal }) => proveColdPreparationCapacityIsolation(owner, signal));
 

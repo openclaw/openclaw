@@ -672,6 +672,7 @@ function prepareStream(
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,
+    supportsQueueMessageAudio: input.supportsNativeAudio,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     get terminalReplyExpectation() {
       return resolveReplyExpectation(attempt);

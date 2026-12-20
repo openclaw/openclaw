@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
 import { resolveAccountEntry } from "../routing/account-lookup.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
@@ -198,6 +199,7 @@ function captureLinkedOperatorAdmin(
   linked: UserChannelIdentityAuthorityFacts,
   isIdentityCurrent: (cfg?: OpenClawConfig) => boolean,
   requireAdmin = true,
+  grant?: GatewayAccessGrantRef,
 ) {
   const identity = captureLinkedOperatorAdminIdentity(cfg, linked, isIdentityCurrent, requireAdmin);
   if (!identity) {
@@ -211,6 +213,7 @@ function captureLinkedOperatorAdmin(
         isCurrent: () => isIdentityCurrent(cfg),
       },
       cfg,
+      { grant },
     );
     let current = true;
     const isCurrent = (currentCfg: OpenClawConfig) => {
@@ -257,6 +260,7 @@ async function prepareChannelOperatorIdentity(
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
   stateOptions: OpenClawStateDatabaseOptions,
   requireAdmin: boolean,
+  grant?: GatewayAccessGrantRef,
 ) {
   if (
     !isNamedOperatorRoleEnforcementEnabled(cfg) &&
@@ -284,7 +288,7 @@ async function prepareChannelOperatorIdentity(
   }
   const linked = prepared.linked;
   const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
-  const captured = captureLinkedOperatorAdmin(cfg, linked, prepared.isCurrent, requireAdmin);
+  const captured = captureLinkedOperatorAdmin(cfg, linked, prepared.isCurrent, requireAdmin, grant);
   if (requireAdmin) {
     if (!captured || typeof captured === "string") {
       return UNLINKED;
@@ -344,8 +348,9 @@ export function prepareChannelOperatorAuthority(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
   stateOptions: OpenClawStateDatabaseOptions = {},
+  grant?: GatewayAccessGrantRef,
 ) {
-  return prepareChannelOperatorIdentity(cfg, input, stateOptions, false);
+  return prepareChannelOperatorIdentity(cfg, input, stateOptions, false, grant);
 }
 
 export async function prepareChannelOperatorAdmin(

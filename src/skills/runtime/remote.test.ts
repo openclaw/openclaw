@@ -21,6 +21,7 @@ vi.mock("../../infra/device-pairing-node-facts.js", async (importOriginal) => {
   return { ...actual, updatePairedNodeBins: vi.fn(async () => true) };
 });
 
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import {
   getRemoteSkillEligibility,
   recordRemoteNodeBins,
@@ -36,7 +37,7 @@ const recordMac = (
   nodeId: string,
   info: Omit<Parameters<typeof recordRemoteNodeInfo>[0], "nodeId" | "platform" | "commands"> & {
     commands?: string[];
-  } = {},
+  },
 ) => recordRemoteNodeInfo({ nodeId, platform: "darwin", commands: ["system.run"], ...info });
 const cleanups: (() => void)[] = [];
 function newNode() {
@@ -376,12 +377,10 @@ describe("skills-remote", () => {
 
         if (change === "replacement") {
           expect(remote.invoke).toHaveBeenCalledOnce();
-          expect(remote.invoke).toHaveBeenCalledWith(
-            expect.objectContaining({
-              command: "system.which",
-              expectedPairingGeneration: "generation-current",
-            }),
-          );
+          expectPartialCall(remote.invoke, {
+            command: "system.which",
+            expectedPairingGeneration: "generation-current",
+          });
         } else {
           expect(remote.invoke).not.toHaveBeenCalled();
           expect(getRemoteSkillEligibility()?.hasBin(remote.bin) ?? false).toBe(false);
@@ -529,13 +528,11 @@ describe("skills-remote", () => {
     await vi.advanceTimersByTimeAsync(1);
     await Promise.all([connectRefresh, approvalRefresh]);
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nodeId,
-        command: "system.which",
-        expectedPairingGeneration: TEST_PAIRING_GENERATION,
-      }),
-    );
+    expectPartialCall(invoke, {
+      nodeId,
+      command: "system.which",
+      expectedPairingGeneration: TEST_PAIRING_GENERATION,
+    });
   });
 
   it("records bins from system.which object-map responses", async () => {

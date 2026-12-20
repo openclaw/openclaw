@@ -2,10 +2,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  gatewayRequestError,
+  retryableGatewayError,
+} from "../../test-helpers/gateway-errors.test-support.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
 import {
@@ -32,6 +36,65 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
+  it("keeps the chat stream live and catches up the global roster after the reconnect reply", async () => {
+    const calls: string[] = [];
+    const h = coordinated((method) => {
+      calls.push(method);
+      return method === "sessions.list"
+        ? resultFor("main", 42)
+        : { subscribed: true, key: "agent:main:active" };
+    });
+    h.publish(false);
+    const release = holdReconnectReply(h.client, h.coordinator);
+    h.publish(true);
+    await h.sessions.subscribeMessages("agent:main:active");
+    expect(calls).toEqual(["sessions.messages.subscribe"]);
+    release();
+    await waitForFast(() => expect(h.sessions.state.result?.ts).toBe(42));
+    expect(calls).toEqual(["sessions.messages.subscribe", "sessions.subscribe", "sessions.list"]);
+  });
+
+  it("retires a held observer on disconnect even without a shared bootstrap queue", async () => {
+    const request = vi.fn(async (method: string) =>
+      method === "sessions.list" ? resultFor("main", 1) : { subscribed: true },
+    );
+    const client = createTestGatewayClient(request);
+    const { gateway, publish } = createGatewayHarness(client);
+    const { sessions } = ownRoster(gateway);
+    publish(false);
+    const release = holdReconnectReply(client);
+    publish(true);
+    await sessions.refresh({ agentId: "main", force: true });
+    expect(request.mock.calls).toHaveLength(1);
+    expect(request.mock.calls[0]?.[0]).toBe("sessions.list");
+    publish(false);
+    release();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("holds an observer retry until the foreground reply releases", async () => {
+    vi.useFakeTimers();
+    let subscriptions = 0;
+    const h = coordinated((method) => {
+      if (method === "sessions.subscribe" && ++subscriptions === 1) {
+        throw retryableGatewayError("Observer temporarily unavailable");
+      }
+      return method === "sessions.list" ? resultFor("main", 1) : { subscribed: true };
+    });
+    h.coordinator.setForegroundRoute(null);
+    h.publish(false);
+    h.publish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscriptions).toBe(1);
+    const release = holdReconnectReply(h.client, h.coordinator);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(subscriptions).toBe(1);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscriptions).toBe(2);
+  });
+
   it("omits key filters on a one-shot read without support", async () => {
     const request = vi.fn().mockResolvedValue(resultFor("main", 1));
     const { sessions } = rosterFixture(request);
@@ -178,9 +241,7 @@ describe("session roster refresh", () => {
     "keeps the %s startup retry alive past three minutes and cancels it on disposal",
     async (owner) => {
       vi.useFakeTimers();
-      const pending = new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Agent is preparing its database",
+      const pending = gatewayRequestError("UNAVAILABLE", "Agent is preparing its database", {
         retryable: true,
         retryAfterMs: 7_000,
         details: { code: "agent-database-inspection-pending", agentId: "main" },
@@ -224,9 +285,7 @@ describe("session roster refresh", () => {
         async (method) => {
           if (method === "sessions.subscribe") {
             if (++subscriptions === 1 && recover) {
-              throw new GatewayRequestError({
-                code: "UNAVAILABLE",
-                message: "observer unavailable",
+              throw gatewayRequestError("UNAVAILABLE", "observer unavailable", {
                 retryable: true,
                 retryAfterMs: 100,
               });

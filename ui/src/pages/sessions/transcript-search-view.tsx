@@ -232,7 +232,9 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
       ) : undefined}
       {resultState() && results().length === 0 && !resultState()?.indexing ? (
         <div class="sessions-transcript-search__empty" role="status">
-          {t("sessionsView.transcriptSearchEmpty")}
+          {resultState()?.truncated
+            ? t("sessionsView.transcriptSearchEmptyRecent")
+            : t("sessionsView.transcriptSearchEmpty")}
         </div>
       ) : undefined}
       {results().length > 0 ? (

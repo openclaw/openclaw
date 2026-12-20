@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { BrowserAnnotationEvent } from "./browser-annotation.ts";
 import type { BrowserPanelTab } from "./browser-client.ts";
@@ -198,9 +198,7 @@ describe("BrowserPanel tab and lifecycle ownership", () => {
       newTab: false,
     });
     navigation.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Navigation rejected",
+      gatewayRequestError("UNAVAILABLE", "Navigation rejected", {
         details: { reason: "navigation_blocked" },
       }),
     );

@@ -314,8 +314,20 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await setup(page);
       await selectChatLayoutAction(page, /^Swap /);
-      await page.locator('[data-panel-slot="dashboard"][data-region="main"]').waitFor();
+      const dashboard = page.locator('[data-panel-slot="dashboard"][data-region="main"]');
+      await dashboard.waitFor();
+      const details = await openChatDetails(page);
+      await expectBesidePanel(page, details);
+      await selectChatLayoutAction(page, "Expand Side panel");
+      await dashboard.waitFor({ state: "hidden" });
+      await expect.poll(() => details.isVisible()).toBe(false);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.fill("Keep this draft in the expanded chat.");
+      await selectChatLayoutAction(page, "Restore split");
+      await dashboard.waitFor();
+      expect(await details.isVisible()).toBe(false);
       await expectBesidePanel(page, await openChatDetails(page));
+      expect(await composer.inputValue()).toBe("Keep this draft in the expanded chat.");
       for (const side of ["Files", "Terminal", "Review"]) {
         await openChatSidePanelType(page, side);
         await expectBesidePanel(page, await openChatDetails(page));
