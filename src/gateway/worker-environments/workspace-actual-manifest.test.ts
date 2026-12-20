@@ -21,6 +21,21 @@ import { MAX_WORKSPACE_INVENTORY_TOTAL_BYTES } from "./workspace-inventory-limit
 import { sha256, workspaceFile } from "./workspace-manifest-fixtures.test-support.js";
 import { writeWorkspaceFiles } from "./workspace-sync-scripts.test-support.js";
 
+const mockState = vi.hoisted(() => ({
+  sha256FileCalls: 0,
+}));
+
+vi.mock("../../infra/directory-durability.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/directory-durability.js")>();
+  return {
+    ...actual,
+    sha256File: (...args: Parameters<typeof actual.sha256File>) => {
+      mockState.sha256FileCalls += 1;
+      return actual.sha256File(...args);
+    },
+  };
+});
+
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -751,4 +766,34 @@ it("hashes large inventories across parallel workers with exact digests, modes, 
     }),
   ).rejects.toThrow("eligible byte limit");
   expect(capacity.getSnapshot().active).toBe(0);
+});
+
+it("deduplicates reusable hard links without a caller hash memo", async () => {
+  const linkRoot = await fs.realpath(tempDirs.make("workspace-hardlink-no-memo-"));
+  const sharedContent = "shared-hardlink-no-memo\n";
+  const expectedSha = createHash("sha256").update(sharedContent).digest("hex");
+  const baseFile = path.join(linkRoot, "base.txt");
+  await fs.writeFile(baseFile, sharedContent);
+  for (let index = 0; index < 299; index++) {
+    await fs.link(baseFile, path.join(linkRoot, `link-${index}.txt`));
+  }
+  const realNow = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(realNow + 10_000);
+  const openSpy = vi.spyOn(fs, "open");
+  mockState.sha256FileCalls = 0;
+  const entries = new Map<string, string>();
+  await scanActualWorkspaceManifest({
+    root: linkRoot,
+    baseCommit: null,
+    onEntry(entry) {
+      if (entry.type === "file") {
+        entries.set(entry.path, entry.sha256);
+      }
+    },
+  });
+  expect(entries.size).toBe(300);
+  expect([...entries.values()].every((digest) => digest === expectedSha)).toBe(true);
+  // Only 1 unique file inode is hashed; all 300 paths are still opened and verified in-thread.
+  expect(openSpy).toHaveBeenCalledTimes(300);
+  expect(mockState.sha256FileCalls).toBe(1);
 });

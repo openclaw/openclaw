@@ -37,6 +37,7 @@ export type WorkspaceFileHashWorkerResult =
       sha256: string;
       identity: string;
       reusable: boolean;
+      memoHit: boolean;
     }
   | { kind: "byteLimit" };
 
@@ -130,6 +131,7 @@ export async function readWorkspaceFileSnapshotInHashWorker(params: {
   chunkBuffer: Buffer;
   getAbortState: () => WorkerHashAbortState;
   onIdentity: (identity: string, reusable: boolean) => void;
+  onMemoHit?: () => void;
 }): Promise<WorkspaceFileSnapshot | { type: "aborted" }> {
   const checkAbort = (): "continue" | "byteLimit" | "stop" => {
     const state = params.getAbortState();
@@ -168,7 +170,9 @@ export async function readWorkspaceFileSnapshotInHashWorker(params: {
     }
     let sha256 = plan.cachedSha256;
     let size = Number(before.size);
-    if (!sha256) {
+    if (sha256) {
+      params.onMemoHit?.();
+    } else {
       const hash = createHash("sha256");
       size = 0;
       for (;;) {
