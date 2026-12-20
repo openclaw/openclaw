@@ -280,7 +280,22 @@ export function installEmbeddedAttemptStreamGuards(
     },
     toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, toolCallGuard);
+  installStreamWrapper(
+    wrapStreamFnTrimToolCallNames,
+    liveAllowedToolNames,
+    shouldApplyReplayToolCallIdSanitizer(replayToolCallIdSanitizerDecision)
+      ? {
+          ...toolCallGuard,
+          replayToolCallIds: {
+            mode: replayToolCallIdSanitizerDecision.toolCallIdMode,
+            allowedToolNames: replayAllowedToolNames,
+            preserveNativeAnthropicToolUseIds: transcriptPolicy.preserveNativeAnthropicToolUseIds,
+            duplicateToolCallIdStyle: transcriptPolicy.duplicateToolCallIdStyle,
+            repairToolUseResultPairing: transcriptPolicy.repairToolUseResultPairing,
+          },
+        }
+      : toolCallGuard,
+  );
 
   if (
     shouldRepairMalformedToolCallArguments({

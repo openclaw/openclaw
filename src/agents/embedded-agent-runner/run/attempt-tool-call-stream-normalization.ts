@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { sha256HexPrefixCore } from "../../../infra/crypto-digest.js";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
-import type { StreamFn } from "../../runtime/index.js";
+import type { AgentMessage, StreamFn } from "../../runtime/index.js";
+import { sanitizeToolCallId } from "../../tool-call-id.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 import {
@@ -8,6 +10,7 @@ import {
   resolveToolCallName,
   type ToolCallGuard,
 } from "./attempt-tool-call-name-resolution.js";
+import { sanitizeReplayToolCallIdsForStream } from "./attempt-tool-call-replay-sanitization.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
 type UnknownToolLoopGuardState = {
@@ -40,13 +43,20 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName?: string): voi
 export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
+  guardOptions?: ToolCallGuard & {
+    unknownToolThreshold?: number;
+    replayToolCallIds?: Omit<
+      Parameters<typeof sanitizeReplayToolCallIdsForStream>[0],
+      "messages" | "preserveReplaySafeThinkingToolCallIds"
+    >;
+  },
 ): StreamFn {
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
     countedMessages: new WeakSet<object>(),
   };
   const seenToolCallIds = new Set<string>();
+  const replayIds = guardOptions?.replayToolCallIds;
   return (model, context, streamOptions) => {
     for (const message of context.messages ?? []) {
       if (message.role !== "assistant") {
@@ -55,6 +65,27 @@ export function wrapStreamFnTrimToolCallNames(
       for (const block of message.content) {
         if (isRunnerToolCallBlock(block) && typeof block.id === "string" && block.id.trim()) {
           seenToolCallIds.add(block.id.trim());
+        }
+      }
+    }
+    // Replayed history may store ids in their sanitized form; a raw id that collides
+    // with one in the route's replay representation would otherwise get two outgoing ids.
+    if (replayIds) {
+      for (const id of sanitizeReplayToolCallIdsForStream({
+        messages: (context.messages ?? []) as unknown as AgentMessage[],
+        mode: replayIds.mode,
+        allowedToolNames: replayIds.allowedToolNames,
+        preserveNativeAnthropicToolUseIds: replayIds.preserveNativeAnthropicToolUseIds,
+        duplicateToolCallIdStyle: replayIds.duplicateToolCallIdStyle,
+        repairToolUseResultPairing: replayIds.repairToolUseResultPairing,
+      }) as unknown as Array<{ role?: string; content?: unknown }>) {
+        if (id.role !== "assistant" || !Array.isArray(id.content)) {
+          continue;
+        }
+        for (const block of id.content) {
+          if (isRunnerToolCallBlock(block) && typeof block.id === "string" && block.id.trim()) {
+            seenToolCallIds.add(block.id.trim());
+          }
         }
       }
     }
@@ -138,7 +169,10 @@ export function wrapStreamFnTrimToolCallNames(
             continue;
           }
           const trimmedId = typeof block.id === "string" ? block.id.trim() : "";
-          if (trimmedId && !earlierToolCallIds.has(trimmedId) && !assignedIds.has(trimmedId)) {
+          // A reused id is judged in the route's replay form: the provider sees the
+          // sanitized id, so a raw id that sanitizes onto a replayed id is a duplicate.
+          const replayId = replayIds ? sanitizeToolCallId(trimmedId, replayIds.mode) : trimmedId;
+          if (trimmedId && !earlierToolCallIds.has(replayId) && !assignedIds.has(replayId)) {
             if (block.id !== trimmedId) {
               block.id = trimmedId;
             }
@@ -147,13 +181,20 @@ export function wrapStreamFnTrimToolCallNames(
           }
 
           let fallbackId = fallbackIdByContentIndex[contentIndex];
+          let attempt = 0;
           while (
             !fallbackId ||
             earlierToolCallIds.has(fallbackId) ||
             usedIds.has(fallbackId) ||
             assignedIds.has(fallbackId)
           ) {
-            fallbackId = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+            // A reused id needs the same fresh id whether it arrives live or after reload,
+            // so derive it from the raw id instead of a random value.
+            fallbackId =
+              replayIds && trimmedId
+                ? `call_${sha256HexPrefixCore(`${trimmedId}:reused:${attempt}`, 24)}`
+                : `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+            attempt += 1;
           }
           fallbackIdByContentIndex[contentIndex] = fallbackId;
           block.id = fallbackId;

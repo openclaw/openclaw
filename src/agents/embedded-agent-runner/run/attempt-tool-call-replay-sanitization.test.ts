@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as pairingFacts from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import * as pairing from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
+import type { StreamFn } from "../../runtime/index.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
@@ -13,6 +15,7 @@ import {
   shouldApplyReplayToolCallIdSanitizer,
   wrapStreamFnSanitizeMalformedToolCalls,
 } from "./attempt-tool-call-replay-sanitization.js";
+import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 
 type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 type ToolResultMessage = Extract<AgentMessage, { role: "toolResult" }>;
@@ -276,6 +279,65 @@ describe("sanitizeReplayToolCallIdsForStream", () => {
       toolName: "read",
       isError: false,
     });
+  });
+});
+
+describe("reused raw tool-call id replay", () => {
+  const rawId = "call-exec";
+  const replayToolCallIds = { mode: "strict", repairToolUseResultPairing: true } as const;
+  const model = makeProviderModelFixture({
+    api: "openai-completions",
+    provider: "localai",
+    id: "local-model",
+    baseUrl: "https://example.test",
+  });
+
+  function toolTurn(id: string): AgentMessage {
+    return {
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolUse", id, name: "exec", input: {} }],
+    } as unknown as AgentMessage;
+  }
+
+  // Runs one streamed tool-call response through the trim wrapper and returns the id
+  // the model output carries after ingestion normalization.
+  async function ingestStreamedId(history: AgentMessage[]): Promise<string> {
+    const base: StreamFn = () => {
+      const message = {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: rawId, name: "exec", arguments: {} }],
+      };
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "done", reason: "toolUse", message: message as never });
+      stream.end();
+      return stream;
+    };
+    const wrapped = wrapStreamFnTrimToolCallNames(base, undefined, { replayToolCallIds });
+    const stream = await wrapped(model, { messages: history } as never);
+    const result = (await stream.result()) as { content?: Array<{ type?: string; id?: string }> };
+    return result.content?.find((block) => block.type === "toolCall")?.id ?? "";
+  }
+
+  it("assigns one fresh id at ingestion so live continuation and reload replay the same id", async () => {
+    const storedTurn = toolTurn(rawId);
+    const storedResult = replayResult(rawId, "exec", "done", rawId);
+    const stored = [storedTurn, storedResult];
+    // Live continuation: stored history already carries the sanitized id.
+    const liveHistory = sanitizeReplayToolCallIdsForStream({
+      messages: stored,
+      mode: "strict",
+      repairToolUseResultPairing: true,
+    });
+    const liveNewId = await ingestStreamedId([...liveHistory]);
+    // After reload: the transcript holds the raw id twice.
+    const reloadNewId = await ingestStreamedId([...stored]);
+
+    expect(liveNewId).toBeTruthy();
+    expect(liveNewId).not.toBe(rawId);
+    expect(liveNewId).not.toBe("callexec");
+    expect(reloadNewId).toBe(liveNewId);
   });
 });
 
