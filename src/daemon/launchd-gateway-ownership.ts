@@ -21,8 +21,11 @@ import {
   resolveUserPath,
   withUserPathBaseDirectory,
 } from "../infra/home-dir.js";
+import { readPackageName } from "../infra/package-json.js";
+import { inspectNpmLauncher } from "../infra/update-npm-prefix.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { GATEWAY_SERVICE_KIND } from "./constants.js";
+import { resolveDurableLayout } from "./durable-service-entrypoint.js";
 import { hasGatewayServiceMarker } from "./inspect-markers.js";
 import { isGeneratedLaunchAgentEnvironmentWrapper } from "./launchd-env-wrapper.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
@@ -124,6 +127,15 @@ export async function resolveLaunchAgentStatePaths(env: GatewayServiceEnv) {
     }
   }
   const preserveInstallations: string[] = [];
+  const { layout, packageRoot: npmRoot } = resolveDurableLayout(env);
+  if ((await readPackageName(npmRoot)) === "openclaw") {
+    preserveInstallations.push(npmRoot);
+    const { launcher, launcherTarget } = await inspectNpmLauncher(layout);
+    const entry = await fs.realpath(path.join(npmRoot, "openclaw.mjs")).catch(ignoreMissingPath);
+    if (entry && launcherTarget === entry) {
+      entries.add(launcher);
+    }
+  }
   const cli = macosAppCliScripts(stateDir, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
   const bin = await resolveMacosAppCliBinDir({ root: cli.packageRoot, env });
   if (bin) {

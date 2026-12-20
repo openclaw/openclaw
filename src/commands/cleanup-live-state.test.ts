@@ -588,6 +588,17 @@ it.skipIf(process.platform === "win32")(
     await expect(fs.stat(plist)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readdir(dir)).toEqual(["my-wrapper.sh"]);
 
+    const npmRoot = "npm/lib/node_modules/openclaw";
+    await state.writeJson(`${npmRoot}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${npmRoot}/dist/index.js`, "gateway");
+    const executable = await state.writeText(`${npmRoot}/openclaw.mjs`, "cli");
+    const link = state.statePath("npm", "bin", "openclaw");
+    await fs.mkdir(path.dirname(link));
+    await fs.symlink(executable, link);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readFile(link, "utf8")).toBe("cli");
+    expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+
     const cli = macosAppCliScripts(state.stateDir, "default");
     const command = await state.writeText("bin/openclaw", cli.script);
     await fs.chmod(command, 0o755);
