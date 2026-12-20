@@ -275,6 +275,26 @@ it("reads one unread snapshot per chip scan and falls back only when missing", a
   check(undefined, true);
 });
 
+it("prefetches menu identities without reading the loaded identities", async () => {
+  const { sidebar } = await mountRoster();
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const { agentIdentity, agents } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+  const ensure = vi.spyOn(agentIdentity, "ensure");
+
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["main", "recent", "working"]);
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({ agents: [{ id: "work" }, { id: "main" }] });
+  ensure.mockClear();
+  owner.prepareRender();
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["work", "main"]);
+  expect(entries).not.toHaveBeenCalled();
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
 it("shares one unread snapshot across the open agent menu and chip", async () => {
   const { sidebar, sessions } = await mount([session("ordinary")]);
   const owner = getAppSidebarOwner(sidebar.hostElement)!;

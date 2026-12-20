@@ -94,7 +94,7 @@ export interface SidebarMenusOwner extends SidebarRouteView {
     identities: ReadonlyMap<string, AgentIdentityResult>;
   };
   agentUnreadCount(agentId: string): number;
-  ensureAgentIdentities(agentIds: readonly string[]): void;
+  ensureAgentMenuIdentities(): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
   visibleSessionRowsInOrder(): SidebarRecentSession[];

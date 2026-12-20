@@ -194,7 +194,7 @@ export function createSidebarMenus(deps: {
       mode === "hover" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    host.ensureAgentIdentities(host.activeChipAgent().agents.map((agent) => agent.id));
+    host.ensureAgentMenuIdentities();
     setField("agentMenuMode", mode);
     setField(
       "agentMenuPosition",
