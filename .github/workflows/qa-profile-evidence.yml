@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check preserved reply restoration
+    name: Check projected reply occurrences
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,16 +886,19 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == ff1f2ee91f9dea62bf6008a2fd95e5d98488b981 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 74e15783c97d4735b00b11b01aaf287dd9435188 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-versions.patch | cmp - "$out/changed"
-          test ! -L scripts/qa/chaos-claw/history-versions.patch
-          echo '79ee4c326d9e993ef1922c01a1314f9c8c4e833a83630e7ddd680d8211d826b1  scripts/qa/chaos-claw/history-versions.patch' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-versions.patch > "$out/harness.sha256"
-          cp scripts/qa/chaos-claw/history-versions.patch "$RUNNER_TEMP/fixture.patch"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/projection-occurrence.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/projection-occurrence.patch
+          echo '28f8effbb84cfad06f3cc4c851845988c8cbff2b0d353c9df8876f5ac39cbf30  scripts/qa/chaos-claw/projection-occurrence.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/projection-occurrence.patch > "$out/harness.sha256"
+          test ! -L scripts/qa/chaos-claw/lineage-planner.ts
+          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
+          cp scripts/qa/chaos-claw/lineage-planner.ts "$RUNNER_TEMP/planner.ts"
+          cp scripts/qa/chaos-claw/projection-occurrence.patch "$RUNNER_TEMP/fixture.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: e5c877878f0b2c5a156a5b957722c03579566346
@@ -908,7 +911,7 @@ jobs:
           [[ "$(git rev-parse 'HEAD^{tree}')" == 7d05758f4445fa6d3e7a604cb1e4c85b226a5e3a ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
           echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
-          test ! -e ui/src/pages/chat/chat-pane-versions-follower.test.ts && test ! -L ui/src/pages/chat/chat-pane-versions-follower.test.ts
+          test ! -e packages/gateway-client/src/session-projection-occurrence.test.ts && test ! -L packages/gateway-client/src/session-projection-occurrence.test.ts
           git diff --exit-code --quiet HEAD
       - uses: ./.github/actions/setup-node-env
         with:
@@ -916,32 +919,40 @@ jobs:
           frozen-lockfile: "true"
           install-bun: "false"
           cache-mode: "off"
-      - name: Check the preserved reply after switching Versions
+      - name: Verify occurrence identity across the two delivery paths
         timeout-minutes: 10
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/cc-viewer"
-          file=ui/src/pages/chat/chat-pane-versions-follower.test.ts
-          title="^(?:restores one copy of the preserved reply in the follower when Versions switches back)$"
+          file=packages/gateway-client/src/session-projection-occurrence.test.ts
+          title="^(?:checks successive equal-text reply occurrences from two witnessed projection histories)$"
           patch="$RUNNER_TEMP/fixture.patch"
           git diff --exit-code --quiet HEAD
-          echo "79ee4c326d9e993ef1922c01a1314f9c8c4e833a83630e7ddd680d8211d826b1  $patch" | sha256sum -c -
+          echo "28f8effbb84cfad06f3cc4c851845988c8cbff2b0d353c9df8876f5ac39cbf30  $patch" | sha256sum -c -
           test ! -e "$file" && test ! -L "$file"
           git apply --index --check --unidiff-zero --whitespace=error "$patch"
           git apply --index --unidiff-zero --whitespace=error "$patch"
           [[ "$(git diff --name-only HEAD)" == "$file" ]]
-          echo "baf51a7b618a5a514ed70eeee923c7ead43cedff99072ab4763a7504be64a1fc  $file" | sha256sum -c -
+          echo "532d1a41c71a6339f59fa18d35387ae71705f93daeec9c45c6f0c461315a8c5d  $file" | sha256sum -c -
           sha256sum "$file" > "$out/suite.sha256"
+          planner=scripts/qa/chaos-claw/lineage-planner.ts
+          test ! -e "$planner" && test ! -L "$planner"
+          mkdir -p scripts/qa/chaos-claw
+          cp "$RUNNER_TEMP/planner.ts" "$planner"
+          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
+          sha256sum "$planner" > "$out/planner.sha256"
           work=$(mktemp -d)
           code=0
           env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" TMPDIR="$work" \
             COREPACK_HOME="$COREPACK_HOME" COREPACK_ENABLE_NETWORK=0 npm_config_offline=true \
-            OPENCLAW_VITEST_RUNTIME=node \
-            node scripts/ui.js test --project unit "${file#ui/}" --isolate --maxWorkers=1 --no-file-parallelism \
-            -t "$title" --reporter=verbose --reporter=json --outputFile.json="$work/report.json" \
+            OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_FS_MODULE_CACHE_PATH="$work/fs-cache" \
+            CC_PROJECTION_REPORT="$work/projection.json" \
+            node scripts/run-vitest.mjs run --config test/vitest/vitest.gateway-client.config.ts \
+            --retry=0 --pool=forks --isolate --configLoader=runner --maxWorkers=1 --no-file-parallelism \
+            "$file" --testNamePattern "$title" --reporter=json --outputFile.json="$work/report.json" \
             >"$work/stdout" 2>"$work/stderr" || code=$?
           printf '%s\n' "$code" > "$out/exit"
-          sha256sum -c "$out/suite.sha256"
+          sha256sum -c "$out/suite.sha256" "$out/planner.sha256"
           [[ "$(git diff --name-only HEAD)" == "$file" ]]
           python3 -I -S - "$work/report.json" "$out" "$file" "$title" <<'PY'
           import json,pathlib,re,sys
@@ -952,27 +963,26 @@ jobs:
           row,=doc["testResults"]
           assert pathlib.Path(row["name"]).resolve()==pathlib.Path(file).resolve()
           attempted=row["assertionResults"]
-          titles=["restores one copy of the preserved reply in the follower when Versions switches back"]
+          titles=["checks successive equal-text reply occurrences from two witnessed projection histories"]
           assert sorted(t["title"] for t in attempted)==sorted(titles)
           records=[]
-          notes=["Indeterminate: no unique offered inactive tip contains the persisted reply"]
-          detail=" ".join((p.parent/n).read_text(errors="replace")[:250000] for n in ("stdout","stderr"))
           for title in titles:
               test,=[t for t in attempted if t["title"]==title]
               status=test["status"]
               item={"title":title,"suite":file,"status":status if status in ("passed","failed","skipped","pending","todo") else "unknown"}
               if status!="passed":
                   errors="\n".join(test.get("failureMessages",[]))
-                  if status in ("skipped","pending"):
-                      item["notes"]=[note for note in notes if note in detail]
                   item["locations"]=re.findall(re.escape(pathlib.Path(file).name)+r":(\d{1,5}):(\d{1,4})",errors)[:8]
-                  codes=["Fixture cut refused", "Fixture: ambiguous, cyclic", "Fixture: missing parent", "Fixture: branch enumeration unavailable", "Fixture: missing page limit", "Fixture: incomplete history projection", "generation_mismatch", "Unexpected fixture delta", "fixture: follower has not accepted the selected session and tip", "Fixture: unsettled or partial page", "fixture: no complete follower wire page for committed cursor", "fixture: wrong pane or multiple transcript roots", "Fixture: unrelated mutation", "Method not authorized", "Fixture: unlisted", "Fixture: missing event baseline", "fixture: incorrect sibling page", "fixture: visible sibling baseline", "mounted Versions menu", "Expected native menu action", "fixture: actual list request", "fixture: a single authorized switch", "fixture: missing or duplicated reply on the wire", "fixture: persisted reply identity or bytes changed", "fixture: row before restored reply", "fixture: row after restored reply", "fixture: sibling still displayed", "follower: restored persisted ID and reply text", "follower: duplicate or missing model entry despite DOM result"]
-                  item["check"]=[n for n in codes if n in errors]
-                  item["heldCounts"]=re.findall(r"held copies: ([0-9]{1,3})\b",errors)[:1]
                   item["assertion"]="AssertionError" in errors
                   item["timeout"]="timed out" in errors.lower() or "test timeout" in errors.lower()
               records.append(item)
           (pathlib.Path(out)/"result.json").write_text(json.dumps(records)+"\n")
+          evidence=p.parent/'projection.json'
+          assert evidence.is_file() and not evidence.is_symlink() and 0<evidence.stat().st_size<=500000
+          data=evidence.read_bytes()
+          assert isinstance(json.loads(data),dict)
+          assert not re.search(rb'://|[/\\](?:tmp|home|Users|work|runner)[/\\]|\.openclaw|agent:(?!main:occurrence-example")|Bearer |gh[pousr]_|github[_]pat_|PRIVATE[ ]KEY',data,re.I)
+          (pathlib.Path(out)/"projection.json").write_bytes(data)
           assert all(x["status"]=="passed" for x in records) and row["status"]=="passed" and doc["success"] and doc["numPassedTests"]==len(titles) and doc["numFailedTests"]==0
           PY
           git diff --exit-code --quiet

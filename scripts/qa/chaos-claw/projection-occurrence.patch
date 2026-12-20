@@ -1,0 +1,412 @@
+diff --git a/packages/gateway-client/src/session-projection-occurrence.test.ts b/packages/gateway-client/src/session-projection-occurrence.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..28d4ade2067565066fcc35d175c47d6d2424bd0b
+--- /dev/null
++++ b/packages/gateway-client/src/session-projection-occurrence.test.ts
+@@ -0,0 +1,406 @@
++import { createHash } from "node:crypto";
++import { readFileSync, writeFileSync } from "node:fs";
++import { isAbsolute } from "node:path";
++import { isDeepStrictEqual as equal } from "node:util";
++import { expect, it } from "vitest";
++import {
++  rankForward, structuralCuts, verifyAblation,
++  type DecisionInput, type NeutralOffer, type Passage, type Support, type TransitionWitness,
++} from "../../../scripts/qa/chaos-claw/lineage-planner.ts";
++import { createSessionActorMemoryEvents } from "../../../src/config/sessions/session-actor-memory-events.js";
++import { readSessionActorMemoryProjection } from "../../../src/config/sessions/session-actor-memory-history-projection.js";
++import { createSessionActorMemoryState } from "../../../src/config/sessions/session-actor-memory-state.js";
++import { parseRawTranscriptCursor } from "../../../src/config/sessions/session-transcript-raw-cursor.js";
++import { createSessionTranscriptHeader } from "../../../src/config/sessions/transcript-header.js";
++import { createChatRunState, createSessionEventSubscriberRegistry, createSessionMessageSubscriberRegistry } from "../../../src/gateway/server-chat-state.js";
++import { createChatTranscriptPublication } from "../../../src/gateway/server-chat-transcript-publication.js";
++import { projectTranscriptEntryMessage } from "../../../src/gateway/session-transcript-entry-message.js";
++import {
++  createSessionProjection, readSessionMessageIdentity, reduceSessionProjection,
++  reduceSessionProjectionRunEvent, type SessionProjectionState,
++} from "./browser.js";
++
++const seed = "projection-occurrence-v1";
++const scope = { agentId: "main", sessionId: "occurrence-example", sessionKey: "agent:main:occurrence-example" };
++const commonText = "The copper lamp is ready.";
++const fact = "turn-one-durable-occurrence";
++const modes = ["cursor", "snapshot"] as const;
++type Mode = (typeof modes)[number];
++type Frontier = { token: string; seq: number; receipt: string; rowsHash: string };
++function frontierLink(f: Frontier) {
++  return { seq: f.seq, receipt: f.receipt, rowsHash: f.rowsHash };
++}
++type Lane = {
++  name: Mode;
++  state: SessionProjectionState;
++  prefix?: string;
++  frontier?: Frontier;
++  used: Set<Mode>;
++};
++class Gate extends Error {}
++function requireFact(value: unknown, reason: string): asserts value {
++  if (!value) throw new Gate(reason);
++}
++const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
++const digest = (value: unknown) => hash(JSON.stringify(value));
++const sourceHash = (relative: string) => hash(readFileSync(new URL(relative, import.meta.url)));
++const plannerHash = "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501";
++function textOf(m: unknown) {
++  if (!m || typeof m !== "object" || !("content" in m) || !Array.isArray(m.content)) return null;
++  const blocks: unknown[] = m.content;
++  return blocks.map(b => b && typeof b === "object" && "text" in b && typeof b.text === "string" ? b.text : "").join("");
++}
++function wireRow(m: unknown) {
++  const i = readSessionMessageIdentity(m);
++  return { role: i?.role, id: i?.id, seq: i?.sequence, run: i?.runId, key: i?.idempotencyKey, text: textOf(m) };
++}
++function view(state: SessionProjectionState) {
++  requireFact(state.entries.length === state.messages.length &&
++    state.entries.every((e, i) => e.message === state.messages[i]), "projection arrays disagree");
++  return state.entries.map(e => ({
++    role: e.identity?.role, id: e.identity?.id, seq: e.identity?.sequence, run: e.identity?.runId,
++    key: e.identity?.idempotencyKey, text: textOf(e.message), pending: e.pending, live: e.live,
++  }));
++}
++function identities(state: SessionProjectionState) {
++  return view(state).map(({ live: _live, ...row }) => row);
++}
++async function trial(binding: { reducer: string; planner: string; fixture: string }) {
++  const receipts: Record<string, unknown> = {};
++  const journal: string[] = [];
++  const record = (kind: string, value: unknown) => {
++    const body = { kind, value: structuredClone(value) };
++    const ref = digest(body);
++    receipts[ref] = body;
++    journal.push(ref);
++    return ref;
++  };
++  const commits: string[] = [], checkpoints: string[] = [], decisions: string[] = [];
++  const history: Passage[] = [], witnesses: TransitionWitness[] = [], supports: Support[] = [];
++  const coverage: Array<{ turn: number; prefix: Mode; operation: Mode; first: boolean; receipt: string }> = [];
++  const mismatches: string[] = [];
++  const controls: string[] = [];
++  const prompts: Array<{ turn: number; lane: Mode; receipt: string }> = [];
++  let selectedPairs = 0;
++  const lanes: Lane[] = modes.map(name => ({ name, state: createSessionProjection(scope), used: new Set() }));
++  const memory = createSessionActorMemoryState({
++    database: { kind: "memory", handle: "example", incarnation: "one" }, sessionKey: scope.sessionKey,
++  });
++  memory.hot.entry = { sessionId: scope.sessionId, updatedAt: 1 };
++  const storeScope = { agentId: scope.agentId, path: "synthetic-memory" };
++  const writes = createSessionActorMemoryEvents({ state: memory, ...storeScope });
++  const runs = createChatRunState();
++  const roster = createSessionEventSubscriberRegistry();
++  const feed = createSessionMessageSubscriberRegistry();
++  feed.subscribe("transcript-audit", scope.sessionKey);
++  const audit: string[] = [];
++  const hold = createChatTranscriptPublication({ chatRunState: runs, agentRunSeq: new Map(), flush: () => {} });
++  let parent: string | null = null;
++  const append = (n: number, role: "user" | "assistant") => {
++    const run = "example-send-" + n;
++    const id = role + "-" + n;
++    const message = {
++      role, content: [{ type: "text", text: role === "assistant" ? commonText : "Question " + n }],
++      timestamp: n * 10 + Number(role === "assistant"), __openclaw: { runId: run },
++      ...(role === "user" ? { idempotencyKey: run + ":user" } : { stopReason: "stop" }),
++    };
++    const proposed = { type: "message", id, parentId: parent,
++      timestamp: new Date(message.timestamp).toISOString(), message };
++    const ack = writes.appendRaw(proposed);
++    const raw = memory.events.at(-1);
++    requireFact(ack.appended && ack.effectiveParentId === parent && raw, "uncommitted append");
++    const entry = JSON.parse(raw.eventJson) as { type: string; id: string; parentId: string | null; message: typeof message };
++    requireFact(entry.type === "message" && entry.id === id && entry.parentId === parent &&
++      equal(entry.message, message) && raw.rawSeq === commits.length + 1, "append/readback mismatch");
++    requireFact(raw.eventJson === JSON.stringify(proposed), "raw bytes differ from fixed synthetic append");
++    parent = entry.id;
++    const ref = record("append", { scope, turn: n, sendKey: run, runId: run, ack, rawSeq: raw.rawSeq,
++      raw: entry, rawJsonSha256: hash(raw.eventJson) });
++    commits.push(ref);
++    return { run, id, message: entry.message, ref };
++  };
++  function notifyTranscript(row: ReturnType<typeof append>) {
++    const projected = projectTranscriptEntryMessage(memory.events.at(-1)!.event, commits.length);
++    const recipients = [...new Set([...roster.getAll(), ...feed.get(scope.sessionKey)])].sort();
++    requireFact(equal(recipients, ["transcript-audit"]) && wireRow(projected).id === row.id, "publication audience or occurrence");
++    for (const receiver of recipients) {
++      if (receiver === "transcript-audit") audit.push(row.ref);
++    }
++    requireFact(equal(audit, commits), "transcript notifications not FIFO");
++    return record("transcript-publication", { recipients, fifoIndex: audit.length - 1, commit: row.ref,
++      row: wireRow(projected), scope });
++  }
++  // Independent oracle: committed raw JSON and its confirmed append, not a projection identity reader.
++  const expected = () => memory.events.slice(1).map(({ rawSeq, eventJson }, i) => {
++    const e = JSON.parse(eventJson);
++    requireFact(rawSeq === i + 1 && !!commits[i] && e.parentId === (i ? JSON.parse(memory.events[i]!.eventJson).id : null),
++      "raw lineage gap");
++    return { role: e.message.role, id: e.id, seq: rawSeq, run: e.message.__openclaw.runId,
++      key: e.message.idempotencyKey ?? null, text: e.message.content[0].text, pending: false };
++  });
++  const page = () => {
++    const p = readSessionActorMemoryProjection(memory, storeScope, { kind: "recent", options: { maxMessages: 8 } });
++    requireFact(p && typeof p === "object" && "messages" in p && "totalMessages" in p &&
++      "deltaCursor" in p && p.deltaCursor && p.messages.length === p.totalMessages, "incomplete snapshot");
++    return { messages: p.messages, cursor: p.deltaCursor };
++  };
++  const persist = (lane: Lane, message: unknown, envelope: { messageId?: string; messageSeq?: number; runId?: string }) => {
++    lane.state = reduceSessionProjection(lane.state, { type: "messagePersisted", message, envelope, scope });
++  };
++  function checkedSeq(token: string, seq: number) {
++    const c = parseRawTranscriptCursor(token);
++    requireFact(c && c.agentId === scope.agentId && c.sessionId === scope.sessionId &&
++      c.generation === memory.hot.transcript.version.generation && c.lastSeq === seq, "unbound cursor frontier");
++    return c.lastSeq;
++  }
++  function oneDelta(from: Frontier, row: ReturnType<typeof append>) {
++    const seq = commits.length;
++    requireFact(checkedSeq(from.token, seq - 1) === from.seq && commits[seq - 1] === row.ref, "wrong delta origin");
++    const d = readSessionActorMemoryProjection(memory, storeScope, { kind: "delta", options: { cursor: from.token } });
++    requireFact(d && typeof d === "object" && "kind" in d && d.kind === "page" &&
++      "events" in d && !d.hasMore && d.events.length === 1, "missing or extra FIFO input");
++    const event = d.events[0]!;
++    requireFact(event.seq === seq && event.messageSeq === seq, "wrong FIFO frontier");
++    const message = projectTranscriptEntryMessage(event.event, event.messageSeq, event.displayPosition);
++    const observed = wireRow(message);
++    requireFact(observed.id === row.id && observed.run === row.run &&
++      equal({ ...observed, pending: false }, expected().at(-1)), "delta occurrence disagrees with raw oracle");
++    return { message, envelope: { messageId: observed.id, messageSeq: event.messageSeq, runId: observed.run },
++      token: d.cursor, seq: checkedSeq(d.cursor, seq) };
++  }
++  async function begin(n: number) {
++    const u = append(n, "user");
++    const publicationRef = notifyTranscript(u);
++    const promptCuts = new Map<Mode, Frontier>();
++    for (const lane of lanes) {
++      const before = view(lane.state);
++      const previous = lane.frontier;
++      let token: string, input: { type: "snapshotLoaded" | "messagePersisted"; rows: ReturnType<typeof wireRow>[];
++        envelope?: { messageId: string; messageSeq: number; runId: string } };
++      if (n === 1) {
++        requireFact(!previous && !lane.prefix && before.length === 0, "initial lane not fresh");
++        const initial = page();
++        const rows = initial.messages.map(wireRow);
++        requireFact(rows.length === 1 && equal(rows.map(r => ({ ...r, pending: false })), expected()),
++          "initial full user page disagrees with raw oracle");
++        token = initial.cursor;
++        checkedSeq(token, commits.length);
++        input = { type: "snapshotLoaded", rows };
++        lane.state = reduceSessionProjection(lane.state, { type: "snapshotLoaded", scope,
++          messages: structuredClone(initial.messages) });
++      } else {
++        requireFact(n === 2 && lane.prefix && previous && previous.rowsHash === digest(before),
++          "missing or changed completed first-turn state");
++        const delta = oneDelta(previous, u);
++        token = delta.token;
++        input = { type: "messagePersisted", rows: [wireRow(delta.message)], envelope: delta.envelope };
++        persist(lane, structuredClone(delta.message), delta.envelope);
++      }
++      const seq = checkedSeq(token, commits.length);
++      const after = view(lane.state);
++      const exact = equal(identities(lane.state), expected()) && equal(after.slice(0, -1), before) &&
++        after.at(-1)?.live === (n === 2);
++      const ref = record("prompt-transition", { turn: n, lane: lane.name, prefix: lane.prefix ?? null,
++        from: previous ? frontierLink(previous) : null, throughSeq: seq, scopeRef: digest(scope),
++        commit: u.ref, publication: publicationRef, before, input, after, exact });
++      prompts.push({ turn: n, lane: lane.name, receipt: ref });
++      requireFact(exact, "prompt did not extend its witnessed state through the required route");
++      lane.frontier = { token, seq, receipt: ref, rowsHash: digest(after) };
++      promptCuts.set(lane.name, lane.frontier);
++    }
++    const a = append(n, "assistant");
++    const gate = Promise.withResolvers<boolean>();
++    runs.registry.add(a.run, { sessionKey: scope.sessionKey, agentId: scope.agentId, clientRunId: a.run, chatSend: true });
++    const item = "item-" + n;
++    runs.updateBuffer(a.run, { itemId: item, text: commonText });
++    hold.retireTranscript({ ...scope, message: a.message, messageId: a.id, assistantItemIds: [item] }, gate.promise);
++    const order: string[] = [];
++    const final = { state: "final", runId: a.run, sessionKey: scope.sessionKey, seq: 1,
++      message: { role: "assistant", content: [{ type: "text", text: commonText }], text: commonText,
++        timestamp: n * 10 + 1, stopReason: "stop", usage: { input: 0, output: 0, totalTokens: 0 } } };
++    const finalInbox: Array<typeof final> = [];
++    const held = hold.holdTerminal(a.run, () => {
++      finalInbox.push(structuredClone(final));
++      order.push("chat.final");
++    });
++    requireFact(held && order.length === 0, "terminal hold not established");
++    const publication = notifyTranscript(a);
++    order.push("transcript-publication");
++    gate.resolve(true);
++    await hold.drain();
++    requireFact(equal(order, ["transcript-publication", "chat.final"]), "terminal release order");
++    const holdRef = record("publication-hold", { turn: n, held, order, publication, final, sendKey: u.run,
++      observer: "chat plus independent history reads", source: "synthetic envelope, stock hold and reducer" });
++    controls.push(holdRef);
++    const want = expected();
++    requireFact(finalInbox.length === 1, "terminal count after publication");
++    const provisionalRefs = lanes.map(lane => {
++      const before = view(lane.state);
++      const terminal = reduceSessionProjectionRunEvent(lane.state, structuredClone(finalInbox[0]!), scope);
++      requireFact(terminal?.currentRun?.status === "completed", "terminal not admitted");
++      lane.state = terminal.projection;
++      const runStateOnly = view(lane.state);
++      requireFact(equal(runStateOnly, before), "run state credited as a row");
++      persist(lane, terminal.currentRun.message, { runId: a.run });
++      const got = identities(lane.state);
++      requireFact(got.length === want.length && equal(got.slice(0, -1), want.slice(0, -1)) &&
++        equal(got.at(-1), { ...want.at(-1)!, id: null, seq: null }) &&
++        view(lane.state).at(-1)?.live === true, "run-bound provisional row not witnessed");
++      return record("provisional", { turn: n, lane: lane.name, prefix: lane.prefix ?? null,
++        promptTransition: promptCuts.get(lane.name)!.receipt, hold: holdRef,
++        before, input: final, runStateOnly, rows: view(lane.state), commits: [...commits] });
++    });
++    return { n, commit: a.ref, prompt: u.ref, provisionalRefs, want, promptCuts,
++      readNext: (from: Frontier) => oneDelta(from, a) };
++  }
++  type Turn = Awaited<ReturnType<typeof begin>>;
++  function apply(lane: Lane, t: Turn, op: Mode, decision: string | null) {
++    requireFact(!lane.used.has(op), "operation already consumed");
++    const before = view(lane.state);
++    // The FIFO operand retains this lane's prompt cut even if its independent full read goes first.
++    const promptCut = t.promptCuts.get(lane.name);
++    const previous = lane.frontier;
++    requireFact(promptCut && previous, "missing lane read receipt");
++    const next = op === "cursor" ? t.readNext(promptCut) : null;
++    const full = next ? null : page();
++    const input = next ? [next.message] : full!.messages;
++    const token = next ? next.token : full!.cursor;
++    const seq = checkedSeq(token, commits.length);
++    const rows = input.map(m => wireRow(m));
++    const checkInput = op === "cursor" ? t.want.slice(-1) : t.want;
++    requireFact(equal(rows.map(r => ({ ...r, pending: false })), checkInput), "canonical input disagrees with raw oracle");
++    if (next) persist(lane, structuredClone(input[0]), next.envelope);
++    else lane.state = reduceSessionProjection(lane.state, { type: "snapshotLoaded", scope, messages: structuredClone(input) });
++    const actual = identities(lane.state);
++    const first = lane.used.size === 0;
++    const ref = record("canonicalization", { turn: t.n, lane: lane.name, carriedPrefix: lane.prefix ?? null,
++      previousRead: frontierLink(previous), readFrom: next ? frontierLink(promptCut) : null, throughSeq: seq,
++      promptTransition: promptCut.receipt, decision, first, commit: t.commit, prompt: t.prompt, provisional: t.provisionalRefs[lanes.indexOf(lane)],
++      before, input: { type: op === "cursor" ? "messagePersisted" : "snapshotLoaded", rows,
++        ...(next ? { envelope: next.envelope } : {}) },
++      after: view(lane.state), expected: t.want, exact: equal(actual, t.want) });
++    lane.frontier = { token, seq, receipt: ref, rowsHash: digest(view(lane.state)) };
++    checkpoints.push(ref);
++    coverage.push({ turn: t.n, prefix: lane.name, operation: op, first, receipt: ref });
++    lane.used.add(op);
++    if (!equal(actual, t.want)) mismatches.push(ref);
++    return ref;
++  }
++  const result = (status: string, reason: string) => ({ status, reason, seed, scope, binding, receipts, journal,
++    commits, prompts, controls, checkpoints, coverage, decisions, selectedPairs, mismatchRefs: mismatches,
++    perTurn: [1, 2].map(turn => ({ turn, promptTransitions: prompts.filter(p => p.turn === turn), first: coverage.filter(c => c.turn === turn && c.first),
++      checked: coverage.filter(c => c.turn === turn).map(c => c.receipt),
++      mismatchRefs: coverage.filter(c => c.turn === turn && mismatches.includes(c.receipt)).map(c => c.receipt) })),
++    fifoDelivered: [...audit],
++    budget: { plannerSteps: decisions.length, maxPerTrial: 4, unit: "decisions; a pair applies two operand transitions" } });
++  try {
++    requireFact(writes.writeEvent(createSessionTranscriptHeader({ sessionId: scope.sessionId, cwd: "/fixture", timestamp: new Date(0).toISOString() })),
++      "memory header not committed");
++    const first = await begin(1);
++    for (const lane of lanes) {
++      const route = apply(lane, first, lane.name, null);
++      if (mismatches.length) return result("incomplete", "first-prefix occurrence not established");
++      const other = apply(lane, first, lane.name === "cursor" ? "snapshot" : "cursor", null);
++      if (mismatches.length) return result("incomplete", "prefix convergence not established");
++      requireFact(lane.frontier?.receipt === other && lane.frontier.seq === commits.length &&
++        lane.frontier.rowsHash === digest(view(lane.state)), "completed first-turn read not retained");
++      lane.prefix = record("first-prefix", { mode: lane.name, firstCanonical: route, secondCanonical: other,
++        finalRead: frontierLink(lane.frontier), finalRows: view(lane.state), commonCommit: first.commit, scopeRef: digest(scope), reducer: binding.reducer });
++      supports.push({ fact, members: ["commit:" + first.commit, "scope:" + digest(scope),
++        "reducer:" + binding.reducer, "read:" + lane.name], receipt: lane.prefix });
++      lane.used.clear();
++    }
++    const second = await begin(2);
++    const want = second.want;
++    const flipped = want.map(r => ({ ...r }));
++    [flipped[1]!.run, flipped[3]!.run] = [flipped[3]!.run, flipped[1]!.run];
++    const probes = { missing: want.filter((_, i) => i !== 1), duplicate: [...want, want[1]], ownerSwap: flipped };
++    requireFact(want.length === 4 && new Set(want.map(r => r.id)).size === 4 &&
++      want[1]!.text === want[3]!.text && want[1]!.run !== want[3]!.run && want[0]!.key !== want[2]!.key &&
++      Object.values(probes).every(value => !equal(value, want)), "oracle controls");
++    controls.push(record("oracle-controls", { expected: want, rejectedObservationCopies: probes }));
++    const cuts = structuralCuts(supports.map(s => s.members), false);
++    controls.push(record("known-supports", { supports, structuralCuts: cuts }));
++    function offers(available: readonly Support[]) {
++      const admitted = lanes.filter(lane => available.some(s => s.receipt === lane.prefix));
++      const ops: Array<{ offer: NeutralOffer; targets: Lane[]; op: Mode }> = [];
++      for (const op of modes) {
++        for (const lane of admitted.filter(l => !l.used.has(op))) {
++          ops.push({ offer: { id: lane.name + ":" + op, group: op, safe: true, cost: 1 },
++            targets: [lane], op });
++        }
++        if (admitted.length === 2 && admitted.every(l => !l.used.size) &&
++            admitted.every(l => l.prefix) && new Set(admitted.map(l => l.prefix)).size === 2) {
++          ops.push({ offer: { id: "pair:" + op, group: "paired-" + op, safe: true, cost: 2, observes: fact },
++            targets: [...admitted], op });
++        }
++      }
++      return ops;
++    }
++    while (lanes.some(l => l.used.size < 2)) {
++      const step = history.length;
++      requireFact(step < 4, "decision budget");
++      const operations = offers(supports);
++      const menu = Object.freeze(operations.map(o => Object.freeze({ ...o.offer })));
++      const input: DecisionInput = { seed, step, remaining: 4 - lanes.reduce((n, l) => n + l.used.size, 0), state: "turn-two",
++        menu, history: [...history], witnesses: [...witnesses], supports: [...supports] };
++      const live = rankForward(input);
++      const ablations = supports.map(s => {
++        const without = supports.filter(x => x.receipt !== s.receipt);
++        const availableMenu = offers(without).map(o => o.offer.id);
++        const baseline = rankForward({ ...input, supports: without });
++        requireFact(verifyAblation(input, s.receipt, live, baseline), "ablation not bound");
++        return { withheld: s.receipt, availableMenu, removedByAdmission: menu.map(o => o.id).filter(id => !availableMenu.includes(id)),
++          frozenMenuHash: digest(menu), baseline, winnerChanged: baseline.chosen !== live.chosen };
++      });
++      const choice = operations.find(o => o.offer.id === live.chosen);
++      requireFact(choice, "winner not enabled");
++      const decision = record("forward-decision", { input, live, cuts, ablations,
++        positions: lanes.map((l, i) => ({ lane: l.name, prefix: l.prefix, used: [...l.used], rows: view(l.state),
++          promptTransition: second.promptCuts.get(l.name)!.receipt, provisional: second.provisionalRefs[i],
++          lastRead: frontierLink(l.frontier!) })) });
++      decisions.push(decision);
++      const joined = choice.targets.length === 2;
++      if (joined) selectedPairs++;
++      const effects = choice.targets.map(l => apply(l, second, choice.op, decision));
++      const effect = record("forward-effect", { decision, chosen: live.chosen, effects,
++        inspected: choice.targets.map(l => l.prefix), paired: joined });
++      const passage = { state: input.state, id: live.chosen, group: choice.offer.group };
++      history.push(passage);
++      witnesses.push({ ...passage, receipt: effect, transition: "canonicalized:" + choice.op,
++        inspected: choice.targets.map(l => l.prefix!) });
++      if (mismatches.length) return result("mismatch", "turn-two occurrence differs from committed ledger");
++    }
++    return result("consistent", selectedPairs ? "paired inspection selected" : "ordinary consistency only");
++  } catch (error) {
++    return result("incomplete", error instanceof Gate ? error.message : "fixture or dependency error");
++  } finally {
++    runs.clear();
++  }
++}
++
++it("checks successive equal-text reply occurrences from two witnessed projection histories", async () => {
++  const output = process.env.CC_PROJECTION_REPORT;
++  requireFact(output && isAbsolute(output), "fresh absolute report destination required");
++  const binding = { fixture: sourceHash("./session-projection-occurrence.test.ts"),
++    planner: sourceHash("../../../scripts/qa/chaos-claw/lineage-planner.ts"),
++    reducer: sourceHash("./session-projection.ts") };
++  requireFact(binding.planner === plannerHash &&
++    binding.reducer === "5b48e9fc15c314306c6a78248f103262b33df97cc3d65f612f8f876af8eab414", "wrong staged source");
++  const observed = await trial(binding);
++  const replay = await trial(binding);
++  const same = equal(observed, replay);
++  const outcome = !same || observed.status === "incomplete" ? "incomplete" :
++    observed.status === "mismatch" ? "reproduced-projection-counterexample" : observed.reason;
++  const replayEvidence = { status: replay.status, reason: replay.reason, journal: replay.journal,
++    decisions: replay.decisions, perTurn: replay.perTurn, mismatchRefs: replay.mismatchRefs,
++    ...(same ? {} : { divergentRun: replay }) };
++  const payload = { schema: 1, outcome, binding, observed, replay: replayEvidence,
++    check: { observedHash: digest(observed), replayHash: digest(replay), same,
++      steps: observed.decisions.length + replay.decisions.length, ceiling: 8 } };
++  const report = { payloadSha256: digest(payload), payload };
++  try { writeFileSync(output, JSON.stringify(report) + "\n", { flag: "wx", mode: 0o600 }); }
++  catch { throw new Error("Could not create fresh projection report"); }
++  expect(same, "fresh-state decision/transition replay differs").toBe(true);
++  expect(observed.status, "see bound projection report for scope and outcome").toBe("consistent");
++});
