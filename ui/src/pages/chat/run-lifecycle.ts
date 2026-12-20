@@ -8,7 +8,11 @@ import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "..
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
-import type { ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
+import {
+  accumulatedStreamText,
+  type ChatQueueItem,
+  type ChatReplyTarget,
+} from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -97,6 +101,7 @@ export type ChatRunUiStatus = {
 type TerminalSessionRunStatus = Exclude<SessionRunStatus, "running">;
 
 export type LocalTerminalReconcile = {
+  replyPrefix?: string | null;
   sessionKey: string;
   agentId?: string;
   runId: string | null;
@@ -123,6 +128,7 @@ type RunLifecycleHost = ToolStreamState &
   };
 
 type ReconcileOptions = {
+  replyPrefix?: string | null;
   outcome?: ChatRunUiStatus["phase"];
   sessionStatus?: TerminalSessionRunStatus;
   errorMessage?: string;
@@ -575,6 +581,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     reconcileSessionRows(host, sessionOptions, occurredAt);
     if (options.armLocalTerminalReconcile) {
       host.lastLocalTerminalReconcile = {
+        replyPrefix: options.replyPrefix,
         sessionKey,
         agentId,
         runId,
@@ -751,16 +758,19 @@ export function reconcileChatRunFromSessionRow(
       setChatRunError(host, errorMessage, runId);
     }
   }
+  let replyPrefix: string | null | undefined;
   if (runId && row.lastRunId === runId && row.status === "done" && hasStreamingReply(host)) {
     const messages = materializeVisibleStreamState(host.chatMessages, host, {
       isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
       isHiddenStreamText: isHiddenAssistantStreamText,
     });
     if (messages !== host.chatMessages) {
+      replyPrefix = accumulatedStreamText(host.chatStreamSegments);
       publishChatSessionProjectionMessages(host, messages);
     }
   }
   reconcileChatRunLifecycle(host, {
+    replyPrefix,
     outcome: row.status === "done" ? "done" : "interrupted",
     sessionStatus: row.status === "running" || row.status === undefined ? "killed" : row.status,
     errorMessage,

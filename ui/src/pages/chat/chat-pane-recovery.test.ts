@@ -353,6 +353,29 @@ it("keeps an answer during an inactive placement update until history confirms t
   expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
 });
 
+it("replaces a provisional reply when the previous final arrives during the next run", async () => {
+  const { state, row, runId, prompt, chat } = await sendAndObserve();
+  state.chatMessages = [prompt];
+  chat("delta", "Hello!");
+  const idle = { ...row, lastRunId: runId, status: "done" as const };
+  handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
+    applied: true,
+    row: idle,
+  });
+  state.chatRunId = "next";
+  state.chatMessages = [
+    ...state.chatMessages,
+    untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
+  ];
+  chat("final", "Hello!");
+  expect(state.chatRunId).toBe("next");
+  expect(renderedTranscript(state).map(({ text }) => text)).toEqual([
+    "Say hello",
+    "Hello!",
+    "Next",
+  ]);
+});
+
 it.each([
   "publication",
   "event",
@@ -360,6 +383,7 @@ it.each([
   "segmented update",
   "withdrawal",
   "segmented withdrawal",
+  "segmented saved",
   "commentary",
 ] as const)("recovers the saved first reply after a terminal row %s", async (delivery) => {
   const runId = "run-missed-terminal";
@@ -392,12 +416,16 @@ it.each([
           },
         ]
       : [];
-  const initial = [prompt, ...commentary];
+  const saved = delivery === "segmented saved";
+  const firstPart = saved
+    ? [untimedMessage("assistant", "Hello", { id: "first", seq: 2, runId })]
+    : [];
+  const initial = [prompt, ...commentary, ...firstPart];
   const partial = segmented ? "Hello world" : "Hello";
   const complete = `${partial}!`;
-  const reply = untimedMessage("assistant", complete, {
+  const reply = untimedMessage("assistant", saved ? "world!" : complete, {
     id: "reply",
-    seq: 2 + commentary.length,
+    seq: 1 + initial.length,
     runId,
   });
   const host = makeChatHost({
@@ -405,7 +433,7 @@ it.each([
     currentSessionId: active.sessionId,
     chatRunId: runId,
     chatStream: delivery === "event" ? null : delivery === "publication" ? complete : partial,
-    chatStreamSegments: segmented ? [{ text: "Hello", ts: 1, runId }] : [],
+    chatStreamSegments: segmented ? [{ text: "Hello", ts: 1, runId, persisted: saved }] : [],
     chatMessages: initial,
     sessionsResult: sessionsResult(active),
     requestHandlers: {

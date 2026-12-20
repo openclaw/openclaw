@@ -372,7 +372,7 @@ export function handleChatGatewayEvent(
     payload.state === "delta" &&
     !state.chatRunId &&
     payload.runId &&
-    state.lastLocalTerminalReconcile?.phase === "done" &&
+    state.lastLocalTerminalReconcile?.replyPrefix !== undefined &&
     state.lastLocalTerminalReconcile.runId === payload.runId
   ) {
     const runId = payload.runId;
@@ -385,15 +385,10 @@ export function handleChatGatewayEvent(
     );
     const current = asRecord(state.chatMessages[index]);
     const fallback = provisional(current);
-    const previous = state.chatMessages.findLast((message) => {
-      const part = provisional(message);
-      return part?.source === "segment" && !part.itemId;
-    });
-    const prefix = provisional(previous)?.replacementText;
     const replacementText = extractText(payload.message) ?? "";
     const text = trimAccumulatedStreamPrefix(
       replacementText,
-      typeof prefix === "string" ? prefix : null,
+      state.lastLocalTerminalReconcile.replyPrefix,
     );
     if (text.trim() && !isHiddenAssistantStreamText(text)) {
       if (
@@ -447,7 +442,23 @@ export function handleChatGatewayEvent(
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        publishVisibleTerminal(finalMessage, [...state.chatMessages, finalMessage], payload.runId);
+        const runId = payload.runId;
+        const replacing =
+          runId &&
+          state.chatMessages.some((message) => {
+            const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
+            return fallback?.runId === runId && fallback.source === "current";
+          });
+        publishVisibleTerminal(
+          finalMessage,
+          replacing
+            ? appendTerminalAssistantMessage(
+                state.chatMessages,
+                rememberLiveTerminalRun(finalMessage, runId),
+              )
+            : [...state.chatMessages, finalMessage],
+          runId,
+        );
         return null;
       }
       return "final";
