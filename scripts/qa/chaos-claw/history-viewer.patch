@@ -1,0 +1,358 @@
+diff --git a/ui/src/pages/chat/chat-pane-rewind-partial.test.ts b/ui/src/pages/chat/chat-pane-rewind-partial.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..54e5bd753b0ef93e04eb05da51fe637e69e32ccb
+--- /dev/null
++++ b/ui/src/pages/chat/chat-pane-rewind-partial.test.ts
+@@ -0,0 +1,352 @@
++/* @vitest-environment jsdom */
++
++import { expectDefined } from "@openclaw/normalization-core";
++import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
++import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
++import { createSessionActorMemoryEvents } from "../../../../src/config/sessions/session-actor-memory-events.js";
++import { createSessionActorMemoryHistoryNavigation } from "../../../../src/config/sessions/session-actor-memory-history-navigation.js";
++import { readSessionActorMemoryRawDelta } from "../../../../src/config/sessions/session-actor-memory-history-projection.js";
++import { createSessionActorMemoryState } from "../../../../src/config/sessions/session-actor-memory-state.js";
++import {
++  createMemorySessionMessageCutReader,
++  planInPlaceSessionMessageCut,
++} from "../../../../src/config/sessions/session-message-cut-plan.js";
++import { createTranscriptRawDeltaCursor } from "../../../../src/config/sessions/session-transcript-raw-cursor.js";
++import { createSessionTranscriptHeader } from "../../../../src/config/sessions/transcript-header.js";
++import {
++  decodeChatHistoryPageCursor,
++  resolveChatHistoryPageCursors,
++} from "../../../../src/gateway/chat-history-page-cursor.js";
++import { projectTranscriptEntryMessage } from "../../../../src/gateway/session-transcript-entry-message.js";
++import { createTranscriptDisplaySource } from "../../../../src/sessions/transcript-display-position.js";
++import { GatewayChatEvents } from "../../api/gateway-chat-events.ts";
++import type { GatewayEventFrame } from "../../api/gateway.ts";
++import type { GatewaySessionRow } from "../../api/types.ts";
++import { extractText } from "../../lib/chat/message-extract.ts";
++import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
++import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
++import { rewindChatHistory } from "./chat-history-actions.ts";
++import { getChatHistoryLoadState } from "./chat-history-state.ts";
++import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
++import { getChatSessionProjection } from "./history-merge.ts";
++import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
++import {
++  installTranscriptDomMocks,
++  resetTranscriptTestDom,
++} from "./components/chat-transcript.test-support.ts";
++
++beforeEach(installTranscriptDomMocks);
++afterEach(resetTranscriptTestDom);
++
++const agentId = "main";
++const sessionKey = "agent:main:partial-history";
++const sessionId = "partial-history-session";
++const runId = "answer-run";
++const answer = "The ordinary reply is on the page.";
++const retainedCount = 1_100;
++type HistoryRequest = Extract<ReturnType<typeof getChatHistoryLoadState>, { phase: "in-flight" }>["request"];
++type Read = {
++  kind: "delta" | "reset" | "tail" | "older";
++  ids: string[];
++  cursor?: string;
++  heldLeaf?: string | null;
++  request?: HistoryRequest;
++  liveRenderedR?: boolean;
++};
++
++function archive() {
++  const scope = { agentId, path: "fixture-store" };
++  const state = createSessionActorMemoryState({
++    database: { kind: "memory", handle: "fixture", incarnation: "one" },
++    sessionKey,
++  });
++  state.hot.entry = { sessionId, updatedAt: 1 };
++  const writes = createSessionActorMemoryEvents({ state, ...scope });
++  writes.writeEvent(createSessionTranscriptHeader({ sessionId, cwd: "/fixture" }));
++  let active = false;
++  function append(id: string, role: "assistant" | "user", text: string, run?: string) {
++    const parentId = writes.tree().appendParentId;
++    const time = state.events.length;
++    const message = {
++      role, content: [{ type: "text", text }], timestamp: time,
++      ...(run && { __openclaw: { runId: run } }),
++      ...(run && role === "user" && { idempotencyKey: run + ":user" }),
++    };
++    expect(writes.appendRaw({ type: "message", id, parentId,
++      timestamp: new Date(time).toISOString(), message }).appended).toBe(true);
++  }
++  for (let i = 1; i <= retainedCount; i++) {
++    append(i === retainedCount ? "L" : "prefix-" + i, i % 2 ? "user" : "assistant", "History item " + i);
++  }
++  const generation = () => expectDefined(writes.version().generation, "transcript generation");
++  const currentCursor = () => createTranscriptRawDeltaCursor({
++    agentId, sessionId, generation: generation(), lastSeq: state.events.at(-1)!.rawSeq,
++  });
++  const row = (): GatewaySessionRow => ({
++    agentId, key: sessionKey, sessionId, kind: "direct",
++    updatedAt: state.hot.entry!.updatedAt, snapshotAt: Date.now(),
++    hasActiveRun: active, activeRunIds: active ? [runId] : [],
++    activeLeafEntryId: writes.tree().leafId,
++  });
++  function visible() {
++    const source = createTranscriptDisplaySource(["memory", scope.path, agentId, sessionId, generation()]);
++    return createSessionActorMemoryHistoryNavigation(state).visibleHistory.map((r, index) => ({
++      id: expectDefined(r.node?.id, "visible event ID"),
++      rawSeq: r.rawSeq,
++      messageSeq: index + 1,
++      message: projectTranscriptEntryMessage(r.event, index + 1, { source, rawSeq: r.rawSeq }),
++      source,
++    }));
++  }
++  function handler(reads: Read[], viewer: () => Pane | undefined): GatewayRequestHandler {
++    return (_method, raw) => {
++      const p = asOptionalRecord(raw);
++      expect(p?.sessionKey).toBe(sessionKey);
++      const cursor = typeof p?.cursor === "string" ? p.cursor : undefined;
++      const page = decodeChatHistoryPageCursor(cursor);
++      const all = visible();
++      const envelope = (r: (typeof all)[number]) => ({
++        sessionKey, agentId, sessionId, messageId: r.id, messageSeq: r.messageSeq, message: r.message,
++      });
++      if (cursor && !page) {
++        const d = readSessionActorMemoryRawDelta(state, scope, { cursor, maxEvents: 200, maxBytes: 256 * 1024 });
++        if (d.kind === "reset") {
++          expect(d.reason).toBe("generation_mismatch");
++          const pane = expectDefined(viewer(), "viewer receiving cursor reset");
++          const load = getChatHistoryLoadState(pane.state);
++          reads.push({
++            kind: "reset", ids: [], cursor,
++            heldLeaf: pane.state.chatDisplayedLeafEntryId,
++            liveRenderedR: liveReply(pane) && rendered(pane, "R").includes(answer),
++            request: load.phase === "in-flight" ? load.request : undefined,
++          });
++          return { kind: "reset" };
++        }
++        if (d.kind !== "page" || d.hasMore) throw new Error("Unexpected raw history range");
++        const seqs = new Set(d.events.map(r => r.seq));
++        const selected = all.filter(r => seqs.has(r.rawSeq));
++        reads.push({ kind: "delta", ids: selected.map(r => r.id), cursor });
++        return { kind: "delta", deltaCursor: d.cursor, messages: selected.map(envelope), sessionInfo: row() };
++      }
++      const source = createTranscriptDisplaySource([all.at(-1)!.source]);
++      const end = page ? all.findIndex(r => r.id === page.messageId) : all.length;
++      if (page && (end < 0 || page.source !== source || page.sessionId !== sessionId)) {
++        return { sessionKey, sessionId, sessionInfo: row(), messages: [], windowReset: true };
++      }
++      if (page) expect(page.direction).toBe("older");
++      const limit = p?.limit;
++      if (typeof limit !== "number" || limit < 1) throw new Error("Missing page limit");
++      const start = Math.max(0, end - limit);
++      const selected = all.slice(start, end);
++      const messages = selected.map(r => r.message);
++      const pane = viewer();
++      const load = pane && getChatHistoryLoadState(pane.state);
++      reads.push({
++        kind: page ? "older" : "tail", ids: selected.map(r => r.id), cursor,
++        heldLeaf: pane?.state.chatDisplayedLeafEntryId,
++        request: load?.phase === "in-flight" ? load.request : undefined,
++      });
++      return { sessionKey, sessionId, messages, sessionInfo: row(), totalMessages: all.length,
++        hasMore: start > 0, ...(start > 0 && { nextOffset: all.length - start }),
++        ...(!page && { deltaCursor: currentCursor() }),
++        ...resolveChatHistoryPageCursors({ sessionId, source, hasOlder: start > 0, hasNewer: end < all.length },
++          messages, messages),
++      };
++    };
++  }
++  function rewind(entryId: string) {
++    expect(active, "fixture: settled run before editing").toBe(false);
++    const old = generation();
++    const plan = planInPlaceSessionMessageCut(state.hot.entry,
++      createMemorySessionMessageCutReader(state.events.map(r => r.event)),
++      { canonicalSourceKey: sessionKey, sourceKey: sessionKey, targetKey: sessionKey,
++        mode: "rewind", entryId, expectedState: { sessionId, lifecycleRevision: state.hot.entry?.lifecycleRevision } });
++    if (plan.status !== "prepared") throw new Error("Owner did not admit the rewind");
++    expect(plan.leafEvent).toMatchObject({ type: "leaf", parentId: "R", targetId: "L" });
++    state.hot.entry = plan.result.entry;
++    expect(writes.appendNavigationControl(plan.leafEvent).appended).toBe(true);
++    expect(generation()).not.toBe(old);
++    return { editorText: "editorText" in plan.result ? plan.result.editorText : undefined };
++  }
++  return { append, currentCursor, handler, row, rewind, visible,
++    setActive: (value: boolean) => { active = value; },
++    raw: () => state.events.map(r => r.event),
++  };
++}
++
++type Pane = ReturnType<ReturnType<typeof createMountedPanes>["mount"]>;
++async function settle(pane: Pane) {
++  for (let i = 0; i < 8; i++) {
++    const load = getChatHistoryLoadState(pane.state);
++    if (load.phase === "in-flight") await (load.refresh?.promise ?? load.promise);
++    await vi.dynamicImportSettled();
++    await pane.updateComplete;
++    await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
++    const now = getChatHistoryLoadState(pane.state);
++    if (now === load && now.phase === "committed" && !pane.state.chatLoading) return now;
++  }
++  throw new Error("Fixture did not settle on an accepted history response");
++}
++
++function rendered(pane: Pane, id: "L" | "R") {
++  return pane.element.querySelector('.chat-thread [data-entry-id="' + id + '"]')?.textContent ?? "";
++}
++
++function liveReply(pane: Pane) {
++  return getChatSessionProjection(pane.state).entries.some(entry =>
++    entry.live && !entry.pending && entry.identity?.id === "R" &&
++    entry.identity.role === "assistant" && entry.identity.runId === runId &&
++    extractText(entry.message) === answer);
++}
++
++function holdsReply(pane: Pane) {
++  return pane.state.chatMessages.some(message =>
++    asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id === "R");
++}
++
++async function mountOwner(data: ReturnType<typeof archive>) {
++  const reads: Read[] = [];
++  let current: Pane | undefined;
++  const handler = data.handler(reads, () => current);
++  const client = createMountedPanes([data.row()], agentId, undefined, {
++    "chat.history": handler, "chat.startup": handler,
++    "sessions.describe": () => ({ session: data.row() }),
++    "sessions.list": (_method, raw) => sessionsResult(asOptionalRecord(raw)?.spawnedBy ? [] : [data.row()], Date.now()),
++  });
++  await client.sessions.refresh({ agentId, force: true });
++  const pane = client.mount(sessionKey);
++  current = pane;
++  document.body.append(pane.element);
++  onTestFinished(() => pane.element.remove());
++  await refreshPane(pane);
++  await settle(pane);
++  const wire = new GatewayChatEvents(reason => {
++    throw new Error("Fixture wire projection lost its baseline: " + reason);
++  });
++  const receiver = client.context.gateway as typeof client.context.gateway & {
++    emitTestEvent(frame: GatewayEventFrame): void;
++  };
++  let sequence = 0;
++  function publishWire(event: string, payload: unknown) {
++    const frame = { type: "event" as const, event, payload, seq: ++sequence };
++    wire.dispatch(frame, projected => {
++      if (event === "chat" && asOptionalRecord(payload)?.state === "delta") {
++        expect(extractText(asOptionalRecord(projected.payload)?.message), "stock projected delta").toBe(answer);
++      }
++      receiver.emitTestEvent(projected);
++    });
++  }
++  return { ...client, pane, reads, publishWire };
++}
++
++async function setup(editing: boolean) {
++  const data = archive();
++  const follower = await mountOwner(data);
++  const writer = editing ? await mountOwner(data) : undefined;
++  const emit = (event: string, payload: unknown) => {
++    follower.publishWire(event, payload);
++    writer?.publishWire(event, payload);
++  };
++  expect(follower.pane.state.chatDisplayedLeafEntryId).toBe("L");
++  const emitMessage = (id: string) => {
++    const r = expectDefined(data.visible().find(item => item.id === id), "stored message");
++    const session = data.row();
++    emit("session.message", { sessionKey, agentId, sessionId, runId, session,
++      hasActiveRun: session.hasActiveRun, activeRunIds: session.activeRunIds,
++      messageId: r.id, messageSeq: r.messageSeq, message: r.message });
++  };
++  data.setActive(true);
++  data.append("U", "user", "Question to revise", runId);
++  emitMessage("U");
++  emit("chat", { sessionKey, agentId, runId, seq: 1, state: "delta", replace: true, deltaText: answer });
++  data.append("R", "assistant", answer, runId);
++  const liveBeforeDelivery = liveReply(follower.pane);
++  emitMessage("R");
++  const deliveredLiveR = !liveBeforeDelivery && liveReply(follower.pane);
++  data.setActive(false);
++  emit("chat", { sessionKey, agentId, runId, seq: 2, state: "final",
++    message: { role: "assistant", content: [{ type: "text", text: answer }] } });
++  expect(data.raw()).toEqual(expect.arrayContaining([
++    expect.objectContaining({ id: "U", parentId: "L" }),
++    expect.objectContaining({ id: "R", parentId: "U" }),
++  ]));
++  await vi.waitFor(() => expect(rendered(follower.pane, "R"), "fixture: original R rendered").toContain(answer));
++  return { data, follower, writer, emit, deliveredLiveR };
++}
++
++it("checks the rendered reply after a follower reconciles a partial rewind page", async ctx => {
++  const { data, follower, writer, emit, deliveredLiveR } = await setup(true);
++  const peer = expectDefined(writer, "editing viewer");
++  const heldLeaf = follower.pane.state.chatDisplayedLeafEntryId;
++  const cut = follower.reads.length;
++  vi.spyOn(peer.sessions, "rewind").mockImplementation(async (key, entryId) => {
++    expect([key, entryId]).toEqual([sessionKey, "U"]);
++    const result = data.rewind(entryId);
++    emit("sessions.changed", { sessionKey, sessionId, agentId, ts: Date.now(), reason: "rewind", session: data.row() });
++    return result;
++  });
++  expect(await rewindChatHistory(peer.pane.state, "U", new ChatAttachmentReadLifecycle(() => {}))).not.toBeNull();
++  const result = await settle(follower.pane);
++  const reads = follower.reads.slice(cut);
++  const reset = reads.findLast(r => r.kind === "reset");
++  if (!reset?.request) return ctx.skip("Indeterminate: no request-owned follower reset");
++  const fallback = reads.slice(reads.indexOf(reset) + 1).find(
++    r => r.kind === "tail" && r.request === reset.request,
++  );
++  if (!fallback) return ctx.skip("Indeterminate: no cursorless fallback for that reset");
++  if (heldLeaf !== "L" || reset.heldLeaf !== "L" || fallback.heldLeaf !== "L") {
++    return ctx.skip("Indeterminate: normal events advanced or retired the remembered leaf");
++  }
++  if (!deliveredLiveR || !reset.liveRenderedR) {
++    return ctx.skip("Indeterminate: R was not observed live on delivery and live, nonpending and rendered at reset");
++  }
++  const accepted = await reset.request;
++  if (!accepted) return ctx.skip("Indeterminate: the reset read did not publish a page");
++  const postCutCursor = data.currentCursor();
++  expect(accepted, "fixture: admitted post-gap page for this reset").toMatchObject({
++    sessionId, deltaCursor: postCutCursor, totalMessages: retainedCount,
++    sessionInfo: { activeLeafEntryId: "L" },
++  });
++  expect(result, "fixture: settled pane owns post-cut cursor").toMatchObject({
++    phase: "committed", sessionId, deltaCursor: postCutCursor,
++  });
++  expect(fallback.ids).toContain("L");
++  expect(fallback.ids).not.toContain("R");
++  if (accepted.hasMore !== true || follower.pane.state.chatHistoryPagination.hasMore !== true) {
++    return ctx.skip("Indeterminate: accepted post-gap page or settled pane is not partial");
++  }
++  expect(rendered(follower.pane, "L"), "fixture: rewound branch rendered").toContain("History item " + retainedCount);
++  const thread = expectDefined(
++    follower.pane.element.querySelector('.chat-thread [data-entry-id="L"]')?.closest(".chat-thread"),
++    "settled follower transcript",
++  );
++  const residue = {
++    persistedId: thread.querySelector('[data-entry-id="R"]') !== null,
++    uniqueText: (thread.textContent ?? "").includes(answer),
++  };
++  if (!residue.persistedId && !residue.uniqueText && holdsReply(follower.pane)) {
++    return ctx.skip("Indeterminate: row retained in state but not rendered in this viewport");
++  }
++  expect(residue, "off-branch R rendered after settled partial reset").toEqual({
++    persistedId: false, uniqueText: false,
++  });
++});
++
++it("keeps the active reply when an anchored older page excludes it without a rewind", async ctx => {
++  const { data, follower } = await setup(false);
++  await settle(follower.pane);
++  expect(data.row().activeLeafEntryId).toBe("R");
++  const cut = follower.reads.length;
++  if (!follower.pane.state.chatHistoryPagination.hasMore) ctx.skip("Unsubstantiated: no older page");
++  await follower.pane.loadOlderMessages(true);
++  await settle(follower.pane);
++  const reads = follower.reads.slice(cut);
++  const older = expectDefined(reads.find(r => r.kind === "older"), "fixture: anchored older read");
++  expect(older.ids.length).toBeGreaterThan(0);
++  expect(older.ids).not.toContain("R");
++  expect(reads.some(r => r.kind === "reset")).toBe(false);
++  expect(data.row().activeLeafEntryId).toBe("R");
++  expect(holdsReply(follower.pane), "active R retained after older page").toBe(true);
++  follower.pane.state.scrollToBottom({ smooth: false });
++  await vi.waitFor(() => expect(rendered(follower.pane, "R")).toContain(answer));
++});

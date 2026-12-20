@@ -135,7 +135,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -860,6 +860,133 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  history_viewer:
+    name: Check follower pane reconciliation
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify approved harness and save only the fixture delta
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$PARENT" == 12aebd23012d362e2bd79c9c26404a01c5e33c93 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-viewer"
+          mkdir -m 0700 "$out"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
+          git diff --name-only "$PARENT" HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-viewer.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/history-viewer.patch
+          echo '171b310f8d6af164814510c4294868f7f2d8bcc2d9f7508c702dea216cdbd88b  scripts/qa/chaos-claw/history-viewer.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-viewer.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/history-viewer.patch "$RUNNER_TEMP/fixture.patch"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: e5c877878f0b2c5a156a5b957722c03579566346
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify public upstream input
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == e5c877878f0b2c5a156a5b957722c03579566346 ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == 7d05758f4445fa6d3e7a604cb1e4c85b226a5e3a ]]
+          git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
+          echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
+          test ! -e ui/src/pages/chat/chat-pane-rewind-partial.test.ts && test ! -L ui/src/pages/chat/chat-pane-rewind-partial.test.ts
+          git diff --exit-code --quiet HEAD
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+          cache-mode: "off"
+      - name: Check the same conversation in a second pane
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-viewer"
+          file=ui/src/pages/chat/chat-pane-rewind-partial.test.ts
+          title="^(?:checks the rendered reply after a follower reconciles a partial rewind page|keeps the active reply when an anchored older page excludes it without a rewind)$"
+          patch="$RUNNER_TEMP/fixture.patch"
+          git diff --exit-code --quiet HEAD
+          echo "171b310f8d6af164814510c4294868f7f2d8bcc2d9f7508c702dea216cdbd88b  $patch" | sha256sum -c -
+          test ! -e "$file" && test ! -L "$file"
+          git apply --index --check --unidiff-zero --whitespace=error "$patch"
+          git apply --index --unidiff-zero --whitespace=error "$patch"
+          [[ "$(git diff --name-only HEAD)" == "$file" ]]
+          echo "9943d56f2495aba7fa308fd21c243abdb590bb356fe1a9a715a7f0ddfe42783d  $file" | sha256sum -c -
+          sha256sum "$file" > "$out/suite.sha256"
+          work=$(mktemp -d)
+          code=0
+          env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" TMPDIR="$work" \
+            COREPACK_HOME="$COREPACK_HOME" COREPACK_ENABLE_NETWORK=0 npm_config_offline=true \
+            OPENCLAW_VITEST_RUNTIME=node \
+            node scripts/ui.js test --project unit "${file#ui/}" --isolate --maxWorkers=1 --no-file-parallelism \
+            -t "$title" --reporter=verbose --reporter=json --outputFile.json="$work/report.json" \
+            >"$work/stdout" 2>"$work/stderr" || code=$?
+          printf '%s\n' "$code" > "$out/exit"
+          sha256sum -c "$out/suite.sha256"
+          [[ "$(git diff --name-only HEAD)" == "$file" ]]
+          python3 -I -S - "$work/report.json" "$out" "$file" "$title" <<'PY'
+          import json,pathlib,re,sys
+          src,out,file,title=sys.argv[1:]
+          p=pathlib.Path(src)
+          if not p.is_file(): sys.exit("no isolated test report")
+          doc=json.loads(p.read_bytes())
+          row,=doc["testResults"]
+          assert pathlib.Path(row["name"]).resolve()==pathlib.Path(file).resolve()
+          attempted=row["assertionResults"]
+          titles=["checks the rendered reply after a follower reconciles a partial rewind page", "keeps the active reply when an anchored older page excludes it without a rewind"]
+          assert sorted(t["title"] for t in attempted)==sorted(titles)
+          records=[]
+          notes=["Indeterminate: no request-owned follower reset", "Indeterminate: no cursorless fallback for that reset", "Indeterminate: normal events advanced or retired the remembered leaf", "Indeterminate: R was not observed live on delivery and live, nonpending and rendered at reset", "Indeterminate: the reset read did not publish a page", "Indeterminate: accepted post-gap page or settled pane is not partial", "Indeterminate: row retained in state but not rendered in this viewport", "Unsubstantiated: no older page"]
+          detail=" ".join((p.parent/n).read_text(errors="replace")[:250000] for n in ("stdout","stderr"))
+          for title in titles:
+              test,=[t for t in attempted if t["title"]==title]
+              status=test["status"]
+              item={"title":title,"suite":file,"status":status if status in ("passed","failed","skipped","pending","todo") else "unknown"}
+              if status!="passed":
+                  errors="\n".join(test.get("failureMessages",[]))
+                  if status in ("skipped","pending"):
+                      item["notes"]=[note for note in notes if note in detail and ("no older page" in note)==(title==titles[1])]
+                  item["locations"]=re.findall(re.escape(pathlib.Path(file).name)+r":(\d{1,5}):(\d{1,4})",errors)[:8]
+                  codes=["fixture: original R rendered","fixture: admitted post-gap page for this reset","fixture: settled pane owns post-cut cursor","stock projected delta","fixture: rewound branch rendered","off-branch R rendered after settled partial reset","fixture: anchored older read","active R retained after older page","Fixture did not settle","Unexpected raw history range","Owner did not admit","generation_mismatch"]
+                  item["check"]=[n for n in codes if n in errors]
+                  item["assertion"]="AssertionError" in errors
+                  item["timeout"]="timed out" in errors.lower() or "test timeout" in errors.lower()
+              records.append(item)
+          (pathlib.Path(out)/"result.json").write_text(json.dumps(records)+"\n")
+          assert all(x["status"]=="passed" for x in records) and row["status"]=="passed" and doc["success"] and doc["numPassedTests"]==len(titles) and doc["numFailedTests"]==0
+          PY
+          git diff --exit-code --quiet
+          test "$code" = 0
+          echo "$GITHUB_SHA" > "$out/checked"
+
+      - name: Retain only source bindings and assertion outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-viewer-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-viewer/
+          if-no-files-found: error
+          retention-days: 7
+
   monitor_controls:
     name: Check chat reply span semantics
     needs: authorize_actor
@@ -1364,7 +1491,7 @@ jobs:
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
