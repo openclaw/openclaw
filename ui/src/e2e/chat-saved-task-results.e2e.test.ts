@@ -306,6 +306,96 @@ suite.define(() => {
     });
   });
 
+  it.each([undefined, "Should the parser accept trailing commas?"])(
+    "keeps unresolved task state when a later input has no completed turn (question=%s)",
+    async (question) => {
+      await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [session()],
+          historyMessages: [
+            request,
+            notice("unknown", question),
+            {
+              role: "user",
+              content: "A later request that never ran.",
+              timestamp: now + 1,
+              __openclaw: { id: "cancelled-input", kind: "pending-send", state: "failed" },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat/main");
+        const task = page.locator(".chat-saved-task-results");
+        await task.getByText("Review parser changes", { exact: true }).waitFor();
+        if (question) {
+          await task.getByText(question, { exact: true }).waitFor();
+        } else {
+          await task.getByRole("button", { name: /^Continue from saved results:/u }).waitFor();
+        }
+      });
+    },
+  );
+
+  it("retires recovery after a later completed parent reply, not the user timestamp alone", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [
+          request,
+          notice("unknown"),
+          {
+            role: "user",
+            content: "Please finish the response.",
+            timestamp: now + 1,
+            __openclaw: { id: "later-input", runId: "later-turn" },
+          },
+          {
+            role: "assistant",
+            content: "Both saved reviews are complete.",
+            stopReason: "stop",
+            timestamp: now + 2,
+            __openclaw: { id: "completed-reply", runId: "later-turn" },
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      await page.getByText("Both saved reviews are complete.", { exact: true }).waitFor();
+      expect(await page.locator(".chat-saved-task-results").count()).toBe(0);
+    });
+  });
+
+  it("does not retire saved work for an unrelated delivered reply", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [
+          request,
+          notice("unknown"),
+          {
+            role: "user",
+            content: "A later request that never ran.",
+            timestamp: now + 1,
+            __openclaw: { id: "cancelled-input", runId: "cancelled-turn" },
+          },
+          {
+            role: "assistant",
+            content: "An unrelated update arrived.",
+            stopReason: "stop",
+            timestamp: now + 2,
+            __openclaw: { id: "unrelated-reply", runId: "unrelated-turn" },
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      await page
+        .locator(".chat-saved-task-results")
+        .getByRole("button", { name: /^Continue from saved results:/u })
+        .waitFor();
+    });
+  });
+
   it("opens the existing Models settings for sign-in recovery", async () => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

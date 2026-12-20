@@ -1,12 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { registerChatNoticeContentEnglish } from "../../../i18n/locales/en-chat-notice-content.ts";
+import {
+  readChatThreadMessageIdentity,
+  userTurnRunId,
+} from "../../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { canOpenModelProviderSettings } from "../../model-providers/settings-action-access.ts";
+import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatSubagentCompletion } from "./chat-subagent-completion.tsx";
 import "./chat-saved-task-results.css";
@@ -33,27 +39,38 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     saved()
       .tasks.map((task) => task.label)
       .join(", ");
-  const continued = createMemo(
-    () =>
-      accepted() ||
-      props.recovery?.messages?.some((message) => {
+  const continued = createMemo(() => {
+    if (accepted()) {
+      return true;
+    }
+    const messages = props.recovery?.messages ?? [];
+    const laterRuns = new Set(
+      messages.flatMap((message) => {
         const raw = asOptionalRecord(message);
-        if (raw?.role !== "user") {
-          return false;
-        }
-        const provenance = asOptionalRecord(raw.provenance);
-        if (provenance?.kind === "internal_system") {
-          return (
-            provenance.sourceTool === "subagent_results_resume" && provenance.runId === saved().id
-          );
-        }
-        return (
-          (!provenance || provenance.kind === "external_user") &&
-          typeof raw.timestamp === "number" &&
-          raw.timestamp > props.item.timestamp
-        );
+        const runId = userTurnRunId(message);
+        return runId && typeof raw?.timestamp === "number" && raw.timestamp > props.item.timestamp
+          ? [runId]
+          : [];
       }),
-  );
+    );
+    return messages.some((message) => {
+      const raw = asOptionalRecord(message);
+      const provenance = asOptionalRecord(raw?.provenance);
+      if (raw?.role === "user" && provenance?.kind === "internal_system") {
+        return (
+          provenance.sourceTool === "subagent_results_resume" && provenance.runId === saved().id
+        );
+      }
+      return (
+        raw?.role === "assistant" &&
+        laterRuns.has(readChatThreadMessageIdentity(message)?.runId ?? "") &&
+        assistantMessageCanOwnTurnActions(message, true) &&
+        !isTranscriptOnlyOpenClawAssistantMessage(message) &&
+        typeof raw.timestamp === "number" &&
+        raw.timestamp > props.item.timestamp
+      );
+    });
+  });
   const current = () =>
     Boolean(
       props.presented !== false &&
