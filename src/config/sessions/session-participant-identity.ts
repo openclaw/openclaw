@@ -6,9 +6,14 @@ import {
 
 export type { SessionParticipantIdentity };
 
+const simpleNamespaces = {
+  profile: JSON.stringify({ type: "profile" }),
+  agent: JSON.stringify({ type: "agent" }),
+};
+
 export function participantIdentityNamespace(identity: SessionParticipantIdentity): string {
   if (identity.type === "profile" || identity.type === "agent") {
-    return JSON.stringify({ type: identity.type });
+    return simpleNamespaces[identity.type];
   }
   if (identity.type === "remote") {
     return JSON.stringify({
@@ -34,6 +39,14 @@ export function participantIdentityNamespace(identity: SessionParticipantIdentit
 }
 
 export function readParticipantIdentity(namespace: string, id: string): SessionParticipantIdentity {
+  if (typeof id === "string" && id.length > 0) {
+    if (namespace === simpleNamespaces.profile) {
+      return { type: "profile", id };
+    }
+    if (namespace === simpleNamespaces.agent) {
+      return { type: "agent", id };
+    }
+  }
   const parsed: unknown = JSON.parse(namespace);
   if (isRecord(parsed)) {
     const identity = { ...parsed, id };

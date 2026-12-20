@@ -7,61 +7,42 @@ title: "How to migrate a plugin"
 sidebarTitle: "How to migrate"
 ---
 
-Each section maps a deprecated API to its replacement. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide. For the full synchronous SQLite member list, see [SQLite async migration](/plugins/sdk-migration/sqlite-async); for dates, see the [removal timeline](/plugins/sdk-migration/removal-timeline).
+Each section maps a deprecated API to its replacement. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide. The [SQLite async migration](/plugins/sdk-migration/sqlite-async) page has the complete synchronous-to-async member list.
 
-**Removal column values:**
+**Removal dates.** Deprecated synchronous SQLite APIs on this page are supported through **2026-12-31** and removed in the **first January 2027 stable release**, without a Plugin SDK major. Items marked **Later** are removed in an announced later stable release, after explicit breaking-release approval. See the [removal timeline](/plugins/sdk-migration/removal-timeline).
 
-| Value    | Meaning                                                                                                                                          |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Jan 2027 | Supported through **2026-12-31**, the final compatibility day. Removed in the **first January 2027 stable release**, without a Plugin SDK major. |
-| Later    | Deprecated. Removed in an announced later stable release.                                                                                        |
+Rules for every section, unless it says otherwise:
 
-Rules that apply to every table on this page:
-
-- Await each replacement before you read or publish its result, start dependent work, or release the caller's authority.
-- Never fall back to the synchronous API after an async failure or an uncertain write. Never retry an uncertain write.
-- Unless a section says otherwise, deprecated methods keep their released signatures and results until removal, and warn once per plugin and capability family per process (code `DEP_SESSION_PERSISTENCE` for session persistence). Importing a module does not warn.
-- Older-host adapters can select a legacy contract only through a documented capability check before work starts.
-- The async replacements change no schemas, stored data, retention, or update behavior. The Doctor ingress and agent roster sections are the exceptions: they migrate stored state through Doctor.
+- `+ Async` means: append `Async` to the method name, keep the arguments, and await the result before you publish it, start dependent work, or release the caller's authority.
+- Never fall back to the synchronous API after an async failure. Never retry an uncertain write.
+- Deprecated methods keep their released signatures and results until removal. They warn once per plugin and capability family per process (code `DEP_SESSION_PERSISTENCE` for session persistence). Importing a module does not warn.
+- Support older hosts only through a documented capability check before work starts.
+- Only the Doctor ingress and agent roster sections change stored state.
 
 ## Await durable session persistence
 
-Use the async `SessionManager` methods for durable sessions, including `openAsync`, `openModelContextAsync`, `readSessionContextAsync`, and `appendMessageAsync`. See [Await session transcript persistence](#await-session-transcript-persistence) for the full table.
+Use the async `SessionManager` methods in [Await session transcript persistence](#await-session-transcript-persistence).
 
-| Deprecated                                                                                    | Replacement                                                                                                             | Removal |
-| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
-| `readCodexSessionContext`                                                                     | Reader from `createCodexSessionContextReader`                                                                           | Later   |
-| `validateCodexSessionTranscriptReadAdmission`, `validateCodexSessionTranscriptContextVersion` | Validation through the owner passed to `createCodexSessionContextReader`                                                | Later   |
-| `withCodexSessionTranscriptMirrorWriteLock`                                                   | `withCodexSessionTranscriptMirrorWrite`                                                                                 | Later   |
-| Opaque `AgentHarnessSessionDeletionMutation.commit` callbacks                                 | `createNativeSessionBindingLifecycleV2` (stored bindings) or `createNativeSessionCommitFinalizer` (post-commit effects) | Later   |
+| Deprecated                                                                                    | Replacement                                                                                |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `readCodexSessionContext`                                                                     | Reader from `createCodexSessionContextReader`                                              |
+| `validateCodexSessionTranscriptReadAdmission`, `validateCodexSessionTranscriptContextVersion` | Validation through the owner passed to `createCodexSessionContextReader`                   |
+| Opaque `AgentHarnessSessionDeletionMutation.commit` callbacks                                 | [Native session deletion participants](#replace-unbound-native-session-deletion-callbacks) |
 
 Actor-bound and incognito targets reject the synchronous Codex helpers.
 
 ## Await GitHub publication operations
 
-Use `githubPublicationService` from the Gateway context (`GatewayRequestHandlerOptions` in `core` or `gateway-runtime`, or the current `plugin-runtime` request scope). There is no GitHub-specific SDK subpath.
+Use `githubPublicationService` from the Gateway context (`GatewayRequestHandlerOptions` in `core` or `gateway-runtime`, or the current `plugin-runtime` request scope).
 
-| Deprecated method                                                    | Replacement                                                    |
-| -------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `requestForSession`                                                  | `requestForSessionV2`                                          |
-| `requestForClaim`                                                    | `requestForClaimV2`                                            |
-| `requestPersonalForSession`                                          | `requestPersonalForSessionV2`                                  |
-| `confirmPersonal`                                                    | `confirmPersonalV2`                                            |
-| `deferClaimPreparation`                                              | `await deferClaimPreparationAsync`                             |
-| `deferOrphanedRequests`                                              | `await deferOrphanedRequestsAsync`                             |
-| `listUnreportedResults`                                              | `await listUnreportedResultsAsync`                             |
-| `markReported`                                                       | `await markReportedAsync`                                      |
-| `read`                                                               | `await readAsync`                                              |
-| `personalStatus`                                                     | `await personalStatusAsync`                                    |
-| `githubOAuthService.cancelAuthorization(requestId)`                  | `await githubOAuthService.cancelAuthorizationAsync(requestId)` |
-| `githubOAuthService.retireProfile(profileId)`                        | `await githubOAuthService.retireProfileAsync(profileId)`       |
-| `githubOAuthService.personal.cancelAuthorization(action, requestId)` | `await personal.cancelAuthorizationAsync(action, requestId)`   |
-| `githubOAuthService.personal.disconnect(action)`                     | `await personal.disconnectAsync(action)`                       |
+| Deprecated method                                                                                                   | Replacement                                      | Until removal                                |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------- |
+| `requestForSession`, `requestForClaim`, `requestPersonalForSession`, `confirmPersonal`                              | Append `V2`                                      | Fail at invocation with the replacement name |
+| `deferClaimPreparation`, `deferOrphanedRequests`, `listUnreportedResults`, `markReported`, `read`, `personalStatus` | + `Async`                                        | Fail at invocation with the replacement name |
+| `githubOAuthService.cancelAuthorization(requestId)`, `retireProfile(profileId)`                                     | `cancelAuthorizationAsync`, `retireProfileAsync` | Keep synchronous results and warn            |
+| `githubOAuthService.personal.cancelAuthorization(action, requestId)`, `disconnect(action)`                          | `cancelAuthorizationAsync`, `disconnectAsync`    | Keep synchronous results and warn            |
 
-- Deprecated publication methods keep their TypeScript signatures but fail at invocation with the replacement name. Each method in the `github-publication` family warns once per plugin per Gateway process; unscoped callers share one warning per method. See the [SQLite compatibility timeline](/plugins/sdk-migration/removal-timeline) for removal.
-- The OAuth and personal compatibility methods keep their synchronous results (`boolean`, `void`), complete synchronously, and warn on use.
-- V2 request methods require `GitHubPublicationRequesterV2`; personal methods require `PersonalGitHubSessionActionV2`. Prepare them with `prepareGitHubPublicationRequesterV2` or `preparePersonalGitHubSessionActionV2` from `openclaw/plugin-sdk/gateway-runtime`, passing the admitted handler options and session. Forward the original object; do not build one from request parameters, a saved snapshot, or JSON.
-- Await deferral and reporting before dependent reads or shutdown.
+V2 request methods require `GitHubPublicationRequesterV2`, and personal methods require `PersonalGitHubSessionActionV2`. Prepare them from the admitted handler options and forward the original object. Do not build one from request parameters, a saved snapshot, or JSON.
 
 ```ts
 import {
@@ -92,11 +73,11 @@ async function publish(options: GatewayRequestHandlerOptions, input: Publication
 }
 ```
 
-For personal publication, call `await preparePersonalGitHubSessionActionV2(options, { sessionKey, agentId })`, pass its `action` to `requestPersonalForSessionV2` or `confirmPersonalV2`, and release it in the same `try`/`finally`. A claimed profile ID does not grant access.
+For personal publication, call `await preparePersonalGitHubSessionActionV2(options, { sessionKey, agentId })` from the same subpath, pass its `action` to the personal method, and release it in the same way. A claimed profile ID does not grant access.
 
 ## Replace native SQLite runtime writes
 
-Plugins that use the internal `sqlite-runtime` facade send data-only commands through `openOpenClawAgentSqliteWorkerStoreV2` with a `{ version: 2, assertCurrent }` capability.
+Replace `sqlite-runtime` raw open/borrow helpers, native queries, and transaction callbacks (including `withOpenClawAgentDatabaseAsync`, `withOpenClawAgentDatabaseRuntime`, `withOpenClawAgentDatabaseWrite`, and `runOpenClawAgentWriteAdmission`) with data-only commands:
 
 ```ts
 // Before
@@ -122,28 +103,22 @@ try {
 | `executeExisting`                                                   | Same, but never creates a missing database                     |
 | `store.run((scope) => scope.execute(command), owner.assertCurrent)` | Separate admissions when binding commits schema initialization |
 
-There is no async raw-SQL callback replacement; host closures are not serialized.
-
-| Deprecated (`sqlite-runtime`)                                                                                                                                                                                           | Removal |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| Writable raw open/borrow helpers, native query helpers, transaction callbacks, `withOpenClawAgentDatabaseAsync`, `withOpenClawAgentDatabaseRuntime`, `withOpenClawAgentDatabaseWrite`, `runOpenClawAgentWriteAdmission` | Later   |
-
-Worker backends use `sqlite-worker-runtime`. External-database reads must open with `readOnly: true`. Doctor, import, and reset writes require the Gateway to be stopped. Test-labeled SQLite and state barrels are fixture contracts, not runtime write APIs.
+Put native SQL in the paired worker backend, using `sqlite-worker-runtime`. There is no async raw-SQL callback replacement. Open external databases with `readOnly: true`. Doctor, import, and reset writes require the Gateway to be stopped. See the [raw SQLite mapping](/plugins/sdk-migration/sqlite-async#debug-proxy-capture-and-raw-sqlite).
 
 ## Use worker-owned approval requests
 
-Use host-bound `api.runtime.gateway.request` for approval requests, reads, history, grant operations, resolution, and waiting. Released opaque approval commit guards keep their synchronous signature and run before the worker commits; a thrown callback rolls back the write. They cannot query uncommitted worker rows. The guards are deprecated; removal: Later.
+Use host-bound `api.runtime.gateway.request` for approval requests, reads, history, grants, resolution, and waiting. The deprecated approval commit guards (removal: Later) still run synchronously before the worker commits. A throw rolls back the write. They cannot query uncommitted worker rows.
 
 ## Await plugin state and conversation bindings
 
-| Deprecated                                              | Replacement                                                                                                                                                                                              | Removal |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| Synchronous keyed stores                                | `api.runtime.state.openKeyedStoreV2<T>(options, assertCurrent?)`, or `createPluginStateKeyedStoreV2(pluginId, options, authority)` from `openclaw/plugin-sdk/plugin-state-store-runtime` (import lazily) | Later   |
-| Opaque `update`/`deleteIf` callbacks                    | `observe` + `compareAndApply`                                                                                                                                                                            | Later   |
-| Synchronous account-scoped binding managers             | `createAccountScopedConversationBindingManagerV2` from `openclaw/plugin-sdk/thread-bindings-runtime`                                                                                                     | Later   |
-| Synchronous adapter registrations                       | `registerSessionBindingAdapterV2`; service methods `listBySessionAsync`, `resolveByConversationAsync`, `touchAsync`                                                                                      | Later   |
-| `resolveConversationRouteOwner`                         | `prepareConversationRouteOwnersAsync`                                                                                                                                                                    | Later   |
-| `prepareConversationRouteOwners` (unreleased sync hook) | Removed. Use `prepareConversationRouteOwnersAsync`.                                                                                                                                                      | Removed |
+| Deprecated                                             | Replacement                                                                                                                                                                                              |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Synchronous keyed stores                               | `api.runtime.state.openKeyedStoreV2<T>(options, assertCurrent?)`, or `createPluginStateKeyedStoreV2(pluginId, options, authority)` from `openclaw/plugin-sdk/plugin-state-store-runtime` (import lazily) |
+| Opaque `update`/`deleteIf` callbacks                   | `observe` + `compareAndApply`                                                                                                                                                                            |
+| Synchronous account-scoped binding managers            | `createAccountScopedConversationBindingManagerV2` from `openclaw/plugin-sdk/thread-bindings-runtime`                                                                                                     |
+| Synchronous adapter registrations                      | `registerSessionBindingAdapterV2`; service methods `listBySessionAsync`, `resolveByConversationAsync`, `touchAsync`                                                                                      |
+| `resolveConversationRouteOwner`                        | `prepareConversationRouteOwnersAsync` (removal: Later)                                                                                                                                                   |
+| `prepareConversationRouteOwners` (unreleased, removed) | `prepareConversationRouteOwnersAsync`                                                                                                                                                                    |
 
 The opener returns synchronously; await every operation. `consume` and `registerIfAbsent` stay atomic.
 
@@ -163,26 +138,23 @@ if (result.status === "conflict") {
 }
 ```
 
-The optional fourth `compareAndApply` argument adds same-plugin conditions on other namespace/key observations. On conflict, prepare every dependent input again; `current` describes only the destination. For transcript callbacks, use [locked transcript preparation](#await-locked-transcript-preparation).
+The optional fourth `compareAndApply` argument adds conditions on other keys of the same plugin. On conflict, prepare every dependent input again; `current` describes only the destination.
 
-For route ownership, await the `inspectBindings(refs)` callback during preparation, then return one synchronous resolver per input and call the returned reader inside it. Do not keep the callback after returning. Discord, Matrix, Slack, and Telegram use this contract.
+For route ownership, await the `inspectBindings(refs)` callback during preparation, then return one synchronous resolver per input and call the returned reader inside it. Do not keep the callback after you return.
 
 When state-backed reads feed a channel, move its config and security adapters to the [async channel hooks](/plugins/sdk-channel-plugins). Keep the synchronous signatures for older hosts.
 
 ## Migrate inspection, authorization, and approval factories
 
-| SDK subpath                               | Synchronous API                                    | Replacement                                             |
-| ----------------------------------------- | -------------------------------------------------- | ------------------------------------------------------- |
-| `conversation-binding-inspection-runtime` | `inspectConversationBinding`                       | `inspectConversationBindingAsync`                       |
-| `command-auth-native`                     | `resolveCommandAuthorization`                      | `resolveCommandAuthorizationAsync`                      |
-| `command-auth-native`                     | `resolveStoredModelOverride`                       | `resolveStoredModelOverrideAsync`                       |
-| `command-auth-native`                     | `resolveCommandArgMenu`                            | `resolveCommandArgMenuAsync`                            |
-| `exec-approvals-runtime`                  | `loadExecApprovals`                                | `loadExecApprovalsReadOnlyAsync`                        |
-| `approval-delivery-runtime`               | `createApproverRestrictedNativeApprovalCapability` | `createApproverRestrictedNativeApprovalCapabilityAsync` |
-| `approval-handler-runtime`                | `createChannelApprovalNativeRuntimeAdapter`        | `createChannelApprovalNativeRuntimeAdapterAsync`        |
-| `approval-handler-adapter-runtime`        | `createLazyChannelApprovalNativeRuntimeAdapter`    | `createLazyChannelApprovalNativeRuntimeAdapterAsync`    |
+| SDK subpath                               | + `Async`                                                                            |
+| ----------------------------------------- | ------------------------------------------------------------------------------------ |
+| `conversation-binding-inspection-runtime` | `inspectConversationBinding`                                                         |
+| `command-auth-native`                     | `resolveCommandAuthorization`, `resolveStoredModelOverride`, `resolveCommandArgMenu` |
+| `approval-delivery-runtime`               | `createApproverRestrictedNativeApprovalCapability`                                   |
+| `approval-handler-runtime`                | `createChannelApprovalNativeRuntimeAdapter`                                          |
+| `approval-handler-adapter-runtime`        | `createLazyChannelApprovalNativeRuntimeAdapter`                                      |
 
-Removal: Later. Approval factories still return adapters synchronously; the host awaits their eligibility callbacks.
+For `loadExecApprovals` in `exec-approvals-runtime`, use `loadExecApprovalsReadOnlyAsync`. Approval factories still return adapters synchronously; the host awaits their eligibility callbacks.
 
 When another awaited check separates a binding read from execution, use `prepareConversationBindingInspections(refs)` from `openclaw/plugin-sdk/conversation-binding-inspection-runtime`: await it, call `inspect()` synchronously right before the effect, and call `dispose()` in `finally`.
 
@@ -196,40 +168,27 @@ Append `Async` to each deprecated name to get its replacement:
 | `approval-client-runtime`   | `createChannelExecApprovalProfile`                                                                                                                                                                                                                                                                                                                                    |
 | `approval-delivery-runtime` | `createApproverRestrictedNativeApprovalCapabilityFromForwardingRoutes`                                                                                                                                                                                                                                                                                                |
 
-Removal: Later. The `approval-runtime` facade also exposes the replacements. Factories return adapters synchronously; await their routing and eligibility methods.
+The `approval-runtime` facade also exposes the replacements. Factories return adapters synchronously; await their routing and eligibility methods.
 
 For several routing decisions, call `resolveApprovalRequestSessionDeliveryAsync` once and pass its `sessionDelivery` (type `ApprovalRequestSessionDelivery`; `null` means no delivery facts) to the async helpers. Use `createChannelApproverDmTargetResolverAsync` and `createNativeApprovalForwardingFallbackSuppressorAsync` when callbacks need async routing. Delivery facts select a route; they do not authorize an approval.
 
 ## Await Gateway approval publication
 
-| Deprecated                        | Replacement                                                         | Removal |
-| --------------------------------- | ------------------------------------------------------------------- | ------- |
-| `publishRequested(kind, request)` | `await context.approvalEvents.publishRequestedAsync(kind, request)` | Later   |
-
-If an older host supplies only `publishRequested`, select it before dispatch; never retry a failed async publication through it. If any subscriber needs async eligibility, the old method throws a migration error before sending.
+Replace `publishRequested(kind, request)` with `await context.approvalEvents.publishRequestedAsync(kind, request)`. If an older host supplies only `publishRequested`, select it before dispatch. The old method throws a migration error before sending if any subscriber needs async eligibility.
 
 ## Workspace mutation guards
 
-Await `api.runtime.agent.ensureAgentWorkspace({ dir, guard: { assertHost } })`. Prepare database-derived inputs first; `assertHost` must check caller authority synchronously without SQLite access.
-
-| Deprecated                                 | Replacement        | Removal |
-| ------------------------------------------ | ------------------ | ------- |
-| `beforePersistentApply: () => void` option | `guard.assertHost` | Later   |
-
-The legacy callback runs once on the host before each worker mutation dispatch; throwing stops that apply. SQLite reads in it still work but warn once per process. `guard.assertHost` is also rechecked at commit, so prefer it for live revocation.
+In `api.runtime.agent.ensureAgentWorkspace({ dir, guard: { assertHost } })`, use `guard.assertHost` instead of the `beforePersistentApply: () => void` option. Prepare database-derived inputs first. `assertHost` must check caller authority synchronously without SQLite access. It is rechecked at commit; the legacy callback runs only once, before each worker mutation dispatch.
 
 ## Await Mention Inbox operations
 
-Replace `validateRecipients(client, input, profileIds)` with `await mentionInbox.validateRecipientsAsync(client, input, profileIds)` and check `result.ok` before using the returned profile IDs. The older method still validates synchronously.
-
-| Deprecated                                  | Replacement                              | Legacy behavior                                                                                                   |
-| ------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `context.mentionInbox.list(client)`         | `listAsync(client, publish)`             | Returns `UNAVAILABLE` naming the replacement                                                                      |
-| `context.mentionInbox.dismiss(client, ids)` | `dismissAsync(client, ids, publish)`     | Returns `UNAVAILABLE` naming the replacement                                                                      |
-| `recordCommittedInput(input)`               | `await recordCommittedInputAsync(input)` | Defers only inside a managed transaction on the Inbox database connection; otherwise queues the write immediately |
-| `invalidate(sessionKey)`                    | `await invalidateAsync(sessionKey)`      | Throws a migration error                                                                                          |
-
-Removal: Later. The legacy methods share one `DEP_SESSION_PERSISTENCE` warning per plugin per process; unscoped calls share one SDK-level warning. A queued legacy recording can be lost on abrupt process exit.
+| Deprecated `context.mentionInbox` method        | Replacement                                                 | Until removal (Later)                                                                                        |
+| ----------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `validateRecipients(client, input, profileIds)` | + `Async`; check `result.ok` before you use the profile IDs | Still validates synchronously                                                                                |
+| `list(client)`                                  | `listAsync(client, publish)`                                | Returns `UNAVAILABLE`                                                                                        |
+| `dismiss(client, ids)`                          | `dismissAsync(client, ids, publish)`                        | Returns `UNAVAILABLE`                                                                                        |
+| `recordCommittedInput(input)`                   | + `Async`                                                   | Defers inside a managed Inbox transaction; otherwise queues the write, which an abrupt process exit can lose |
+| `invalidate(sessionKey)`                        | + `Async`                                                   | Throws a migration error                                                                                     |
 
 `listAsync` and `dismissAsync` call `publish` synchronously with the authorized result. Send the Gateway response inside that callback without awaiting more work:
 
@@ -243,55 +202,28 @@ Await the returned promise before releasing request resources. Call `recordCommi
 
 ## Await personal model-account operations
 
-`modelAccountConnectService` on the Gateway context. Keep the existing arguments; pass the current owner and a live `assertCurrent`.
-
-| Synchronous method | Awaited replacement |
-| ------------------ | ------------------- |
-| `listLinks`        | `listLinksAsync`    |
-| `link`             | `linkAsync`         |
-| `unlink`           | `unlinkAsync`       |
-| `list`             | `listAsync`         |
-| `select`           | `selectAsync`       |
-| `status`           | `statusAsync`       |
-| `cancel`           | `cancelAsync`       |
-
-The synchronous methods shipped in 2026.9.8. Removal: Later, with explicit breaking-release approval. Each warns once per plugin and capability family per process with `DEP_SESSION_PERSISTENCE`, including across plugin reloads. Results never include credentials.
+On `modelAccountConnectService` in the Gateway context, use + `Async` for `listLinks`, `link`, `unlink`, `list`, `select`, `status`, and `cancel`. Pass the current owner and a live `assertCurrent`. Results never include credentials.
 
 ## Await skill-command discovery
 
-| Deprecated                      | Replacement (`openclaw/plugin-sdk/skill-commands-runtime`)      | Removal |
-| ------------------------------- | --------------------------------------------------------------- | ------- |
-| `listSkillCommandsForAgents`    | `prepareSkillCommandsForAgents` (also in `command-auth-native`) | Later   |
-| `listSkillCommandsForWorkspace` | `prepareSkillCommandsForWorkspace`                              | Later   |
+| Deprecated                      | Replacement (`openclaw/plugin-sdk/skill-commands-runtime`)      |
+| ------------------------------- | --------------------------------------------------------------- |
+| `listSkillCommandsForAgents`    | `prepareSkillCommandsForAgents` (also in `command-auth-native`) |
+| `listSkillCommandsForWorkspace` | `prepareSkillCommandsForWorkspace`                              |
 
 Await preparation before you register commands or publish a menu. For a shared native menu, pass a `Set<string>` as `collectReservedNames` to `prepareSkillCommandsForAgents`, then pass that set as `reservedSecondaryNames` to `mergeNativeCommandSpecs`. This stops a plugin from taking a shortcut that belongs to other agents' skills.
 
 ## Await placement preparation
 
-The native synchronous adapters are retired. Deprecated signatures stay until a separately announced stable release.
+Removal: Later. Use + `Async` for these methods:
 
-| Deprecated `workerSessionPlacementService` method | Awaited replacement                            |
-| ------------------------------------------------- | ---------------------------------------------- |
-| `get`                                             | `getAsync`                                     |
-| `getMany`                                         | `getManyAsync`                                 |
-| `list`                                            | `listAsync`                                    |
-| `listForReconcile`                                | `listForReconcileAsync`                        |
-| `listPendingWorkspaceResults`                     | `listPendingWorkspaceResultsAsync`             |
-| `getWorkspaceResultReconcilingSessionIds`         | `getWorkspaceResultReconcilingSessionIdsAsync` |
-| `retireSessionPlacement`                          | `retireSessionPlacementAsync`                  |
-| `clearLocalTurnClaimsAfterRestart`                | `clearLocalTurnClaimsAfterRestartAsync`        |
+| Owner                           | Methods                                                                                                                                                            | Until removal                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `workerSessionPlacementService` | `get`, `getMany`                                                                                                                                                   | Return only committed in-process entries; cold entries throw |
+| `workerSessionPlacementService` | `list`, `listForReconcile`, `listPendingWorkspaceResults`, `getWorkspaceResultReconcilingSessionIds`, `retireSessionPlacement`, `clearLocalTurnClaimsAfterRestart` | Throw                                                        |
+| `placementStandingGrants`       | `resolveBinding`, `retain`, `validate`                                                                                                                             | Throw                                                        |
 
-`get` and `getMany` return only committed in-process entries; cold entries throw with migration guidance. The other synchronous methods always throw. Placement activation callbacks receive the committed placement; use it instead of reading again.
-
-| Deprecated `placementStandingGrants` method | Awaited replacement   |
-| ------------------------------------------- | --------------------- |
-| `resolveBinding`                            | `resolveBindingAsync` |
-| `retain`                                    | `retainAsync`         |
-| `validate`                                  | `validateAsync`       |
-
-The synchronous grant methods throw migration errors. `resolveAsync` combines binding and parent validation. Await `consumeAsync` before transport handoff, then call `consume` synchronously at the effect. The async methods are optional on the interface for custom implementations.
-
-`workerPlacementDispatchService.getAdmittedDeviceSessionCounts` has the awaited companion `getAdmittedDeviceSessionCountsAsync`.
+`workerPlacementDispatchService.getAdmittedDeviceSessionCounts` has the awaited companion `getAdmittedDeviceSessionCountsAsync`. Placement activation callbacks receive the committed placement; use it instead of reading again. `placementStandingGrants.resolveAsync` combines binding and parent validation. Await `consumeAsync` before transport handoff, then call `consume` synchronously at the effect. The async grant methods are optional on the interface for custom implementations.
 
 ## Await reply tool authority
 
@@ -313,31 +245,24 @@ Optional companions for implementers:
 | Pending-question sink                     | `claimPendingUserInputAnswerAsync`, `cancelPendingUserInputAsync`                            | Pass the preparation as `authority.toolAuthorityPreparation`                                                                                                                                   |
 | Custom question dispatcher (`version: 2`) | Await `assertCurrentAsync` after transport preparation, then call `assertCurrent` before I/O | Older dispatchers that only call `assertCurrent` still work                                                                                                                                    |
 
-Legacy V1 backends accept only run-owned input; input bound to a caller, operator, or source requires V2. Sinks without a consuming boundary keep the synchronous `compatAssertCurrent()` check before the effect.
-
-The synchronous fingerprint, projection, binding, and injection methods are deprecated under `reply-tool-authority-sync-preparation`. Removal: Later, with explicit approval. Prepared synchronous projections and the final authority assertion stay supported and do not warn. Never use an earlier hash as permission after an await.
+Legacy V1 backends accept only run-owned input; input bound to a caller, operator, or source requires V2. Prepared synchronous projections and the final authority assertion stay supported. Never use an earlier hash as permission after an await. Record: `reply-tool-authority-sync-preparation`.
 
 ## Prepare harness tool surfaces
 
-| Deprecated                             | Replacement (`openclaw/plugin-sdk/agent-harness-tool-runtime`) | Removal |
-| -------------------------------------- | -------------------------------------------------------------- | ------- |
-| `createAgentHarnessToolSurfaceRuntime` | `await createAgentHarnessToolSurfaceRuntimeAsync(params)`      | Later   |
-
-The returned runtime keeps synchronous `compactTools` and `cleanup`.
+Replace `createAgentHarnessToolSurfaceRuntime` with `await createAgentHarnessToolSurfaceRuntimeAsync(params)` from `openclaw/plugin-sdk/agent-harness-tool-runtime`. The returned `compactTools` and `cleanup` stay synchronous.
 
 ## Prepare session catalog identities
 
-This section covers bundled integrations. For raw events in an external plugin, await `loadTranscriptEvents` from `openclaw/plugin-sdk/session-store-runtime`. All helpers below are from `openclaw/plugin-sdk/session-transcript-runtime`:
+For bundled integrations. External plugins that need raw events await `loadTranscriptEvents` from `openclaw/plugin-sdk/session-store-runtime`. These helpers are from `openclaw/plugin-sdk/session-transcript-runtime`:
 
-| Deprecated                                 | Replacement                                                                               | Removal |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------- | ------- |
-| `readSessionTranscriptCatalogTitle`        | `await readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })` | Later   |
-| `createSessionCatalogSourceActorProjector` | `await prepareSessionCatalogSourceActorProjector({ pluginId, sourceDomain, actors })`     | Later   |
-| `createSessionCatalogGitHubLinker`         | `await prepareSessionCatalogGitHubLinker({ participants, owners })`                       | Later   |
+| Deprecated                                 | Replacement                                                                               |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `readSessionTranscriptCatalogTitle`        | `await readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })` |
+| `createSessionCatalogSourceActorProjector` | `await prepareSessionCatalogSourceActorProjector({ pluginId, sourceDomain, actors })`     |
+| `createSessionCatalogGitHubLinker`         | `await prepareSessionCatalogGitHubLinker({ participants, owners })`                       |
 
 - Prepare again for each page after transport work, then project and disclose without another await. A profile change during preparation rejects the page.
-- The linker's synchronous `linkParticipant` and `resolveOwner` keep every verified GitHub account and login; source exports use only the primary account.
-- With concurrent hosts, call each linker's `assertCurrent` before you publish a host or the aggregate result.
+- With concurrent hosts, call each linker's `assertCurrent` before you publish a host or the aggregate result. Its `linkParticipant` and `resolveOwner` stay synchronous.
 - Recheck the source's sharing policy before disclosure. `runtime.agent.session.listSessionEntries` accepts `sessionKeys` (exact keys), `includeParticipants: false` (skip participant hydration), and `captureSource(assertCurrent)` (rejects a replaced store at the same path).
 
 ## Replace unbound native session deletion callbacks
@@ -349,7 +274,7 @@ For harness `withSessionDeletion` and `withSessionContextReset`, pass factory pa
 | Direct callbacks that remove and restore a stored native binding      | The participant supplied by `createNativeSessionBindingLifecycleV2(...).withDeletion(...)` |
 | Direct callbacks that only finalize cleanup after the session commits | `createNativeSessionCommitFinalizer({ commit, rollback })`                                 |
 
-Use `wrapNativeSessionDeletionMutation` to add live-authority or settlement hooks to either participant. For durable deletion and context resets, unbound callbacks run only after the worker acknowledges the commit, their rollback is skipped, and cleanup failures warn without undoing deletion. Offline maintenance and incognito deletion or resets can still roll back. Each hook warns once per plugin per process; worker adaptation warns separately. Removal: Later. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+Use `wrapNativeSessionDeletionMutation` to add live-authority or settlement hooks to either participant. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions) for commit and rollback behavior.
 
 ## Await session upstream links
 
@@ -359,22 +284,13 @@ Use `wrapNativeSessionDeletionMutation` to add live-authority or settlement hook
 | `deleteSessionUpstreamLink`                                    | `deleteSessionUpstreamLinkAsync`                                          | `"deleted"`, `"absent"`, `"changed"`, or `undefined` |
 | `initialization.link(input)` (`agent-harness-session-runtime`) | `await initialization.linkAsync(input)` before `initialization.bind(...)` | —                                                    |
 
-Import from `openclaw/plugin-sdk/session-catalog`. The synchronous contracts shipped in `v2026.9.8`; removal: Later. Pass `assertCommitAllowed` when the write depends on live authority; it must be synchronous and must not query the shared-state database. Await rollback cleanup before you release the initializer.
+Import from `openclaw/plugin-sdk/session-catalog`. When the write depends on live authority, pass a synchronous `assertCommitAllowed` that does not query the shared-state database. Await rollback cleanup before you release the initializer.
 
 ## Await session and transcript readers
 
-From `openclaw/plugin-sdk/session-store-runtime`, same arguments. Runtime session aliases use the same names.
+From `openclaw/plugin-sdk/session-store-runtime` or the runtime session aliases, use + `Async` for `getSessionEntry`, `getConversationSession`, `listSessionEntries`, `readAmbientTranscriptWatermark`, and `resolveTranscriptSessionKeyBySessionId`. Replace `loadTranscriptEventsSync` with `loadTranscriptEvents`.
 
-| Deprecated reader                        | Awaited replacement                           |
-| ---------------------------------------- | --------------------------------------------- |
-| `getSessionEntry`                        | `getSessionEntryAsync`                        |
-| `getConversationSession`                 | `getConversationSessionAsync`                 |
-| `listSessionEntries`                     | `listSessionEntriesAsync`                     |
-| `readAmbientTranscriptWatermark`         | `readAmbientTranscriptWatermarkAsync`         |
-| `loadTranscriptEventsSync`               | `loadTranscriptEvents`                        |
-| `resolveTranscriptSessionKeyBySessionId` | `resolveTranscriptSessionKeyBySessionIdAsync` |
-
-For historical transcripts, use the exact session-key resolver: a session ID lookup is not equivalent after session replacement. See [awaited transcript and TTS helpers](/plugins/sdk-migration/async-transcript-and-tts).
+For historical transcripts, use the session-key resolver: a session ID lookup is not equivalent after session replacement. See [awaited transcript and TTS helpers](/plugins/sdk-migration/async-transcript-and-tts).
 
 ## Await debug proxy capture
 
@@ -392,27 +308,25 @@ The async reader does not create an absent database.
 
 ## Await session metadata listings
 
-| Deprecated           | Replacement                                                                                                | Removal |
-| -------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
-| `listSessionEntries` | `listSessionEntriesAsync` (`session-store-runtime` or `api.runtime.agent.session.listSessionEntriesAsync`) | Later   |
+Replace `listSessionEntries` with `listSessionEntriesAsync` (`session-store-runtime` or `api.runtime.agent.session`).
 
 Pass an explicit `agentId`, and optionally `storePath` and `env`. The async listing is read-only, never creates a missing agent database, and omits detached snapshots such as saved skill prompts. It does not accept `readOnly`, snapshot hydration, or source-capture options. Use `getSessionEntryAsync` for a complete entry.
 
 ## Await transcript statistics
 
-| Deprecated                             | Replacement                                                                                | Removal  |
-| -------------------------------------- | ------------------------------------------------------------------------------------------ | -------- |
-| `readTranscriptStatsSync`              | `await readTranscriptStatsAsync(scope)` (`session-store-runtime`)                          | Later    |
-| `readTranscriptStatsBatchReadOnlySync` | `await readTranscriptStatsBatchReadOnlyAsync(scopes)` (`memory-core-host-engine-sessions`) | Later    |
-| `statSessionEntrySync`                 | `await statSessionEntry(path, options)` (`memory-core-host-engine-sessions`)               | Jan 2027 |
+| Deprecated                             | Replacement                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `readTranscriptStatsSync`              | `await readTranscriptStatsAsync(scope)` (`session-store-runtime`)                          |
+| `readTranscriptStatsBatchReadOnlySync` | `await readTranscriptStatsBatchReadOnlyAsync(scopes)` (`memory-core-host-engine-sessions`) |
+| `statSessionEntrySync`                 | `await statSessionEntry(path, options)` (`memory-core-host-engine-sessions`)               |
 
-Batch results keep input order and duplicate IDs, return zero counts for missing transcripts, and return `null` for unavailable stores. Kernels already inside database workers can keep the synchronous reads without a warning. Passing prepared statistics to `statSessionEntrySync` does not query SQLite.
+Batch results keep input order and duplicate IDs, return zero counts for missing transcripts, and return `null` for unavailable stores.
 
 `buildSessionEntry` with an `onTranscriptMessage` observer can hold full message payloads. Memory engines that need only pages, the entry hash, or provenance should use `streamSessionEntry` or `streamSessionEntries` without that observer; they deliver about 1 MiB of rendered lines at a time.
 
 ## Prepare session entry changes
 
-Use `prepareSessionEntryPatch` or `applySessionEntryPatch` from `openclaw/plugin-sdk/session-store-runtime`, or `api.runtime.agent.session.prepareSessionEntryPatch`. Writes drop the type-only `SessionEntry.pendingDeliveryNotice`; `pendingFinalDelivery` tracks pending replies.
+Replace `patchSessionEntry` and `updateSessionStoreEntry` with `prepareSessionEntryPatch` or `applySessionEntryPatch` from `openclaw/plugin-sdk/session-store-runtime`, or `api.runtime.agent.session.prepareSessionEntryPatch`. Replace `updateLastRoute.assertCommitAllowed` with `updateLastRouteWithAuthority`.
 
 ```ts
 // Legacy
@@ -447,27 +361,20 @@ await applySessionEntryPatch({
 | `authority: { kind: "host", assertCurrent }` | Live ownership check without database access                              |
 | `authority: { kind: "source", source }`      | Pass an existing host source assertion unchanged                          |
 
-A conflict rejects without replaying `prepare`.
-
-| Deprecated                                     | Replacement                                          | Removal |
-| ---------------------------------------------- | ---------------------------------------------------- | ------- |
-| `patchSessionEntry`, `updateSessionStoreEntry` | `prepareSessionEntryPatch`, `applySessionEntryPatch` | Later   |
-| `updateLastRoute.assertCommitAllowed`          | `updateLastRouteWithAuthority`                       | Later   |
-
-`upsertSessionEntry` and `updateAmbientTranscriptWatermark` keep their names and results. Incognito sessions use the actor's memory backend.
+A conflict rejects without replaying `prepare`. Writes drop the type-only `SessionEntry.pendingDeliveryNotice`; `pendingFinalDelivery` tracks pending replies. `upsertSessionEntry` and `updateAmbientTranscriptWatermark` are unchanged.
 
 ## Await locked transcript preparation
 
 These helpers are for bundled integrations; the subpath is private-local. External plugins can post a notice through the host with [background session notices](/plugins/sdk-runtime#background-session-notices).
 
-| Deprecated                                                                        | Replacement (`openclaw/plugin-sdk/session-transcript-runtime`) | Removal  |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------- |
-| `withSessionTranscriptWriteLock`                                                  | `withSessionTranscriptWrite`                                   | Jan 2027 |
-| `prepareMessageAfterIdempotencyCheck`, `prepareMessageAfterIdempotencyCheckAsync` | `preparation.prepareMessage`                                   | Jan 2027 |
-| `beforeFreshMessageCommit`                                                        | `preparation.source`                                           | Jan 2027 |
-| `withCodexSessionTranscriptMirrorWriteLock` (`codex-session-transcript-runtime`)  | `withCodexSessionTranscriptMirrorWrite`                        | Jan 2027 |
+| Deprecated                                                                        | Replacement (`openclaw/plugin-sdk/session-transcript-runtime`) |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `withSessionTranscriptWriteLock`                                                  | `withSessionTranscriptWrite`                                   |
+| `prepareMessageAfterIdempotencyCheck`, `prepareMessageAfterIdempotencyCheckAsync` | `preparation.prepareMessage`                                   |
+| `beforeFreshMessageCommit`                                                        | `preparation.source`                                           |
+| `withCodexSessionTranscriptMirrorWriteLock` (`codex-session-transcript-runtime`)  | `withCodexSessionTranscriptMirrorWrite`                        |
 
-Durable targets keep legacy behavior with one warning per plugin. Incognito and actor-bound targets reject the legacy form with an error naming `withSessionTranscriptWrite` and `preparation.prepareMessage` / `preparation.source`.
+Incognito and actor-bound targets reject the legacy form with an error that names the replacement.
 
 ```ts
 // Legacy
@@ -514,59 +421,42 @@ const entryId = await manager.appendCustomEntryAsync("plugin-checkpoint", {
 await manager.appendLabelChangeAsync(entryId, "Ready");
 ```
 
-| Deprecated synchronous method                                             | Awaited replacement                                                                   | Resolved result                                                            |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `appendMessage`                                                           | `appendMessageAsync`                                                                  | Persisted message entry ID                                                 |
-| `appendMessageWithTranscriptAnchor`                                       | `appendMessageWithTranscriptAnchorAsync`                                              | Append result, including the entry ID and transcript anchor                |
-| `appendCompaction`                                                        | `appendCompactionAsync`                                                               | Compaction entry ID                                                        |
-| `appendResetBoundary`                                                     | `appendResetBoundaryAsync`                                                            | Reset entry ID                                                             |
-| `appendCustomEntry`                                                       | `appendCustomEntryAsync`                                                              | Custom entry ID                                                            |
-| `appendSessionInfo`                                                       | `appendSessionInfoAsync`                                                              | Session-info entry ID                                                      |
-| `appendCustomMessageEntry`                                                | `appendCustomMessageEntryAsync`                                                       | Custom-message entry ID                                                    |
-| `appendLeafControl`                                                       | `appendLeafControlAsync`                                                              | Leaf-control record                                                        |
-| `appendLabelChange`                                                       | `appendLabelChangeAsync`                                                              | Label entry ID                                                             |
-| `branch`                                                                  | `branchAsync`                                                                         | `void`; prepares the selected branch                                       |
-| `branchWithSummary`                                                       | `branchWithSummaryAsync`                                                              | Branch-summary entry ID                                                    |
-| `removeTrailingEntries`                                                   | `removeTrailingEntriesAsync`                                                          | Number of removed entries                                                  |
-| `persist`                                                                 | `persistAsync`                                                                        | Existing raw persistence result; does not add the entry to the loaded tree |
-| `prepareTranscriptRewrite`                                                | `prepareTranscriptRewriteAsync`                                                       | Prepared rewrite; await its `commit(...)` as well                          |
-| `SessionManager.appendMessageToTranscript`                                | `SessionManager.appendMessageToTranscriptAsync`                                       | Persisted message entry ID                                                 |
-| `open`, `openBounded`, `openDetachedBounded`, `openModelContext` (static) | `openAsync`, `openBoundedAsync`, `openDetachedBoundedAsync`, `openModelContextAsync`  | Hydrated manager                                                           |
-| `setSessionTarget`, `reloadPersistedTranscript`                           | `setSessionTargetAsync`, `reloadPersistedTranscriptAsync`                             | `void`                                                                     |
-| `SessionManager.readSessionContext(target, read)`                         | `await SessionManager.readSessionContextAsync(target, read, { admission?, signal? })` | Consumer result; full-fidelity messages                                    |
-| `SessionPendingInputReceipt.complete(outcome)`                            | `await completeAsync(outcome)`                                                        | —                                                                          |
-| Recorder `completeProcessing(outcome)`                                    | `await completeProcessingAsync(outcome)`                                              | —                                                                          |
-| `resolveCurrentTurnEntryId()` option `includeOmittedCustomMessages`       | Walk the view from `await openAsync(target)`                                          | —                                                                          |
+Use + `Async` for these synchronous methods:
 
-Compatibility records:
+| Methods                                                                                                                                                                    | Async result                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appendMessage`, `appendCompaction`, `appendResetBoundary`, `appendCustomEntry`, `appendSessionInfo`, `appendCustomMessageEntry`, `appendLabelChange`, `branchWithSummary` | The new entry ID                                                                                                                                         |
+| `SessionManager.appendMessageToTranscript` (static)                                                                                                                        | The persisted message entry ID                                                                                                                           |
+| `appendMessageWithTranscriptAnchor`                                                                                                                                        | Append result with the entry ID and transcript anchor                                                                                                    |
+| `appendLeafControl`                                                                                                                                                        | Leaf-control record                                                                                                                                      |
+| `branch`, `setSessionTarget`, `reloadPersistedTranscript`                                                                                                                  | `void`                                                                                                                                                   |
+| `removeTrailingEntries`                                                                                                                                                    | Number of removed entries                                                                                                                                |
+| `persist`                                                                                                                                                                  | Raw persistence result. Does not add the entry to the loaded tree; prefer the append methods, or await `reloadPersistedTranscriptAsync()` before reading |
+| `prepareTranscriptRewrite`                                                                                                                                                 | Prepared rewrite. Also await its `commit(rewrittenEntryIds)`                                                                                             |
+| `open`, `openBounded`, `openDetachedBounded`, `openModelContext` (static)                                                                                                  | Hydrated manager                                                                                                                                         |
+| `SessionPendingInputReceipt.complete(outcome)`, recorder `completeProcessing(outcome)`                                                                                     | Settled input                                                                                                                                            |
 
-| Record                              | Covers                           | Deprecated      | Removal  |
-| ----------------------------------- | -------------------------------- | --------------- | -------- |
-| `session-manager-sync-persistence`  | Synchronous persistence methods  | October 1, 2026 | Jan 2027 |
-| `session-manager-sync-context-read` | Synchronous `readSessionContext` | October 4, 2026 | Later    |
+Replace `SessionManager.readSessionContext(target, read)` with `await SessionManager.readSessionContextAsync(target, read, { admission?, signal? })`, which reads full-fidelity messages. Instead of `resolveCurrentTurnEntryId()` with `includeOmittedCustomMessages`, walk the view from `await openAsync(target)`.
 
-Both use the `stable-deprecation-period` gate and warn with `DEP_SESSION_PERSISTENCE`. Incognito sessions reject the deprecated methods before storage access, with an error naming the replacement.
+- **Records:** `session-manager-sync-persistence` (October 1, 2026) and `session-manager-sync-context-read` (October 4, 2026). Both warn with `DEP_SESSION_PERSISTENCE`. Incognito sessions reject the deprecated methods.
+- **Unchanged:** synchronous getters on the prepared view, `inMemory()`, `fromEntries()`, and `resetLeaf()`. `appendModelChange`, `appendThinkingLevelChange`, and `createBranchedSession` already return promises. Use `resetLeafAsync()` to order a reset with queued writes.
+- After `finishPendingInput(disposition)`, await `waitForPendingInputSettlement()` when available before you release session admission.
+- **Codex history** (`openclaw/plugin-sdk/codex-session-transcript-runtime`): `captureCodexSessionContextReader(target, signal?)` returns a reader for incognito targets and `undefined` for durable targets. To project durable history in your own worker, await `readCodexSessionContextProjection(target, project, signal?)` and return `{ value, version }`.
 
-Unchanged: synchronous getters read the prepared view; `inMemory()` and `fromEntries()` stay synchronous; `appendModelChange`, `appendThinkingLevelChange`, and `createBranchedSession` already return promises; `resetLeaf()` stays synchronous and is not deprecated. `resetLeafAsync(): Promise<void>` orders a reset with queued writes. See [session transcript hydration](/plugins/sdk-runtime/agent#session-transcript-hydration) for read limits and cancellation.
-
-- `persistAsync` does not add the entry to the loaded tree. Prefer the append methods, or await `reloadPersistedTranscriptAsync()` before reading.
-- For a rewrite, await both `prepareTranscriptRewriteAsync()` and its `commit(rewrittenEntryIds)`.
-- After `finishPendingInput(disposition)`, await `waitForPendingInputSettlement()` when available before releasing session admission.
-- Codex history: `captureCodexSessionContextReader(target, signal?)` from `openclaw/plugin-sdk/codex-session-transcript-runtime` returns a reader for incognito targets and `undefined` for durable targets. The synchronous Codex reader and validators refuse incognito targets.
-- Plugins that project durable history in their own worker can await `readCodexSessionContextProjection(target, project, signal?)` and return `{ value, version }`.
+See [session transcript hydration](/plugins/sdk-runtime/agent#session-transcript-hydration) for read limits and cancellation.
 
 ### Await extension session changes
 
-| Deprecated method             | Awaited replacement                                | Resolved result                     |
+| Deprecated                    | Replacement                                        | Result                              |
 | ----------------------------- | -------------------------------------------------- | ----------------------------------- |
 | `ExtensionAPI.appendEntry`    | `ExtensionAPI.appendEntryAsync(customType, data?)` | Persisted entry ID                  |
 | `ExtensionAPI.setSessionName` | `ExtensionAPI.setSessionNameAsync(name)`           | `void`                              |
 | `ExtensionAPI.setLabel`       | `ExtensionAPI.setLabelAsync(entryId, label)`       | `void`; `undefined` removes a label |
 | `AgentSession.setSessionName` | `AgentSession.setSessionNameAsync(name)`           | `void`                              |
 
-Record: `extension-session-sync-persistence`, `stable-deprecation-period` gate, `DEP_SESSION_PERSISTENCE` warning.
+Record: `extension-session-sync-persistence`.
 
-Custom extension hosts supply `ExtensionActionsV2` through `ExtensionRunner.bindCoreAsync(...)`. `ExtensionRuntimeV2` requires those actions. The original `ExtensionActions`, `ExtensionRuntime`, `bindCore(...)`, and `createExtensionRuntime()` stay source-compatible. A new async API called without an async binding rejects with a `bindCoreAsync` migration error.
+Custom extension hosts supply `ExtensionActionsV2` through `ExtensionRunner.bindCoreAsync(...)`; `ExtensionRuntimeV2` requires those actions. Without that binding, a new async API rejects with a `bindCoreAsync` migration error. The original `ExtensionActions`, `ExtensionRuntime`, `bindCore(...)`, and `createExtensionRuntime()` stay source-compatible.
 
 ### Await provider replay metadata
 
@@ -576,7 +466,7 @@ Custom extension hosts supply `ExtensionActionsV2` through `ExtensionRunner.bind
 | `ProviderReplaySessionState.appendCustomEntry` | `ProviderReplaySessionStateV2.appendCustomEntryAsync(customType, data): Promise<string>`                                                 |
 | `sanitizeGoogleGeminiReplayHistory`            | `sanitizeGoogleGeminiReplayHistoryAsync(ctx)` from `openclaw/plugin-sdk/provider-model-shared`, or `buildProviderReplayFamilyHooks(...)` |
 
-Record: `provider-replay-sync-persistence`; removal: Later. The host prefers the async hook and does not retry a failed async hook through the legacy one. The awaited Gemini helper propagates metadata write failures; the legacy adapter stays best-effort.
+Record: `provider-replay-sync-persistence`. The host prefers the async hook and does not retry it through the legacy one. The awaited Gemini helper propagates metadata write failures; the legacy adapter is best-effort.
 
 ## Await session observer and progress visibility
 
@@ -588,15 +478,11 @@ Record: `provider-replay-sync-persistence`; removal: Later. The host prefers the
 | Reply-dispatch booleans                      | `await event.shouldSendToolSummariesAsync()`, `await event.shouldSendFullToolDetailsAsync()` |
 | `onVerboseProgressVisibility`                | `onVerboseProgressVisibilityAsync` (receives `() => Promise<boolean>`)                       |
 
-Removal: Later, with explicit breaking-release approval. Connection visibility and removal stay synchronous. The visibility methods are optional on the event type; on older hosts, report a missing capability instead of using a cached boolean. When both channel callbacks exist, the async one wins. Recheck cancellation after awaiting the getter.
+The visibility methods are optional on the event type. On older hosts, report a missing capability instead of using a cached boolean. When both channel callbacks exist, the async one wins. Recheck cancellation after you await the getter.
 
 ## Managed node workspace acquisition
 
-| Deprecated                                            | Replacement                                                                           |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `context.acquireManagedWorkspace(request)` (2026.9.4) | `await context.acquireManagedWorkspaceAsync(request)`; release its lease in `finally` |
-
-Removal requires an explicitly approved and completed stable migration window; the `stable-deprecation-period` gate alone does not authorize it. Plugins that need the async companion should report an unavailable host capability instead of falling back.
+Replace `context.acquireManagedWorkspace(request)` with `await context.acquireManagedWorkspaceAsync(request)`, and release its lease in `finally`. If the host lacks the async method, report an unavailable capability instead of falling back.
 
 ## Migrate durable ingress files through Doctor
 
@@ -654,7 +540,7 @@ Plugins built against SDK releases through 2026.9.x can still read the untyped, 
     | `{ mode: "restart", reason: "..." }`    | The change needs a clean Gateway restart                       |
     | `{ mode: "none", reason: "..." }`       | The caller owns the follow-up and suppresses the reload planner |
 
-    Results include a typed `followUp` summary. `pnpm check:deprecated-api-usage` and `pnpm check:no-runtime-action-load-config` guard bundled plugins and repo runtime code.
+    Results include a typed `followUp` summary.
 
     `openclaw/plugin-sdk/config-runtime` is removed. Use the narrow subpath:
 
@@ -673,7 +559,7 @@ Plugins built against SDK releases through 2026.9.x can still read the untyped, 
     | Model/session overrides | `openclaw/plugin-sdk/model-session-runtime` |
     | `TtsMode`, `TtsPersonaConfig`, `TtsPersonaFallbackPolicy`, `SessionResetMode` | `openclaw/plugin-sdk/config-contracts` (unchanged) |
 
-    `api.pluginConfig` is registration-scoped, not a live getter; replacing `resolveLivePluginConfigObject(...)` needs the current config from the runtime boundary. `markdown-table-runtime` is a private, JavaScript-only host export. Talk config, cron-store operations, context-visibility config resolution, and dangerous-name checks have no typed-public mapping: adapt plugin-owned behavior or request a focused public contract.
+    `api.pluginConfig` is registration-scoped, not a live getter. To replace `resolveLivePluginConfigObject(...)`, read the current config from the runtime boundary. `markdown-table-runtime` is a private, JavaScript-only host export. Talk config, cron-store operations, context-visibility config resolution, and dangerous-name checks have no typed-public mapping: adapt plugin-owned behavior or request a focused public contract.
 
   </Step>
 
@@ -834,65 +720,49 @@ From `openclaw/plugin-sdk/runtime-config-snapshot`:
 | ---------------------------------------------------- | ----------------------------------------------------------------------------- |
 | Hot reads in runtime handlers                        | `readRuntimeConfig()`; throws a missing-preparation error before config loads |
 | Cold preparation                                     | `await captureRuntimeConfigAsyncReader()()`                                   |
-| Deprecated (also on `memory-core-host-runtime-core`) | `getRuntimeConfig(options?)`; synchronous cold load; removal: Later           |
+| Deprecated (also on `memory-core-host-runtime-core`) | `getRuntimeConfig(options?)`; synchronous cold load                           |
 
 Prefer config supplied by the handler or tool context.
 
 ## Await strict transcript message preparation
 
-For `appendSessionTranscriptMessageByIdentityStrict` and `appendSessionTranscriptMessageByIdentity`, use `preparation.prepareMessage` and `preparation.source` with the same [preparation semantics](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation) as `withSessionTranscriptWrite`. Strict appends still require an exact session ID. The synchronous preparation and before-commit callbacks keep durable-target behavior until removal (Later) and are refused for incognito and actor-bound targets.
+For `appendSessionTranscriptMessageByIdentityStrict` and `appendSessionTranscriptMessageByIdentity`, use `preparation.prepareMessage` and `preparation.source` with the same [semantics](#await-locked-transcript-preparation) as `withSessionTranscriptWrite`. Strict appends still require an exact session ID. Incognito and actor-bound targets refuse the synchronous callbacks.
 
 ## Await auth-profile and provider-availability operations
 
-Same arguments; await the result before publishing model choices, registering availability, or using a stored credential.
+Await the result before you publish model choices, register availability, or use a stored credential. Use + `Async` for:
 
-| SDK subpath                              | Synchronous API                                                              | Awaited replacement                                                                    |
-| ---------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `provider-auth`                          | `ensureAuthProfileStore`                                                     | `ensureAuthProfileStoreAsync`                                                          |
-| `provider-auth`                          | `ensureAuthProfileStoreForLocalUpdate`                                       | `ensureAuthProfileStoreForLocalUpdateAsync`                                            |
-| `provider-auth`                          | `upsertAuthProfile`                                                          | `upsertAuthProfileAsync`                                                               |
-| `provider-auth`, `provider-auth-api-key` | `upsertApiKeyProfile`                                                        | `upsertApiKeyProfileAsync`                                                             |
-| `provider-auth`                          | `isProviderApiKeyConfigured`                                                 | `isProviderApiKeyConfiguredAsync`                                                      |
-| `provider-auth`                          | `isProviderAuthProfileConfigured`                                            | `isProviderAuthProfileConfiguredAsync`                                                 |
-| `provider-auth`                          | `listUsableProviderAuthProfileIds`                                           | `listUsableProviderAuthProfileIdsAsync`                                                |
-| `provider-auth-runtime`                  | `resolveProviderAuthProfileMetadata`                                         | `resolveProviderAuthProfileMetadataAsync`                                              |
-| `agent-runtime`                          | `loadAuthProfileStoreWithoutExternalProfiles`                                | `loadAuthProfileStoreWithoutExternalProfilesAsync`                                     |
-| `agent-runtime`                          | `replaceRuntimeAuthProfileStoreSnapshots`                                    | `replaceRuntimeAuthProfileStoreSnapshotsAsync`                                         |
-| `agent-runtime`                          | `loadAuthProfileStoreForSecretsRuntime`                                      | `loadAuthProfileStoreForRuntimeAsync`                                                  |
-| `agent-runtime`                          | `findPersistedAuthProfileCredential`                                         | `findPersistedAuthProfileCredentialAsync`                                              |
-| `agent-runtime`                          | `resolvePersistedAuthProfileOwnerAgentDir`                                   | `resolvePersistedAuthProfileOwnerAgentDirAsync`                                        |
-| `agent-runtime`                          | `saveAuthProfileStore`                                                       | `updateAuthProfileStoreWithLock` (`provider-auth`)                                     |
-| `agent-harness-runtime`                  | `resolveModelAuthMode`                                                       | `resolveModelAuthModeAsync`                                                            |
-| `models-provider-runtime`                | `formatModelsAvailableHeader`                                                | `formatModelsAvailableHeaderAsync`                                                     |
-| `image-generation-core`                  | `resolveCapabilityModelCandidates`                                           | `resolveCapabilityModelCandidatesAsync`                                                |
-| `provider-selection-runtime`             | `resolveConfiguredCapabilityProvider`                                        | `resolveConfiguredCapabilityProviderAsync`                                             |
-| `realtime-voice`                         | `resolveConfiguredRealtimeVoiceProvider`                                     | `resolveConfiguredRealtimeVoiceProviderAsync`                                          |
-| `tts-runtime`, `agent-runtime`           | `getTtsProvider`                                                             | `getTtsProviderAsync`                                                                  |
-| `tts-runtime`                            | `isTtsProviderConfigured`                                                    | `isTtsProviderConfiguredAsync`                                                         |
-| `tts-runtime`                            | `resolveExplicitTtsOverrides`                                                | `resolveExplicitTtsOverridesAsync`                                                     |
-| `agent-sessions`                         | `AuthStorage.forAgent`, `AuthStorage.create`                                 | `AuthStorage.forAgentAsync`                                                            |
-| `agent-sessions`                         | `AuthStorage.reload`                                                         | `AuthStorage.reloadAsync`                                                              |
-| `agent-sessions`                         | `AuthStorage.set`                                                            | `AuthStorage.setAsync`                                                                 |
-| `agent-sessions`                         | `AuthStorage.remove`, `AuthStorage.logout`                                   | `AuthStorage.removeAsync`, `AuthStorage.logoutAsync`                                   |
-| `agent-sessions`                         | `ModelRegistry.create`                                                       | `ModelRegistry.createAsync`                                                            |
-| `agent-sessions`                         | `ModelRegistry.refresh`                                                      | `ModelRegistry.refreshAsync`                                                           |
-| `agent-sessions`                         | `ModelRegistry.unregisterProvider`                                           | `ModelRegistry.unregisterProviderAsync`                                                |
-| Injected runtime                         | `api.runtime.agent.resolveCliBackendDispatchEligibility`                     | `api.runtime.agent.resolveCliBackendDispatchEligibilityAsync`                          |
-| Injected runtime                         | `api.runtime.modelAuth.ensureAuthProfileStore`, `isProviderApiKeyConfigured` | `api.runtime.modelAuth.ensureAuthProfileStoreAsync`, `isProviderApiKeyConfiguredAsync` |
-| Capability provider hook                 | `isConfigured`                                                               | `isConfiguredAsync(context): Promise<boolean>`                                         |
-| Realtime voice provider hook             | `resolveConfig`                                                              | `resolveConfigAsync(context)`                                                          |
+| SDK subpath                  | Methods                                                                                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider-auth`              | `ensureAuthProfileStore`, `ensureAuthProfileStoreForLocalUpdate`, `upsertAuthProfile`, `upsertApiKeyProfile` (also `provider-auth-api-key`), `isProviderApiKeyConfigured`, `isProviderAuthProfileConfigured`, `listUsableProviderAuthProfileIds` |
+| `provider-auth-runtime`      | `resolveProviderAuthProfileMetadata`                                                                                                                                                                                                             |
+| `agent-runtime`              | `loadAuthProfileStoreWithoutExternalProfiles`, `replaceRuntimeAuthProfileStoreSnapshots`, `findPersistedAuthProfileCredential`, `resolvePersistedAuthProfileOwnerAgentDir`                                                                       |
+| `agent-harness-runtime`      | `resolveModelAuthMode`                                                                                                                                                                                                                           |
+| `models-provider-runtime`    | `formatModelsAvailableHeader`                                                                                                                                                                                                                    |
+| `image-generation-core`      | `resolveCapabilityModelCandidates`                                                                                                                                                                                                               |
+| `provider-selection-runtime` | `resolveConfiguredCapabilityProvider`                                                                                                                                                                                                            |
+| `realtime-voice`             | `resolveConfiguredRealtimeVoiceProvider`                                                                                                                                                                                                         |
+| `tts-runtime`                | `getTtsProvider` (also `agent-runtime`), `isTtsProviderConfigured`, `resolveExplicitTtsOverrides`                                                                                                                                                |
+| `agent-sessions`             | `AuthStorage.forAgent`, `reload`, `set`, `remove`, `logout`; `ModelRegistry.create`, `refresh`, `unregisterProvider`                                                                                                                             |
+| Injected runtime             | `api.runtime.agent.resolveCliBackendDispatchEligibility`; `api.runtime.modelAuth.ensureAuthProfileStore`, `isProviderApiKeyConfigured`                                                                                                           |
+| Provider hooks               | Capability `isConfigured(context)`; realtime voice `resolveConfig(context)`                                                                                                                                                                      |
 
-The synchronous APIs shipped in 2026.10.1. Removal: Jan 2027. Synchronous auth storage entrypoints warn once per plugin and capability family. Legacy `isConfigured` and `resolveConfig` hooks stay supported; the async hook wins when both exist and is not retried through the legacy one.
+These names differ:
 
-- `resolveAuthStorePathForDisplay` is deprecated through 2026-12-31. External plugins should display provider/profile identifiers instead; there is no public async path replacement. Bundled plugins can use the private `AuthStorage.resolvePathForDisplayAsync` (it keeps locators such as `<selected-database-path>#<profile-id>`).
-- `ensureAuthProfileStoreAsync` is also on the broad `agent-runtime` subpath; import it from `provider-auth`.
-- For secret resolution, call `loadAuthProfileStoreForRuntimeAsync` with `readOnly: true` and `allowKeychainPrompt: false`. `loadAuthProfileStoreForSecretsRuntimeAsync` is not a public export.
+| Deprecated                              | Replacement                                                                                                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `saveAuthProfileStore`                  | `updateAuthProfileStoreWithLock` (`provider-auth`). The updater gets the current store; change only the intended profiles and return whether it changed.           |
+| `loadAuthProfileStoreForSecretsRuntime` | `loadAuthProfileStoreForRuntimeAsync` with `readOnly: true` and `allowKeychainPrompt: false`. `loadAuthProfileStoreForSecretsRuntimeAsync` is not a public export. |
+| `AuthStorage.create(path)`              | `AuthStorage.forAgentAsync` with the path's agent directory                                                                                                        |
+| `resolveAuthStorePathForDisplay`        | None. Display provider and profile identifiers; see [auth display paths](/plugins/sdk-migration/compatibility-policy#auth-display-path-compatibility).             |
+
+Legacy `isConfigured` and `resolveConfig` hooks stay supported. The async hook wins when both exist and is not retried through the legacy one.
+
 - `loadAuthProfileStoreWithoutExternalProfilesAsync` reads persisted facts without runtime external-profile overlays.
-- `resolveProviderAuthProfileMetadataAsync` returns optional `profileId` and OAuth `accountId`, or an empty object. It returns no path.
+- `resolveProviderAuthProfileMetadataAsync` returns optional `profileId` and OAuth `accountId`, or an empty object.
 - `findPersistedAuthProfileCredentialAsync({ agentDir, profileId })` resolves to the credential or `undefined`. `resolvePersistedAuthProfileOwnerAgentDirAsync({ agentDir, profileId })` returns `undefined` for the shared/default owner. Their synchronous forms stay available for checks at the effect.
 - `upsertApiKeyProfileAsync` resolves to the profile ID. A store returned for local update is a snapshot; write through the owner API.
-- `updateAuthProfileStoreWithLock` gives the updater the current store; change only the intended profiles and return whether it changed.
-- `AuthStorage.forAgentAsync(agentDir, config)`: `get`, `list`, and `has` read the prepared view; `getApiKey` refreshes it; `login` and `getApiKey` keep their async signatures. Async instances reject synchronous mutation methods. Migrate `AuthStorage.create(path)` by passing the path's agent directory.
+- `AuthStorage.forAgentAsync(agentDir, config)`: `get`, `list`, and `has` read the prepared view; `getApiKey` refreshes it. Async instances reject synchronous mutation methods.
 - `ModelRegistry.createAsync(authStorage, modelsJsonPath, options)`; for already captured plugin catalogs, `ModelRegistry.fromCapturedSources` with `options.pluginCatalogs` builds synchronously.
 - `resolveConfiguredCapabilityProviderAsync` accepts awaited `resolveProviderConfig` and `isProviderConfigured` callbacks.
 - Availability labels describe configured choices, not service health. The model request still validates credentials before its external effect.
