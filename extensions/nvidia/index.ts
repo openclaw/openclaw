@@ -80,6 +80,10 @@ export default defineSingleProviderPluginEntry({
     preserveLiteralProviderPrefix: true,
     wrapStreamFn: wrapNvidiaUltra,
     wrapSimpleCompletionStreamFn: wrapNvidiaUltra,
+    classifyFailoverReason: ({ errorMessage }) =>
+      // NVIDIA NIM reports a hosting outage as an HTTP 400 with this NVCF body, not a malformed
+      // request, so it must reach the fallback model instead of surfacing as a format error.
+      /\bDEGRADED function cannot be invoked\b/i.test(errorMessage) ? "overloaded" : undefined,
     manifestAuth: {
       defaultModel: NVIDIA_DEFAULT_MODEL_REF,
       applyConfig: applyNvidiaConnectionConfig,
