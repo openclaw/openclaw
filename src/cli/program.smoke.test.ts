@@ -6,7 +6,7 @@ import {
   runtime,
   setupCommandMock,
   setupWizardCommandMock,
-  systemAgentRunMock as agent,
+  askOpenClawMock as agent,
   tuiRunMock as tui,
 } from "./program.test-mocks.js";
 import { buildProgram } from "./program/build-program.js";
@@ -90,7 +90,7 @@ it("runs setup one-shot requests", async () => {
   await run("setup", "--message", "status");
   expect(agent).toHaveBeenNthCalledWith(
     1,
-    expect.objectContaining({ message: "status", yes: false, json: false }),
+    expect.objectContaining({ message: "status", json: false }),
     runtime,
   );
 });

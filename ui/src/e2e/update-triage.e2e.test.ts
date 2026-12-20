@@ -7,7 +7,6 @@ import {
   installMockGateway,
   type MockGatewayRequest,
 } from "../test-helpers/control-ui-e2e.ts";
-import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
 import {
   controlUiE2eBuiltModuleRequest,
   failControlUiModuleForDocuments,
@@ -40,8 +39,6 @@ const SCHEDULE = {
   install: { kind: "package" },
   target: { kind: "package", version: "2.0.0" },
 } as const;
-const DIAGNOSTIC_REPLY =
-  "I will inspect disk space and the recorded install failure before proposing a repair.";
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 async function recordUpdateTraffic(page: Page): Promise<MockGatewayRequest[]> {
@@ -57,7 +54,7 @@ async function recordUpdateTraffic(page: Page): Promise<MockGatewayRequest[]> {
       };
       const requests = gatewayWindow.openclawControlUiE2eGateway.requests;
       const record = (request: MockGatewayRequest) => {
-        if (request.method === "update.run" || request.method === "openclaw.chat") {
+        if (request.method === "update.run" || request.method === "sessions.create") {
           void gatewayWindow.recordUpdateTraffic(request);
         }
       };
@@ -103,7 +100,7 @@ suite.define(() => {
           const config = { update: { channel: "stable", auto: { enabled: true } } };
           const gateway = await installMockGateway(page, {
             deferredMethods: ["update.run"],
-            featureMethods: [...defaultControlUiFeatureMethods, "openclaw.chat"],
+            featureMethods: defaultControlUiFeatureMethods,
             updateAvailable: { channel: "stable", currentVersion: "1.0.0", latestVersion: "2.0.0" },
             methodResponses: {
               "config.get": {
@@ -115,31 +112,9 @@ suite.define(() => {
                 issues: [],
               },
               "update.status": { sentinel: null, schedule: SCHEDULE },
-              "openclaw.chat": {
-                sequence: [
-                  {
-                    sessionId: "update-triage-session",
-                    reply: "I can help you maintain this Gateway.",
-                    action: "none",
-                    question: QUICK_ACTIONS_QUESTION,
-                  },
-                  {
-                    sessionId: "update-triage-session",
-                    reply: DIAGNOSTIC_REPLY,
-                    action: "none",
-                  },
-                ],
-              },
             },
           });
-          const questions = () =>
-            traffic.filter(
-              ({ method, params }) =>
-                method === "openclaw.chat" &&
-                params !== null &&
-                typeof params === "object" &&
-                "message" in params,
-            );
+          const questions = () => traffic.filter(({ method }) => method === "sessions.create");
           const updateRuns = () => traffic.filter(({ method }) => method === "update.run");
           expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
           await gateway.waitForRequest("update.status");
@@ -218,9 +193,7 @@ suite.define(() => {
             .getByRole("button", { name: "Ask OpenClaw", exact: true });
           await diagnose.waitFor();
           expect(await diagnose.isEnabled()).toBe(true);
-          expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           expect(questions()).toHaveLength(0);
-          expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
           if (artifactDir) {
             await page.screenshot({
               animations: "disabled",
@@ -240,13 +213,7 @@ suite.define(() => {
             ).not.toContain("ENOSPC");
             expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(questions()).toHaveLength(0);
-            expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           } else {
-            const panel = page.locator("openclaw-assistant-panel");
-            await panel
-              .locator(".custodian__alert-card")
-              .getByText("Diagnose failed update", { exact: true })
-              .waitFor();
             await expect.poll(questions).toHaveLength(1);
             const question = questions()[0]?.params;
             expect(question).toMatchObject({ message: expect.stringContaining("ENOSPC") });
@@ -254,8 +221,6 @@ suite.define(() => {
               message: expect.stringContaining("Do not retry the update"),
             });
             expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
-            await panel.getByText(DIAGNOSTIC_REPLY, { exact: true }).waitFor();
-            expect(await panel.getByText(DIAGNOSTIC_REPLY, { exact: true }).count()).toBe(1);
           }
           if (artifactDir) {
             await page.screenshot({
@@ -265,7 +230,7 @@ suite.define(() => {
           }
           await expect.poll(updateRuns).toHaveLength(source === "automatic" ? 0 : 1);
           if (source !== "missing triage module") {
-            await page.reload();
+            await page.goto(`${suite.server.baseUrl}settings/updates`);
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
@@ -273,12 +238,6 @@ suite.define(() => {
               await status.locator(".updates-event__body").first().textContent(),
             ).not.toContain("ENOSPC");
             expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
-            expect(await page.locator(".custodian__alert-card").count()).toBe(0);
-            expect(
-              await page.locator("openclaw-assistant-panel .assistant-panel").isVisible(),
-            ).toBe(false);
-            expect(await page.locator("openclaw-assistant-panel-content").count()).toBe(0);
-            expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
             expect(questions()).toHaveLength(1);
             expect(updateRuns()).toHaveLength(source === "automatic" ? 0 : 1);
             if (artifactDir) {
@@ -336,31 +295,14 @@ suite.define(() => {
             }
           }, storageFailure);
           const gateway = await installMockGateway(page, {
-            featureMethods: [...defaultControlUiFeatureMethods, "openclaw.chat"],
+            featureMethods: defaultControlUiFeatureMethods,
             methodResponses: {
               "update.status": { sentinel: FAILURE, schedule: SCHEDULE },
-              "openclaw.chat": {
-                sequence: [
-                  {
-                    sessionId: "storage-failure-session",
-                    reply: "Ready to help.",
-                    action: "none",
-                    question: QUICK_ACTIONS_QUESTION,
-                  },
-                  {
-                    sessionId: "storage-failure-session",
-                    reply: DIAGNOSTIC_REPLY,
-                    action: "none",
-                  },
-                ],
-              },
             },
           });
-          await page.goto(`${suite.server.baseUrl}settings/updates`);
+          const questions = () => traffic.filter(({ method }) => method === "sessions.create");
           for (let load = 0; load < 2; load += 1) {
-            if (load > 0) {
-              await page.reload();
-            }
+            await page.goto(`${suite.server.baseUrl}settings/updates`);
             await gateway.waitForRequest("update.status");
             const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
@@ -372,29 +314,10 @@ suite.define(() => {
               .locator(".updates-timeline")
               .getByRole("button", { name: "Ask OpenClaw", exact: true });
             await diagnose.waitFor();
-            expect(await page.locator(".custodian__alert-card").count()).toBe(0);
-            expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
-            expect(
-              traffic.filter(
-                ({ method, params }) =>
-                  method === "openclaw.chat" &&
-                  params &&
-                  typeof params === "object" &&
-                  "message" in params,
-              ),
-            ).toHaveLength(load);
+            expect(questions()).toHaveLength(load);
             await diagnose.click();
-            const panel = page.locator("openclaw-assistant-panel");
-            await panel.getByText(DIAGNOSTIC_REPLY, { exact: true }).waitFor();
-            const messages = traffic.filter(
-              ({ method, params }) =>
-                method === "openclaw.chat" &&
-                params &&
-                typeof params === "object" &&
-                "message" in params,
-            );
-            expect(messages).toHaveLength(load + 1);
-            expect(messages.at(-1)?.params).toMatchObject({
+            await expect.poll(questions).toHaveLength(load + 1);
+            expect(questions().at(-1)?.params).toMatchObject({
               message: expect.stringContaining("ENOSPC"),
             });
             expect(traffic.filter(({ method }) => method === "update.run")).toHaveLength(0);

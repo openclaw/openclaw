@@ -1,4 +1,3 @@
-import type { SystemAgentChatHistoryResult } from "@openclaw/gateway-protocol";
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
@@ -17,18 +16,18 @@ import {
 } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
-import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
-import { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
 import {
-  publishPluginHelpContext,
-  createPluginHelpRequest,
-} from "../pages/custodian/plugin-help.ts";
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../test-helpers/application-context-fixtures.ts";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { sessionListResult } from "../test-helpers/chat-model.ts";
 import { domProbe } from "../test-helpers/dom-probe.ts";
 import { preserveDocumentStyle } from "../test-helpers/preserve-document-style.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT, HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
+import { HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "./assistant-panel-solid.tsx";
 import "./assistant-panel-content-solid.tsx";
 
@@ -48,37 +47,69 @@ vi.mock("./home-session-solid.tsx", () => ({
 
 type TestAssistantPanel = HTMLElementTagNameMap["openclaw-assistant-panel"];
 
+function createContext(request: ReturnType<typeof vi.fn>, global: boolean) {
+  const { gateway, publish } = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: { request } as unknown as GatewayBrowserClient,
+      phase: "connected",
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["chat.history", "chat.send", "sessions.create"], capabilities: [] },
+      },
+      assistantAgentId: "main",
+      sessionKey: "main",
+    }),
+  );
+  const context = {
+    gateway,
+    agents: {
+      state: {
+        agentsList: {
+          defaultId: "main",
+          mainKey: "home",
+          scope: global ? "global" : "per-sender",
+          agents: [
+            { id: "main", model: { primary: "openai/gpt-5.5" } },
+            { id: "research", name: "Scout" },
+            { id: "care", kind: "system" },
+          ],
+        },
+      },
+      subscribe: () => () => undefined,
+      refreshList: vi.fn(),
+    },
+    agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
+    agentIdentity: {
+      get: () => null,
+      entries: () => [],
+      ensure: async () => undefined,
+      invalidate: () => undefined,
+      subscribe: () => () => undefined,
+    },
+    overlays: { snapshot: { approvalQueue: [] }, subscribe: () => () => undefined },
+    router: {
+      getState: () => ({ location: { pathname: window.location.pathname } }),
+      subscribe: () => () => undefined,
+    },
+    basePath: "",
+    navigate: vi.fn(),
+    replace: vi.fn(),
+  } as unknown as ApplicationContext;
+  return {
+    context,
+    setGatewaySnapshot: (patch: Partial<ApplicationGatewaySnapshot>) =>
+      publish({ ...gateway.snapshot, ...patch }),
+  };
+}
+
 async function mountPanel({
   global,
-  history,
   ...options
-}: Partial<TestAssistantPanel> & {
-  global?: boolean;
-  history?: SystemAgentChatHistoryResult;
-} = {}) {
-  const reply = { sessionId: "panel-session", reply: "Ready.", action: "none" };
-  const request = vi.fn().mockResolvedValue(reply);
-  if (history) {
-    request.mockImplementation(async (method: string) =>
-      method === "openclaw.chat.history" ? history : reply,
-    );
-  }
-  const { context: baseContext, setGatewaySnapshot } = createContext(
-    request,
-    ["openclaw.chat", "chat.history", "chat.send", ...(history ? ["openclaw.chat.history"] : [])],
-    {
-      agentsList: {
-        defaultId: "main",
-        mainKey: "home",
-        scope: global ? "global" : "per-sender",
-        agents: [
-          { id: "main", model: { primary: "openai/gpt-5.5" } },
-          { id: "research", name: "Scout" },
-          { id: "care", kind: "system" },
-        ],
-      },
-    },
-  );
+}: Partial<TestAssistantPanel> & { global?: boolean } = {}) {
+  const request = vi.fn().mockResolvedValue({});
+  const { context: baseContext, setGatewaySnapshot } = createContext(request, Boolean(global));
   const context = {
     ...baseContext,
     assistantDock: new AssistantDock(),
@@ -86,14 +117,12 @@ async function mountPanel({
   };
   onTestFinished(() => context.sessions.dispose());
   const provider = createApplicationContextProvider(context);
-  const store = new CustodianSessionStore();
   const panel = document.createElement("openclaw-assistant-panel");
-  Object.assign(panel, { store, custodianAvailable: true, custodianSuppressed: true });
   provider.append(panel);
   document.body.append(provider);
   await panel.updateComplete;
   await update(panel, options);
-  return { context, panel, provider, request, setGatewaySnapshot, store, dom: domProbe(panel) };
+  return { context, panel, provider, request, setGatewaySnapshot, dom: domProbe(panel) };
 }
 
 async function update(panel: TestAssistantPanel, values: Partial<TestAssistantPanel>) {
@@ -117,9 +146,6 @@ async function openHome(panel: TestAssistantPanel) {
 }
 function reserveRight() {
   return document.documentElement.style.getPropertyValue("--oc-assistant-reserve-right");
-}
-function plugin(id: string) {
-  return { id, name: id[0]!.toUpperCase() + id.slice(1) };
 }
 function session(
   key: string,
@@ -237,11 +263,9 @@ describe("assistant panel", () => {
   );
 
   it("follows the sidebar agent switcher and suppresses only the selected conversation (global=false)", async () => {
-    const { context, panel, store, dom } = await mountPanel();
-    const refresh = vi.spyOn(store, "refreshTranscriptIfIdle");
+    const { context, panel, dom } = await mountPanel();
     await update(panel, {
       homeAvailable: true,
-      custodianAvailable: false,
       pageSessionKey: "agent:research:task",
       pageAgentId: "research",
       pageRouteId: "chat",
@@ -252,7 +276,6 @@ describe("assistant panel", () => {
     await openHome(panel);
     expect(home(panel)).toMatchObject({ sessionKey: "agent:main:home", agentId: "main" });
     expect(context.assistantDock.homeOpen).toBe(true);
-    expect(refresh).not.toHaveBeenCalled();
     expect(chatInputOwnerForContext(context).current).toBe("dock");
     expect(dom.query("select")).toBeNull();
 
@@ -301,23 +324,13 @@ describe("assistant panel", () => {
     context.agents.state.agentsList = null;
     await update(panel, { pageSessionKey: "agent:research:offline-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
-    expect(home(panel)?.agentId).toBe("research");
     panel.remove();
     expect(chatInputOwnerForContext(context).current).toBe("page");
   });
 
-  it("replaces the custodian with an activation-owned session and follows navigation without restoring closed docks", async () => {
-    const { context, panel, store, dom } = await mountPanel();
-    const refresh = vi.spyOn(store, "refreshTranscriptIfIdle");
-    await update(panel, {
-      homeAvailable: true,
-      custodianSuppressed: false,
-      pageRouteId: "plugin",
-    });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
-    expect(panel.assistantPanelOpen).toBe(true);
-    expect(refresh).toHaveBeenCalled();
+  it("opens an activation-owned session and follows navigation without restoring closed docks", async () => {
+    const { context, panel } = await mountPanel();
+    await update(panel, { homeAvailable: true, pageRouteId: "plugin" });
     const activation = {};
     const hint = { page: "review:board", detail: { filter: "stuck" } };
     context.assistantDock.openSession(
@@ -341,7 +354,6 @@ describe("assistant panel", () => {
       },
     });
     expect(panel.textContent).toContain("Review conversation");
-    expect(dom.query("openclaw-custodian-surface")).toBeNull();
     expect(context.assistantDock.openSessionKey).toBe("agent:research:review");
     expect(context.assistantDock.homeOpen).toBe(false);
     await update(panel, { pageRouteId: "appearance" });
@@ -359,18 +371,6 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(true);
     context.assistantDock.close(activation);
     await panel.updateComplete;
-    expect(panel.assistantPanelOpen).toBe(false);
-    const storedTargets = Array.from({ length: localStorage.length }, (_, index) =>
-      localStorage.key(index),
-    )
-      .filter((key) => key?.startsWith("openclaw.assistant.panel.target.v1:"))
-      .map((key) => JSON.parse(localStorage.getItem(key ?? "") ?? "null")?.destination);
-    expect(storedTargets).toEqual(["custodian"]);
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
-    expect(panel.assistantPanelOpen).toBe(true);
-    expect(context.assistantDock.openSessionKey).toBeNull();
-    expect(dom.query("openclaw-custodian-surface")).not.toBeNull();
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { pageRouteId: "appearance" });
     expect(panel.assistantPanelOpen).toBe(false);
@@ -407,10 +407,7 @@ describe("assistant panel", () => {
   });
 
   it("retains plugin intent across context replacement and retires it on element removal", async () => {
-    const { context, panel, provider } = await mountPanel({
-      custodianSuppressed: false,
-      pageRouteId: "plugin",
-    });
+    const { context, panel, provider } = await mountPanel({ pageRouteId: "plugin" });
     openReview(context.assistantDock);
     await panel.updateComplete;
     const assistantDock = new AssistantDock();
@@ -428,13 +425,6 @@ describe("assistant panel", () => {
     provider.append(panel);
     await panel.updateComplete;
     expect(panel.assistantPanelOpen).toBe(false);
-    window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT));
-    await panel.updateComplete;
-    expect(panel.assistantPanelOpen).toBe(true);
-    expect(assistantDock.openSessionKey).toBeNull();
-    window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT));
-    await panel.updateComplete;
-    expect(panel.assistantPanelOpen).toBe(false);
   });
 
   it("opens for read-only viewers and distinguishes agents sharing a global session key", async () => {
@@ -445,7 +435,6 @@ describe("assistant panel", () => {
     });
     await update(panel, {
       homeAvailable: false,
-      custodianAvailable: false,
       pageSessionKey: "global",
       pageAgentId: "main",
     });
@@ -617,13 +606,12 @@ describe("assistant panel", () => {
   it.each(["explicit", "non-chat", "failed"] as const)(
     "releases restored Home without a primary transcript for %s navigation",
     async (release) => {
-      const { panel, dom } = await restoreHomePanel();
+      const { panel } = await restoreHomePanel();
       expect(home(panel)).toBeNull();
       if (release === "explicit") {
         await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true });
       } else if (release === "non-chat") {
         panel.pageRouteId = "appearance";
-        panel.custodianSuppressed = false;
       } else {
         panel.pageRouteFailed = true;
       }
@@ -633,90 +621,9 @@ describe("assistant panel", () => {
         const restoredHome = home(panel);
         expect(restoredHome?.agentId).toBe("main");
         expect(panel.assistantPanelOpen).toBe(true);
-        await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
-        expect(home(panel)).toBeNull();
-        expect(dom.query("openclaw-custodian-surface")).not.toBeNull();
-        expect(dom.all(".assistant-panel")).toHaveLength(1);
       }
     },
   );
-
-  it("minimizes the existing onboarding conversation when available", async () => {
-    const userText = "Continue setup";
-    const { context, panel, request, store, dom } = await mountPanel({
-      history: {
-        turns: [
-          { role: "assistant", text: "Set up your system", at: 1 },
-          { role: "user", text: userText, at: 2 },
-        ],
-      },
-    });
-    store.connect(context, "onboarding");
-    const chatRequests = () => request.mock.calls.filter(([method]) => method === "openclaw.chat");
-    await vi.waitFor(() => expect(chatRequests()).toHaveLength(1));
-    await update(panel, {
-      custodianAvailable: true,
-      custodianSuppressed: false,
-      minimizeRequestId: 1,
-    });
-    expect(panel.assistantPanelOpen).toBe(true);
-    const surface = dom.query<HTMLElement & { updateComplete: Promise<boolean> }>(
-      "openclaw-custodian-surface",
-    );
-    await surface?.updateComplete;
-    expect(panel.assistantPanelOpen).toBe(true);
-    expect(store.activeVariant).toBe("onboarding");
-    expect(chatRequests()).toHaveLength(1);
-    expect(panel.textContent).toContain(userText);
-    expect(reserveRight()).toContain("400px");
-    await click(panel, ".assistant-panel-actions .assistant-panel-icon:last-child");
-    expect(panel.assistantPanelOpen).toBe(false);
-    await update(panel, { custodianSuppressed: true });
-    await update(panel, { custodianSuppressed: false, minimizeRequestId: 2 });
-    expect(panel.assistantPanelOpen).toBe(true);
-  });
-
-  it("opens installed plugin help on desktop only when requested", async () => {
-    vi.stubGlobal("innerWidth", 1342);
-    const { context, panel, request } = await mountPanel({
-      custodianSuppressed: false,
-      pageRouteId: "plugin-settings",
-    });
-    publishPluginHelpContext(context, {}, plugin("first"), { installed: true });
-    await panel.updateComplete;
-    expect(panel.assistantPanelOpen).toBe(false);
-    await createPluginHelpRequest(context, plugin("first"))();
-    await panel.updateComplete;
-    expect(panel.assistantPanelOpen).toBe(true);
-    expect(request.mock.calls.every((call) => call[1]?.message === undefined)).toBe(true);
-  });
-
-  it("suppresses automatic Ask OpenClaw restores in Settings while keeping explicit opens usable", async () => {
-    const { panel } = await mountPanel({ custodianSuppressed: false });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
-    expect(panel.assistantPanelOpen).toBe(true);
-
-    await update(panel, { pageRouteId: "updates" });
-    expect(panel.assistantPanelOpen).toBe(false);
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT);
-    expect(panel.assistantPanelOpen).toBe(true);
-
-    panel.remove();
-    const { panel: restored, provider, context } = await mountPanel();
-    await update(restored, { custodianSuppressed: false, pageRouteId: "updates" });
-    expect(restored.assistantPanelOpen).toBe(false);
-    provider.setContext({ ...context });
-    await restored.updateComplete;
-    expect(restored.assistantPanelOpen).toBe(false);
-    window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT));
-    await restored.updateComplete;
-    expect(restored.assistantPanelOpen).toBe(true);
-    provider.setContext({ ...context });
-    await restored.updateComplete;
-    expect(restored.assistantPanelOpen).toBe(true);
-    await update(restored, { pageRouteId: "sessions" });
-    expect(restored.assistantPanelOpen).toBe(true);
-  });
 
   it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {
     vi.stubGlobal("innerWidth", 1440);
@@ -726,8 +633,6 @@ describe("assistant panel", () => {
     );
     const { panel, context, dom } = await mountPanel({ homeAvailable: true });
     expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("400px");
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
-    expect(dom.query(".assistant-panel--bottom")).toBeNull();
     await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
     expect(dom.query(".assistant-panel--right")).not.toBeNull();
     const divider = dom.query<HTMLElement>(".assistant-panel-resizer--right")!;
@@ -745,9 +650,10 @@ describe("assistant panel", () => {
     expect(reserveRight()).toBe("720px");
   });
 
-  it("drags only passive header chrome in Ask OpenClaw", async () => {
-    const { panel, dom } = await mountPanel({ custodianSuppressed: false });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true });
+  it("drags only passive header chrome in a docked session", async () => {
+    const { context, panel, dom } = await mountPanel({ pageRouteId: "plugin" });
+    openReview(context.assistantDock);
+    await panel.updateComplete;
 
     const postMessage = vi.fn();
     vi.stubGlobal("webkit", { messageHandlers: { openclawWindowDrag: { postMessage } } });
@@ -757,7 +663,7 @@ describe("assistant panel", () => {
       [".assistant-panel-actions", true],
       [".assistant-panel-actions button:first-child", false],
       [".assistant-panel-actions button:first-child svg", false],
-      ["openclaw-custodian-surface", false],
+      ["openclaw-home-session", false],
     ] as const;
     for (const [selector, draggable] of cases) {
       postMessage.mockClear();
@@ -782,27 +688,11 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(false);
   });
 
-  it("updates mascot and dock ownership after source replacement", async () => {
+  it("moves dock ownership after source replacement", async () => {
     const { panel, context } = await mountPanel();
-    const currentStore = new CustodianSessionStore();
     const currentContext = { ...context, assistantDock: new AssistantDock() };
     panel.context = currentContext;
-    panel.store = currentStore;
-    currentStore.messages = [
-      { id: 1, role: "user", text: "Check this system", at: 1, question: null, step: null },
-    ];
-    panel.custodianSuppressed = false;
-    panel.minimizeRequestId = 1;
     await panel.updateComplete;
-
-    currentStore.sending = true;
-    currentStore.setInput("status");
-    await panel.updateComplete;
-
-    expect(
-      panel.querySelector<HTMLElement & { mood: string }>(".assistant-panel-title openclaw-mascot")
-        ?.mood,
-    ).toBe("thinking");
     expect(() =>
       context.assistantDock.openSession(
         { sessionKey: "stale", agentId: "main", label: "Stale" },

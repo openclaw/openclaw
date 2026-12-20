@@ -27,7 +27,7 @@ const programMocks = vi.hoisted(() => {
     runChannelLogin: vi.fn(),
     runChannelLogout: vi.fn(),
     runTui: vi.fn(),
-    runSystemAgentWithInference: vi.fn(),
+    runAskOpenClaw: vi.fn(),
     loadAndMaybeMigrateDoctorConfig: vi.fn(),
     ensureConfigReady: vi.fn(),
     ensurePluginRegistryLoaded: vi.fn(),
@@ -39,7 +39,7 @@ export const setupCommandMock = programMocks.setupCommand as AnyMock;
 export const setupWizardCommandMock = programMocks.setupWizardCommand as AnyMock;
 export const programGatewayCallMock = programMocks.callGateway as AnyMock;
 export const tuiRunMock = programMocks.runTui as AnyMock;
-export const systemAgentRunMock = programMocks.runSystemAgentWithInference as AnyMock;
+export const askOpenClawMock = programMocks.runAskOpenClaw as AnyMock;
 export const ensureConfigReadyMock = programMocks.ensureConfigReady as AnyMock;
 
 export const runtime = programMocks.runtime as {
@@ -66,8 +66,8 @@ vi.mock("./channel-auth.js", () => ({
   runChannelLogout: programMocks.runChannelLogout,
 }));
 vi.mock("../tui/tui.js", () => ({ runTui: programMocks.runTui }));
-vi.mock("../commands/system-agent-with-inference.js", () => ({
-  runSystemAgentWithInference: programMocks.runSystemAgentWithInference,
+vi.mock("../commands/ask-openclaw.js", () => ({
+  runAskOpenClaw: programMocks.runAskOpenClaw,
 }));
 vi.mock("../gateway/call.js", () => ({
   callGateway: programMocks.callGateway,

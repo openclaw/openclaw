@@ -1,24 +1,35 @@
 /* @vitest-environment jsdom */
-import { createRoot } from "solid-js";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
-import { createContext } from "../custodian/custodian-page.test-harness.ts";
-import { currentPluginHelpReference, takePluginHelpDraft } from "../custodian/plugin-help.ts";
+import { afterEach, expect, it, vi } from "vitest";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../test-helpers/application-context-fixtures.ts";
 import { createPluginHelp } from "./plugin-help.ts";
 import { createDiscoveryDetail, createPlugin, createResult } from "./plugins-page.test-support.ts";
 import type { PluginSettingsField } from "./settings-editor.tsx";
 
-function createHelp(pathname: string) {
-  const harness = createContext(vi.fn());
-  harness.setPathname(pathname);
-  return createRoot((dispose) => {
-    onTestFinished(dispose);
-    return { ...harness, help: createPluginHelp(harness.context), dispose };
-  });
+const askOpenClaw = vi.hoisted(() => vi.fn(async () => {}));
+// mock-isolation: askOpenClaw owns session creation; plugin help only phrases the question.
+vi.mock("../../app/ask-openclaw.ts", () => ({ askOpenClaw }));
+
+function createHelp(methods = ["sessions.create"]) {
+  const { gateway } = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: {} as GatewayBrowserClient,
+      phase: "connected",
+      hello: {
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods, capabilities: [] },
+      },
+    }),
+  );
+  return createPluginHelp({ gateway } as unknown as ApplicationContext);
 }
-const installedModel = (
-  id: string,
-): Parameters<ReturnType<typeof createPluginHelp>["update"]>[0] => ({
+const installedModel = (id: string) => ({
   connected: true,
   result: createResult(createPlugin({ id, name: id })),
   detail: { pluginId: id },
@@ -26,85 +37,42 @@ const installedModel = (
 });
 
 afterEach(() => {
-  window.history.replaceState({}, "", "/");
-  vi.restoreAllMocks();
+  askOpenClaw.mockClear();
 });
 
-it.each(["plugin", "disconnect"])(
-  "ignores a retained setting action after its %s changes",
-  async (change) => {
-    const { context, help, dispose } = createHelp("/settings/plugins/first");
-    help.update(installedModel("first"));
-    const ask = help.ask;
-    if (change === "plugin") {
-      help.update(installedModel("second"));
-    } else {
-      dispose();
-    }
-    const toggled = vi.fn();
-    window.addEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, toggled);
-    onTestFinished(() => window.removeEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, toggled));
-    await ask();
-    expect(toggled).not.toHaveBeenCalled();
-    expect(takePluginHelpDraft(context)).toBe("");
-  },
-);
+it("offers help only when the Gateway can start a session", async () => {
+  const help = createHelp([]);
+  help.update(installedModel("workboard"));
+  expect(help.available).toBe(false);
+  await help.ask();
+  expect(askOpenClaw).not.toHaveBeenCalled();
+});
 
-it.each<[string, string, Record<string, string[]> | undefined]>([
-  ["local-tool", "Local tool", undefined],
-  ["video-plugin", "Video provider", { videoGenerationProviders: ["video"] }],
-  ["workboard", "Workboard", { tools: ["known_tool"] }],
-])("publishes the catalog identity and bounded declarations for %s", (id, name, contracts) => {
-  const { context, help } = createHelp(`/plugins/${id}`);
-  const local = !contracts;
-  const install = Boolean(contracts?.tools);
-  const catalog = createDiscoveryDetail(createPlugin({ id, name }));
-  catalog.plugin.id = "catalog-workboard";
-  catalog.plugin.local.pluginId = local ? id : undefined;
-  catalog.detail = {
-    ...catalog.detail,
-    origin: local ? "local" : "clawhub",
-    packageName: local ? undefined : id,
-    contracts,
-    configuration: [{ name: "credential", required: true, sensitive: true }],
-    readme: "Do not inject this document.",
-  };
-  const model = {
+it("asks about a catalog plugin that is not installed yet", async () => {
+  const help = createHelp();
+  const catalog = createDiscoveryDetail(createPlugin({ id: "video-plugin", name: "Video" }));
+  catalog.plugin.local.pluginId = "video-plugin";
+  help.update({
     connected: true,
     result: createResult([]),
     detail: null,
     catalogDetail: { result: catalog },
-  };
-  help.update(model);
-  const reference = currentPluginHelpReference(context);
-  expect(reference).toMatchObject({ id, name, installed: false });
-  expect(reference?.declared?.contracts).toEqual(
-    contracts ? (install ? [] : ["videoGenerationProviders: video"]) : undefined,
+  });
+  expect(help.available).toBe(true);
+  await help.ask();
+  expect(askOpenClaw).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.stringContaining("(plugin id: video-plugin)"),
   );
-  expect(reference?.declared?.tools).toEqual(install ? ["known_tool"] : undefined);
-  expect(JSON.stringify(reference)).not.toMatch(/credential|Do not inject/);
-  if (install) {
-    help.update({
-      ...model,
-      result: createResult(createPlugin({ id, name, catalogId: "catalog-workboard" })),
-      detail: { pluginId: id, inspection: null },
-    });
-    expect(currentPluginHelpReference(context)).toMatchObject({
-      id,
-      installed: true,
-      declared: { tools: ["known_tool"] },
-    });
-  }
 });
 
 it.each<[string[], string, boolean | string[], string, boolean]>([
   [["hooks", "allowPromptModification"], "Modify prompts", true, "true", false],
   [["llm", "allowedModels"], "Allowed models", ["synthetic-sensitive-value"], "<redacted>", true],
 ])(
-  "keeps host setting paths intact and redacts sensitive Ask values: %s",
-  async (suffix, label, value, expected, sensitive) => {
-    const path = ["plugins", "entries", "workboard", ...suffix];
-    const { context, help } = createHelp("/settings/plugins/workboard");
+  "names the setting path and redacts sensitive values: %s",
+  async (path, label, value, expected, sensitive) => {
+    const help = createHelp();
     help.update(installedModel("workboard"));
     await help.ask({
       path,
@@ -113,8 +81,9 @@ it.each<[string[], string, boolean | string[], string, boolean]>([
       schema: {},
       hints: sensitive ? { [path.join(".")]: { sensitive: true } } : {},
     } as PluginSettingsField);
-    expect(currentPluginHelpReference(context)?.setting?.path).toEqual(path);
-    const draft = takePluginHelpDraft(context);
-    expect(draft).toBe(`Explain ${label}\n\nCurrent value: ${expected}`);
+    const question = askOpenClaw.mock.calls[0]![1] as string;
+    expect(question).toContain(`plugins.entries.workboard.config.${path.join(".")}`);
+    expect(question).toContain(expected);
+    expect(question).not.toContain("synthetic-sensitive-value");
   },
 );

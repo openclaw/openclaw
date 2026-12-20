@@ -16,7 +16,6 @@ import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-sta
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import {
   dismissSidebarAttention,
   isSidebarAttentionDismissed,
@@ -28,6 +27,10 @@ import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { resolveSidebarUpdateAttention } from "./sidebar-attention-update.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import "./sidebar-attention.tsx";
+
+const askOpenClaw = vi.hoisted(() => vi.fn(async () => {}));
+// mock-isolation: askOpenClaw owns session creation; attention only phrases the question.
+vi.mock("../app/ask-openclaw.ts", () => ({ askOpenClaw }));
 
 const ATTENTION_KEY = 'openclaw.control.sidebarAttention.v2:["ws://gateway.test","alice"]';
 
@@ -282,23 +285,15 @@ describe("model auth attention", () => {
     expect(items.some((entry) => entry.kind === "modelAuthExpired")).toBe(true);
   });
 
-  it("presents expired providers to the custodian with raw status", () => {
+  it("asks OpenClaw about expired providers with raw status", () => {
     const item = authItems("main")[0];
     expect(item).toMatchObject({
       label: "OpenAI",
       inlineAction: { label: "Review account", routeId: "model-providers" },
     });
     const action = item?.action;
-    expect(action).toMatchObject({ kind: "askCustodian" });
-    if (action?.kind !== "askCustodian") {
-      throw new Error("expected model auth custodian action");
-    }
-    expect(action.alert.facts).toEqual(["OpenAI: missing"]);
-    expect(action.alert.question).toContain("OpenAI: missing");
-    expect(action.alert.action?.target).toEqual({
-      kind: "navigate",
-      routeId: "model-providers",
-    });
+    expect(action).toMatchObject({ kind: "askOpenClaw", facts: ["OpenAI: missing"] });
+    expect(action?.kind === "askOpenClaw" && action.question).toContain("OpenAI: missing");
   });
 });
 
@@ -905,7 +900,7 @@ describe("sidebar attention refresh ownership", () => {
         selfUser: { id: "alice", name: "Alice" },
         hello: {
           auth: { role: "operator", scopes: ["operator.admin"] },
-          features: { methods: ["openclaw.chat"] },
+          features: { methods: ["sessions.create"] },
         },
         assistantAgentId: "main",
         sessionKey: "agent:main:main",
@@ -940,24 +935,19 @@ describe("sidebar attention refresh ownership", () => {
       ).some((label) => label?.includes("Ask OpenClaw")),
     ).toBe(false);
 
-    const { custodianAlertStore } = await import("../pages/custodian/custodian-alert-store.ts");
-    const dispatch = vi.spyOn(window, "dispatchEvent");
-    try {
-      const alertAction = panel.querySelector<HTMLButtonElement>(
-        '[data-attention-kind="modelAuthExpired"] .sidebar-issues-panel__action:not(.sidebar-issues-panel__action--primary)',
-      )!;
-      expect(alertAction.textContent?.trim()).toBe("Ask OpenClaw");
-      alertAction.click();
-      await waitForFast(() =>
-        expect(dispatch).toHaveBeenCalledWith(
-          expect.objectContaining({ type: CUSTODIAN_PANEL_TOGGLE_EVENT, detail: { open: true } }),
-        ),
-      );
-      expect(custodianAlertStore.alert?.id).toBe("modelAuthExpired:agent:main\nopenai");
-      expect(issues(element, "panel")).toBeNull();
-    } finally {
-      custodianAlertStore.dismiss();
-    }
+    const alertAction = panel.querySelector<HTMLButtonElement>(
+      '[data-attention-kind="modelAuthExpired"] .sidebar-issues-panel__action:not(.sidebar-issues-panel__action--primary)',
+    )!;
+    expect(alertAction.textContent?.trim()).toBe("Ask OpenClaw");
+    alertAction.click();
+    await waitForFast(() =>
+      expect(askOpenClaw).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringContaining("OpenAI"),
+        expect.any(Function),
+      ),
+    );
+    expect(issues(element, "panel")).toBeNull();
   });
 });
 

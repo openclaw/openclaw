@@ -70,9 +70,7 @@ vi.mock("../../commands/onboard-recommendations.js", () => ({
 }));
 
 // mock-isolation: CLI parsing captures command dispatch without running onboarding, inference, or recommendation state.
-vi.mock("../../commands/system-agent-with-inference.js", () => ({
-  runSystemAgentWithInference: systemAgent,
-}));
+vi.mock("../../commands/ask-openclaw.js", () => ({ runAskOpenClaw: systemAgent }));
 
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
@@ -366,7 +364,7 @@ describe("setup routing", () => {
           expectWizard({ json: false });
         } else {
           expect(systemAgent).toHaveBeenCalledExactlyOnceWith(
-            { message: undefined, yes: false, json: false },
+            { message: undefined, json: false },
             runtime,
           );
           expect(wizard).not.toHaveBeenCalled();
@@ -386,7 +384,7 @@ describe("setup routing", () => {
     expect(program.helpInformation()).not.toContain("crestodian");
     await program.parseAsync(["crestodian", "--message", "status"], { from: "user" });
     expect(systemAgent).toHaveBeenCalledWith(
-      { message: "status", yes: false, json: false },
+      { message: "status", json: false },
       runtime,
     );
   });
