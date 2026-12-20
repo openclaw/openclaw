@@ -164,6 +164,7 @@ export default definePluginEntry({
       capabilities: {
         generate: {
           maxVideos: 1,
+          supportsDuration: false,
           supportsSize: false,
           supportsAspectRatio: false,
           supportsResolution: false,
@@ -173,6 +174,7 @@ export default definePluginEntry({
         imageToVideo: {
           enabled: true,
           maxVideos: 1,
+          supportsDuration: false,
           maxInputImages: 1,
           supportedImageRoles: ["reference_image"],
           supportsSize: false,

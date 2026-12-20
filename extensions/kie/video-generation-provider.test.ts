@@ -125,7 +125,22 @@ it("uses model-specific capabilities through the shared runtime", async () => {
     model: "grok-imagine/text-to-video",
     input: { prompt: PROMPT, duration: 29, resolution: "1080p", aspect_ratio: "16:9" },
   });
-  expect(result.ignoredOverrides).toContainEqual({ key: "audio", value: true });
+  expect(result.ignoredOverrides).toEqual([{ key: "audio", value: true }]);
+});
+
+it.each(["text", "image"])("reports ignored Hailuo02 Pro %s duration", async (mode) => {
+  mockSuccess();
+  const model = `hailuo/02-${mode}-to-video-pro`;
+  const inputImages = mode === "image" ? [{ url: IMAGE }] : undefined;
+  const result = await generateRuntimeVideo(
+    { cfg: {}, prompt: PROMPT, modelOverride: `kie/${model}`, inputImages, durationSeconds: 10 },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expectPost(1, `${API}/createTask`, {
+    model,
+    input: { prompt: PROMPT, ...(inputImages ? { image_url: IMAGE } : {}) },
+  });
+  expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
 });
 
 it.each<{ error: string; request: Request; data?: unknown }>([

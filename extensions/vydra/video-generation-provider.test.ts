@@ -2,6 +2,7 @@ import * as providerHttp from "openclaw/plugin-sdk/provider-http";
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { jsonResponse } from "openclaw/plugin-sdk/test-env";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vydra from "./provider-test-helpers.js";
 
@@ -157,7 +158,11 @@ describe("vydra video-generation provider", () => {
   it("submits distinct Kling image and motion references, then retrieves the original job", async () => {
     const videoUrl = "https://cdn.vydra.ai/generated/kling.mp4";
     const fetchMock = stubJob("job-kling", videoUrl, "mp4-data");
-    const result = await generate(references);
+    const result = await generateRuntimeVideo(
+      { ...request, ...references, modelOverride: "vydra/kling", durationSeconds: 10 },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
     expectPost(fetchMock, "https://www.vydra.ai/api/v1/models/kling", {
       prompt: "animate this image",
       image_url: "https://example.com/reference.png",

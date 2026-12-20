@@ -55,7 +55,7 @@ const WAN: ModelInput = {
   resolutions: ["1080P", "720P"],
   maxPromptLength: 5000,
 };
-const HAILUO: ModelInput = { maxPromptLength: 1500 };
+const HAILUO: ModelInput = { durations: [], maxPromptLength: 1500 };
 const HAILUO_23: ModelInput = {
   durations: [6, 10],
   resolutions: ["768P", "1080P"],
@@ -141,7 +141,8 @@ function findKieVideoFamily(model: string): ModelFamily {
 function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
   return {
     maxVideos: 1,
-    maxDurationSeconds: input?.durations ? Math.max(...input.durations) : undefined,
+    supportsDuration: input?.durations ? input.durations.length > 0 : undefined,
+    maxDurationSeconds: input?.durations?.length ? Math.max(...input.durations) : undefined,
     supportedDurationSeconds: input?.durations ?? [],
     aspectRatios: input?.aspectRatios ?? [],
     resolutions: input?.resolutions ?? [],

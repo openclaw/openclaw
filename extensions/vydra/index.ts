@@ -140,6 +140,7 @@ export default definePluginEntry({
         },
         videoToVideo: {
           enabled: true,
+          supportsDuration: false,
           maxVideos: 1,
           maxInputImages: 0,
           maxInputImagesByModel: { [VYDRA_KLING_MODEL]: 1 },
