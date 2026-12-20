@@ -78,6 +78,9 @@ export function registerTranscriptMarkerQueueTests() {
     let markerHeld = false;
     vi.spyOn(projection, "withPreparedExactRows").mockImplementation(
       async (queries, consume, options) => {
+        if (options?.metadataOnly) {
+          return prepareRows(queries, consume, options);
+        }
         const targets = queries(runtimeConfigState.value);
         if (targets.some((target) => target.key === "global" && target.storePath === storePath)) {
           if (keyedFirst && !earlierQueries) {

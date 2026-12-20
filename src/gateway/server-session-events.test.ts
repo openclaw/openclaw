@@ -197,10 +197,10 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       messageSeq: 7,
       message: expect.objectContaining({
         content: "committed",
-        timestamp: 1_700_000_000_000,
         __openclaw: expect.objectContaining({
           id: "same-id",
           seq: 7,
+          recordTimestampMs: 1_700_000_000_000,
           transcriptPosition: expect.objectContaining({ rawSeq: 40 }),
         }),
       }),
@@ -219,8 +219,10 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     });
     expect(readSessionMessageCountAsyncMock).not.toHaveBeenCalled();
     expectBroadcast(broadcastToConnIds, { messageId: "plugin-id", messageSeq: 4 });
-    const payload = broadcastToConnIds.mock.calls[0]?.[1] as { message?: { __openclaw?: object } };
-    expect(payload.message?.__openclaw).not.toHaveProperty("transcriptPosition");
+    expect(broadcastToConnIds.mock.calls[0]?.[1]).not.toHaveProperty(
+      ["message", "__openclaw", "transcriptPosition"],
+      expect.anything(),
+    );
   });
 
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {

@@ -285,10 +285,11 @@ export function readTranscriptMirrorFacts(
                 row,
               })
             : undefined;
+          const timestamp = event && "timestamp" in event ? event.timestamp : undefined;
           const anchor =
-            typeof event?.timestamp === "string"
+            typeof timestamp === "string"
               ? stampCommittedTranscriptEntryAnchor(database, resolved, entryAnchor, {
-                  timestamp: event.timestamp,
+                  timestamp,
                   message,
                 })
               : entryAnchor;
