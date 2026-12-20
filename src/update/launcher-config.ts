@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { isNamedProfile, resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
@@ -11,15 +12,9 @@ const SELECTOR =
 export function resolveLauncherConfig(): { config: string; stateDir: string } | undefined {
   const profile = parseCliProfileArgs(process.argv);
   const env = { ...process.env };
-  if (
-    !profile.ok ||
-    !(
-      profile.profile ||
-      isNamedProfile(env) ||
-      env.OPENCLAW_STATE_DIR?.trim() ||
-      env.OPENCLAW_CONFIG_PATH?.trim()
-    )
-  ) {
+  const home = normalizeHomeDirValue(env.OPENCLAW_HOME);
+  const explicitPath = env.OPENCLAW_STATE_DIR?.trim() || env.OPENCLAW_CONFIG_PATH?.trim();
+  if (!profile.ok || !(profile.profile || isNamedProfile(env) || home || explicitPath)) {
     return undefined;
   }
   if (profile.profile) {
