@@ -21,7 +21,8 @@ Taking control in the Desktop panel pauses ordinary agent input to that desktop.
 
 ## Show the desktop on a phone
 
-On iOS and Android, ask the agent to show the selected desktop. The agent uses
+On a compatible iOS or Android build that advertises `ui-desktop-commands`, ask
+the agent to show the selected desktop. The agent uses
 `screen` with `action: "desktop_show"` and an exact `environmentId`: `gateway`,
 `node:<nodeId>`, or the task's cloud environment ID. The native viewer opens
 view-only in the requesting foreground conversation. **Take control** explicitly
