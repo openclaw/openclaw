@@ -130,7 +130,8 @@ describe("channel thread operations", () => {
   it.each(["messageId", "message_id"] as const)(
     "keeps a translated %s resource until the typed adapter supplies a root",
     (field) => {
-      const adapt = (messageId?: string, dryRun = true) =>
+      const other = field === "messageId" ? "message_id" : "messageId";
+      const adapt = (messageId?: string, dryRun = true, secondId?: string) =>
         resolveCliThreadAction(
           {
             threading: {
@@ -145,11 +146,15 @@ describe("channel thread operations", () => {
               describeMessageTool: () => ({ actions: [] }),
               resolveCliActionRequest: ({ action }) => ({
                 action,
-                args: { conversationId: "room", [field]: "005" },
+                args: {
+                  conversationId: "room",
+                  [field]: "005",
+                  ...(secondId ? { [other]: secondId } : {}),
+                },
               }),
               messageActionTargetAliases: {
                 "thread-reply": {
-                  aliases: ["conversationId", field],
+                  aliases: ["conversationId", field, other],
                   deliveryTargetAliases: ["conversationId"],
                 },
               },
@@ -165,6 +170,15 @@ describe("channel thread operations", () => {
         cliThreadRootMessageId: "007",
       });
       expect(adapt(" 007 ", false)).toStrictEqual({ target: "room/001", messageId: "007" });
+      for (const dryRun of [true, false]) {
+        expect(() => adapt(undefined, dryRun, "009")).toThrow("Use one message ID");
+        expect(adapt(undefined, dryRun, "005")).toStrictEqual({
+          target: "room/001",
+          messageId: "005",
+          message_id: "005",
+        });
+        expect(adapt(" 007 ", dryRun, "009")).toStrictEqual(adapt("007", dryRun));
+      }
     },
   );
 

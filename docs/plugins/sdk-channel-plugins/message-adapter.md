@@ -139,17 +139,17 @@ when the same action also accepts resource references.
 
 If the hook translates a quote to `messageId` or `message_id`, declare
 that spelling as a resource alias. An explicit `messageId` returned by
-`resolveTarget` replaces both spellings. Only the thread anchor appears
+`resolveTarget` replaces both spellings. If both spellings remain after
+option translation, their values must match after trimming. OpenClaw rejects
+conflicting values before preview or delivery. Only the thread anchor appears
 as `rootMessageId` in a reply preview. The preview runs automatic
 thread selection without calling the action handler.
 
 Without a reply declaration, the hook also selects the action. For a
 native `thread-reply`, an unaliased `messageId` or `message_id` from the
-hook names the root. The SDK reads both spellings as one ID. If a hook
-returns both, their values must match after trimming. OpenClaw rejects
-conflicting values before preview or delivery. Use `replyTo` for a separate
-quote. Keep leading zeros in IDs. OpenClaw trims whitespace around the
-root from `resolveTarget` for both preview and delivery.
+hook names the root. The SDK reads both spellings as one ID. Use `replyTo`
+for a separate quote. Keep leading zeros in IDs. OpenClaw trims whitespace
+around the root from `resolveTarget` for both preview and delivery.
 
 For creation, `operations.create` selects the advertised action after the hook
 has translated the options.

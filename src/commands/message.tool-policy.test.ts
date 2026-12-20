@@ -148,7 +148,7 @@ it.each(["messageId", "message_id"] as const)(
             : undefined,
           resolveCliActionRequest: () => ({
             action: "thread-reply" as const,
-            args: { target: opts.target, ...ids },
+            args: { target: opts.target, ...ids, cliThreadRootMessageId: "stale" },
           }),
         },
       };

@@ -41,6 +41,26 @@ export function resolveCliThreadAction(
   const operations = plugin?.threading?.operations;
   const adapt = () =>
     plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
+  function finishReply(request: ReturnType<typeof adapt>, typedRoot?: string) {
+    // SDK readers treat these spellings as one ID. Check the surviving pair
+    // after a typed root has replaced any translated quote fields.
+    const [field, other] = messageIdKeys.filter((key) => Object.hasOwn(request.args, key));
+    const id = field && normalizeOptionalString(request.args[field]);
+    if (other && (!id || id !== normalizeOptionalString(request.args[other]))) {
+      throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
+    }
+    const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
+    const root =
+      typedRoot ??
+      (!operations?.reply && field && !aliases?.aliases.includes(field) ? id : undefined);
+    // Only this resolver can supply the preview anchor. A hook can copy
+    // its input, but cannot turn a resource alias into a routing decision.
+    const { cliThreadRootMessageId: _preview, ...options } = request.args;
+    if (args.dryRun === true && root) {
+      options.cliThreadRootMessageId = root;
+    }
+    return { action: request.action, args: options };
+  }
   if (action === "thread-reply") {
     const { target, threadId } = args;
     if (operations?.reply) {
@@ -79,7 +99,6 @@ export function resolveCliThreadAction(
         "channel_id",
         "threadId",
         "thread_id",
-        "cliThreadRootMessageId",
         ...deliveryAliases,
       ]) {
         delete options[key];
@@ -93,11 +112,11 @@ export function resolveCliThreadAction(
       }
       if (messageId) {
         options.messageId = messageId;
-        if (args.dryRun === true) {
-          options.cliThreadRootMessageId = messageId;
-        }
       }
-      return { action: operations.reply.action, args: { ...options, ...destination } };
+      return finishReply(
+        { action: operations.reply.action, args: { ...options, ...destination } },
+        messageId,
+      );
     }
     if (threadId !== undefined) {
       throw new Error("This channel does not accept a separate --thread-id for thread replies.");
@@ -109,17 +128,7 @@ export function resolveCliThreadAction(
     request.action === "thread-reply" &&
     plugin?.actions?.resolveCliActionRequest
   ) {
-    // SDK readers treat these spellings as one ID. Conflicting values can
-    // make a handler reply to the quote instead of the previewed root.
-    const [field, other] = messageIdKeys.filter((key) => Object.hasOwn(request.args, key));
-    const root = field && normalizeOptionalString(request.args[field]);
-    if (other && (!root || root !== normalizeOptionalString(request.args[other]))) {
-      throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
-    }
-    const aliases = plugin.actions.messageActionTargetAliases?.[request.action];
-    if (args.dryRun === true && field && root && !aliases?.aliases.includes(field)) {
-      return { ...request, args: { ...request.args, cliThreadRootMessageId: root } };
-    }
+    return finishReply(request);
   }
   return action === "thread-create" && operations?.create
     ? { action: operations.create, args: request.args }
