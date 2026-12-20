@@ -15,7 +15,6 @@ import type { QaLabRunSelection, QaLabRunnerSnapshot } from "../runner-contract.
 import {
   QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   QA_GOOGLE_ULTRA_LIVE_MODEL,
-  QA_GOOGLE_ULTRA_SCENARIO_ID,
   QA_GOOGLE_ULTRA_STATE_DIR,
 } from "./google-ultra-admission.js";
 import {
@@ -756,7 +755,7 @@ describe("qa-lab server", () => {
       channelDriver: "qa-channel",
       providerMode: "live-frontier",
       primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
-      scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+      scenarioIds: ["google-ai-ultra-oauth"],
       googleUltraStateDir: "/synthetic/spoofed-admission",
       explicitScenarioSelection: true,
     });
