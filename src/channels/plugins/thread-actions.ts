@@ -1,4 +1,4 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readStringOrNumberParam } from "../../agents/tools/common.js";
 import {
   CHANNEL_THREAD_COMMANDS,
   type ChannelMessageActionName,
@@ -52,8 +52,10 @@ export function resolveCliThreadAction(
     }
     const fields = messageIdKeys.filter((key) => Object.hasOwn(options, key));
     const [field, other] = fields;
-    const id = field && normalizeOptionalString(options[field]);
-    if (other && (!id || id !== normalizeOptionalString(options[other]))) {
+    // Each key is present, so the SDK reads that exact spelling. Compare
+    // its canonical ID without changing the plugin's original values.
+    const id = field && readStringOrNumberParam(options, field);
+    if (other && (!id || id !== readStringOrNumberParam(options, other))) {
       throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
     }
     const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];

@@ -141,8 +141,10 @@ If the hook translates a quote to `messageId` or `message_id`, declare
 that spelling as a resource alias. An explicit `messageId` returned by
 `resolveTarget` replaces both spellings. OpenClaw drops `null` and
 `undefined` message IDs before preview or delivery. If both spellings
-remain, their values must match after trimming. OpenClaw rejects
-conflicting values before preview or delivery. Only the thread anchor appears
+remain, OpenClaw compares them as the SDK's `readStringOrNumberParam`
+does. It trims strings and converts finite numbers to strings for comparison.
+For example, `7` matches `" 7 "` but conflicts with `"007"`. Conflicts stop
+preview and delivery. Only the thread anchor appears
 as `rootMessageId` in a reply preview. The preview runs automatic
 thread selection without calling the action handler.
 

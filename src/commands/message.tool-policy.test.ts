@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { readToolStringParam } from "../agents/tools/common.js";
+import { readStringOrNumberParam, readToolStringParam } from "../agents/tools/common.js";
 import { resolveCliThreadAction } from "../channels/plugins/thread-actions.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
@@ -175,7 +175,14 @@ it.each(["messageId", "message_id"] as const)(
   "rejects conflicting native thread IDs when %s names the quote",
   (quote) => {
     const root = quote === "messageId" ? "message_id" : "messageId";
-    for (const value of ["005", " ", 5]) {
+    for (const [value, rootId] of [
+      ["005", "007"],
+      [" ", "007"],
+      [5, "007"],
+      [7, "007"],
+      [7.5, "7"],
+      [Number.POSITIVE_INFINITY, "Infinity"],
+    ] as const) {
       const plugin = {
         actions: {
           describeMessageTool: () => ({ actions: [] }),
@@ -184,7 +191,7 @@ it.each(["messageId", "message_id"] as const)(
           },
           resolveCliActionRequest: () => ({
             action: "thread-reply" as const,
-            args: { target: opts.target, [quote]: value, [root]: "007" },
+            args: { target: opts.target, [quote]: value, [root]: rootId },
           }),
         },
       };
@@ -198,6 +205,12 @@ it.each(["messageId", "message_id"] as const)(
 );
 
 it.each([
+  ["numeric IDs", "neither", 7, " 7 ", true],
+  ["numeric IDs", "message_id", " 7 ", 7, true],
+  ["numeric IDs", "messageId", 7, "7", true],
+  ["numeric IDs", "both", 7, "7", false],
+  ["numeric IDs", "neither", 0, undefined, true],
+  ["numeric IDs", "neither", null, 7.5, true],
   ["matching IDs", "messageId", " 007 ", "007", true],
   ["matching IDs", "message_id", " 007 ", "007", true],
   ["matching IDs", "both", " 007 ", "007", false],
@@ -243,15 +256,20 @@ it.each([
       return JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
     };
     const { threadPreview } = await invoke(true);
+    const id = camel ?? snake;
+    const expectedId = id == null ? undefined : String(id).trim();
     expect(threadPreview).toStrictEqual({
       target: opts.target,
-      ...(expectRoot ? { rootMessageId: "007" } : {}),
+      ...(expectRoot ? { rootMessageId: expectedId } : {}),
     });
     expect(dispatch).not.toHaveBeenCalled();
     dispatch.mockImplementationOnce(async ({ params }) => {
-      expect(readToolStringParam(params, "messageId")).toBe(
-        expectRoot ? threadPreview.rootMessageId : (camel ?? snake)?.trim(),
-      );
+      expect(params.messageId).toBe(camel ?? undefined);
+      expect(params.message_id).toBe(snake ?? undefined);
+      expect(readStringOrNumberParam(params, "messageId")).toBe(expectedId);
+      if (typeof id !== "number") {
+        expect(readToolStringParam(params, "messageId")).toBe(expectedId);
+      }
       expect(readToolStringParam(params, "replyTo")).toBe("005");
       expect(params).not.toHaveProperty("cliThreadRootMessageId");
       return { content: [], details: { ok: true } };
