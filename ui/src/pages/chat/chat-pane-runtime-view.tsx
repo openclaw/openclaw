@@ -222,7 +222,12 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       pendingLayout = yieldAfterLayout(runtime);
     }
     const draft = runtime.chatState.composerPersistence.initialRead;
-    if (draft && runtime.ownsRouteComposer && bootComposer?.value === "") {
+    if (
+      draft &&
+      runtime.ownsRouteComposer &&
+      bootComposer?.value === "" &&
+      !initialState?.chatMessage
+    ) {
       pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
     }
     if (!pendingLayout) {

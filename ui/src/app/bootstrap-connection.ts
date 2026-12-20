@@ -3,18 +3,16 @@ import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
-import { draftRecordKey } from "../lib/chat/control-ui-database.runtime.ts";
-import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store-scope.ts";
+import { openControlUiDatabase } from "../lib/chat/control-ui-database.runtime.ts";
 import {
   buildAgentMainSessionKey,
   isDashboardSessionKey,
   parseAgentSessionKey,
-  resolveStoredUiConversationIdentity,
 } from "../lib/sessions/session-key.ts";
 import { prewarmChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
-import { finishBootFrame, prewarmBootDraft } from "./boot-composer.ts";
+import { finishBootFrame } from "./boot-composer.ts";
 import type { BootRecord } from "./boot-record.ts";
 import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
 import { readCredentialBootRecord } from "./gateway-store.credentials.ts";
@@ -58,24 +56,21 @@ function prewarmBootChat(
   if (!parsedSession || (target?.kind === "short" && parsedSession.agentId !== target.agentId)) {
     return finishBootFrame();
   }
-  const host = {
-    agentsList: record.agents,
-    hello: null,
-    assistantAgentId: null,
-    settings: { gatewayUrl: record.scope },
-    client: { offlineRecoveryScope: record.recoveryScope },
-  };
   if (record.recoveryScope && document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
-    const scope = resolveStoredUiConversationIdentity(host, sessionKey);
-    prewarmBootDraft(
-      draftRecordKey({
-        gatewayOwner: record.scope,
-        recoveryScope: record.recoveryScope,
-        scopeKey: `chat:v3:${storedChatOutboxScopeKey(scope)}`,
-      }),
-    );
+    void openControlUiDatabase().catch(() => undefined);
   }
-  void prewarmChatSnapshot(resolveChatSnapshotKey(host, { sessionKey }));
+  void prewarmChatSnapshot(
+    resolveChatSnapshotKey(
+      {
+        agentsList: record.agents,
+        hello: null,
+        assistantAgentId: null,
+        settings: { gatewayUrl: record.scope },
+        client: { offlineRecoveryScope: record.recoveryScope },
+      },
+      { sessionKey },
+    ),
+  );
 }
 
 export function prepareApplicationStartup() {

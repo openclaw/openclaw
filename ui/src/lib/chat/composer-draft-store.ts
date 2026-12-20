@@ -1,5 +1,4 @@
 import { retryAsync } from "@openclaw/retry";
-import { takeBootDraftRead } from "../../app/boot-composer.ts";
 import {
   ignoreOptionalImportFailure,
   isStaleChunkImportError,
@@ -72,9 +71,7 @@ export const listDurableChatDraftPresence: DraftStore["listDurableChatDraftPrese
 
 export async function readInitialChatDraft(key: string) {
   try {
-    const record = parseStoredDraft(
-      await (takeBootDraftRead(key) ?? readStoredComposerRecord(key)),
-    );
+    const record = parseStoredDraft(await readStoredComposerRecord(key));
     if (
       record &&
       draftRecordKey(record) === key &&
