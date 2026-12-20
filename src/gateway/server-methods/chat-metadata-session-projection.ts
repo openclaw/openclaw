@@ -205,18 +205,20 @@ export function resolveSessionCatalogProfiles(
   runtimeOverride?: string;
 } {
   const profileId = sessionEntry?.authProfileOverride?.trim();
-  const runtime = sessionEntry?.agentRuntimeOverride?.trim()
-    ? resolveSessionCatalogRuntime(sessionEntry)
-    : undefined;
+  const requestedRuntime = sessionEntry?.agentRuntimeOverride?.trim();
   const provider =
     (sessionEntry?.modelOverrideSource === "default"
       ? undefined
       : sessionEntry?.providerOverride) ??
-    (runtime
+    (requestedRuntime
       ? resolveSessionModelRef(config, sessionEntry, agentId, {
           allowPluginNormalization: false,
         })?.provider
       : undefined);
+  const runtime =
+    requestedRuntime && provider
+      ? resolveSessionCatalogRuntime(sessionEntry, { cfg: config, provider })
+      : undefined;
   const context = {
     ...(provider ? { profileProvider: provider } : {}),
     ...(runtime ? { runtimeOverride: runtime } : {}),

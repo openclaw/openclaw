@@ -172,6 +172,7 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       locked: modelSelectionLocked,
       source: modelOverrideSource,
       runtime: selectedRuntimeOverride ?? sessionRuntimeId,
+      runtimePinned: sessionRuntimePinned,
       entry: (value) => catalog.entry(value),
       catalog: modelCatalog,
     });

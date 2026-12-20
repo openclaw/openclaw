@@ -14,6 +14,7 @@ import {
   resolveChatModelUnavailableReason,
 } from "../../lib/chat/model-select-state.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
+import { isSessionRuntimePinned } from "../../lib/model-runtime-choice.ts";
 import type { ChatComposerDisabledBanner } from "./components/chat-composer-types.ts";
 
 type ChatModelSetupState = {
@@ -43,6 +44,7 @@ export function resolveChatModelSetup(
     locked: state.activeSession?.modelSelectionLocked,
     source: state.activeSession?.modelOverrideSource,
     runtime: state.activeSession?.agentRuntime?.id,
+    runtimePinned: isSessionRuntimePinned(state.activeSession?.agentRuntime),
     catalog,
   });
   const model =

@@ -437,6 +437,65 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
+  it.each([
+    { source: "model", runtime: "openclaw", accepts: false },
+    { source: "provider", runtime: "codex", accepts: true },
+    { source: "implicit", runtime: "openclaw", accepts: false },
+    { source: "session", runtime: "openclaw", accepts: true },
+    { source: "session", runtime: "codex", accepts: false },
+  ] as const)(
+    "uses $source runtime provenance for an agent replacement with $runtime as an alternative",
+    ({ source, runtime, accepts }) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const parent = runtime === "openclaw" ? "codex" : "openclaw";
+        const models = [
+          runtimeModel("old", "openai", "Old", [], { manualSelectionAllowed: false }),
+          runtimeModel("new", "openai", "Replacement", [], {
+            agentRuntime: { id: parent, source: "model" },
+            input: parent === "openclaw" ? ["text", "audio"] : ["text"],
+            runtimeChoices: [
+              {
+                agentRuntime: { id: runtime, source: "model" },
+                available: true,
+                input: runtime === "openclaw" ? ["text", "audio"] : ["text"],
+              },
+            ],
+          }),
+        ];
+        const { gateway } = await openDictation(page, {
+          ...recordingScenario,
+          models,
+          agentModel: "openai/new",
+          sessions: [
+            {
+              key: "agent:main:main",
+              sessionId: "replaced",
+              model: "old",
+              modelProvider: "openai",
+              modelOverrideSource: "user",
+              agentRuntime: { id: runtime, source },
+            },
+          ],
+        });
+        await expect
+          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+          .toContain("Replacement");
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(accepts ? "Record audio" : "Dictation");
+        if (accepts) {
+          await mic.click();
+          const send = button(page, "Send", true);
+          await expect.poll(() => send.isEnabled()).toBe(true);
+          await send.click();
+          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+            attachments: [{ type: "native-audio", mimeType: "audio/wav" }],
+          });
+        }
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      }),
+  );
   it.each([{ saved: "voice" }, { saved: "plain" }, { saved: "plain", stale: true }])(
     "uses the agent primary instead of a retained denied $saved pin (stale runtime: $stale)",
     ({ saved, stale }) =>

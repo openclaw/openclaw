@@ -317,6 +317,90 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "resolves a stale runtime before preparing the actual Gemini replacement (operator: %s)",
+  async (operator) => {
+    await withOpenClawTestState({ label: "real-gemini-replacement" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      const provider = "google";
+      const id = "gemini-2.5-flash";
+      const saved = "gemini-2.0-flash";
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `google/${id}`,
+          modelPolicy: { allow: operator ? [`google/${id}`, `google/${saved}`] : [`google/${id}`] },
+        },
+      };
+      const authority = operator
+        ? createTestOperatorAuthority({
+            profileId: "restricted",
+            scopes: ["operator.write"],
+            modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: [`google/${id}`] } }),
+          })
+        : undefined;
+      const entry = {
+        providerOverride: provider,
+        modelOverride: saved,
+        modelOverrideSource: "user" as const,
+        agentRuntimeOverride: "codex",
+      };
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: [id, saved].map((model) => ({
+          provider,
+          id: model,
+          name: model,
+          api: "google-generative-ai" as const,
+          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+          input: ["text" as const, "image" as const],
+        })),
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "google:key": { type: "api_key", provider, key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const params = attachmentParams("actual-catalog", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const readScope = {
+        agentId: "main",
+        sessionKey: params.sessionKey,
+        sessionEntry: entry,
+        turnModel: { provider, model: saved },
+      };
+      const read = await prepareSessionModelsList({
+        context,
+        client: null,
+        authority,
+        request: {
+          agentId: "main",
+          params: { view: "configured", sessionKey: params.sessionKey },
+          includeManualSelection: true,
+          readScope,
+        },
+        publicationScope: readScope,
+        assertCurrent: () => {},
+      });
+      const replacement = read(cfg).catalog.models.find((row) => row.id === id);
+      expect(replacement?.agentRuntime?.id).toBe("openclaw");
+      expect(replacement?.input).toContain("audio");
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: readScope.turnModel },
+        admission: { operatorAuthority: authority },
+        abortCleanup: () => {},
+        context,
+      });
+      assert(result.ok);
+      expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
+      expect(entry.agentRuntimeOverride).toBe("codex");
+    });
+  },
+);
+
 it.each([
   { id: "gemini-2.5-flash", plan: false, pinKey: false, accepted: true },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: false, accepted: true },

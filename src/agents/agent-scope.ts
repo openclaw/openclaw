@@ -27,7 +27,10 @@ import {
   withAgentRosterFactsBatch,
 } from "./agent-scope-config.js";
 import { resolveCanonicalWorkspacePath } from "./workspace-state-identity.js";
-export { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
+export {
+  hasLegacyAutoFallbackWithoutOrigin,
+  hasSessionAutoModelFallbackProvenance,
+} from "../config/sessions/model-override-provenance.js";
 export { resolveEffectiveAgentSkillFilter as resolveAgentSkillsFilter } from "../skills/discovery/agent-filter.js";
 export {
   listAgentEntries,
@@ -103,24 +106,6 @@ type AutoFallbackSessionEntry = Pick<
   | "modelOverrideFallbackOriginProvider"
   | "modelOverrideFallbackOriginModel"
 >;
-
-export function hasLegacyAutoFallbackWithoutOrigin(
-  entry:
-    | Pick<
-        AutoFallbackSessionEntry,
-        | "modelOverrideSource"
-        | "modelOverrideFallbackOriginProvider"
-        | "modelOverrideFallbackOriginModel"
-      >
-    | null
-    | undefined,
-): boolean {
-  return (
-    entry?.modelOverrideSource === "auto" &&
-    (!normalizeOptionalString(entry.modelOverrideFallbackOriginProvider) ||
-      !normalizeOptionalString(entry.modelOverrideFallbackOriginModel))
-  );
-}
 
 export function resolveAutoFallbackPrimaryProbe(params: {
   entry:

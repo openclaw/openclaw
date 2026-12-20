@@ -193,6 +193,7 @@ export function resolveChatModelTarget(params: {
   locked?: boolean;
   source?: GatewaySessionRow["modelOverrideSource"];
   runtime?: string;
+  runtimePinned?: boolean;
   entry?: (value: string) => ModelCatalogEntry | undefined;
   catalog: ModelCatalogEntry[];
 }) {
@@ -214,7 +215,7 @@ export function resolveChatModelTarget(params: {
       ? (selectedEntry?.runtimeChoices?.find(
           (choice) =>
             isSessionRuntimePinned(choice.agentRuntime) ||
-            (denied && choice.agentRuntime.id === params.runtime),
+            (denied && params.runtimePinned && choice.agentRuntime.id === params.runtime),
         )?.agentRuntime.id ?? selectedEntry?.agentRuntime?.id)
       : (params.runtime ?? selectedEntry?.agentRuntime?.id);
   return { currentOverride, selectedEntry, selectedAgentRuntime };

@@ -10,6 +10,24 @@ type ModelOverrideProvenanceEntry = Pick<
   | "modelOverrideFallbackOriginModel"
 >;
 
+export function hasLegacyAutoFallbackWithoutOrigin(
+  entry:
+    | Pick<
+        ModelOverrideProvenanceEntry,
+        | "modelOverrideSource"
+        | "modelOverrideFallbackOriginProvider"
+        | "modelOverrideFallbackOriginModel"
+      >
+    | null
+    | undefined,
+): boolean {
+  return (
+    entry?.modelOverrideSource === "auto" &&
+    (!normalizeOptionalString(entry.modelOverrideFallbackOriginProvider) ||
+      !normalizeOptionalString(entry.modelOverrideFallbackOriginModel))
+  );
+}
+
 export function hasSessionAutoModelFallbackProvenance(
   entry:
     | Pick<

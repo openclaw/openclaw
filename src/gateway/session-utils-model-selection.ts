@@ -1,4 +1,3 @@
-import { hasLegacyAutoFallbackWithoutOrigin } from "../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   readSessionRuntimeOwnership,
@@ -9,6 +8,7 @@ import type { ModelManifestNormalizationContext } from "../agents/model-ref-shar
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { hasLegacyAutoFallbackWithoutOrigin } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
