@@ -109,7 +109,6 @@ covers all accounts.
   | `npm`         | `spec`, optional `pin`, `expectedPluginId`, `expectedIntegrity`            |
   | `npm-pack`    | `archivePath`                                                              |
   | `official`    | `pluginId`, optional `version: "latest"`, `pin`                            |
-
   - Each request can include `mode: "install" | "update"` (default install), `acknowledgeInstallPolicyWarning: true`, and `acknowledgeCapabilities: { reviewToken }`.
   - A successful response includes the installed catalog entry, with the same `catalogId` as `plugins.list`.
   - Local paths, npm-pack archives, marketplace sources, and local Git sources require a local connection; paths refer to the Gateway host. Use an npm spec for a specific official package version.
