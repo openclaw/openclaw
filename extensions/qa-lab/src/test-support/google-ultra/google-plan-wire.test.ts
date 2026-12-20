@@ -53,7 +53,7 @@ describe("Google plan QA process dispatch", () => {
       await resolveQaNodeExecPath(),
       [
         "--import",
-        "./extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs",
+        "./extensions/qa-lab/src/test-support/google-ultra/google-plan-preload.mjs",
         "--eval",
         'process.stdout.write("gateway-entry-ran")',
       ],

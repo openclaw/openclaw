@@ -5,10 +5,7 @@ import { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@ope
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSingleRuntimeParitySummary as runtimeSummary } from "./agentic-parity-report-test-helpers.js";
-import {
-  QA_GOOGLE_ULTRA_LIVE_MODEL,
-  QA_GOOGLE_ULTRA_SCENARIO_ID,
-} from "./google-ultra-admission.js";
+import { QA_GOOGLE_ULTRA_LIVE_MODEL } from "./google-ultra-admission.js";
 import type { QaScenarioPack } from "./scenario-catalog.js";
 import * as taxonomyModule from "./scorecard-taxonomy.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
@@ -412,26 +409,26 @@ describe("qa cli", () => {
     await parseAtRepo("suite", {
       "provider-mode": "live-frontier",
       model: QA_GOOGLE_ULTRA_LIVE_MODEL,
-      scenario: QA_GOOGLE_ULTRA_SCENARIO_ID,
+      scenario: "google-ai-ultra-oauth",
     });
     expect(runQaSuiteFromLocalCli).toHaveBeenCalledWith(
       expect.objectContaining({
         providerMode: "live-frontier",
         primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
-        scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+        scenarioIds: ["google-ai-ultra-oauth"],
       }),
-      [QA_GOOGLE_ULTRA_SCENARIO_ID],
+      ["google-ai-ultra-oauth"],
     );
     expect(runQaSuite).not.toHaveBeenCalled();
 
     await parseAtRepo("suite", {
       "provider-mode": "mock-openai",
-      scenario: QA_GOOGLE_ULTRA_SCENARIO_ID,
+      scenario: "google-ai-ultra-oauth",
     });
     expect(runQaSuite).toHaveBeenCalledWith(
       expect.objectContaining({
         providerMode: "mock-openai",
-        scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+        scenarioIds: ["google-ai-ultra-oauth"],
       }),
     );
     expect(runQaSuiteFromLocalCli).toHaveBeenCalledTimes(1);

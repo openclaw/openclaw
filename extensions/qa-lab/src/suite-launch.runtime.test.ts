@@ -16,7 +16,6 @@ import {
 import {
   QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   QA_GOOGLE_ULTRA_LIVE_MODEL,
-  QA_GOOGLE_ULTRA_SCENARIO_ID,
   QA_GOOGLE_ULTRA_STATE_DIR,
 } from "./google-ultra-admission.js";
 import type { QaLabServerHandle as Lab } from "./lab-server.types.js";
@@ -525,22 +524,20 @@ it("forwards the selected Ultra state only after explicit local CLI admission", 
     outputDir: suiteOutputDir,
     providerMode: "live-frontier" as const,
     primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
-    scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+    scenarioIds: ["google-ai-ultra-oauth"],
   };
   await expect(runQaSuite(params)).rejects.toThrow("explicit local QA CLI");
   await expect(runQaSuiteFromLocalCli(params, [])).rejects.toThrow("explicit local QA CLI");
   await expect(
-    runQaSuiteFromLocalCli({ ...params, primaryModel: "google/other" }, [
-      QA_GOOGLE_ULTRA_SCENARIO_ID,
-    ]),
+    runQaSuiteFromLocalCli({ ...params, primaryModel: "google/other" }, ["google-ai-ultra-oauth"]),
   ).rejects.toThrow("--model google/gemini-3.5-flash-lite");
   vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, undefined);
-  await expect(runQaSuiteFromLocalCli(params, [QA_GOOGLE_ULTRA_SCENARIO_ID])).rejects.toThrow(
+  await expect(runQaSuiteFromLocalCli(params, ["google-ai-ultra-oauth"])).rejects.toThrow(
     "explicit local QA CLI",
   );
   expect(runQaTestFileScenarios).not.toHaveBeenCalled();
   vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
-  await runQaSuiteFromLocalCli(params, [QA_GOOGLE_ULTRA_SCENARIO_ID]);
+  await runQaSuiteFromLocalCli(params, ["google-ai-ultra-oauth"]);
   expect(runQaTestFileScenarios).toHaveBeenCalledWith(
     expect.objectContaining({ googleUltraStateDir: "/synthetic/operator-profile" }),
   );

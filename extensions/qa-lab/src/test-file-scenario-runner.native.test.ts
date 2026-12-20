@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateQaEvidenceSummaryJson } from "./evidence-summary.js";
 import {
   QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
-  QA_GOOGLE_ULTRA_SCENARIO_ID,
   QA_GOOGLE_ULTRA_STATE_DIR,
 } from "./google-ultra-admission.js";
 import { readQaScenarioPack } from "./scenario-catalog.js";
@@ -78,7 +77,7 @@ describe("qa test file scenario runner", () => {
         },
         googleUltraStateDir,
         scenarios: [
-          { ...makeTestFileScenario("script", "test/ultra.ts"), id: QA_GOOGLE_ULTRA_SCENARIO_ID },
+          { ...makeTestFileScenario("script", "test/ultra.ts"), id: "google-ai-ultra-oauth" },
           makeTestFileScenario("script", "test/sibling.ts"),
         ],
         runCommand: async (command) => {

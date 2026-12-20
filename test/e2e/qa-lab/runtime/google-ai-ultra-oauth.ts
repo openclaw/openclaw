@@ -11,12 +11,12 @@ import {
 import {
   startGooglePlanObserver,
   summarizeGooglePlanWireEvents,
-} from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-observer.mjs";
+} from "../../../../extensions/qa-lab/src/test-support/google-ultra/google-plan-observer.mjs";
 import {
   GOOGLE_PLAN_QA_PROMPT,
   GOOGLE_PLAN_QA_REPLY,
-} from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-wire.mjs";
-import type { QaGoogleUltraProof } from "../../../../extensions/qa-lab/src/providers/shared/google-ultra-proof.js";
+} from "../../../../extensions/qa-lab/src/test-support/google-ultra/google-plan-wire.mjs";
+import type { QaGoogleUltraProof } from "../../../../extensions/qa-lab/src/test-support/google-ultra/google-ultra-proof.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 import { parseQaProducerOptions } from "./script-options.js";
@@ -33,7 +33,7 @@ async function runMockProof(repoRoot: string): Promise<
   }
 > {
   const { seedGooglePlanGrant, startGooglePlanFixture } =
-    await import("../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-fixture.js");
+    await import("../../../../extensions/qa-lab/src/test-support/google-ultra/google-plan-fixture.js");
   const expectedReply = GOOGLE_PLAN_QA_REPLY + "-" + randomUUID();
   const fixture = await startGooglePlanFixture(expectedReply);
   let observer: Awaited<ReturnType<typeof startGooglePlanObserver>> | undefined;
@@ -49,7 +49,7 @@ async function runMockProof(repoRoot: string): Promise<
       });
       const preload = path.join(
         repoRoot,
-        "extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs",
+        "extensions/qa-lab/src/test-support/google-ultra/google-plan-preload.mjs",
       );
       // The channel adapter records synthetic channel traffic; keep it out of the QA receipt.
       transportScratch = await fs.mkdtemp(
@@ -171,7 +171,7 @@ try {
       return await runMockProof(repoRoot);
     }
     const { proveGoogleUltraOAuthTurn } =
-      await import("../../../../extensions/qa-lab/src/providers/live-frontier/google-ultra.js");
+      await import("../../../../extensions/qa-lab/src/test-support/google-ultra/google-ultra.js");
     return await proveGoogleUltraOAuthTurn(
       { providerMode, primaryModel, repoRoot, outputDir: artifactBase },
       AbortSignal.timeout(165_000),

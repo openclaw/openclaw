@@ -9,7 +9,7 @@ import {
   QA_GOOGLE_ULTRA_LOCAL_CLI_REQUIRED,
 } from "../../google-ultra-admission.js";
 import { resolveQaNodeExecPath } from "../../node-exec.js";
-import type { QaGoogleUltraProof } from "../shared/google-ultra-proof.js";
+import type { QaGoogleUltraProof } from "./google-ultra-proof.js";
 
 function within(root: string, target: string) {
   const relative = path.relative(root, target);

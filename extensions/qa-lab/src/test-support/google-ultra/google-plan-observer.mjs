@@ -37,7 +37,11 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
   const events = [];
   const record = (event) => events.push(event);
   const forward = createGooglePlanFixtureFetch({ origin, refreshToken, record, fetchImpl });
-  const server = createServer(async (req, res) => {
+  /**
+   * @param {import("node:http").IncomingMessage} req
+   * @param {import("node:http").ServerResponse} res
+   */
+  async function handleRequest(req, res) {
     try {
       const target = targets.get(req.url);
       if (!target || req.method !== "POST") {
@@ -87,6 +91,9 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
       }
       res.end();
     }
+  }
+  const server = createServer((req, res) => {
+    void handleRequest(req, res);
   });
   server.requestTimeout = 5000;
   server.listen(0, "127.0.0.1");
