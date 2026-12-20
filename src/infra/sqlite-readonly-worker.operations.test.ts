@@ -179,6 +179,7 @@ it("preserves off-thread reads, queued inputs, and cancellation ownership", asyn
   );
   let now = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
   const transfer = pauseTransfer(child);
   const queuedAbort = new AbortController();
   const activeAbort = new AbortController();
@@ -240,6 +241,7 @@ it("preserves off-thread reads, queued inputs, and cancellation ownership", asyn
   } finally {
     stop();
     clock.mockRestore();
+    memoryPressure.mockRestore();
     queuedAbort.abort();
     activeAbort.abort();
     transfer.receiving.mockRestore();
@@ -309,6 +311,34 @@ it("closes a queued scope without waiting for an unrelated active transfer", asy
     transfer.receiving.mockRestore();
     await Promise.allSettled([active, queued, closing]);
     await firstScope.close();
+  }
+  await expect(active).resolves.toEqual(blocker);
+});
+
+it("runs a compatible read on free capacity instead of queueing behind an active read", async ({
+  signal,
+}) => {
+  const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  await runRead();
+  const activeChild = lastChild();
+  const transfer = pauseTransfer(activeChild);
+  const active = runRead();
+  const concurrent = runRead();
+  const release = await withinTest(
+    awaitGateBeforeSettlement(transfer.ready, active, "Active read did not reach transfer"),
+    signal,
+  );
+  try {
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([concurrent, blocked])).resolves.toEqual(blocker);
+    expect(lastChild()).not.toBe(activeChild);
+  } finally {
+    release();
+    transfer.receiving.mockRestore();
+    memoryPressure.mockRestore();
+    await Promise.allSettled([active, concurrent]);
   }
   await expect(active).resolves.toEqual(blocker);
 });
@@ -536,8 +566,16 @@ it.each([false, true])(
       sessions.push(session);
       events.push("spawn");
       const readerProcess = lastChild();
-      readers.set(launch.env.OPENCLAW_POOL_FIXTURE, readerProcess);
-      readerProcess.once("close", () => events.push("close"));
+      const key = launch.env.OPENCLAW_POOL_FIXTURE;
+      if (!readers.has(key)) {
+        readers.set(key, readerProcess);
+      }
+      readerProcess.once("close", () => {
+        events.push("close");
+        if (readers.get(key) === readerProcess) {
+          readers.delete(key);
+        }
+      });
       return session;
     });
     const readWith = (environment: NodeJS.ProcessEnv, signal?: AbortSignal) =>
@@ -561,7 +599,7 @@ it.each([false, true])(
         expected,
         expected,
       ]);
-      expect(events).toEqual(pressured ? ["spawn", "close", "spawn"] : ["spawn", "spawn"]);
+      expect(events).toEqual(pressured ? ["spawn", "close", "spawn"] : ["spawn", "spawn", "spawn"]);
       expect(spawns.mock.calls.at(-1)?.at(-1)).not.toHaveProperty("env.OPENCLAW_POOL_FIXTURE");
 
       events.length = 0;
@@ -595,6 +633,8 @@ it.each([false, true])(
 );
 
 it("retires idle readers under memory pressure and reopens for later reads", async () => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(true);
   const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
   const pool = createSqliteReadOnlyWorkerPool((launch) => {
     const session = createScopedSqliteReadOnlyWorker(launch);
