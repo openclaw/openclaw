@@ -1,4 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createCompletionModelRequestOptions } from "../agents/embedded-agent-runner/model-request-hook.js";
+import { runWithImageModelFallback } from "../agents/model-fallback-image.js";
+import type { AssistantMessage, Context, Model, SimpleStreamOptions } from "../llm/types.js";
+import { createMediaAssistantTextCoercer } from "../media-understanding/assistant-text.js";
+import type { PluginHookBeforeModelRequestEvent } from "../plugins/hook-model.types.js";
+import { initializeGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import type { ConverseProxyTransport } from "./provider-converse-stream.js";
 import * as providerStreamFamily from "./provider-stream-family.js";
 import * as providerStream from "./provider-stream.js";
 
@@ -10,3 +19,219 @@ describe("provider-stream-family compatibility exports", () => {
     expect(value).toBe(providerStream.MOONSHOT_THINKING_STREAM_HOOKS);
   });
 });
+
+const model: Model<"bedrock-converse-stream"> = {
+  api: "bedrock-converse-stream",
+  provider: "amazon-bedrock",
+  id: "amazon.nova-micro-v1:0",
+  name: "Converse policy fixture",
+  baseUrl: "https://bedrock.example.test",
+  reasoning: false,
+  input: ["text"],
+  contextWindow: 128_000,
+  maxTokens: 4096,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+};
+const context: Context = {
+  messages: [{ role: "user", content: "Inspect the fixture", timestamp: 0 }],
+};
+const coercePdfText = createMediaAssistantTextCoercer("PDF");
+const fallbackConfig = {
+  agents: {
+    defaults: {
+      imageModel: {
+        primary: "amazon-bedrock/amazon.nova-micro-v1:0",
+        fallbacks: ["anthropic/fixture-fallback"],
+      },
+    },
+  },
+};
+
+function installPolicy(handler: (event: PluginHookBeforeModelRequestEvent) => { payload: unknown }) {
+  const registry = createMockPluginRegistry([]);
+  addTestHook({
+    registry,
+    pluginId: "test-plugin",
+    hookName: "before_model_request",
+    handler,
+  });
+  initializeGlobalHookRunner(registry);
+}
+
+async function runConverse(options: SimpleStreamOptions, transport: ConverseProxyTransport) {
+  const runtime = await loadBundledPluginFacade<
+    Pick<typeof providerStreamFamily, "createConverseStreamFn">
+  >({ pluginId: "amazon-bedrock", artifactBasename: "runtime-api.js" });
+  const stream = await runtime.createConverseStreamFn(async () => transport)(
+    model,
+    context,
+    createCompletionModelRequestOptions({
+      model,
+      context,
+      options,
+      hookContext: { agentId: "fixture-agent" },
+    }),
+  );
+  return stream.result();
+}
+
+function runPdfFallback(message: AssistantMessage, fallback: () => Promise<string>) {
+  return runWithImageModelFallback({
+    cfg: fallbackConfig,
+    run: async (provider, modelId) =>
+      provider === "amazon-bedrock"
+        ? coercePdfText({ message, provider, model: modelId })
+        : fallback(),
+  });
+}
+
+afterEach(resetGlobalHookRunner);
+
+it.for(["denial", "cyclic Document"] as const)(
+  "stops Converse send and model fallback after background policy %s",
+  async (failure, { signal }) => {
+    const send = vi.fn<ConverseProxyTransport["send"]>(async () => ({
+      statusCode: 500,
+      headers: { "content-type": "application/json", "x-amzn-errortype": "InternalServerException" },
+      body: new TextEncoder().encode(JSON.stringify({ message: "unexpected send" })),
+    }));
+    const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
+      if (failure === "denial") {
+        throw new Error("Blocked by deployment policy");
+      }
+      if (typeof event.payload !== "object" || event.payload === null) {
+        throw new Error("Expected a Converse request object");
+      }
+      Reflect.set(event.payload, "additionalModelRequestFields", { child: event.payload });
+      return { payload: event.payload };
+    });
+    installPolicy(policy);
+    const result = await runConverse(
+      { signal },
+      { endpoint: model.baseUrl, apiKey: "test-converse-token", send },
+    );
+    const expected =
+      failure === "denial" ? /Blocked by deployment policy/ : /circular|cyclic|call stack|recurs/i;
+    expect(result.errorMessage).toMatch(expected);
+    const nativeFallback = vi.fn(async () => "unexpected native fallback");
+    await expect(runPdfFallback(result, nativeFallback)).rejects.toThrow(expected);
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "model_request_policy_denied",
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(nativeFallback).not.toHaveBeenCalled();
+    expect(policy).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps cancellation ahead of Converse policy preparation failure", async ({ signal }) => {
+  const controller = new AbortController();
+  const send = vi.fn<ConverseProxyTransport["send"]>();
+  installPolicy((event) => {
+    if (typeof event.payload !== "object" || event.payload === null) {
+      throw new Error("Expected a Converse request object");
+    }
+    Reflect.set(event.payload, "additionalModelRequestFields", { child: event.payload });
+    controller.abort();
+    return { payload: event.payload };
+  });
+
+  const result = await runConverse(
+    { signal: AbortSignal.any([signal, controller.signal]) },
+    { endpoint: model.baseUrl, apiKey: "test-converse-token", send },
+  );
+  expect(result.stopReason).toBe("aborted");
+  expect(result.errorCode).not.toBe("model_request_policy_denied");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.for([
+  { status: 403, errorType: "AccessDeniedException" },
+  { status: 500, errorType: "InternalServerException" },
+])(
+  "preserves Converse SDK normalization and ordinary $errorType fallback",
+  async ({ status, errorType }, { signal }) => {
+    const requests: unknown[] = [];
+    const send = vi.fn<ConverseProxyTransport["send"]>(async (request) => {
+      const body = request.body;
+      if (typeof body !== "string" && !(body instanceof Uint8Array)) {
+        throw new Error("Expected serialized Converse JSON");
+      }
+      requests.push(JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)));
+      return {
+        statusCode: status,
+        headers: { "content-type": "application/json", "x-amzn-errortype": errorType },
+        body: new TextEncoder().encode(JSON.stringify({ message: "fixture provider failure" })),
+      };
+    });
+    installPolicy((event) => {
+      if (typeof event.payload !== "object" || event.payload === null) {
+        throw new Error("Expected a Converse request object");
+      }
+      Reflect.set(event.payload, "additionalModelRequestFields", {
+        text: "fixture",
+        values: [1, true, null, { nested: "value" }],
+        bytes: new Uint8Array([1, 2, 3]),
+      });
+      Reflect.set(event.payload, "unknownCycle", event.payload);
+      return { payload: event.payload };
+    });
+
+    const result = await runConverse(
+      { signal },
+      { endpoint: model.baseUrl, apiKey: "test-converse-token", send },
+    );
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("fixture provider failure");
+    expect(result.errorCode).not.toBe("model_request_policy_denied");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      messages: [{ role: "user", content: [{ text: "Inspect the fixture" }] }],
+      additionalModelRequestFields: {
+        text: "fixture",
+        values: [1, true, null, { nested: "value" }],
+        bytes: "AQID",
+      },
+    });
+    expect(requests[0]).not.toHaveProperty("unknownCycle");
+    expect(requests[0]).not.toHaveProperty("modelId");
+    const fallback = vi.fn(async () => "fallback response");
+    await expect(runPdfFallback(result, fallback)).resolves.toMatchObject({
+      result: "fallback response",
+    });
+    expect(fallback).toHaveBeenCalledOnce();
+  },
+);
+
+it.for(["endpoint", "transport"] as const)(
+  "keeps ordinary Converse %s failures outside the policy guard",
+  async (failure, { signal }) => {
+    const send = vi.fn<ConverseProxyTransport["send"]>(async () => {
+      throw new Error("fixture transport failure");
+    });
+    installPolicy((event) => ({ payload: event.payload }));
+    const result = await runConverse(
+      { signal },
+      {
+        endpoint: failure === "endpoint" ? "not-a-valid-url" : model.baseUrl,
+        apiKey: "test-converse-token",
+        send,
+      },
+    );
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).not.toBe("model_request_policy_denied");
+    if (failure === "endpoint") {
+      expect(result.errorMessage).toMatch(/url|endpoint/i);
+      expect(send).not.toHaveBeenCalled();
+    } else {
+      expect(result.errorMessage).toContain("fixture transport failure");
+      expect(send).toHaveBeenCalledOnce();
+    }
+    const fallback = vi.fn(async () => "fallback response");
+    await expect(runPdfFallback(result, fallback)).resolves.toMatchObject({
+      result: "fallback response",
+    });
+    expect(fallback).toHaveBeenCalledOnce();
+  },
+);

@@ -70,6 +70,7 @@ import {
   createEmptyTransportUsage,
   failTransportStream,
   finalizeTerminalToolCallArguments,
+  getModelRequestPolicyGuard,
   notifyProviderHttpMetadata,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
@@ -392,6 +393,24 @@ function streamBedrock(
       commandInput = nextCommandInput as typeof commandInput;
       sentMessages = commandInput.messages?.length ?? 0;
       const command = new ConverseStreamCommand(commandInput);
+      const policyGuard = getModelRequestPolicyGuard(options);
+      if (policyGuard) {
+        const config = client.config;
+        policyGuard(() => {
+          const operation = command.schema;
+          const inputSchemaRef = Array.isArray(operation) ? operation[4] : operation?.input;
+          const codec = config.protocol?.getPayloadCodec();
+          if (inputSchemaRef === undefined || !codec) {
+            throw new Error("Bedrock SDK request serialization metadata is unavailable");
+          }
+          const inputSchema =
+            typeof inputSchemaRef === "function" ? inputSchemaRef() : inputSchemaRef;
+          const serializer = codec.createSerializer();
+          serializer.setSerdeContext(config);
+          serializer.write(inputSchema, command.input);
+          serializer.flush();
+        });
+      }
 
       const response = await client.send(command, { abortSignal: options.signal });
       const responseIterator = response.stream![Symbol.asyncIterator]();
