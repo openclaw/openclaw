@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 3e2d1dc0677686cb3d111a7cf91888ff3fb91900 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 25c5187b6b08e42dc1efc2f35d6e3b575bac2220 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-pr-qualification"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -901,7 +901,7 @@ jobs:
           test -z "$(git ls-files --unmerged)"
           git diff --exit-code --quiet HEAD
           test "$(git ls-files -s -- "$file" | cut -d' ' -f1)" = 100644
-          printf '%s  %s\n' '12e7e38ff8574364a743acfe1dcb644eece72851cd342a544244f7c8c1ef9a56' "$file" | sha256sum -c - >/dev/null
+          printf '%s  %s\n' '4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb' "$file" | sha256sum -c - >/dev/null
           sha256sum .github/workflows/qa-profile-evidence.yml "$file" > "$out/harness.sha256"
           cp -- "$file" "$box/candidate.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -975,10 +975,10 @@ jobs:
           out="$RUNNER_TEMP/cc-pr-qualification"
           test "$(git rev-parse HEAD)" = abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5
           git diff --exit-code --quiet HEAD
-          printf '%s  %s\n' '12e7e38ff8574364a743acfe1dcb644eece72851cd342a544244f7c8c1ef9a56' "$box/candidate.patch" | sha256sum -c - >/dev/null
+          printf '%s  %s\n' '4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb' "$box/candidate.patch" | sha256sum -c - >/dev/null
           git apply --index --unidiff-zero --binary --whitespace=error "$box/candidate.patch" >/dev/null 2>&1
           tree=$(git write-tree)
-          test "$tree" = 'e63a2f2a25b84ab8d6b449bc4e3ef8b27677e335'
+          test "$tree" = 'ba9b9bcb19187c9ee51304542b601f91d462d774'
           git diff --exit-code --quiet
           git diff --cached --check HEAD >/dev/null
           git diff --no-renames --cached --name-only HEAD > "$box/paths"
@@ -1197,7 +1197,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-pr-qualification"
           tree=$(git write-tree)
-          test "$tree" = 'e63a2f2a25b84ab8d6b449bc4e3ef8b27677e335'
+          test "$tree" = 'ba9b9bcb19187c9ee51304542b601f91d462d774'
           git diff --exit-code --quiet
           cat > "$box/selectors.json" <<'END_SELECTORS_JSON'
           {
@@ -1435,12 +1435,12 @@ jobs:
               blob=subprocess.check_output(["git","show",tree+":"+f]); assert p.read_bytes()==blob
               files[f]=h(blob)
           assert files["scripts/lib/vitest-isolated-source.mts"]=="b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d"
-          spec=dict(base="abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5",tree=tree,patch="12e7e38ff8574364a743acfe1dcb644eece72851cd342a544244f7c8c1ef9a56",files=files,toolbox=tools)
+          spec=dict(base="abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5",tree=tree,patch="4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb",files=files,toolbox=tools)
           data=(json.dumps(spec,sort_keys=True,separators=(",",":"))+"\n").encode()
           (box/"spec.json").write_bytes(data)
           (out/"inputs.json").write_bytes(data)
           MANIFEST
-          echo "c47423c8b6f97275624de3bd9c5b49effe76e7c21ec91759bad47ffefb973697  $box/spec.json" | sha256sum -c - >/dev/null
+          echo "0c68000d9b114870a83390d772f7324173e1731e129f109a88301c6681c783ee  $box/spec.json" | sha256sum -c - >/dev/null
       - name: Check only synthetic verifier, worker, routing, imports and statics in one isolated unit
         timeout-minutes: 19
         run: |
@@ -1654,7 +1654,7 @@ jobs:
               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
               HOSTNAME:"qa-qualification",OPENCLAW_VITEST_RUNTIME:"node"
             };
-            assert(spec.tree==="e63a2f2a25b84ab8d6b449bc4e3ef8b27677e335" && spec.patch==="12e7e38ff8574364a743acfe1dcb644eece72851cd342a544244f7c8c1ef9a56");
+            assert(spec.tree==="ba9b9bcb19187c9ee51304542b601f91d462d774" && spec.patch==="4ce05d8d2e90896f2651494010bb220667517a4af7b34bbe2b03c0f3f4aba9bb");
             fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
             const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const hostNS=fs.readlinkSync("/proc/self/ns/net");

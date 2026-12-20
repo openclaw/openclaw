@@ -12506,7 +12506,7 @@ index d7053b2d5e4f943ca734d12944261b350eac438b..da72c611c74e0b72b597decb618de57d
 +  },
 +);
 diff --git a/src/infra/sqlite-append-witness.ts b/src/infra/sqlite-append-witness.ts
-index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046cd2571876 100644
+index d42ae84fe29faca407801fd44dcff79c68b0562d..b07c485f34f26591740e04fabf8de9e50818d857 100644
 --- a/src/infra/sqlite-append-witness.ts
 +++ b/src/infra/sqlite-append-witness.ts
 @@ -95 +95,3 @@ function lost(bus: SR01Bus) {
@@ -12521,19 +12521,23 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 @@ -201 +204 @@ export function sr01WriterEndpoint(shared: boolean, offered?: unknown, existing?
 -    if (validSR01Bus(value) && !Atomics.load(meta(value), 2)) {
 +    if ((validSR01Bus(value) || healthyBus(value)) && !Atomics.load(meta(value), 2)) {
-@@ -220 +223 @@ export function sr01Offer() {
+@@ -214,0 +218 @@ export function sr01WriterEndpoint(shared: boolean, offered?: unknown, existing?
++  return undefined;
+@@ -220 +224 @@ export function sr01Offer() {
 -  return local.host?.bus;
 +  return local.host?.bus ?? answers.carrier;
-@@ -284,0 +288,2 @@ function envelopeDigest(value: unknown): string {
+@@ -243,0 +248 @@ function selected(plan: SR01Plan, msg: unknown) {
++  return undefined;
+@@ -284,0 +290,2 @@ function envelopeDigest(value: unknown): string {
 +export { envelopeDigest as sr01EnvelopeDigest };
 +
-@@ -535,0 +541,5 @@ export function sr01Enter(
+@@ -535,0 +543,5 @@ export function sr01Enter(
 +    if (healthyBus(s.bus)) {
 +      if (raw.type === "session.actor.appendTranscriptEvent")
 +        local.flight = { source: s, actor, request, owner, control: true };
 +      return; // A healthy bus never selects appendToolResult or opens its observer.
 +    }
-@@ -632,0 +643,11 @@ export function sr01AfterGrant(
+@@ -632,0 +645,11 @@ export function sr01AfterGrant(
 +    const healthy = healthyBus(f.source.bus);
 +    const af = answers.flight;
 +    if (
@@ -12545,10 +12549,10 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +        af.facts.request !== f.request)
 +    )
 +      return;
-@@ -643 +664 @@ export function sr01AfterGrant(
+@@ -643 +666 @@ export function sr01AfterGrant(
 -      opened.identity !== f.source.bus.plan.mainFile ||
 +      opened.identity !== (healthy ? af?.facts.mainFile : f.source.bus.plan.mainFile) ||
-@@ -664,0 +686,16 @@ export function sr01AfterGrant(
+@@ -664,0 +688,16 @@ export function sr01AfterGrant(
 +    if (healthy && af) {
 +      if (
 +        !af.outer ||
@@ -12565,7 +12569,7 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +      afEmit(af, "granted", { openedRole: "main" });
 +      return;
 +    }
-@@ -766 +803,9 @@ export function sr01Recovery(db: object, outcome: "auto-rollback" | "rollback" |
+@@ -766 +805,9 @@ export function sr01Recovery(db: object, outcome: "auto-rollback" | "rollback" |
 -export type SR01Answers = { bus: SR01Bus; key: string; digests: readonly string[] };
 +export type SR01Answers = {
 +  credit?: Readonly<{ actor: number; request: number; nonce: string; state: SharedArrayBuffer }>;
@@ -12576,11 +12580,11 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +  selectedReadySlot?: number;
 +  selectedSource?: string;
 +};
-@@ -767,0 +813 @@ type AF = {
+@@ -767,0 +815 @@ type AF = {
 +  healthy?: boolean;
-@@ -782,0 +829 @@ const answers = resolveGlobalSingleton(Symbol.for("openclaw.qa.sr01.answer-local
+@@ -782,0 +831 @@ const answers = resolveGlobalSingleton(Symbol.for("openclaw.qa.sr01.answer-local
 +  carrier: undefined as SR01Bus | undefined,
-@@ -788 +835,318 @@ const ANSWER_CLOSED = 0x40000000;
+@@ -788 +837,318 @@ const ANSWER_CLOSED = 0x40000000;
 -export function srAnswerOffer() {
 +// Empty tool selectors are deliberately INVALID for validSR01Bus/sr01SubscribeHost.
 +function healthyBus(v: unknown): v is SR01Bus & { plan: SR01Plan & { lane: "healthy-answer" } } {
@@ -12900,7 +12904,7 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +  };
 +}
 +export function srAnswerOffer(actor: number, request: number) {
-@@ -791,2 +1155,22 @@ export function srAnswerOffer() {
+@@ -791,2 +1157,22 @@ export function srAnswerOffer() {
 -  const m = meta(o.bus),
 -    prev = Atomics.add(m, 3, 1);
 +  const m = meta(o.bus);
@@ -12925,14 +12929,16 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +    }
 +  }
 +  const prev = Atomics.add(m, 3, 1);
-@@ -857,0 +1242,6 @@ export function srAnswerEnter(
+@@ -825,0 +1212 @@ export function srAnswerOpen(plan: SR01Plan, key: string, digests: readonly stri
++      return undefined;
+@@ -857,0 +1245,6 @@ export function srAnswerEnter(
 +  const b = offer.bus;
 +  let cell: Int32Array | undefined;
 +  const restoreClaim = () => {
 +    restore();
 +    if (cell) retireCredit(offer, cell, ENTERED);
 +  };
-@@ -858,0 +1249,9 @@ export function srAnswerEnter(
+@@ -858,0 +1252,9 @@ export function srAnswerEnter(
 +    const healthy = healthyBus(b);
 +    if (healthy) {
 +      const c = creditCell(offer, actor, request);
@@ -12942,10 +12948,10 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +      }
 +      cell = c;
 +    }
-@@ -860 +1259 @@ export function srAnswerEnter(
+@@ -860 +1262 @@ export function srAnswerEnter(
 -      !validSR01Bus(offer.bus) ||
 +      (!healthy && !validSR01Bus(b)) ||
-@@ -863,3 +1262,6 @@ export function srAnswerEnter(
+@@ -863,3 +1265,6 @@ export function srAnswerEnter(
 -      offer.digests.length !== 3
 -    )
 -      return restore;
@@ -12955,17 +12961,17 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +      if (healthy || offer.credit) lost(b);
 +      return restoreClaim;
 +    }
-@@ -867 +1269,2 @@ export function srAnswerEnter(
+@@ -867 +1272,2 @@ export function srAnswerEnter(
 -    return restore;
 +    if (cell) lost(b);
 +    return restoreClaim;
-@@ -869,2 +1272 @@ export function srAnswerEnter(
+@@ -869,2 +1275 @@ export function srAnswerEnter(
 -  const b = offer.bus,
 -    m = meta(b);
 +  const m = meta(b);
-@@ -871,0 +1274 @@ export function srAnswerEnter(
+@@ -871,0 +1277 @@ export function srAnswerEnter(
 +  let warmReturn: ((returned: boolean, outcome: unknown) => void) | undefined;
-@@ -872,0 +1276,64 @@ export function srAnswerEnter(
+@@ -872,0 +1279,64 @@ export function srAnswerEnter(
 +    if (healthyBus(b) && offer.readyThrough === undefined) {
 +      // Observe the already-required empty-session creation. No additional database request.
 +      if (
@@ -13030,13 +13036,13 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +      };
 +      return;
 +    }
-@@ -924 +1391,4 @@ export function srAnswerEnter(
+@@ -924 +1394,4 @@ export function srAnswerEnter(
 -    if (i < 0) return;
 +    if (i < 0) {
 +      if (healthyBus(b)) lost(b); // Another final assistant append in the armed session.
 +      return;
 +    }
-@@ -941 +1411,9 @@ export function srAnswerEnter(
+@@ -941 +1414,9 @@ export function srAnswerEnter(
 -      readySource.bus.plan.mainFile !== b.plan.mainFile ||
 +      (healthyBus(b)
 +        ? !healthyBus(readySource.bus) ||
@@ -13047,17 +13053,17 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +          readySource.source !== offer.selectedSource ||
 +          readySource.readySlot !== offer.selectedReadySlot
 +        : readySource.bus.plan.mainFile !== b.plan.mainFile) ||
-@@ -966,0 +1445 @@ export function srAnswerEnter(
+@@ -966,0 +1448 @@ export function srAnswerEnter(
 +      healthy: healthyBus(b),
-@@ -968 +1447 @@ export function srAnswerEnter(
+@@ -968 +1450 @@ export function srAnswerEnter(
 -      facts,
 +      facts: healthyBus(b) ? { ...facts, messageDigest: envelopeDigest(msg) } : facts,
-@@ -975 +1454 @@ export function srAnswerEnter(
+@@ -975 +1457 @@ export function srAnswerEnter(
 -  return () => {
 +  return (returned?: boolean, outcome?: unknown) => {
-@@ -976,0 +1456 @@ export function srAnswerEnter(
+@@ -976,0 +1459 @@ export function srAnswerEnter(
 +      if (warmReturn) safely(b, () => warmReturn!(returned === true, outcome));
-@@ -981,0 +1462,16 @@ export function srAnswerEnter(
+@@ -981,0 +1465,16 @@ export function srAnswerEnter(
 +            ...(thisFlight!.healthy
 +              ? {
 +                  executeReturned: returned === true ? 1 : 0,
@@ -13074,22 +13080,22 @@ index d42ae84fe29faca407801fd44dcff79c68b0562d..74ec2f31c70453f464ccebc88a96046c
 +                          : "unknown",
 +                }
 +              : {}),
-@@ -985,2 +1481,2 @@ export function srAnswerEnter(
+@@ -985,2 +1484,2 @@ export function srAnswerEnter(
 -      answers.flight = previous;
 -      Atomics.sub(m, 3, 1);
 +      restoreClaim();
 +      if (!cell) Atomics.sub(m, 3, 1); // separate legacy answer-only ledger
-@@ -1082,0 +1579 @@ export function srAnswerFresh(
+@@ -1082,0 +1582 @@ export function srAnswerFresh(
 +      (f.healthy && f.generation !== opened.incarnation) ||
-@@ -1090 +1587 @@ export function srAnswerFresh(
+@@ -1090 +1590 @@ export function srAnswerFresh(
 -    afEmit(f, "fresh");
 +    afEmit(f, "fresh", f.healthy ? { appended: 1 } : {});
-@@ -1092,2 +1589,2 @@ export function srAnswerFresh(
+@@ -1092,2 +1592,2 @@ export function srAnswerFresh(
 -    return () =>
 -      safely(f.s.bus, () => {
 +    return () => {
 +      return safely(f.s.bus, () => {
-@@ -1104,0 +1602 @@ export function srAnswerFresh(
+@@ -1104,0 +1605 @@ export function srAnswerFresh(
 +    };
 diff --git a/src/infra/sqlite-store.worker.ts b/src/infra/sqlite-store.worker.ts
 index a86b392a0b7c927c06a489b256b2e691b0cde59d..3ef2e917c9ef0da156febfa5010f7e6a19b7ecc8 100644
