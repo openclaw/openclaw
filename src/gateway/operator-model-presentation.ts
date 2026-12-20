@@ -17,7 +17,10 @@ import {
   buildModelAliasIndex,
   resolveModelRefFromString,
 } from "../agents/model-selection-shared.js";
-import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
+import {
+  allowsStoredModelOverride,
+  createModelVisibilityPolicy,
+} from "../agents/model-visibility-policy.js";
 import {
   isOperatorAccessProgramAllowed,
   resolveAgentHarnessOperatorPolicyError,
@@ -488,27 +491,39 @@ export function prepareOperatorModelPolicyPresentation(params: {
         })?.ref;
         return ref && policy.allows(ref) ? ref : undefined;
       };
+      const sessionEntry = session?.sessionEntry;
       let manualPolicy: ReturnType<typeof createModelVisibilityPolicy> | undefined;
-      const resolveAllowedModel = (model: ModelRef | undefined) =>
-        resolveOperatorModelDefault({
+      const visibility = () =>
+        (manualPolicy ??= createModelVisibilityPolicy({
+          ...normalization,
+          catalog,
+          defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+          ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
+        }));
+      const resolveAllowedModel = (model: ModelRef | undefined) => {
+        const initial =
+          model &&
+          !sessionEntry?.modelSelectionLocked &&
+          !allowsStoredModelOverride(visibility(), model, sessionEntry)
+            ? configuredDefault
+            : model;
+        return resolveOperatorModelDefault({
           ...normalization,
           policy,
-          model,
-          allows: (ref) =>
-            (manualPolicy ??= createModelVisibilityPolicy({
-              ...normalization,
-              catalog,
-              defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
-              ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
-            })).allows(ref),
+          model: initial,
+          allows: (ref) => visibility().allows(ref),
         });
-      const sessionEntry = session?.sessionEntry;
+      };
       const saved =
         session?.turnModel ??
         (sessionEntry?.modelOverride
           ? resolveSessionModelRef(cfg, sessionEntry, agentId, { allowPluginNormalization: false })
           : undefined);
-      const savedModelDenied = saved && !policy.allows(saved);
+      const savedModelDenied =
+        saved &&
+        (!policy.allows(saved) ||
+          (!sessionEntry?.modelSelectionLocked &&
+            !allowsStoredModelOverride(visibility(), saved, sessionEntry)));
       const defaultModel =
         savedModelDenied && sessionEntry?.modelSelectionLocked
           ? undefined

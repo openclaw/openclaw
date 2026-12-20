@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveAttemptProviderInput } from "../../agents/model-input.js";
+import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -551,9 +552,12 @@ it.each([
   { preferred: "plain", crossProvider: false },
   { preferred: "voice", crossProvider: false },
   { preferred: "voice", crossProvider: true },
+  { preferred: "voice", crossProvider: true, agentDenied: true },
+  { preferred: "voice", crossProvider: false, agentDenied: true },
+  { preferred: "plain", crossProvider: false, agentDenied: true },
 ])(
-  "uses the source agent's $preferred replacement for a denied saved model in both picker and Send (cross provider: $crossProvider)",
-  async ({ preferred, crossProvider }) => {
+  "uses the source agent's $preferred replacement for a denied saved model in both picker and Send (cross provider: $crossProvider, agent restricted: $agentDenied)",
+  async ({ preferred, crossProvider, agentDenied }) => {
     await withOpenClawTestState({ label: "source-agent-recording" }, async (state) => {
       const other = preferred === "plain" ? "voice" : "plain";
       const cfg = enabledConfig(state, { mode: "off" });
@@ -566,7 +570,13 @@ it.each([
         defaults: {
           ...cfg.agents?.defaults,
           model: `fixture/${other}`,
-          models: { "fixture/voice": {}, "fixture/plain": {}, "fixture/old": {} },
+          ...(agentDenied ? { modelPolicy: { allow: ["fixture/plain", "fixture/voice"] } } : {}),
+          models: {
+            "fixture/voice": {},
+            "fixture/plain": {},
+            "fixture/old": {},
+            ...(crossProvider && !agentDenied ? { "openai/old": {} } : {}),
+          },
         },
       };
       const authority = createTestOperatorAuthority({
@@ -586,6 +596,17 @@ it.each([
         modelOverride: "old",
         modelOverrideSource: "user" as const,
       };
+      const savedRef = { provider: entry.providerOverride, model: entry.modelOverride };
+      expect(
+        createModelVisibilityPolicy({
+          cfg,
+          agentId: "main",
+          catalog: [],
+          defaultProvider: "fixture",
+          defaultModel: { provider: "fixture", model: other },
+        }).allows(savedRef),
+      ).toBe(!agentDenied);
+      expect(authority.modelPolicy?.allows(savedRef)).toBe(false);
       const context = createModelsListTestContext({ cfg, catalog: [] });
       context.logGateway = createSubsystemLogger("test/native-audio");
       context.readPreparedModelsList = async () => ({
@@ -611,7 +632,8 @@ it.each([
       });
       const picker = read(cfg).catalog;
       expect(picker.models.map((row) => row.id)).toEqual(["plain", "voice"]);
-      expect(picker.modelSelectionPolicy?.defaultModel).toBe(`fixture/${preferred}`);
+      const expected = agentDenied ? other : preferred;
+      expect(picker.modelSelectionPolicy?.defaultModel).toBe(`fixture/${expected}`);
       const { result } = await prepareAttachmentFixture({
         params,
         session: {
@@ -623,7 +645,7 @@ it.each([
         abortCleanup: () => {},
         context,
       });
-      expect(result.ok).toBe(preferred === "voice");
+      expect(result.ok).toBe(expected === "voice");
       expect(entry.modelOverride).toBe("old");
     });
   },

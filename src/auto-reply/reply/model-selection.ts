@@ -31,6 +31,7 @@ import {
 } from "../../agents/model-selection.js";
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
+  allowsStoredModelOverride,
   createModelVisibilityPolicy,
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
@@ -348,10 +349,11 @@ export async function createModelSelectionState(params: {
         storedOverrideRef,
       );
     }
-    const overrideAllowed =
-      (effectiveStoredModelOverride?.source === "session" &&
-        hasSessionAutoModelSelection(sessionEntry)) ||
-      visibilityPolicy.allows(storedOverrideRef);
+    const overrideAllowed = allowsStoredModelOverride(
+      visibilityPolicy,
+      storedOverrideRef,
+      effectiveStoredModelOverride?.source === "session" ? sessionEntry : undefined,
+    );
     const shouldResetOverride =
       (staleDirectStoredOverride || !overrideAllowed) && !modelSelectionLocked;
     const overrideTemporarilyUnavailable =

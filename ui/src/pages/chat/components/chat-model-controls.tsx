@@ -190,6 +190,7 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       defaultModel && canonicalDefaultLabel !== defaultLabel
         ? translate("chat.modelControls.defaultWithModel", { model: canonicalDefaultLabel })
         : defaultLabel;
+    const defaultCommit = policy?.restricted && !currentOverride ? defaultModel : "";
     const normalizedDefaultModel = defaultModel.trim().toLowerCase();
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
@@ -211,7 +212,7 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
         catalogBacked: true,
         catalogName: catalogEntry?.name.trim(),
         family: modelMakerIconHint(catalogEntry),
-        commitValue: isDefault ? "" : option.value,
+        commitValue: isDefault ? defaultCommit : option.value,
         isDefault,
         value: option.value,
         label: resolveChatModelPickerLabel(catalogEntry, option.label),
@@ -279,7 +280,7 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       !modelOptions.some((option) => option.isDefault)
     ) {
       modelOptions.unshift({
-        commitValue: "",
+        commitValue: defaultCommit,
         isDefault: true,
         value: defaultModel,
         label: formatPickerModelLabel(pickerDefaultLabel),

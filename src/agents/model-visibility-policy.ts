@@ -2,8 +2,10 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
+import { hasSessionAutoModelSelection } from "../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
+import type { ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import {
   createModelVisibilityPolicyWithFallbacks,
@@ -50,6 +52,14 @@ export function createModelVisibilityPolicy(
     allowManifestNormalization: params.allowManifestNormalization ?? false,
     allowPluginNormalization: params.allowPluginNormalization ?? false,
   });
+}
+
+export function allowsStoredModelOverride(
+  visibility: ModelVisibilityPolicy,
+  model: ModelRef,
+  directEntry: Parameters<typeof hasSessionAutoModelSelection>[0],
+) {
+  return hasSessionAutoModelSelection(directEntry) || visibility.allows(model);
 }
 
 export type { ModelVisibilityPolicy };

@@ -437,6 +437,34 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
+  it("keeps the displayed replacement when clearing a hidden model's runtime pin", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        agentModel: "demo/plain",
+        historyMessages: [],
+        sessions: [
+          {
+            key: "agent:main:main",
+            sessionId: "restricted",
+            agentRuntime: { id: "openclaw", source: "session" },
+          },
+        ],
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models,
+            modelSelectionPolicy: { restricted: true, defaultModel: "demo/voice" },
+          },
+        },
+      });
+      const picker = page.locator('[data-chat-model-select="true"]');
+      await expect.poll(() => picker.textContent()).toContain("Voice");
+      await selectChatModel(page, "demo/voice");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+        model: "demo/voice",
+        agentRuntime: null,
+      });
+    }));
   it.each(["openclaw", "codex"])(
     "follows the permitted replacement's %s runtime for a hidden model",
     (runtime) =>
