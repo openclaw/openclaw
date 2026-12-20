@@ -26,7 +26,7 @@ import { createContext } from "../server-plugin-in-process-dispatch.test-support
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
-import { linkedClaw } from "./openclaw-id.test-support.js";
+import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
 
 vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
@@ -903,4 +903,19 @@ it("omits exception text from setup diagnostics", async ({ state: _state }) => {
   } finally {
     await owner.stop();
   }
+});
+
+it("offers an upgrade after v1 registration completes in the same process", async ({
+  state: _state,
+}) => {
+  const { authority, prep } = await linkedClaw();
+  const { service } = serviceFor(authority, config);
+  expect(await service.localSetup()).toBeNull();
+  await authority.recordDiscovery({
+    owner_account_id: account.sub,
+    published_binding_seq: prep.binding_seq,
+  });
+  const setup = await service.localSetup();
+  expect(setup).toBeTruthy();
+  expect(await service.localSetup()).toBe(setup);
 });

@@ -1256,11 +1256,13 @@ export function createOpenClawIdService(params: {
           },
         });
         staging = pending;
-        void pending.catch(() => {
-          if (staging === pending) {
-            staging = undefined;
-          }
-        });
+        void pending
+          .catch(() => null)
+          .then((stage) => {
+            if (!stage && staging === pending) {
+              staging = undefined;
+            }
+          });
       }
       return (await staging)?.setup ?? null;
     },
