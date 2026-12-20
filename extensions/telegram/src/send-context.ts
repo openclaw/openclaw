@@ -38,6 +38,10 @@ import {
   normalizeTelegramLookupTarget,
   TELEGRAM_INVALID_TOPIC_ID_MESSAGE,
 } from "./targets.js";
+import {
+  observeTelegramApiAttempt,
+  withTelegramMediaDiagnostics,
+} from "./transport-diagnostics.js";
 
 export type TelegramApi = Bot["api"];
 export type TelegramApiOverride = Partial<TelegramApi>;
@@ -355,23 +359,24 @@ export function createTelegramRequestWithDiag(params: {
     ...(params.strictShouldRetry ? { strictShouldRetry: true } : {}),
   });
   const logHttpError = createTelegramHttpLogger(params.cfg);
-  return (fn, label, options) => {
-    const runRequest = () => request(fn, label);
-    const call =
-      params.useApiErrorLogging === false
-        ? runRequest()
-        : withTelegramApiErrorLogging({
-            operation: label,
-            fn: runRequest,
-            shouldLog: (err) =>
-              (!options?.shouldLog || options.shouldLog(err)) &&
-              !(logHttpError && err instanceof HttpError),
-          });
-    return call.catch((err: unknown) => {
-      logHttpError?.(label, err);
-      throw err;
+  return (fn, label, options) =>
+    withTelegramMediaDiagnostics(label, () => {
+      const runRequest = () => request(() => observeTelegramApiAttempt(fn), label);
+      const call =
+        params.useApiErrorLogging === false
+          ? runRequest()
+          : withTelegramApiErrorLogging({
+              operation: label,
+              fn: runRequest,
+              shouldLog: (err) =>
+                (!options?.shouldLog || options.shouldLog(err)) &&
+                !(logHttpError && err instanceof HttpError),
+            });
+      return call.catch((err: unknown) => {
+        logHttpError?.(label, err);
+        throw err;
+      });
     });
-  };
 }
 
 function wrapTelegramChatNotFoundError(err: unknown, params: { chatId: string; input: string }) {
