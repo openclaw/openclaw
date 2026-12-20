@@ -785,9 +785,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
+    expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
     sidebar.hostElement.remove();
     parent.append(sidebar.hostElement);

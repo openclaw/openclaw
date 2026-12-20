@@ -307,7 +307,6 @@ function AppSidebarContent(
       snapshotPending();
       snapshotModel();
       contextual()?.read();
-      narrationState();
       owner.attention.resolve();
       return projection.revision();
     },
@@ -364,6 +363,9 @@ function AppSidebarContent(
         if (getObserver()) {
           if (current === owner && sidebarPreferenceKeys.has(key)) {
             return Reflect.get(preferences, key);
+          }
+          if (current === owner && key === "narration") {
+            narrationState();
           }
           presentationRevision();
         }
