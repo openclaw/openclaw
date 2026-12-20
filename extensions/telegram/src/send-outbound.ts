@@ -5,7 +5,12 @@ import {
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { TelegramThreadSpec } from "./bot/helpers.js";
+import {
+  extractTelegramForumFlag,
+  resolveTelegramForumThreadId,
+  resolveTelegramMessageForumFlagHint,
+  type TelegramThreadSpec,
+} from "./bot/helpers.js";
 import {
   recordOutboundMessageForPromptContext,
   type TelegramOutboundPromptContextMessage,
@@ -91,16 +96,29 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
           messageThreadId: opts.topicTarget ? messageId : undefined,
         });
       } else if (isRecord(result) && isRecord(result.chat)) {
+        const id = String(result.chat.id);
         const inbox = result.direct_messages_topic;
-        await persist({
-          chatId: String(result.chat.id),
-          messageThreadId:
-            result.is_topic_message === true && typeof result.message_thread_id === "number"
-              ? result.message_thread_id
-              : undefined,
-          directMessagesTopicId:
-            isRecord(inbox) && typeof inbox.topic_id === "number" ? inbox.topic_id : undefined,
-        });
+        if (isRecord(inbox) && typeof inbox.topic_id === "number") {
+          await persist({ chatId: id, directMessagesTopicId: inbox.topic_id });
+        } else if (result.chat.is_direct_messages !== true) {
+          const topic = result.is_topic_message === true;
+          const threadId =
+            typeof result.message_thread_id === "number" ? result.message_thread_id : undefined;
+          const messageThreadId =
+            result.chat.type === "supergroup"
+              ? resolveTelegramForumThreadId({
+                  isForum: resolveTelegramMessageForumFlagHint({
+                    chatType: result.chat.type,
+                    isForum: extractTelegramForumFlag(result.chat),
+                    isTopicMessage: topic,
+                  }),
+                  messageThreadId: threadId,
+                })
+              : topic
+                ? threadId
+                : undefined;
+          await persist({ chatId: id, messageThreadId });
+        }
       }
       return result;
     };
