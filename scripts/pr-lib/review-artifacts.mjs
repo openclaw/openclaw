@@ -582,9 +582,6 @@ export function validateReviewArtifacts({
     "docs",
     "Invalid docs status in .local/review.json",
   );
-  // ClawSweeper's current readiness check must honor the docs value it already
-  // records. Archived baseline reviews pass requireDocsUpdate:false so their
-  // original interpretation stays intact.
   if (
     docsIsValid &&
     requireDocsUpdate &&
