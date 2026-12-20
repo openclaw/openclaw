@@ -115,7 +115,7 @@ export function projectGatewayQueuedDeliveryResult(error: unknown) {
   return {
     status: "delivery_queued",
     delivered: false as const,
-    message: "Delivery is pending. Do not resend it.",
+    message: `Delivery is pending: ${error.message.replace(/\.$/, "")}. Do not resend it.`,
   };
 }
 

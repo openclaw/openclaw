@@ -266,7 +266,8 @@ describe("messageCommand", () => {
     async ({ json, withOwner }) => {
       const cause = new GatewayClientRequestError({
         code: ErrorCodes.UNAVAILABLE,
-        message: "The connection is reconnecting; retry the send.",
+        message:
+          "No active WhatsApp Web listener (account: default). The connection is reconnecting and did not become ready within 10s.",
         details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
       });
       const requestOwner = vi.fn().mockRejectedValue(new Error("Gateway send failed", { cause }));
@@ -297,6 +298,27 @@ describe("messageCommand", () => {
       }
     },
   );
+
+  it("keeps the WhatsApp link step in the pending notice for an unlinked account", async () => {
+    runMessageActionMock.mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: ErrorCodes.UNAVAILABLE,
+        message:
+          "No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default.",
+        details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+      }),
+    );
+    await messageCommand(
+      { action: "send", channel: "whatsapp", target: "+15555550101", message: "hi" },
+      makeDeps(),
+      runtime,
+    );
+    expect(vi.mocked(runtime.log).mock.calls).toEqual([
+      [
+        "Delivery is pending: No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default. Do not resend it.",
+      ],
+    ]);
+  });
 
   it("preserves a confirmed partial receipt from the selected Gateway", async () => {
     const cause = Object.assign(new Error("second attachment rejected"), {
