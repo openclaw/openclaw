@@ -50,9 +50,6 @@ export type SsrFPolicy = {
   dangerouslyAllowPrivateNetwork?: boolean;
   allowRfc2544BenchmarkRange?: boolean;
   allowIpv6UniqueLocalRange?: boolean;
-  // Browser-policy opt-in only: wildcard allowedHostnames entries may reach
-  // private addresses. Bundled/shared policies never set this, so their
-  // wildcard entries keep rejecting private destinations.
   allowWildcardHostnamePrivateNetwork?: boolean;
   allowedHostnames?: string[];
   allowedOrigins?: string[];
@@ -415,8 +412,6 @@ function assertAllowedTrustedHostnameResolvedAddressesOrThrow(
   hostname: string,
   policy?: SsrFPolicy,
 ): void {
-  // A wildcard grant reaches private addresses only: loopback and link-local
-  // stay blocked even for *.localhost-style patterns.
   const wildcardGrant = isWildcardPrivateNetworkGrant(hostname, policy);
   const isLoopbackAllowed = isExplicitLoopbackHostname(hostname) && !wildcardGrant;
   const isPodmanGatewayLinkLocalAllowed =

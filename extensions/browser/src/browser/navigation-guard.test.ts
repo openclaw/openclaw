@@ -126,7 +126,6 @@ describe("browser navigation guard", () => {
         },
       }),
     ).resolves.toBeUndefined();
-    // Without the opt-in the same stored wildcard entry stays destination-checked.
     await expect(
       assertBrowserNavigationAllowed({
         url: "https://observatory.nexus.lan/observatory/",
@@ -134,7 +133,6 @@ describe("browser navigation guard", () => {
         ssrfPolicy: strictPolicy(["*.nexus.lan"]),
       }),
     ).rejects.toBeInstanceOf(SsrFBlockedError);
-    // The apex is not covered by the wildcard, even with the opt-in.
     await expect(
       assertBrowserNavigationAllowed({
         url: "https://nexus.lan/",
@@ -146,7 +144,6 @@ describe("browser navigation guard", () => {
         },
       }),
     ).rejects.toThrow(/dns rebinding protections are unavailable/i);
-    // Metadata destinations stay blocked for wildcard matches.
     await expect(
       assertBrowserNavigationAllowed({
         url: "https://metadata.nexus.lan/",

@@ -224,25 +224,21 @@ describe("SSRF policy and pinning", () => {
     await expect(
       resolvePinnedHostnameWithPolicy("observatory.nexus.lan", { lookupFn, policy }),
     ).resolves.toMatchObject({ addresses: ["192.168.15.250"] });
-    // The wildcard does not cover the apex, so its private answer stays blocked.
     await expect(
       resolvePinnedHostnameWithPolicy("nexus.lan", { lookupFn, policy }),
     ).rejects.toThrow(SsrFBlockedError);
-    // Trusted-host checks still reject cloud metadata for wildcard matches.
     await expect(
       resolvePinnedHostnameWithPolicy("metadata.nexus.lan", {
         lookupFn: async () => [{ address: "169.254.169.254", family: 4 }],
         policy,
       }),
     ).rejects.toThrow(SsrFBlockedError);
-    // blockedHostnames still wins over the wildcard grant.
     await expect(
       resolvePinnedHostnameWithPolicy("observatory.nexus.lan", {
         lookupFn,
         policy: { ...policy, blockedHostnames: ["observatory.nexus.lan"] },
       }),
     ).rejects.toThrow(SsrFBlockedError);
-    // A wildcard grant never reaches loopback, even via a *.localhost pattern.
     await expect(
       resolvePinnedHostnameWithPolicy("app.localhost", {
         lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
@@ -256,14 +252,12 @@ describe("SSRF policy and pinning", () => {
 
   it("keeps wildcard allowedHostnames private-denying without the browser opt-in", async () => {
     const lookupFn = async () => [{ address: "192.168.15.250", family: 4 }];
-    // An existing stored wildcard entry does not become a private grant.
     await expect(
       resolvePinnedHostnameWithPolicy("observatory.nexus.lan", {
         lookupFn,
         policy: { allowedHostnames: ["*.nexus.lan"] },
       }),
     ).rejects.toThrow(SsrFBlockedError);
-    // Bundled policies such as Slack media keep rejecting private answers.
     await expect(
       resolvePinnedHostnameWithPolicy("files.slack.com", {
         lookupFn: async () => [{ address: "10.23.45.67", family: 4 }],
@@ -274,8 +268,7 @@ describe("SSRF policy and pinning", () => {
       }),
     ).rejects.toThrow(SsrFBlockedError);
     expect(
-      mergeSsrFPolicies({ allowedHostnames: ["*.nexus.lan"] })
-        ?.allowWildcardHostnamePrivateNetwork,
+      mergeSsrFPolicies({ allowedHostnames: ["*.nexus.lan"] })?.allowWildcardHostnamePrivateNetwork,
     ).toBeUndefined();
     expect(
       mergeSsrFPolicies({ allowWildcardHostnamePrivateNetwork: true })
