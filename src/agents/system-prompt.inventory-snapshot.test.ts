@@ -17,7 +17,6 @@ const visibleTools = [
   "exec",
   "process",
   "message",
-  "openclaw",
   "sessions_yield",
   "dispatch_action",
   "progress_card",

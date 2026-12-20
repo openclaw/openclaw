@@ -106,6 +106,7 @@ extensions/codex/src/session-catalog-control.ts	1
 extensions/codex/src/session-catalog-node-adoption.ts	2
 extensions/copilot/harness.ts	17
 extensions/copilot/src/attempt-transcript-journal.ts	2
+extensions/crabbox/src/console/runtime.ts	2
 extensions/crabbox/src/crabbox-worker-desktop-windows.ts	4
 extensions/crabbox/src/crabbox-worker-lifetime.ts	1
 extensions/crabbox/src/crabbox-worker-node-process.ts	4
@@ -140,6 +141,7 @@ extensions/google-meet/src/transports/google-meet-page-scripts.ts	6
 extensions/google/research-gateway.ts	4
 extensions/imessage/src/client.ts	1
 extensions/irc/src/monitor.ts	1
+extensions/knowledge/recovery-api.ts	2
 extensions/knowledge/src/browse-view.ts	1
 extensions/knowledge/src/control-ui.ts	4
 extensions/knowledge/src/page-refresh.ts	2
@@ -421,7 +423,7 @@ src/agents/subagents/announce/subagent-announce.requester-settle-state.ts	4
 src/agents/subagents/announce/subagent-announce.requester-settle-wake.ts	4
 src/agents/subagents/announce/subagent-announce.ts	2
 src/agents/subagents/completion/session-followup-completion.ts	21
-src/agents/subagents/completion/subagent-completion-admission.store.ts	17
+src/agents/subagents/completion/subagent-completion-admission.store.ts	18
 src/agents/subagents/completion/subagent-completion-admission.worker.ts	13
 src/agents/subagents/completion/subagent-completion-delivery.ts	6
 src/agents/subagents/completion/subagent-completion-mutation.kernel.ts	15
@@ -595,7 +597,7 @@ src/auto-reply/reply/session-event-batch.ts	2
 src/auto-reply/reply/session-event-context.ts	1
 src/auto-reply/reply/session-event-handoff.ts	11
 src/auto-reply/reply/session-event-policy-inheritance.ts	2
-src/auto-reply/reply/session-event-target.ts	4
+src/auto-reply/reply/session-event-target.ts	5
 src/auto-reply/reply/session-initialization-admission.ts	1
 src/auto-reply/reply/session-reset-cleanup.ts	8
 src/auto-reply/reply/session-writer-delivery-authority.ts	9
@@ -894,7 +896,7 @@ src/gateway/server-methods/session-activity-summary.ts	4
 src/gateway/server-methods/session-catalog-entry-snapshot.ts	2
 src/gateway/server-methods/session-change-event.ts	2
 src/gateway/server-methods/session-create-durable.ts	6
-src/gateway/server-methods/session-create-project.ts	13
+src/gateway/server-methods/session-create-project.ts	17
 src/gateway/server-methods/session-discovery-access.ts	4
 src/gateway/server-methods/session-processes.ts	8
 src/gateway/server-methods/session-repository-workspace-access.ts	6
@@ -927,12 +929,11 @@ src/gateway/server-methods/sessions-suggestions-access.ts	6
 src/gateway/server-methods/sessions-suggestions.ts	14
 src/gateway/server-methods/sessions-typing.ts	8
 src/gateway/server-methods/skills-library.ts	9
-src/gateway/server-methods/system-agent-approval.ts	2
 src/gateway/server-methods/terminal.ts	1
 src/gateway/server-methods/tools-effective.ts	4
 src/gateway/server-methods/update-report.ts	2
 src/gateway/server-methods/update-status.ts	4
-src/gateway/server-methods/usage-session-selection.ts	9
+src/gateway/server-methods/usage-session-selection.ts	8
 src/gateway/server-methods/usage.ts	2
 src/gateway/server-plugin-forked-turn.ts	2
 src/gateway/server-plugin-in-process-session-read.ts	2
@@ -969,8 +970,8 @@ src/gateway/session-activity-summary-state.ts	10
 src/gateway/session-ancestor-references.ts	1
 src/gateway/session-artifact-read.ts	3
 src/gateway/session-communication-approval.ts	4
-src/gateway/session-companion-ask.ts	4
-src/gateway/session-companion.ts	2
+src/gateway/session-companion-ask.ts	2
+src/gateway/session-companion.ts	1
 src/gateway/session-create-completion.ts	2
 src/gateway/session-create-fork-entry.ts	2
 src/gateway/session-create-service.ts	5
@@ -1052,6 +1053,7 @@ src/gateway/talk/voice-selection.ts	9
 src/gateway/terminal/agent-session-drain.ts	2
 src/gateway/tool-resolution-authority.ts	1
 src/gateway/tool-resolution-completion.ts	1
+src/gateway/tools-invoke-http.ts	1
 src/gateway/tools-invoke-shared.ts	8
 src/gateway/trusted-proxy-delegation.ts	2
 src/gateway/update-run-notice.runtime.ts	4
@@ -1147,7 +1149,7 @@ src/gateway/worker-environments/worker-session-tool-source.ts	1
 src/gateway/worker-environments/worker-session-tool-topology.ts	11
 src/gateway/worker-environments/worker-turn-admission.ts	5
 src/gateway/worker-environments/worker-turn-failure.ts	4
-src/gateway/worker-environments/worker-turn-launcher.ts	10
+src/gateway/worker-environments/worker-turn-launcher.ts	12
 src/gateway/worker-environments/worker-turn-retained.ts	1
 src/gateway/worker-environments/worker-turn-rpc.ts	9
 src/gateway/worker-environments/worker-turn-run-owner.ts	2
@@ -1209,7 +1211,7 @@ src/infra/postgres-sync/transaction.ts	1
 src/infra/push-apns-store.errors.ts	1
 src/infra/restart-sentinel-store.ts	2
 src/infra/restart-sentinel.worker.ts	2
-src/infra/session-cost-usage-refresh-inputs.worker.ts	4
+src/infra/session-cost-usage-refresh-inputs.worker.ts	5
 src/infra/session-cost-usage-reporting.ts	8
 src/infra/session-cost-usage-worker-overview.ts	1
 src/infra/session-cost-usage-worker-refresh.ts	2
@@ -1275,7 +1277,7 @@ src/infra/update-preflight-details.ts	1
 src/infra/update-recovery-backup-reader.ts	7
 src/infra/update-recovery-baseline-capture.ts	2
 src/infra/update-result-claim.ts	2
-src/infra/update-run-activity.ts	2
+src/infra/update-run-activity.ts	4
 src/infra/update-run-interruption-store.ts	2
 src/infra/update-run-mutation.async.ts	2
 src/infra/update-run-mutation.worker.ts	4
@@ -1290,6 +1292,7 @@ src/logging/diagnostic-repeated-request-activity.ts	8
 src/logging/diagnostic-run-activity-state.ts	4
 src/logging/diagnostic-run-activity.ts	19
 src/logging/diagnostic-session-state.ts	7
+src/logging/logger-file-transport.ts	1
 src/media/playback-transcode.ts	2
 src/meeting-bot/browser-audio-capture-source.ts	2
 src/meeting-bot/page-script-source.ts	24
@@ -1411,6 +1414,13 @@ src/sessions/user-turn-transcript-updates.ts	1
 src/sessions/user-turn-transcript.persistence.ts	2
 src/sessions/user-turn-transcript.ts	9
 src/sessions/user-turn-transcript.types.ts	2
+src/setup-inference/setup-apply.ts	1
+src/setup-inference/setup-inference-activate.ts	3
+src/setup-inference/setup-inference-credential-access.ts	3
+src/setup-inference/setup-inference-transition.ts	1
+src/setup-inference/setup-inference-turn.ts	2
+src/setup-inference/setup-recovery.ts	1
+src/setup-inference/verified-inference.ts	2
 src/shared/session-method-scopes-base.ts	3
 src/skills/lifecycle/upload-store.ts	1
 src/skills/lifecycle/workspace-skill-write.ts	1
@@ -1448,13 +1458,6 @@ src/state/user-github-connections.types.ts	2
 src/state/user-github-connections.worker.ts	2
 src/state/user-preferences-publication.ts	1
 src/status/session-fallback-model.ts	2
-src/setup-inference/setup-apply.ts	1
-src/setup-inference/setup-inference-activate.ts	3
-src/setup-inference/setup-inference-credential-access.ts	3
-src/setup-inference/setup-inference-transition.ts	1
-src/setup-inference/setup-inference-turn.ts	2
-src/setup-inference/setup-recovery.ts	1
-src/setup-inference/verified-inference.ts	2
 src/talk/agent-consult-runtime.ts	2
 src/talk/agent-run-control-owner.ts	4
 src/talk/agent-run-control.ts	4

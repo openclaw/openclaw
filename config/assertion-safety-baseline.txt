@@ -149,6 +149,7 @@ extensions/copilot/src/provider-bridge.ts	1
 extensions/copilot/src/sdk-loader.ts	2
 extensions/copilot/src/tool-bridge.ts	2
 extensions/copilot/src/workspace-bootstrap.ts	1
+extensions/crabbox/src/console/coordinator.ts	3
 extensions/cua-computer/src/commands.ts	2
 extensions/cua-computer/src/driver-artifact-verification.ts	1
 extensions/cua-computer/src/driver-client.ts	9
@@ -158,6 +159,7 @@ extensions/cua-computer/src/window-actions.ts	3
 extensions/deepinfra/provider-models.ts	1
 extensions/deepseek/provider-policy-api.ts	2
 extensions/device-pair/index.ts	5
+extensions/diagnostics-otel/src/service-control-ui-relay.ts	3
 extensions/diagnostics-otel/src/service-exporter.ts	1
 extensions/diagnostics-otel/src/service-logs.ts	8
 extensions/diagnostics-otel/src/service.ts	1
@@ -335,6 +337,7 @@ extensions/irc/src/send.ts	1
 extensions/irc/src/setup-core.ts	4
 extensions/irc/src/setup-surface.ts	24
 extensions/kilocode/provider-models.ts	3
+extensions/knowledge/src/memory-provider.ts	1
 extensions/line/src/accounts.ts	3
 extensions/line/src/actions.ts	3
 extensions/line/src/auto-reply-delivery.ts	1
@@ -501,6 +504,7 @@ extensions/nextcloud-talk/src/policy.ts	2
 extensions/nextcloud-talk/src/send.ts	1
 extensions/nextcloud-talk/src/setup-core.ts	8
 extensions/nextcloud-talk/src/setup-surface.ts	11
+extensions/nostr/browser/controller.ts	1
 extensions/nostr/index.ts	2
 extensions/nostr/src/gateway.ts	1
 extensions/nostr/src/nostr-bus.ts	7
@@ -1031,6 +1035,7 @@ src/agents/cli-runner/session-history.ts	1
 src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-script-syntax.ts	1
 src/agents/code-mode.ts	2
+src/agents/codex-mcp-config.ts	1
 src/agents/command/attempt-execution.helpers.ts	1
 src/agents/compaction-real-conversation.ts	4
 src/agents/compaction-usage.ts	1
@@ -1070,6 +1075,7 @@ src/agents/embedded-agent-runner/run/attempt-session-prepare.ts	1
 src/agents/embedded-agent-runner/run/attempt-sessions-yield.ts	1
 src/agents/embedded-agent-runner/run/attempt-setup.ts	1
 src/agents/embedded-agent-runner/run/attempt-stop-reason-recovery.ts	1
+src/agents/embedded-agent-runner/run/attempt-stream-settle.ts	1
 src/agents/embedded-agent-runner/run/attempt-stream.ts	2
 src/agents/embedded-agent-runner/run/attempt-tool-call-replay-sanitization.ts	1
 src/agents/embedded-agent-runner/run/attempt-tool-call-stream-normalization.ts	2
@@ -1174,6 +1180,7 @@ src/agents/session-suspension.ts	1
 src/agents/session-tool-result-guard.ts	3
 src/agents/session-transcript-repair.ts	1
 src/agents/sessions/agent-session-base.ts	3
+src/agents/sessions/compaction/checkpoint.ts	1
 src/agents/sessions/extensions/loader.ts	2
 src/agents/sessions/extensions/runner.ts	13
 src/agents/sessions/keybindings.ts	2
@@ -1230,7 +1237,6 @@ src/agents/tools/message-tool-discovery.ts	2
 src/agents/tools/message-tool-execution.ts	3
 src/agents/tools/mobile-ui-tool.ts	2
 src/agents/tools/nodes-tool.ts	1
-src/agents/tools/openclaw-delegate-tool.ts	1
 src/agents/tools/portal-tool.ts	1
 src/agents/tools/screen-tool.ts	1
 src/agents/tools/session-status-tool.ts	5
@@ -1242,7 +1248,6 @@ src/agents/tools/sessions-tool.ts	1
 src/agents/tools/sessions-yield-tool.ts	1
 src/agents/tools/structured-output-tool.ts	2
 src/agents/tools/subagents-tool.ts	1
-src/agents/tools/system-agent-tool.ts	1
 src/agents/tools/task-suggestion-tools.ts	2
 src/agents/tools/terminal-tool.ts	1
 src/agents/tools/tts-tool.ts	1
@@ -1409,7 +1414,7 @@ src/cli/program/program-context.ts	2
 src/cli/program/register.agent-turn.ts	1
 src/cli/program/register.configure.ts	1
 src/cli/program/register.migrate.ts	7
-src/cli/program/register.onboard.ts	26
+src/cli/program/register.onboard.ts	24
 src/cli/program/register.setup.ts	2
 src/cli/program/register.status-health-sessions.ts	7
 src/cli/secrets-cli.ts	2
@@ -1453,6 +1458,7 @@ src/commands/doctor-security.ts	3
 src/commands/doctor-session-canonical-keys.ts	1
 src/commands/doctor-session-incognito-key-repair-state.ts	4
 src/commands/doctor-session-snapshots.ts	3
+src/commands/doctor-session-sqlite-recover-report.ts	1
 src/commands/doctor-session-transcript-headers.ts	2
 src/commands/doctor-session-transcripts.ts	1
 src/commands/doctor-sqlite-compact.ts	1
@@ -1493,7 +1499,6 @@ src/commands/sessions-lifecycle.ts	3
 src/commands/setup.ts	1
 src/commands/status-all/gateway.ts	1
 src/commands/status.scan.bootstrap-shared.ts	1
-src/commands/system-agent-with-inference.ts	2
 src/commands/telemetry-exporter-summary.ts	3
 src/config/allowed-values.ts	1
 src/config/bundled-channel-config-metadata.generated.ts	1
@@ -1547,6 +1552,7 @@ src/config/sessions/session-accessor.sqlite-read.ts	1
 src/config/sessions/session-accessor.sqlite-reset-window.ts	2
 src/config/sessions/session-accessor.sqlite-transcript-message-append.ts	1
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts	1
+src/config/sessions/session-accessor.sqlite-transcript-mirror.ts	2
 src/config/sessions/session-accessor.sqlite-transcript-store.ts	1
 src/config/sessions/session-accessor.sqlite-transcript-write.ts	2
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts	1
@@ -1645,10 +1651,12 @@ src/gateway/node-pairing-ssh-verify.ts	1
 src/gateway/node-registry.ts	1
 src/gateway/openai-agent-run-usage.ts	1
 src/gateway/operator-approval-snapshot.ts	4
+src/gateway/operator-run-recovery-source.codec.ts	2
 src/gateway/plugin-activation-runtime-config.ts	2
 src/gateway/probe.ts	1
 src/gateway/restart-trace.ts	2
 src/gateway/secret-input-paths.ts	1
+src/gateway/server-chat-live-text.ts	2
 src/gateway/server-chat-state.ts	1
 src/gateway/server-core-runtime.ts	1
 src/gateway/server-cron-reconciled.ts	1
@@ -1695,7 +1703,6 @@ src/gateway/server-methods/send.ts	1
 src/gateway/server-methods/session-create-initial-turn.ts	2
 src/gateway/server-methods/sessions-create.ts	1
 src/gateway/server-methods/sessions-patch-engine.ts	1
-src/gateway/server-methods/system-agent-chat-params.ts	2
 src/gateway/server-methods/system-changes.ts	4
 src/gateway/server-methods/web.ts	1
 src/gateway/server-node-events.ts	1
@@ -1788,6 +1795,7 @@ src/infra/git-commit.ts	1
 src/infra/install-package-dir.ts	2
 src/infra/json-utf8-bytes.ts	4
 src/infra/kysely-sync.ts	7
+src/infra/lru-cache.ts	1
 src/infra/net/fetch-guard.ts	1
 src/infra/net/form-data.ts	2
 src/infra/net/proxy-fetch.ts	2
@@ -1835,6 +1843,7 @@ src/infra/sqlite-integrity.ts	1
 src/infra/sqlite-readonly-location.ts	3
 src/infra/sqlite-schema-contract.ts	3
 src/infra/sqlite-strict.ts	6
+src/infra/sqlite-wal-checkpoint.ts	1
 src/infra/sqlite-wal.ts	3
 src/infra/state-migrations.audit-backup.ts	1
 src/infra/state-migrations.audit-records.ts	4
@@ -2116,6 +2125,8 @@ src/security/safe-regex.ts	1
 src/sessions/input-provenance.ts	3
 src/sessions/session-key-utils.ts	1
 src/sessions/session-upstream-monitor.ts	2
+src/setup-inference/probes.ts	1
+src/setup-inference/verified-inference.ts	1
 src/shared/account-enabled.ts	1
 src/shared/bounded-serial-queue.ts	1
 src/shared/chat-content.ts	2
@@ -2145,8 +2156,6 @@ src/state/openclaw-state-db-legacy-backfills.ts	3
 src/state/openclaw-state-db-schema-helpers.ts	1
 src/state/openclaw-state-db-schema-repair.ts	2
 src/state/openclaw-state-ownership.ts	1
-src/setup-inference/probes.ts	1
-src/setup-inference/verified-inference.ts	1
 src/talk/client-voice-mutation-digest-owner.ts	1
 src/talk/client-voice-session-store.ts	1
 src/talk/client-voice-session.ts	1
@@ -2212,6 +2221,7 @@ ui/src/app-routes.ts	1
 ui/src/app/app-shell-chrome.ts	2
 ui/src/app/app-shell-gateway.ts	1
 ui/src/app/assistant-identity.ts	2
+ui/src/app/browser-telemetry.runtime.ts	2
 ui/src/app/browser.ts	1
 ui/src/app/canvas-surface-lease.runtime.ts	1
 ui/src/app/config.ts	1
@@ -2221,6 +2231,7 @@ ui/src/app/native-gateways.runtime.ts	4
 ui/src/app/native-notifications.ts	2
 ui/src/app/native-route-memory.ts	1
 ui/src/app/native-web-chrome.ts	2
+ui/src/app/notifications-auto-prompt.ts	1
 ui/src/app/overlays.ts	1
 ui/src/app/server-prefs-state.ts	1
 ui/src/app/startup-settings.ts	1
@@ -2253,6 +2264,8 @@ ui/src/lib/chat/outbox-store-codec.ts	1
 ui/src/lib/chat/outbox-store.ts	1
 ui/src/lib/chat/tool-cards.ts	1
 ui/src/lib/config/config-draft-model.ts	2
+ui/src/lib/config/config-secret-field-patch.ts	1
+ui/src/lib/config/config-secret-fields.ts	1
 ui/src/lib/keyboard-shortcuts.ts	1
 ui/src/lib/nodes/index.ts	2
 ui/src/lib/session-pull-requests.ts	2
@@ -2260,6 +2273,8 @@ ui/src/lib/sessions/grouping.ts	1
 ui/src/lib/sessions/index.ts	1
 ui/src/lib/sessions/session-key.ts	3
 ui/src/local-storage.ts	2
+ui/src/pages/channels/channel-config-draft.ts	6
+ui/src/pages/channels/view.config.tsx	1
 ui/src/pages/chat/chat-gateway.ts	1
 ui/src/pages/chat/chat-page-retained-sessions.ts	1
 ui/src/pages/chat/chat-pane-browser-annotation.ts	2
@@ -2267,7 +2282,7 @@ ui/src/pages/chat/chat-pane-lifecycle.ts	2
 ui/src/pages/chat/chat-queue.ts	1
 ui/src/pages/chat/chat-send-ack.ts	1
 ui/src/pages/chat/chat-send-composer.ts	1
-ui/src/pages/chat/chat-state-page.ts	2
+ui/src/pages/chat/chat-state-page.ts	3
 ui/src/pages/chat/chat-thread-items.ts	1
 ui/src/pages/chat/components/chat-message-attachment-availability.ts	1
 ui/src/pages/chat/components/chat-thread-interactions.ts	1
@@ -2281,9 +2296,11 @@ ui/src/pages/chat/talk/google-live.ts	1
 ui/src/pages/chat/talk/shared.ts	1
 ui/src/pages/chat/talk/webrtc.ts	1
 ui/src/pages/chat/workspace-conflict.ts	2
+ui/src/pages/config/config-page-state.ts	1
+ui/src/pages/config/security-model.ts	6
 ui/src/pages/config/settings-search.ts	1
 ui/src/pages/config/view-diff.ts	2
-ui/src/pages/custodian/session-lifecycle.ts	1
 ui/src/pages/labs/labs-registry.ts	3
 ui/src/pages/new-session/preferences.ts	1
 ui/src/pages/portals/portal-reachability.ts	1
+ui/src/sidebar-entries.ts	1
