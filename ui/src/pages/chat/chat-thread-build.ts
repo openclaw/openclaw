@@ -266,9 +266,6 @@ export function buildChatItems(
         ...(description ? { description } : {}),
         text: "",
       };
-      if (target.added && target === transitions[0] && turnStart !== undefined) {
-        items.splice(turnStart, 0, ...items.splice(index, 1));
-      }
     }
     transitions = [];
     handoffs.clear();
@@ -283,8 +280,9 @@ export function buildChatItems(
     const to = handoff.route;
     if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
       const change = { from: handoff.previousModel, to };
-      transitions.push({ index: items.length, timestamp, ...change, added: true });
-      items.push({
+      const index = transitions.length === 0 && turnStart !== undefined ? turnStart : items.length;
+      transitions.push({ index, timestamp, ...change, added: true });
+      items.splice(index, 0, {
         kind: "notice",
         key,
         timestamp,
