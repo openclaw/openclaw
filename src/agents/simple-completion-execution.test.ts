@@ -18,7 +18,7 @@ import {
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
-import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
+import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -119,14 +119,13 @@ it.each([false, true])(
         ),
       };
     };
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        { hookName: "before_model_request", handler: policy },
-        ...(["llm_input", "llm_output", "model_call_started", "model_call_ended"] as const).map(
-          (hookName) => ({ hookName, handler: observation }),
-        ),
-      ]),
+    const registry = createMockPluginRegistry(
+      (["llm_input", "llm_output", "model_call_started", "model_call_ended"] as const).map(
+        (hookName) => ({ hookName, handler: observation }),
+      ),
     );
+    addTestHook({ registry, pluginId: "test-plugin", hookName: "before_model_request", handler: policy });
+    initializeGlobalHookRunner(registry);
     const { completeSimple } =
       await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
     mocks.complete.mockImplementation(completeSimple);
