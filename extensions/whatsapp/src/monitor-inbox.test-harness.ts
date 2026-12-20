@@ -36,8 +36,8 @@ export const mockLoadConfig: typeof loadConfigMock = loadConfigMock;
 export const upsertPairingRequestMock = pairingUpsertPairingRequestMock;
 
 type MockSock = {
-  authState: { creds: { accountSyncCounter: number }; keys: { get: AnyMockFn } };
-  ev: EventEmitter & { isBuffering: () => boolean };
+  authState: { creds: { accountSyncCounter: number } };
+  ev: EventEmitter;
   end: AnyMockFn;
   ws: { close: AnyMockFn };
   sendPresenceUpdate: AnyMockFn;
@@ -184,9 +184,9 @@ function createAcceptedSendMessageMock() {
 }
 
 function createMockSock(): MockSock {
-  const ev = Object.assign(new EventEmitter(), { isBuffering: () => false });
+  const ev = new EventEmitter();
   return {
-    authState: { creds: { accountSyncCounter: 0 }, keys: { get: vi.fn().mockResolvedValue({}) } },
+    authState: { creds: { accountSyncCounter: 0 } },
     ev,
     end: vi.fn(),
     ws: { close: vi.fn() },

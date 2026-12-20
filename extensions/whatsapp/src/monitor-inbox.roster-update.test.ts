@@ -1,299 +1,300 @@
-import type { GroupMetadata } from "baileys";
-import { expect, it, vi } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import type { GroupMetadata, ParticipantAction } from "baileys";
+import { expect, it, onTestFinished, vi } from "vitest";
+import type { WhatsAppGroupMetadataCache } from "./inbound/group-metadata-cache.js";
 import {
-  expectCachedGroupMetadata,
   installStreamsInboundMessageHooks,
   startInboxMonitorWithBaileysCache,
 } from "./monitor-inbox.streams-inbound-messages.test-support.js";
+import { getSock } from "./monitor-inbox.test-harness.js";
 
 installStreamsInboundMessageHooks();
 
 const team = { id: "123-456@g.us", owner: undefined };
 const formerMention = { text: "@200001", mentions: ["200001@lid"] };
 const currentMention = { text: "@300001", mentions: ["300001@lid"] };
+const text = "@+15550101002";
 
-type InboxSocket = Awaited<ReturnType<typeof startInboxMonitorWithBaileysCache>>["sock"];
-
-function expectSends(sock: InboxSocket, ...payloads: { text: string; mentions?: string[] }[]) {
-  expect(sock.sendMessage.mock.calls).toEqual(
-    payloads.map((payload) => [team.id, payload, expect.anything()]),
-  );
+function roster(lid: string): GroupMetadata {
+  return { ...team, subject: "Team", participants: [{ id: "15550101002@s.whatsapp.net", lid }] };
 }
 
-type Lookup = PromiseWithResolvers<GroupMetadata>;
+const current = roster("300001@lid");
+const former = roster("200001@lid");
+const otherGroup = { ...roster("400001@lid"), id: "789-123@g.us" };
+const withPeer = { ...current, participants: [...current.participants, { id: "400001@lid" }] };
+const promoted: GroupMetadata = {
+  ...current,
+  participants: current.participants.map((member) => ({ ...member, admin: "admin" })),
+};
 
-function settle(lookup: Lookup, outcome: "succeeds" | "fails", result: GroupMetadata) {
-  if (outcome === "succeeds") {
-    lookup.resolve(result);
+function participantChange(action: ParticipantAction, participants: GroupMetadata["participants"]) {
+  return { id: team.id, action, participants, author: "100001@lid" };
+}
+
+async function startPendingSend(groupMetadataCache?: WhatsAppGroupMetadataCache) {
+  const options = { groupMetadataCache };
+  const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache(options);
+  onTestFinished(() => listener.close());
+  const send = () => listener.sendMessage(team.id, text);
+  const cached = () => baileysCache.socketOptions.cachedGroupMetadata(team.id);
+  const waitForLookups = (count: number) =>
+    vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledTimes(count));
+
+  function deferLookup() {
+    const lookup = Promise.withResolvers<GroupMetadata>();
+    sock.groupMetadata.mockReturnValueOnce(lookup.promise);
+    return lookup;
+  }
+
+  function expectSends(...payloads: { text: string; mentions?: string[] }[]) {
+    expect(sock.sendMessage.mock.calls).toEqual(
+      payloads.map((payload) => [team.id, payload, expect.anything()]),
+    );
+  }
+
+  async function startSend() {
+    const count = sock.groupMetadata.mock.calls.length;
+    const lookup = deferLookup();
+    const pending = send();
+    await waitForLookups(count + 1);
+    return { lookup, pending };
+  }
+
+  const first = await startSend();
+  return { sock, send, startSend, cached, waitForLookups, deferLookup, expectSends, ...first };
+}
+
+const reversed = { ...withPeer, participants: withPeer.participants.toReversed() };
+const removal = participantChange("remove", former.participants);
+const otherRemoval = participantChange("remove", [{ id: "400001@lid" }]);
+
+it.each([
+  ["returns an old roster", former, [current], 2, current],
+  ["fails", undefined, [current], 2, current],
+  ["agrees", current, [current], 1, current],
+  ["matches a batch", current, [[current, otherGroup]], 1, current],
+  ["differs in roles", current, [promoted], 1, promoted],
+  ["differs in order", reversed, [withPeer], 1, withPeer],
+  ["matches a replay", former, [current, former], 2, current],
+  ["matches a replay after removal", former, [removal, former], 2, current],
+  ["returns after someone else leaves", current, [otherRemoval], 2, current],
+] as const)("checks the roster when the lookup %s", async (_, result, updates, calls, expected) => {
+  const { sock, send, cached, expectSends, lookup, pending } = await startPendingSend();
+  sock.groupMetadata.mockResolvedValueOnce(current);
+  for (const update of updates) {
+    if ("action" in update) {
+      sock.ev.emit("group-participants.update", update);
+    } else {
+      sock.ev.emit("groups.update", Array.isArray(update) ? update : [update]);
+    }
+  }
+  if (result) {
+    lookup.resolve(structuredClone(result));
   } else {
     lookup.reject(new Error("unavailable"));
   }
-}
-
-function roster(subject: string, lid: string): GroupMetadata {
-  return { ...team, subject, participants: [{ id: "15550101002@s.whatsapp.net", lid }] };
-}
-
-it.each([
-  ["succeeds", undefined],
-  ["fails", undefined],
-  ["succeeds", { subject: "Renamed" }],
-  ["fails", { desc: "Changed" }],
-  ["succeeds", { announce: true }],
-  ["fails", { restrict: false }],
-  ["succeeds", { inviteCode: "changed" }],
-  ["fails", { memberAddMode: true }],
-  ["succeeds", { joinApprovalMode: false }],
-] as const)(
-  "uses the updated roster when a delayed lookup %s (later edit %o)",
-  async (outcome, edit) => {
-    const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache();
-    const lookup = Promise.withResolvers<GroupMetadata>();
-    const current = roster("Current", "300001@lid");
-    const next = { ...current, ...edit };
-    sock.groupMetadata.mockReturnValueOnce(lookup.promise).mockResolvedValueOnce(next);
-    const send = () => listener.sendMessage(current.id, "@+15550101002");
-    try {
-      const pending = send();
-      await vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledWith(current.id));
-      sock.ev.emit("groups.update", [structuredClone(current)]);
-      if (edit) {
-        sock.ev.emit("groups.update", [{ id: current.id, ...edit }]);
-      }
-      settle(lookup, outcome, roster("Former", "200001@lid"));
-      await pending;
-      const cached = await baileysCache.socketOptions.cachedGroupMetadata(current.id);
-      expect(cached).toEqual(edit ? undefined : current);
-      await send();
-      await expectCachedGroupMetadata(baileysCache, next);
-      expect(sock.groupMetadata).toHaveBeenCalledTimes(edit ? 2 : 1);
-      expectSends(sock, currentMention, currentMention);
-    } finally {
-      await listener.close();
-    }
-  },
-);
-
-it.each([
-  ["succeeds", { subject: "Renamed" }],
-  ["fails", { desc: "Changed" }],
-  ["succeeds", "promote"],
-  ["fails", "demote"],
-] as const)(
-  "uses a verified join when a lookup %s after %o during ID resolution",
-  async (outcome, edit) => {
-    const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache();
-    const member = { id: "300001@lid" };
-    const current = { ...roster("Team", member.id), ...(typeof edit === "string" ? {} : edit) };
-    const lookup = Promise.withResolvers<GroupMetadata>();
-    const mapping = Promise.withResolvers<string>();
-    const phone = "15550101002@s.whatsapp.net";
-    const resolvePhone = sock.signalRepository.lidMapping.getPNForLID;
-    resolvePhone.mockReturnValueOnce(mapping.promise).mockResolvedValue(phone);
-    sock.groupMetadata.mockReturnValueOnce(lookup.promise).mockResolvedValueOnce(current);
-    const send = () => listener.sendMessage(team.id, "@+15550101002");
-    try {
-      sock.ev.emit("group-participants.update", {
-        id: team.id,
-        action: "add",
-        participants: [{ id: phone }],
-      });
-      const pending = send();
-      await vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledOnce());
-      sock.ev.emit("groups.update", [{ ...team, subject: "Team", participants: [member] }]);
-      await vi.waitFor(() => expect(resolvePhone).toHaveBeenCalledWith(member.id));
-      if (typeof edit === "string") {
-        sock.ev.emit("group-participants.update", {
-          id: team.id,
-          action: edit,
-          participants: [member],
-        });
-      } else {
-        sock.ev.emit("groups.update", [{ id: team.id, ...edit }]);
-      }
-      settle(lookup, outcome, roster("Former", "200001@lid"));
-      mapping.resolve(phone);
-      await pending;
-      const cached = await baileysCache.socketOptions.cachedGroupMetadata(team.id);
-      expect(resolvePhone).toHaveBeenCalledOnce();
-      await send();
-      expectSends(sock, currentMention, currentMention);
-      expect(cached).toBeUndefined();
-      await expectCachedGroupMetadata(baileysCache, current);
-      expect(sock.groupMetadata).toHaveBeenCalledTimes(2);
-      expect(resolvePhone.mock.calls).toEqual([[member.id], [member.id]]);
-    } finally {
-      mapping.resolve(phone);
-      await listener.close();
-    }
-  },
-);
-
-it("uses the second lookup's participant ID when a different group updates", async () => {
-  const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache();
-  const first = Promise.withResolvers<GroupMetadata>();
-  const second = Promise.withResolvers<GroupMetadata>();
-  sock.groupMetadata.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-  const former = roster("Former", "200001@lid");
-  const current = roster("Current", "300001@lid");
-  const send = () => listener.sendMessage(current.id, "@+15550101002");
-  try {
-    const firstSend = send();
-    await vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledTimes(1));
-    const secondSend = send();
-    await vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledTimes(2));
-    first.resolve(structuredClone(former));
-    await firstSend;
-    await expectCachedGroupMetadata(baileysCache, former);
-    sock.ev.emit("groups.update", [{ ...roster("Other", "400001@lid"), id: "789-123@g.us" }]);
-    second.resolve(current);
-    await secondSend;
-
-    expect(sock.groupMetadata).toHaveBeenCalledTimes(2);
-    await expectCachedGroupMetadata(baileysCache, former);
-    expectSends(sock, formerMention, currentMention);
-  } finally {
-    await listener.close();
-  }
-});
-
-it.each(["linked", "phone"])("keeps valid refreshes after a %s join", async (source) => {
-  const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache();
-  const current = roster("Team", "300001@lid");
-  const member = { id: "300001@lid", phoneNumber: "15550101002@s.whatsapp.net" };
-  const other = { id: "15550101003@s.whatsapp.net" };
-  const previous = { ...current, participants: [other] };
-  const joined = source === "linked" ? member : { id: member.phoneNumber };
-  const change = { id: current.id, participants: [joined] };
-  try {
-    sock.ev.emit("group-participants.update", { ...change, action: "add" });
-    sock.ev.emit("groups.update", [current]);
-    await vi.waitFor(() => expectCachedGroupMetadata(baileysCache, current));
-    sock.ev.emit("groups.update", [previous]);
-    await expectCachedGroupMetadata(baileysCache, current);
-    sock.ev.emit("groups.update", [roster("Team", "200001@lid")]);
-    await listener.sendMessage(current.id, "@+15550101002");
-    sock.ev.emit("groups.update", [current]);
-    await listener.sendMessage(current.id, "@+15550101002");
-    expectSends(sock, source === "linked" ? currentMention : formerMention, currentMention);
-    await expectCachedGroupMetadata(baileysCache, current);
-    expect(sock.groupMetadata).not.toHaveBeenCalled();
-    sock.ev.emit("group-participants.update", { ...change, action: "remove" });
-    sock.ev.emit("groups.update", [structuredClone(previous)]);
-    await expectCachedGroupMetadata(baileysCache, previous);
-  } finally {
-    await listener.close();
-  }
+  await pending;
+  const first = await cached();
+  await send();
+  expectSends(currentMention, currentMention);
+  expect(first).toEqual(expected);
+  expect(await cached()).toEqual(expected);
+  expect(sock.groupMetadata).toHaveBeenCalledTimes(calls);
 });
 
 it.each([
-  ["add", "linked", "succeeds"],
-  ["add", "phone", "fails"],
-  ["remove", "linked", "fails"],
-  ["remove", "phone", "succeeds"],
-] as const)(
-  "keeps the verified roster after %s when a %s ID pair conflicts and a lookup %s",
-  async (action, primary, outcome) => {
-    const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache();
-    const phone = "15550101002@s.whatsapp.net";
-    const different = "15550101004@s.whatsapp.net";
-    const other = { id: "15550101003@s.whatsapp.net" };
-    const joined = action === "add";
-    const listed = joined ? phone : different;
-    const lid = "200001@lid";
-    const pair = primary === "linked" ? { id: lid, phoneNumber: listed } : { id: listed, lid };
-    const current = roster("Team", "300001@lid");
-    current.participants = joined ? [...current.participants, other] : [other];
-    const stale = { ...current, participants: [pair, other] };
-    const mapping = Promise.withResolvers<string>();
-    const lookup = Promise.withResolvers<GroupMetadata>();
-    sock.signalRepository.lidMapping.getPNForLID.mockImplementation(async (id: string) =>
-      id === lid ? mapping.promise : phone,
-    );
-    sock.groupMetadata.mockReturnValueOnce(lookup.promise);
-    const send = () => listener.sendMessage(team.id, "@+15550101002");
-    try {
-      sock.ev.emit("group-participants.update", {
-        id: team.id,
-        action,
-        participants: [{ id: phone }],
-      });
-      const pending = send();
-      await vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledOnce());
-      sock.ev.emit("groups.update", [current]);
-      await vi.waitFor(() => expectCachedGroupMetadata(baileysCache, current));
-      sock.ev.emit("groups.update", [stale]);
-      const during = await baileysCache.socketOptions.cachedGroupMetadata(team.id);
-      mapping.resolve(joined ? different : phone);
-      settle(lookup, outcome, stale);
-      await pending;
-      const first = await baileysCache.socketOptions.cachedGroupMetadata(team.id);
-      await send();
-      const payload = joined ? currentMention : { text: "@+15550101002" };
-      expectSends(sock, payload, payload);
-      expect(during).toEqual(current);
-      expect(first).toEqual(current);
-      await expectCachedGroupMetadata(baileysCache, current);
-      expect(sock.groupMetadata).toHaveBeenCalledOnce();
-    } finally {
-      mapping.resolve(phone);
-      lookup.resolve(current);
-      await listener.close();
-    }
-  },
-);
-
-it.each([
-  ["wrong phone", "succeeds"],
-  ["wrong phone", "fails"],
-  ["replacement", "succeeds"],
-  ["replacement", "fails"],
-  ["phone rejoin", "fails"],
-  ["two phone rejoins", "succeeds"],
-] as const)("keeps the joined ID after %s when a lookup %s", async (scenario, outcome) => {
-  const { listener, sock, baileysCache } = await startInboxMonitorWithBaileysCache();
-  const current = roster("Team", "300001@lid");
-  const { id, participants } = current;
-  const wrong = { id: "15550101004@s.whatsapp.net", lid: "300001@lid" };
-  const removed = { id: "200001@lid", phoneNumber: "15550101002@s.whatsapp.net" };
-  const replaced = scenario !== "wrong phone";
-  const phoneJoin = scenario === "phone rejoin" || scenario === "two phone rejoins";
-  const joined = phoneJoin ? [{ id: removed.phoneNumber }] : participants;
-  sock.signalRepository.lidMapping.getPNForLID.mockImplementation(async (lid: string) =>
-    lid === removed.id ? null : removed.phoneNumber,
-  );
-  const stale = { ...current, participants: replaced ? [removed, ...participants] : [wrong] };
-  const lookup = Promise.withResolvers<GroupMetadata>();
-  sock.groupMetadata.mockReturnValueOnce(lookup.promise);
-  const send = () => listener.sendMessage(id, "@+15550101004 @200001 @+15550101002");
-  try {
-    if (replaced) {
-      sock.ev.emit("group-participants.update", { id, action: "remove", participants: [removed] });
-    }
-    if (scenario === "two phone rejoins") {
-      const previous = roster("Team", "250001@lid");
-      sock.ev.emit("group-participants.update", { id, action: "add", participants: joined });
-      sock.ev.emit("groups.update", [previous]);
-      await vi.waitFor(() => expectCachedGroupMetadata(baileysCache, previous));
-      const leave = { id, action: "remove", participants: previous.participants };
-      sock.ev.emit("group-participants.update", leave);
-    }
-    sock.ev.emit("group-participants.update", { id, action: "add", participants: joined });
-    const pending = send();
-    await vi.waitFor(() => expect(sock.groupMetadata).toHaveBeenCalledOnce());
-    sock.ev.emit("groups.update", [current]);
-    await vi.waitFor(() => expectCachedGroupMetadata(baileysCache, current));
-    sock.ev.emit("groups.update", [stale]);
-    settle(lookup, outcome, stale);
-    await pending;
-    const first = await baileysCache.socketOptions.cachedGroupMetadata(id);
-    await send();
-    const expected = { ...currentMention, text: "@+15550101004 @200001 @300001" };
-    expectSends(sock, expected, expected);
-    expect(first).toEqual(current);
-    await expectCachedGroupMetadata(baileysCache, current);
-    expect(sock.groupMetadata).toHaveBeenCalledOnce();
-  } finally {
-    await listener.close();
+  ["lookup", current, former, undefined, "early"],
+  ["startup replay", former, current, undefined, "early"],
+  ["replay after removal", former, former, team.id, "early"],
+  ["immediate startup", former, former, team.id, "direct"],
+  ["other group replay", former, current, otherGroup.id, "early"],
+  ["startup after a live read", former, current, undefined, "direct"],
+  ["buffered startup after a live read", former, current, undefined, "late"],
+  ["unrelated change before startup", former, current, otherGroup.id, "direct"],
+  ["unrelated change before flush", former, current, otherGroup.id, "late"],
+] as const)("keeps the roster across %s", async (_, startup, result, removedFrom, timing) => {
+  const hydration = Promise.withResolvers<Record<string, GroupMetadata>>();
+  const fetchGroups = getSock().groupFetchAllParticipating;
+  if (timing === "direct") {
+    fetchGroups.mockImplementationOnce(async () => {
+      const groups = await hydration.promise;
+      getSock().ev.emit("groups.update", Object.values(groups));
+      return groups;
+    });
+  } else {
+    fetchGroups.mockReturnValueOnce(hydration.promise);
   }
+  const { sock, cached, expectSends, lookup, pending, send } = await startPendingSend();
+  sock.groupMetadata.mockResolvedValueOnce(current);
+  if (removedFrom) {
+    sock.ev.emit("group-participants.update", { ...removal, id: removedFrom });
+  }
+  const groups = { [team.id]: startup };
+  if (timing === "early") {
+    hydration.resolve(groups);
+    await hydration.promise;
+  }
+  lookup.resolve(result);
+  await pending;
+  const first = await cached();
+  const blockedWrite = timing !== "early" && removedFrom === otherGroup.id;
+  if (timing !== "early") {
+    hydration.resolve(groups);
+    await hydration.promise;
+  }
+  if (timing !== "direct") {
+    sock.ev.emit("groups.update", [{ ...startup }]);
+  }
+  await send();
+  expectSends(currentMention, currentMention);
+  expect(first).toEqual(blockedWrite ? undefined : current);
+  expect(await cached()).toEqual(current);
+  expect(sock.groupMetadata).toHaveBeenCalledTimes(timing === "early" || removedFrom ? 2 : 1);
+});
+
+it.each(["older", "newer"])("shares the live read when %s finishes first", async (order) => {
+  const first = await startPendingSend();
+  first.sock.ev.emit("groups.update", [former]);
+  const second = await first.startSend();
+  first.sock.groupMetadata.mockRejectedValueOnce(new Error("unexpected third lookup"));
+  const third = first.send();
+  await setImmediate();
+  if (order === "older") {
+    first.lookup.resolve(former);
+    await setImmediate();
+    second.lookup.resolve(current);
+  } else {
+    second.lookup.resolve(current);
+    await second.pending;
+    first.lookup.resolve(former);
+  }
+  await Promise.all([first.pending, second.pending, third]);
+  await first.send();
+  first.expectSends(currentMention, currentMention, currentMention, currentMention);
+  expect(await first.cached()).toEqual(current);
+  expect(first.sock.groupMetadata).toHaveBeenCalledTimes(2);
+});
+
+it("shares one verification between sends overtaken by the same group update", async () => {
+  const first = await startPendingSend();
+  const { sock, cached, waitForLookups } = first;
+  const second = await first.startSend();
+  const verify = first.deferLookup();
+  sock.ev.emit("groups.update", [former]);
+  first.lookup.resolve(current);
+  second.lookup.resolve(current);
+  await waitForLookups(3);
+  expect(await cached()).toBeUndefined();
+  verify.resolve(current);
+  await Promise.all([first.pending, second.pending]);
+  await first.send();
+  first.expectSends(currentMention, currentMention, currentMention);
+  expect(await cached()).toEqual(current);
+  expect(sock.groupMetadata).toHaveBeenCalledTimes(3);
+});
+
+it("accepts a matching verification while an older read still spans a removal", async () => {
+  const { sock, startSend, cached, expectSends, lookup, pending, deferLookup, waitForLookups } =
+    await startPendingSend();
+  const second = await startSend();
+  const verify = deferLookup();
+  sock.ev.emit("group-participants.update", removal);
+  lookup.resolve(former);
+  await waitForLookups(3);
+  sock.ev.emit("groups.update", [current]);
+  verify.resolve(current);
+  await pending;
+  expect(await cached()).toEqual(current);
+  second.lookup.resolve(former);
+  await second.pending;
+  expectSends(currentMention, currentMention);
+  expect(await cached()).toEqual(current);
+  expect(sock.groupMetadata).toHaveBeenCalledTimes(3);
+});
+
+it.each(["fails", "late", "agrees"])("handles overlapping checks (%s)", async (order) => {
+  const first = await startPendingSend();
+  first.sock.ev.emit("group-participants.update", removal);
+  const second = await first.startSend();
+  first.sock.ev.emit("groups.update", [order === "agrees" ? current : former]);
+  const latest = first.deferLookup();
+  first.lookup.resolve(former);
+  await first.waitForLookups(3);
+  if (order === "fails") {
+    second.lookup.reject(new Error("unavailable"));
+    await second.pending;
+  } else if (order === "agrees") {
+    second.lookup.resolve(current);
+    await setImmediate();
+  }
+  latest.resolve(current);
+  await first.pending;
+  if (order === "late") {
+    second.lookup.resolve(former);
+  }
+  await second.pending;
+  await first.send();
+  first.expectSends(order === "fails" ? { text } : currentMention, currentMention, currentMention);
+  expect(await first.cached()).toEqual(current);
+  expect(first.sock.groupMetadata).toHaveBeenCalledTimes(3);
+});
+
+it.each(["fails", "is superseded"])("recovers when verification %s", async (outcome) => {
+  const subjects: WhatsAppGroupMetadataCache = new Map();
+  const { sock, send, cached, expectSends, lookup, pending, deferLookup, waitForLookups } =
+    await startPendingSend(subjects);
+  const verify = deferLookup();
+  sock.groupMetadata.mockRejectedValueOnce(new Error("retry")).mockResolvedValueOnce(current);
+  sock.ev.emit("groups.upsert", [current]);
+  lookup.reject(new Error("lookup failed"));
+  await waitForLookups(2);
+  if (outcome === "fails") {
+    verify.reject(new Error("unavailable"));
+  } else {
+    sock.ev.emit("groups.update", [former]);
+    verify.resolve(current);
+  }
+  await pending;
+  await send();
+  expect(subjects.get(team.id)).toEqual({ subject: "Team", expires: expect.any(Number) });
+  expect(await cached()).toBeUndefined();
+  await send();
+  expectSends({ text }, { text }, currentMention);
+  expect(await cached()).toEqual(current);
+  expect(sock.groupMetadata).toHaveBeenCalledTimes(4);
+});
+
+it.each(["rename", "promote", "demote"] as const)("keeps mentions across %s", async (action) => {
+  const { sock, cached, expectSends, lookup, pending } = await startPendingSend();
+  if (action === "rename") {
+    sock.ev.emit("groups.update", [current, { id: team.id, subject: "Renamed" }]);
+  } else {
+    sock.ev.emit("group-participants.update", participantChange(action, current.participants));
+  }
+  lookup.resolve(current);
+  await pending;
+  expectSends(currentMention);
+  expect(await cached()).toBeUndefined();
+  expect(sock.groupMetadata).toHaveBeenCalledOnce();
+});
+
+it.each(["same", "different"])("handles a change to the %s group", async (group) => {
+  const { sock, startSend, cached, expectSends, lookup, pending } = await startPendingSend();
+  const second = await startSend();
+  if (group === "same") {
+    sock.ev.emit("groups.update", [former]);
+    sock.groupMetadata.mockResolvedValueOnce(current);
+  }
+  lookup.resolve(former);
+  await pending;
+  expect(await cached()).toEqual(former);
+  if (group === "different") {
+    sock.ev.emit("groups.update", [otherGroup]);
+  }
+  second.lookup.resolve(current);
+  await second.pending;
+  expectSends(formerMention, currentMention);
+  expect(await cached()).toEqual(group === "same" ? current : former);
+  expect(sock.groupMetadata).toHaveBeenCalledTimes(group === "same" ? 3 : 2);
 });
