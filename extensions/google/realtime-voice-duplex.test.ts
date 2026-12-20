@@ -1,4 +1,5 @@
 import { PassThrough } from "node:stream";
+import { ApiError, APIWebSocketError } from "@google/genai";
 import { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
@@ -60,6 +61,24 @@ function setup() {
 describe("Google Live Duplex relay", () => {
   beforeEach(() => vi.resetAllMocks());
   afterEach(() => vi.useRealTimers());
+
+  it.each([
+    { operation: "connect", status: 401 },
+    { operation: "connect", status: 429 },
+    { operation: "create", status: 403 },
+  ] as const)("exposes only HTTP $status when $operation fails", async ({ operation, status }) => {
+    const { bridge, onError, onClose } = setup();
+    const message = "private upstream detail";
+    const cause =
+      operation === "connect"
+        ? new APIWebSocketError({ message, httpStatus: status })
+        : new ApiError({ message, status });
+    interactions[operation].mockRejectedValueOnce(cause);
+    const safeError = { message: `Gemini Live Duplex connection failed (HTTP ${status})`, status };
+    await expect(bridge.connect()).rejects.toMatchObject(safeError);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(safeError));
+    expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
+  });
 
   it("waits for the server, clocks input through pauses, and completes only on acknowledgement", async () => {
     const { bridge, socket, onReady, onAudio, onTranscript, onToolCall, onClose } = setup();

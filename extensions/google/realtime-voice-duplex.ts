@@ -11,6 +11,7 @@ import {
   createRealtimeVoiceAudioQueue,
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { asRecord, asSafeIntegerInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
 import {
@@ -43,11 +44,14 @@ function safeDuplexError(cause: unknown): Error {
   if (cause instanceof DuplexError) {
     return cause;
   }
-  const status = cause && typeof cause === "object" && "status" in cause ? cause.status : undefined;
-  return new Error(
-    "Gemini Live Duplex connection failed" +
-      (typeof status === "number" ? ` (HTTP ${status})` : ""),
-  );
+  // REST errors use status; a refused WebSocket upgrade exposes only httpStatus.
+  // Carry the HTTP code to Talk's presenter without copying the upstream message or headers.
+  const record = asRecord(cause);
+  const status = asSafeIntegerInRange(record.status ?? record.httpStatus, { min: 100, max: 599 });
+  const message = "Gemini Live Duplex connection failed";
+  return status === undefined
+    ? new Error(message)
+    : Object.assign(new Error(`${message} (HTTP ${status})`), { status });
 }
 
 export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
