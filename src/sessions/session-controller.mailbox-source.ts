@@ -534,17 +534,22 @@ export function holdSessionControllerSourceWithdrawal(
   }
   input.withdrawalHolds++;
   let released = false;
+  const cancellation = input[inputCancellation].signal;
+  // Cancellation invokes adapters while the input is still marked as cancelling.
+  const releaseCancelled = () => queueMicrotask(release);
   const release = () => {
     if (released || input.cancelling) {
       return;
     }
     released = true;
+    cancellation.removeEventListener("abort", releaseCancelled);
     input.withdrawalHolds--;
     if (input.retirementRequested || input.abortSignal.aborted) {
       retireSessionControllerInput(input);
     }
     input.mailbox.wake();
   };
+  cancellation.addEventListener("abort", releaseCancelled, { once: true });
   const commit = (reason?: unknown): boolean => {
     if (released || input.cancelling) {
       return false;

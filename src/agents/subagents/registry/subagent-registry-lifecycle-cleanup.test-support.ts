@@ -269,13 +269,18 @@ export function registerDirectSessionCleanupAuthorityTests({
       });
       const runs = new Map([[entry.runId, entry]]);
       let current = true;
-      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadSessionEntryByKey");
+      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadRequesterSessionEntry");
       sessionRead.mockImplementationOnce(async () => {
         current = false;
         return {
-          sessionId: "child-session-id",
-          updatedAt: 4_000,
-          ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          cfg: {},
+          canonicalKey: entry.childSessionKey,
+          agentId: "main",
+          entry: {
+            sessionId: "child-session-id",
+            updatedAt: 4_000,
+            ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          },
         };
       });
       const assertCurrent = () => {

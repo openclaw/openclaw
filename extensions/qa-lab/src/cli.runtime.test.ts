@@ -5,6 +5,10 @@ import { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@ope
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSingleRuntimeParitySummary as runtimeSummary } from "./agentic-parity-report-test-helpers.js";
+import {
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_SCENARIO_ID,
+} from "./google-ultra-admission.js";
 import type { QaScenarioPack } from "./scenario-catalog.js";
 import * as taxonomyModule from "./scorecard-taxonomy.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
@@ -13,6 +17,7 @@ const {
   runQaManualLane,
   runQaFlowSuiteFromRuntime,
   runQaSuite,
+  runQaSuiteFromLocalCli,
   runQaCharacterEval,
   runQaMultipass,
   listLiveTransportQaAdapterFactories,
@@ -25,6 +30,7 @@ const {
   runQaManualLane: vi.fn(),
   runQaFlowSuiteFromRuntime: vi.fn(),
   runQaSuite: vi.fn(),
+  runQaSuiteFromLocalCli: vi.fn(),
   runQaCharacterEval: vi.fn(),
   runQaMultipass: vi.fn(),
   listLiveTransportQaAdapterFactories: vi.fn(),
@@ -48,6 +54,7 @@ vi.mock("./suite-launch.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./suite-launch.runtime.js")>()),
   runQaFlowSuiteFromRuntime,
   runQaSuite,
+  runQaSuiteFromLocalCli,
 }));
 
 vi.mock("./character-eval.js", () => ({
@@ -400,6 +407,36 @@ describe("qa cli", () => {
     await tempDirs.cleanup();
   });
 
+  it("uses local CLI admission for an explicit Google Ultra live suite only", async () => {
+    runQaSuiteFromLocalCli.mockImplementationOnce(runPassingSuite);
+    await parseAtRepo("suite", {
+      "provider-mode": "live-frontier",
+      model: QA_GOOGLE_ULTRA_LIVE_MODEL,
+      scenario: QA_GOOGLE_ULTRA_SCENARIO_ID,
+    });
+    expect(runQaSuiteFromLocalCli).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerMode: "live-frontier",
+        primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
+        scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+      }),
+      [QA_GOOGLE_ULTRA_SCENARIO_ID],
+    );
+    expect(runQaSuite).not.toHaveBeenCalled();
+
+    await parseAtRepo("suite", {
+      "provider-mode": "mock-openai",
+      scenario: QA_GOOGLE_ULTRA_SCENARIO_ID,
+    });
+    expect(runQaSuite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerMode: "mock-openai",
+        scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+      }),
+    );
+    expect(runQaSuiteFromLocalCli).toHaveBeenCalledTimes(1);
+  });
+
   it("fails clearly when the QA harness package root cannot be resolved", async () => {
     const modulePath = path.join(suiteArtifactsDir, "unowned", "dist", "qa-runtime-test.js");
     await fs.mkdir(path.dirname(modulePath), { recursive: true });
@@ -581,7 +618,7 @@ describe("qa cli", () => {
     {
       options: { profile: "nightly" },
       error:
-        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, all, got "nightly".',
+        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, beta, all, got "nightly".',
     },
   ])("rejects invalid profile selection $options", async ({ options, error }) => {
     await expect(runQaProfileCommand(options)).rejects.toThrow(error);

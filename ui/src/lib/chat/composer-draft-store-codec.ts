@@ -22,10 +22,14 @@ import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
 export const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 
-export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" | "attachments"> &
+export type StoredDurableComposerDraft = Omit<
+  DurableComposerDraft,
+  "goalMode" | "attachments" | "goalAttachments"
+> &
   StoredGoalDraft &
   DurableComposerDraftScope & {
     attachments: StoredAttachment[];
+    goalAttachments?: StoredAttachment[];
     key: string;
     ownerKey: string;
     updatedAt: number;
@@ -92,6 +96,9 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     record.revision < 0 ||
     !Array.isArray(record.attachments) ||
     !record.attachments.every(isStoredAttachment) ||
+    (record.goalAttachments !== undefined &&
+      (!Array.isArray(record.goalAttachments) ||
+        !record.goalAttachments.every(isStoredAttachment))) ||
     (record.questionDrafts !== undefined &&
       (!Array.isArray(record.questionDrafts) || !record.questionDrafts.every(isQuestionDraft))) ||
     (record.selectionAnnotations !== undefined &&
@@ -160,6 +167,12 @@ export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
 function restoreStoredDraft(
   current: StoredDurableComposerDraft,
 ): DurableComposerDraft & { writeId: string } {
+  const blobs = new Map<ArrayBuffer | Blob, Blob>();
+  const readStoredAttachment = ({ blob, ...metadata }: StoredAttachment) => {
+    const restored = blobs.get(blob) ?? attachmentBlob(blob, metadata.mimeType);
+    blobs.set(blob, restored);
+    return { ...metadata, blob: restored };
+  };
   return {
     revision: current.revision,
     ...(current.attachmentVersion !== undefined
@@ -172,10 +185,10 @@ function restoreStoredDraft(
     ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
     ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
     ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
-    attachments: current.attachments.map(({ blob, ...metadata }) => ({
-      ...metadata,
-      blob: attachmentBlob(blob, metadata.mimeType),
-    })),
+    attachments: current.attachments.map(readStoredAttachment),
+    ...(current.goalAttachments
+      ? { goalAttachments: current.goalAttachments.map(readStoredAttachment) }
+      : {}),
     ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
     ...(current.selectionAnnotations?.length
       ? { selectionAnnotations: current.selectionAnnotations }

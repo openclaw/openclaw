@@ -179,7 +179,7 @@ export function prepareSessionEventProjection(
     encodeMessage?: true;
     reuseEnvelope?: true;
     omitMessage?: (client: GatewayClient) => boolean;
-    skipRosterFrame?: boolean;
+    skipRosterFrame?: (client: GatewayClient) => boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -296,7 +296,7 @@ export function prepareSessionEventProjection(
     const runProjector = connection.createRunProjector();
     return (client) => {
       if (
-        (prepared?.skipRosterFrame && prepared.omitMessage?.(client)) ||
+        prepared?.skipRosterFrame?.(client) ||
         (prepared?.controlUiOnly && !isControlUiClient(client.connect.client))
       ) {
         return undefined;

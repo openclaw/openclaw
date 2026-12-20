@@ -48,6 +48,7 @@ import {
 } from "../registry/subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
+  assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
   runSubagentRegistryWorkerWrite,
   SubagentRegistryMutationRejectedError,
@@ -696,6 +697,7 @@ export async function settleSubagentCompletionInHistory(
   const retired = new SubagentCompletionSourceChangedError("Subagent history reply was retired");
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(context);
+    assertSubagentRegistryWriteOutcomeKnown([params.subagent.runId], context.admission);
     params.assertCurrent?.();
     const current = currentCompletionOwner(subagentRuns, params.subagent);
     const resolveGateway = getGatewayContextResolver(params.subagent);
