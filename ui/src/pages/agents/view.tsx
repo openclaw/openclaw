@@ -163,7 +163,7 @@ export function Agents(props: AgentsProps) {
       deletingAgent={props.deletingAgent}
       onDelete={props.onDeleteAgent}
       showPhoneActions={phone()}
-      createLabel={t("custodian.newAgent")}
+      createLabel={t("agentChip.createAgent")}
       createDisabled={rosterPending() || !props.access.canCreateAgent}
       onCreate={props.onCreateAgent}
       refreshLabel={t(rosterPending() ? "common.loading" : "common.refresh")}
@@ -187,7 +187,7 @@ export function Agents(props: AgentsProps) {
           disabled={rosterPending()}
           onClick={() => props.onCreateAgent()}
         >
-          {t("custodian.newAgent")}
+          {t("agentChip.createAgent")}
         </button>
       </Show>
       <Show when={selectedAgent() || phone()}>

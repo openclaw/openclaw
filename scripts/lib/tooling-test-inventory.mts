@@ -876,26 +876,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "src/cli/program/register.onboard.test.ts",
       "src/cli/run-main.test.ts",
       "src/cli/run-main.exit.test.ts",
-      "src/commands/system-agent-with-inference.test.ts",
-      "src/system-agent/assistant.configured.test.ts",
-      "src/system-agent/assistant.test.ts",
-      "src/system-agent/system-agent.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/overview.test.ts",
-      "src/system-agent/audit.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/system-agent-first-run-spec\.json$/u,
-    ["src/system-agent/operations.test.ts", "src/system-agent/audit.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/system-agent-rescue-docker-client\.ts$/u,
-    [
-      "src/system-agent/rescue-policy.test.ts",
-      "src/system-agent/rescue-message.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/audit.test.ts",
+      "src/commands/ask-openclaw.test.ts",
     ],
   ],
   [

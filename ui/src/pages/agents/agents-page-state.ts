@@ -497,7 +497,7 @@ export function createAgentsPageState(
     const access = {
       settings: settingsAccess(),
       canDeleteAgent: Boolean(selectedAgentId && canDeleteAgent(context, selectedAgentId)),
-      canCreateAgent: canCall("openclaw.chat", "operator.admin"),
+      canCreateAgent: canCall("agents.create", "operator.admin"),
       canPatchConfig: canCall("config.patch", "operator.admin"),
       canUpdateConfig: canCall("config.set", "operator.admin"),
       canUpdateIdentity: canCall("agents.update", "operator.admin"),
@@ -602,11 +602,10 @@ export function createAgentsPageState(
           void context.runtimeConfig.refresh({ background: true });
         }
       },
-      onCreateAgent: () => {
-        if (canCall("openclaw.chat", "operator.admin")) {
-          context.navigate("custodian", { search: "?intent=new-agent" });
-        }
-      },
+      onCreateAgent: () =>
+        void import("../../app/create-agent.ts").then(({ createApplicationAgent }) =>
+          createApplicationAgent(context),
+        ),
       onSelectPanel: (panel: AgentsPanel) =>
         navigateToAgentPanel(context, selectedAgentId, state.agentsPanel, panel),
       onConfigRetry: () => void context.runtimeConfig.refresh(),

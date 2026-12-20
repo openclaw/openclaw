@@ -49,7 +49,6 @@ import {
 } from "./navigation-surface.ts";
 import { readGatewayOperatorAccess } from "./operator-access.ts";
 import {
-  isCustodianPanelAvailable,
   isBrowserPanelSurfaceAvailable,
   isDesktopPanelAvailable,
   isHomePanelAvailable,
@@ -57,7 +56,6 @@ import {
 import { NAV_WIDTH_MAX, normalizeCatalogOpenTarget } from "./settings.ts";
 import { shellContentStyle } from "./shell-content-style.ts";
 import type { ShellLayoutOwner } from "./shell-layout-owner.ts";
-import { currentThemeBranding } from "./theme-branding.ts";
 
 export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElements {
   mobileGatewayStatus: GatewayStatusProps | null;
@@ -69,7 +67,6 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   readonly viewportRevision: () => number;
   readonly runtime: ApplicationRuntime | undefined;
   readonly activeSessionKey: string;
-  readonly custodianMinimizeRequestId: number;
   readonly firstUse: boolean;
   readonly desktopNavigationExpanded: boolean;
   readonly navigationAutoCollapse: NavigationAutoCollapse;
@@ -131,7 +128,6 @@ export function readShellView(host: ShellViewHost) {
   const terminalAvailable = isTerminalAvailable(gatewaySnapshot, config.terminalEnabled ?? false);
   const desktopPanelAvailable = isDesktopPanelAvailable(gatewaySnapshot);
   const homePanelAvailable = isHomePanelAvailable(context.gateway);
-  const custodianPanelAvailable = isCustodianPanelAvailable(context.gateway);
   const activeRoute = host.routeState.routeId ?? "chat";
   const sessionRoute = isSessionRouteId(activeRoute);
   const reloadRequired = gatewaySnapshot.phase === "reload-required";
@@ -440,7 +436,6 @@ export function readShellView(host: ShellViewHost) {
     terminalAvailable,
     desktopPanelAvailable,
     homePanelAvailable,
-    custodianPanelAvailable,
     firstUse: host.firstUse,
     activeRoute,
     workboardLayout,
@@ -469,13 +464,11 @@ export function readShellView(host: ShellViewHost) {
       if (host.routeState.routeFailed && !host.routeState.routeId) {
         return "";
       }
-      return activeRoute === "custodian"
-        ? currentThemeBranding().brandName
-        : pageTitleForRoute(
-            activeRoute,
-            context.nativeDeviceSettings?.snapshot,
-            registeredPluginTitle,
-          );
+      return pageTitleForRoute(
+        activeRoute,
+        context.nativeDeviceSettings?.snapshot,
+        registeredPluginTitle,
+      );
     },
     get navCollapsed() {
       return navCollapsed();

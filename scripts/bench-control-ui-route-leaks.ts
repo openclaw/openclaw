@@ -291,7 +291,6 @@ const censusRoutes = [
   "terminal",
   "dashboard",
   "dashboards",
-  "custodian",
   "meetings",
   "memory-import",
   "debug",
@@ -328,11 +327,6 @@ function censusTarget(id: CensusRoute): RouteTarget {
       pathname: "/dashboards",
       selector: ".dashboard-preview .board-report__text",
       requiredMethods: ["sessions.list", "board.get"],
-    },
-    custodian: {
-      pathname: "/custodian",
-      selector: "openclaw-custodian-page .custodian-surface textarea:not(:disabled)",
-      requiredMethods: ["openclaw.chat.history", "openclaw.chat"],
     },
     meetings: {
       pathname: "/meetings",
@@ -429,16 +423,6 @@ function censusFixture(
           revision: 1,
         },
       ],
-    });
-  }
-  if (id === "custodian") {
-    add("openclaw.chat.history", {
-      turns: [{ role: "assistant", text: "Synthetic census history ready.", at: censusTime }],
-    });
-    add("openclaw.chat", {
-      sessionId: "census-custodian",
-      reply: "Synthetic census caretaker ready.",
-      action: "none",
     });
   }
   if (id === "meetings") {
@@ -649,13 +633,6 @@ function censusReady({ id, sessionKey }: { id: CensusRoute; sessionKey: string }
         "Synthetic census board ready",
       ) &&
       (id !== "dashboard" || window.openclawControlUi?.snapshot().sessionKey === sessionKey)
-    );
-  }
-  if (id === "custodian") {
-    return (
-      present("openclaw-custodian-page textarea:not(:disabled)") &&
-      text("openclaw-custodian-page .custodian__messages", "Synthetic census caretaker ready.") &&
-      !present("openclaw-custodian-page .custodian__thinking")
     );
   }
   if (id === "meetings") {

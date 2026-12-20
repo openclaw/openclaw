@@ -106,7 +106,6 @@ export type SettingsSearchBlock = {
 export const DEFAULT_SETTINGS_ROUTE = "profile";
 
 const SETTINGS_NAVIGATION_GROUPS = [
-  { labelKey: null, routes: ["custodian"] },
   { labelKey: "nav.settingsGroupPreferences", routes: ["profile", "appearance", "notifications"] },
   { labelKey: "nav.settingsGroupDevice", routes: ["device", "device-permissions"] },
   {

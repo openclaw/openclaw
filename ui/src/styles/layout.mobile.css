@@ -557,11 +557,6 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     padding-inline: 0;
   }
 
-  main.content--custodian {
-    gap: 0;
-    padding: 0;
-  }
-
   .content {
     --content-inline-padding: 4px;
     padding: 4px var(--content-inline-padding) 16px;
@@ -642,12 +637,11 @@ html.openclaw-native-desktop body .shell--mobile-nav {
     overflow: visible;
   }
 
-  .shell--settings .content:not(.content--custodian),
+  .shell--settings .content,
   .content.content--hub-header:not(.content--systems),
   .content.content--settings-page:where(
       :not(
         .content--chat,
-        .content--custodian,
         .content--workboard,
         .content--plugin-embed,
         .content--systems

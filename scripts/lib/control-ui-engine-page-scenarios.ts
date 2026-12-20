@@ -4,9 +4,6 @@ import type {
   EnvironmentSummary,
   PortalSummary,
   SkillWorkshopChange,
-  SystemAgentChatResult,
-  SystemChangeEntry,
-  SystemChangesListResult,
 } from "../../packages/gateway-protocol/src/index.ts";
 import type {
   UserProfile,
@@ -110,7 +107,6 @@ export const enginePageFixtureCounts = {
   apps: 100,
   portals: 30,
   systems: 61,
-  custodianChanges: 50,
   advancedRows: 303,
   advancedControls: 437,
 };
@@ -517,28 +513,6 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
           .waitFor({ state: "visible" });
         await frames(page);
         return { opened: true };
-      },
-    },
-  },
-  custodian: {
-    ready: "openclaw-custodian-page .custodian-surface",
-    action: {
-      label: "Open the 50-entry change history and present its final record",
-      run: async (page, gateway) => {
-        const before = (await gateway.getRequests("openclaw.changes.list")).length;
-        await page.locator(".custodian__history-toggle").click();
-        await gateway.waitForRequest("openclaw.changes.list", { after: before });
-        await page.waitForFunction(
-          (count) => document.querySelectorAll(".custodian__change-card").length === count,
-          quantity.custodianChanges,
-        );
-        await page
-          .locator(".custodian__change-summary")
-          .getByText(`Updated synthetic setting ${quantity.custodianChanges - 1}`, { exact: true })
-          .waitFor();
-        assert.equal(await page.locator(".custodian__history-error").count(), 0);
-        await frames(page);
-        return { changeRecords: quantity.custodianChanges };
       },
     },
   },
@@ -1683,19 +1657,6 @@ function createPageFixture(
             { response: { entries: templates.slice(0, 8) } },
           ],
         },
-        "openclaw.changes.list": {
-          entries: Array.from(
-            { length: quantity.custodianChanges },
-            (_, index): SystemChangeEntry => ({
-              id: `census-change-${index}`,
-              at: time - index * 60_000,
-              kind: "config-write",
-              source: "config-rpc",
-              summary: `Updated synthetic setting ${index}`,
-              changedPaths: [`census.setting${index}`],
-            }),
-          ),
-        } satisfies SystemChangesListResult,
         "channels.status": {
           ts: time,
           channelOrder: ["telegram", "discord", "slack"],
@@ -2314,54 +2275,6 @@ export function createEnginePageScenarios(
         },
       };
       return [visit, revisit, action, leave, browse, detail].concat(noChanges);
-    }
-    if (id === "custodian") {
-      const greetingDefinition: PageDefinition = {
-        ...definition,
-        ready:
-          'openclaw-custodian-page .custodian__messages .chat-group.assistant .chat-text a[href="https://custodian-greeting.example.invalid/ready"]',
-        completion: [{ selector: "openclaw-custodian-page textarea:not(:disabled)", minimum: 1 }],
-      };
-      const greeting: EngineScenario = {
-        ...common,
-        id: "page-custodian-greeting-visit",
-        expected:
-          "First Custodian visit renders its synthetic Markdown greeting and enabled composer after empty history.",
-        prepare: boot,
-        fixtureOverrides: (sandbox, base) => {
-          const fixture = common.fixtureOverrides(sandbox, base);
-          return {
-            ...fixture,
-            methodResponses: {
-              ...fixture.methodResponses,
-              "openclaw.chat.history": { turns: [] },
-              "openclaw.chat": {
-                sessionId: "census-custodian-greeting",
-                reply:
-                  "I am **ready** to help with this Gateway. [Census greeting](https://custodian-greeting.example.invalid/ready).",
-                action: "none",
-              } satisfies SystemAgentChatResult,
-            },
-          };
-        },
-        run: async (page) => {
-          const timing = await measureVisit(page, id, greetingDefinition);
-          await page
-            .locator(".custodian__messages .chat-text strong")
-            .getByText("ready", {
-              exact: true,
-            })
-            .waitFor({ state: "visible" });
-          return {
-            visitStartedAtMs: timing.startedAtMs,
-            visitReadyMs: timing.readyMs,
-            visitReadyAtMs: timing.readyAtMs,
-            contentReadyMs: timing.contentReadyMs,
-            greetingVisible: true,
-          };
-        },
-      };
-      return [visit, greeting, revisit, action, leave].concat(noChanges);
     }
     if (id === "model-providers") {
       const marker = "Refreshed credential";

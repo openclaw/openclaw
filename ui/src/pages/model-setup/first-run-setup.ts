@@ -526,26 +526,9 @@ export class FirstRunSetup {
     return outcome;
   }
 
-  continueSetup(modelTarget?: "utility"): void {
+  continueSetup(): void {
     if (!this.pending) {
-      const page = this.host.pageState();
-      const activation = this.host.activationState();
-      if (
-        modelTarget === "utility" ||
-        (activation.phase === "success" && activation.modelTarget === "utility") ||
-        (page.phase === "ready" && page.result.setupModel)
-      ) {
-        this.host
-          .context()
-          .navigate(
-            "custodian",
-            page.phase === "ready" && !page.result.configuredModel
-              ? { search: "?onboarding=1" }
-              : {},
-          );
-      } else {
-        void this.openChat(this.owner(true));
-      }
+      void this.openChat(this.owner(true));
     } else if (this.pending.outcome === "verified" && this.ownsActivation()) {
       this.completeNavigation();
     }
@@ -563,7 +546,7 @@ export class FirstRunSetup {
     this.pending = null;
     clearFirstRunActivationReceipt();
     this.host.setRefreshWarning(null);
-    this.host.context().navigate("custodian", { search: "?onboarding=1" });
+    void this.openChat(this.owner(true));
   }
 
   private showUnresolved(): void {

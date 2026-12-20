@@ -9,7 +9,6 @@ import type {
   ArtifactSummary,
   Question,
   SessionsDiffResult,
-  SystemAgentChatHistoryResult,
   SystemChangesListResult,
   UserProfile,
 } from "../packages/gateway-protocol/src/index.js";
@@ -25,7 +24,6 @@ import {
 } from "../src/gateway/control-ui-plugin-assets-contract.js";
 import type { UpdateRunResult } from "../src/infra/update-runner-types.js";
 import { sessionActivityTimestamp } from "../src/shared/session-activity-timestamp.js";
-import { buildNewAgentWelcome } from "../src/system-agent/new-agent-welcome.js";
 import type {
   GatewaySessionRow,
   UpdateAvailable,
@@ -2314,26 +2312,7 @@ async function createChatPickerScenario(
       ],
     },
   };
-  const custodianHistory = {
-    turns: [
-      {
-        role: "user",
-        text: "Can you check whether this system is ready?",
-        at: baseTime - 18 * 60_000,
-      },
-      {
-        role: "assistant",
-        text: "Everything important is connected. I’ll keep watching for changes.",
-        at: baseTime - 17 * 60_000,
-      },
-      {
-        role: "user",
-        text: "Please remember that I prefer concise updates.",
-        at: baseTime - 16 * 60_000,
-      },
-    ],
-  } satisfies SystemAgentChatHistoryResult;
-  const custodianChanges = {
+  const systemChanges = {
     entries: [
       {
         id: "mock-system-agent-model",
@@ -2393,8 +2372,6 @@ async function createChatPickerScenario(
       "chat.startup",
       "question.list",
       "openclaw.changes.list",
-      "openclaw.chat",
-      "openclaw.chat.history",
       "progressCard.get",
       "plugins.inspect",
       "plugins.install",
@@ -2752,8 +2729,7 @@ async function createChatPickerScenario(
       "config.apply": configMocks.apply,
       "config.schema": configMocks.schema,
       "tools.effective": MCP_EFFECTIVE_TOOLS,
-      "openclaw.chat.history": custodianHistory,
-      "openclaw.changes.list": custodianChanges,
+      "openclaw.changes.list": systemChanges,
       "question.list": {
         questions: [
           {
@@ -3683,12 +3659,9 @@ async function createMockGatewayPlugin(
   }
   const initScript = escapeScriptContent(gatewayInit);
   const sameOriginGatewayScript = escapeScriptContent(createControlUiMockSameOriginGatewayScript());
-  const newAgentWelcome = await buildNewAgentWelcome({
-    engine: { noteAssistantMessage: () => {} },
-  });
   const processSessionKey = prepared.scenario.sessionKey?.trim() || "main";
   const statefulInitScript = escapeScriptContent(
-    createControlUiPreviewInitScript(newAgentWelcome, processSessionKey) +
+    createControlUiPreviewInitScript(processSessionKey) +
       mentionMockInitScript(
         prepared.scenario,
         fixture === "session-design"

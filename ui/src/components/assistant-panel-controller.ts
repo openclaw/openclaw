@@ -1,5 +1,4 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { isSettingsTakeover } from "../app-navigation.ts";
 import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
@@ -25,17 +24,14 @@ import {
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
-import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
-import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
 import { createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout } from "./dock-panel-layout.ts";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT, HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
+import { HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "../styles/rail-header.css";
 import "../styles/assistant-panel.css";
 
 type AssistantDestination =
   | "home"
-  | "custodian"
   | {
       params: Parameters<AssistantDockOwner["openSession"]>[0];
       activation: object;
@@ -43,17 +39,13 @@ type AssistantDestination =
 
 export type AssistantPanelProps = {
   context?: ApplicationContext;
-  custodianAvailable: boolean;
   homeAvailable: boolean;
-  custodianSuppressed: boolean;
   firstUse: boolean;
   pageSessionKey: string;
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
   pageRouteFailed: boolean;
-  minimizeRequestId: number;
-  store?: CustodianSessionStore;
 };
 export function createAssistantPanel(
   element: SolidBridgeElement<AssistantPanelProps>,
@@ -66,19 +58,15 @@ export function createAssistantPanel(
   let pendingRefresh: (() => void) | undefined;
   let stops: (() => void)[] = [];
   let sourceStops: ((() => void) | undefined)[] = [];
-  let sources:
-    | { context: ApplicationContext | undefined; store: CustodianSessionStore | undefined }
-    | undefined;
+  let sources: { context: ApplicationContext | undefined } | undefined;
   let homeStarted = false;
-  let destination: AssistantDestination = "custodian";
-  let builtInDestination: "home" | "custodian" = "custodian";
+  let destination: AssistantDestination = "home";
   let pendingPrimaryPane: { pane: ChatPaneElement } | null = null;
   let publishedSessionKey: string | null = null;
   let publishedHomeOpen = false;
-  let handledMinimizeRequestId = 0;
   let firstUseHold: "none" | "held" | "released" = "none";
   const sidebarDefaults = { width: 400, minWidth: 360, maxWidth: 480, persist: persistTarget };
-  const sidebars = { home: { ...sidebarDefaults }, custodian: { ...sidebarDefaults } };
+  const sidebar = { ...sidebarDefaults };
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -91,7 +79,7 @@ export function createAssistantPanel(
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
-    rightSidebar: () => (typeof destination === "string" ? sidebars[destination] : undefined),
+    rightSidebar: () => (typeof destination === "string" ? sidebar : undefined),
     isAvailable: available,
     notify,
   });
@@ -114,14 +102,12 @@ export function createAssistantPanel(
             JSON.parse(getSafeLocalStorage()?.getItem(targetStorageKey()) ?? "null"),
           );
         } catch {}
-        destination = saved?.destination === "home" ? "home" : "custodian";
-        builtInDestination = destination;
+        destination = "home";
         const restoreWidth = (width: unknown) =>
           typeof width === "number" && Number.isFinite(width)
             ? Math.min(sidebarDefaults.maxWidth, Math.max(sidebarDefaults.minWidth, width))
             : sidebarDefaults.width;
-        sidebars.home.width = restoreWidth(saved?.homeWidth);
-        sidebars.custodian.width = restoreWidth(saved?.askWidth);
+        sidebar.width = restoreWidth(saved?.homeWidth);
       }
       const context = getContext();
       if (sources?.context !== context) {
@@ -137,21 +123,6 @@ export function createAssistantPanel(
         firstUseHold = "held";
       }
       dockLayout.setSuppressed(restoreSuppressed());
-      if (
-        props.minimizeRequestId > 0 &&
-        props.minimizeRequestId !== handledMinimizeRequestId &&
-        props.custodianAvailable &&
-        props.store
-      ) {
-        handledMinimizeRequestId = props.minimizeRequestId;
-        if (
-          firstUseHold !== "held" &&
-          typeof destination === "string" &&
-          props.store.hasRealUserTurn()
-        ) {
-          openDestination("custodian");
-        }
-      }
       if (!available()) {
         dockLayout.hideWithoutPersisting();
       } else {
@@ -174,21 +145,19 @@ export function createAssistantPanel(
 
   function subscribeSources(): void {
     const context = getContext();
-    const store = props.store;
-    if (sources && sources.context === context && sources.store === store) {
+    if (sources && sources.context === context) {
       return;
     }
     sourceStops.forEach((stop) => stop?.());
-    sources = { context, store };
+    sources = { context };
     sourceStops = [
       context?.assistantDock?.attach(owner),
-      context ? subscribePluginHelp(context, refresh) : undefined,
       context?.sessions?.subscribe(() => {
         if (isHomeOpen()) {
           notify();
         }
       }),
-      ...[store, context?.agentSelection, context?.agents, context?.theme, context?.gateway].map(
+      ...[context?.agentSelection, context?.agents, context?.theme, context?.gateway].map(
         (source) => source?.subscribe(refresh),
       ),
     ];
@@ -221,7 +190,6 @@ export function createAssistantPanel(
       stops = [
         listen(document, CHAT_ROUTE_READY_EVENT, refresh),
         listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, refresh),
-        listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
         listen(window, HOME_PANEL_TOGGLE_EVENT, handleToggleRequest),
       ];
       refresh();
@@ -294,8 +262,7 @@ export function createAssistantPanel(
         targetStorageKey(),
         JSON.stringify({
           destination,
-          homeWidth: sidebars.home.width,
-          askWidth: sidebars.custodian.width,
+          homeWidth: sidebar.width,
         }),
       );
     } catch {}
@@ -323,10 +290,7 @@ export function createAssistantPanel(
   }
 
   function availableFor(target: AssistantDestination): boolean {
-    return (
-      typeof target !== "string" ||
-      (target === "home" ? props.homeAvailable : props.custodianAvailable)
-    );
+    return typeof target !== "string" || props.homeAvailable;
   }
 
   function available(): boolean {
@@ -334,9 +298,6 @@ export function createAssistantPanel(
   }
 
   function suppressed(): boolean {
-    if (destination === "custodian") {
-      return props.custodianSuppressed;
-    }
     const context = getContext();
     const sessionPage =
       destination === "home" ? props.pageRouteId === "chat" : isSessionRouteId(props.pageRouteId);
@@ -370,26 +331,13 @@ export function createAssistantPanel(
   }
 
   function restoreSuppressed(): boolean {
-    return (
-      suppressed() ||
-      firstUseHold === "held" ||
-      (destination === "custodian" &&
-        isSettingsTakeover(
-          props.pageRouteId,
-          props.context?.gateway.snapshot.hello?.controlUiTabs,
-          props.context?.router.getState().location,
-          props.context?.basePath,
-        ))
-    );
+    return suppressed() || firstUseHold === "held";
   }
 
   function openSession(
     params: Parameters<AssistantDockOwner["openSession"]>[0],
     activation: object,
   ): void {
-    if (typeof destination === "string") {
-      builtInDestination = destination;
-    }
     const { context, label } = params;
     openDestination({
       params: structuredClone({ ...params, context: context && { title: label, ...context } }),
@@ -510,7 +458,7 @@ export function createAssistantPanel(
     dockLayout.setOpen(open);
     claimInput(open ? "dock" : "page");
     if (!open && typeof destination !== "string") {
-      destination = builtInDestination;
+      destination = "home";
     }
     publishDockState();
     refresh();
@@ -530,7 +478,7 @@ export function createAssistantPanel(
   }
 
   function handleToggleRequest(event: Event): void {
-    const requestedDestination = event.type === HOME_PANEL_TOGGLE_EVENT ? "home" : "custodian";
+    const requestedDestination = "home";
     if (!availableFor(requestedDestination)) {
       return;
     }
@@ -554,9 +502,7 @@ export function createAssistantPanel(
     homeTarget,
     available,
     contentDefined: () => customElements.get("openclaw-assistant-panel-content") !== undefined,
-    shouldLoadContent: () =>
-      (dockLayout.open && (destination !== "home" || homeStarted)) ||
-      (props.custodianAvailable && props.minimizeRequestId > handledMinimizeRequestId),
+    shouldLoadContent: () => dockLayout.open && (destination !== "home" || homeStarted),
     get openSessionKey() {
       return openSessionKey();
     },
@@ -574,9 +520,6 @@ export function createAssistantPanel(
     setOpen,
     toggle,
     handleToggleRequest,
-    acceptStore(store: CustodianSessionStore) {
-      element.store = store;
-    },
     refresh,
     notify,
     attach,

@@ -889,9 +889,6 @@ surfaces:
           - name: "Service auth wiring — Discord config"
             coverageIds: [cli.service-auth-wiring-discord-config]
             description: "Exact coverage for discord config within Service auth wiring."
-          - name: "Service auth wiring — System agent setup"
-            coverageIds: [cli.service-auth-wiring-system-agent-setup]
-            description: "Exact coverage for system agent setup within Service auth wiring."
           - name: Drift and reinstall recovery
             coverageIds: [cli.drift-and-reinstall-recovery]
             description: Operators are given explicit guidance for repairing or reinstalling a broken managed gateway service.
@@ -2477,9 +2474,6 @@ surfaces:
           - name: "Setup/onboarding flows — Discord config"
             coverageIds: [channels.setup-onboarding-flows-discord-config]
             description: "Exact coverage for discord config within Setup/onboarding flows."
-          - name: "Setup/onboarding flows — System agent setup"
-            coverageIds: [channels.setup-onboarding-flows-system-agent-setup]
-            description: "Exact coverage for system agent setup within Setup/onboarding flows."
           - name: Install-on-demand
             coverageIds: [channels.install-on-demand]
             description: Install-on-demand, downloadable, bundled, official external, local, npm, and ClawHub distinctions

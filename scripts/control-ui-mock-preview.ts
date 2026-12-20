@@ -1,8 +1,4 @@
 import type {
-  SystemAgentChatQuestion,
-  SystemAgentChatResult,
-} from "../packages/gateway-protocol/src/index.js";
-import type {
   SessionProcessSummary,
   SessionsProcessesListParams,
   SessionsProcessesListResult,
@@ -11,7 +7,7 @@ import type {
 } from "../packages/gateway-protocol/src/schema/session-processes.js";
 import type { ControlUiMockGateway } from "../ui/src/test-helpers/control-ui-e2e.ts";
 
-function installControlUiPreview(newAgentWelcome: string, processSessionKey: string): void {
+function installControlUiPreview(processSessionKey: string): void {
   const previewWindow = window as Window & {
     __OPENCLAW_NATIVE_CONTROL_AUTH__?: { gatewayUrl: string };
     openclawControlUiE2eGateway?: ControlUiMockGateway;
@@ -147,68 +143,8 @@ function installControlUiPreview(newAgentWelcome: string, processSessionKey: str
     }, 200);
   });
 
-  const sessionTurns = new Map<string, number>();
-  const channelQuestion = {
-    id: "mock-channel-choice",
-    header: "Channel setup",
-    question: "Which channel would you like to work on?",
-    options: [
-      {
-        label: "WhatsApp",
-        reply: "help me connect WhatsApp",
-        description: "Review linking and account status.",
-        recommended: true,
-      },
-      {
-        label: "Telegram",
-        reply: "help me connect Telegram",
-        description: "Review the bot token and delivery status.",
-      },
-      {
-        label: "Discord",
-        reply: "help me connect Discord",
-        description: "Review the bot and server connection.",
-      },
-    ],
-    isOther: true,
-  } satisfies SystemAgentChatQuestion;
-  gateway.setRequestHandler("openclaw.chat", ({ params, respond }) => {
-    const input = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
-    const sessionId =
-      typeof input.sessionId === "string" && input.sessionId.trim()
-        ? input.sessionId
-        : "control-ui-custodian-mock";
-    const message = typeof input.message === "string" ? input.message : undefined;
-    const turn = sessionTurns.get(sessionId) ?? 0;
-    sessionTurns.set(sessionId, turn + 1);
-    const response: SystemAgentChatResult = message
-      ? message.toLowerCase().includes("channel")
-        ? {
-            sessionId,
-            reply: "I can help with that.\n\nChoose a channel to continue.",
-            action: "none",
-            question: channelQuestion,
-          }
-        : {
-            sessionId,
-            reply: `I checked the mock system. Everything looks healthy.\n\nThat was demo turn ${turn}.`,
-            action: "none",
-          }
-      : {
-          sessionId,
-          reply:
-            input.welcomeVariant === "new-agent"
-              ? newAgentWelcome
-              : "Hi — I’m OpenClaw, your system caretaker.\n\nAsk me about setup, channels, or recent changes.",
-          action: "none",
-        };
-    window.setTimeout(() => respond(response), message === undefined ? 0 : 600);
-  });
 }
 
-export function createControlUiPreviewInitScript(
-  newAgentWelcome: string,
-  processSessionKey: string,
-): string {
-  return `(() => { const __name = (target) => target; (${installControlUiPreview.toString()})(${JSON.stringify(newAgentWelcome)}, ${JSON.stringify(processSessionKey)}); })();`;
+export function createControlUiPreviewInitScript(processSessionKey: string): string {
+  return `(() => { const __name = (target) => target; (${installControlUiPreview.toString()})(${JSON.stringify(processSessionKey)}); })();`;
 }

@@ -5,7 +5,6 @@ import {
 import type { ExecApprovalElement } from "../components/exec-approval-solid.tsx";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
-  CUSTODIAN_PANEL_TOGGLE_EVENT,
   DEBUG_OVERLAY_REQUEST_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
   HOME_PANEL_TOGGLE_EVENT,
@@ -61,7 +60,6 @@ export function shellComponentForAction(event: LazyShellEvent): ShellComponent |
       return "shortcuts";
     case SHELL_APPROVALS_OPEN_EVENT:
       return "approvals";
-    case CUSTODIAN_PANEL_TOGGLE_EVENT:
     case HOME_PANEL_TOGGLE_EVENT:
       return undefined;
   }

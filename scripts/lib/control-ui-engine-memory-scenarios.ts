@@ -498,7 +498,6 @@ const routes: Array<{ id: RouteId; ready?: string }> = [
   { id: "terminal", ready: "openclaw-terminal-page .tp-header" },
   { id: "dashboards" },
   { id: "dashboard", ready: "openclaw-chat-page" },
-  { id: "custodian", ready: "openclaw-custodian-page .custodian-surface" },
   { id: "activity", ready: "openclaw-activity-page .content-header" },
   { id: "meetings" },
   { id: "apps" },

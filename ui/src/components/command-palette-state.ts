@@ -54,7 +54,6 @@ export type CommandPaletteProperties = {
   onSelectSession?: (sessionKey: string) => void;
   onSlashCommand?: (command: string) => void;
   desktopAvailable: boolean;
-  custodianAvailable: boolean;
 };
 
 type CatalogLoad = {

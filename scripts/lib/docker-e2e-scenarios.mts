@@ -371,9 +371,6 @@ export const mainLanes: DockerE2eLane[] = [
     stateScenario: "empty",
   }),
   serviceLane("mcp-docker-custody", { stateScenario: "empty" }),
-  lane("system-agent-rescue", {
-    stateScenario: "empty",
-  }),
   serviceLane("cron-mcp-cleanup", { resources: ["npm"], stateScenario: "empty", weight: 3 }),
   npmLane("doctor-switch", {
     stateScenario: "empty",

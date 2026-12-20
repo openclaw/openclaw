@@ -401,7 +401,7 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     margin-top: var(--rail-header-height);
   }
 
-  .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
+  .content:not(.content--chat, .content--workboard, .content--plugin-embed) {
     margin-top: var(--rail-header-height);
     padding-top: max(
       0px,
@@ -497,10 +497,6 @@ div.shell.shell--onboarding {
 
 .shell--settings.shell--mobile-nav {
   --settings-content-block-start-padding: 4px;
-}
-
-.shell--settings:not(.shell--mobile-nav) .content--custodian {
-  padding: 0;
 }
 
 .shell--settings:not(.shell--mobile-nav) .content-header {
@@ -3581,7 +3577,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
 }
 
 .content--chat,
-.content--custodian,
 .content--workboard,
 .content.content--plugin-embed {
   display: flex;
@@ -3598,8 +3593,7 @@ openclaw-tooltip.sidebar-hover-tooltip {
   padding-inline: 0;
 }
 
-.content--chat > :where(:not(:first-child)),
-.content--custodian > :where(:not(:first-child)) {
+.content--chat > :where(:not(:first-child)) {
   margin-top: 0;
 }
 
@@ -3611,7 +3605,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
   text-wrap: balance;
 }
 
-.content--custodian,
 .content.content--plugin-embed {
   padding: 0;
 }
@@ -3627,7 +3620,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content--chat > openclaw-router-outlet,
 .content--workboard > openclaw-router-outlet,
-.content--custodian > openclaw-router-outlet,
 .content.content--systems > openclaw-router-outlet {
   display: contents;
 }

@@ -571,7 +571,7 @@ describe("renderAgents toolbar", () => {
       expect(container.querySelector("#agent-panel")).toBeNull();
       expect(container.textContent).toContain(t("agents.selectSubtitle"));
       const createButton = container.querySelector<HTMLButtonElement>(".agents-create-btn");
-      expect(createButton?.textContent?.trim()).toBe(t("custodian.newAgent"));
+      expect(createButton?.textContent?.trim()).toBe(t("agentChip.createAgent"));
       createButton?.click();
       expect(onCreateAgent).toHaveBeenCalledOnce();
     },

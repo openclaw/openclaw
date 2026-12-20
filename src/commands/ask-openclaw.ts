@@ -65,10 +65,12 @@ export async function runAskOpenClaw(
 
   if (!inference.ok) {
     if (oneShot || opts.onboarding === "after-setup") {
-      return fail(opts, runtime, `OpenClaw requires working inference: ${inference.error}`, {
-        status: inference.status,
-        guidance: "Run `openclaw onboard` to connect and live-test AI first.",
-      });
+      return fail(
+        opts,
+        runtime,
+        `OpenClaw requires working inference: ${inference.error}. Run \`openclaw onboard\` to connect and live-test AI first.`,
+        { status: inference.status },
+      );
     }
     runtime.log("OpenClaw requires working inference. Starting guided AI setup…");
     const { runGuidedOnboarding } = await import("./onboard-guided.js");
@@ -84,18 +86,23 @@ export async function runAskOpenClaw(
   const { resolveAmbientOwnerAgentId } = await import("../agents/agent-scope-config.js");
   const agentId = resolveAmbientOwnerAgentId(await captureRuntimeConfigAsyncReader()());
   const sessionKey = `agent:${agentId}:openclaw-${randomUUID()}`;
-  if (message) {
-    const { agentCliCommand } = await import("./agent-via-gateway.js");
-    await agentCliCommand({ message, agent: agentId, sessionKey, json: opts.json }, runtime);
-    requestExitAfterOneShotOutput(runtime);
-    return;
-  }
   const { launchTui, resolveBareRootLaunchTarget } =
     await import("../cli/run-main-launch-target.js");
   const target = await resolveBareRootLaunchTarget();
   if (target.kind !== "tui") {
-    runtime.error("OpenClaw could not reach a Gateway or a local model. Run `openclaw onboard`.");
-    runtime.exit(1);
+    return fail(
+      opts,
+      runtime,
+      "OpenClaw could not reach a Gateway or a local model. Run `openclaw onboard`.",
+    );
+  }
+  if (message) {
+    const { agentCliCommand } = await import("./agent-via-gateway.js");
+    await agentCliCommand(
+      { message, agent: agentId, sessionKey, json: opts.json, local: target.local || undefined },
+      runtime,
+    );
+    requestExitAfterOneShotOutput(runtime);
     return;
   }
   await launchTui(target, {

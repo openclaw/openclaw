@@ -26,7 +26,6 @@ const SETTINGS_SOURCES = [
   "ui/src/pages/cloud-workers/",
   "ui/src/pages/config/",
   "ui/src/pages/connection/",
-  "ui/src/pages/custodian/",
   "ui/src/pages/debug/",
   "ui/src/pages/device/",
   "ui/src/pages/devices/",

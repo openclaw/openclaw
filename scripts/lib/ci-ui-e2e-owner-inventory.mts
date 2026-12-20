@@ -61,18 +61,6 @@ const pageStyles = {
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
   ],
-  custodian: [
-    "ui/src/styles/chat/composer-surface.css",
-    "ui/src/styles/chat/composer.css",
-    "ui/src/styles/chat/grouped.css",
-    "ui/src/styles/chat/layout.css",
-    "ui/src/styles/chat/message-layout.css",
-    "ui/src/styles/chat/startup-layout.css",
-    "ui/src/styles/chat/text.css",
-    "ui/src/styles/custodian.css",
-    "ui/src/styles/settings-controls.css",
-    "ui/src/styles/settings.css",
-  ],
   dashboards: ["ui/src/styles/dashboards.css"],
   debug: [
     "ui/src/styles/debug-data.css",
@@ -1029,12 +1017,6 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/components/settings-save-indicator.ts"],
   ),
   pageWatch(
-    "ui/src/e2e/custodian-event-nudge.e2e.test.ts",
-    ["chat", "custodian"],
-    ["ui/src/components/option-card.ts"],
-    ["ui/src/styles/option-card.css"],
-  ),
-  pageWatch(
     "ui/src/e2e/dashboards-list-demand.e2e.test.ts",
     ["chat", "dashboards", "new-session"],
     ["ui/src/pages/dashboards/dashboards-page.ts"],
@@ -1107,7 +1089,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   ),
   pageWatch(
     "ui/src/e2e/device-scope-upgrade.e2e.test.ts",
-    ["activity", "chat", "config", "custodian", "new-session"],
+    ["activity", "chat", "config", "new-session"],
     ["ui/src/components/sidebar-attention.ts"],
     ["ui/src/styles/sidebar-attention-floating.css"],
   ),
@@ -1142,8 +1124,8 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   ),
   pageWatch(
     "ui/src/e2e/inference-setup-gate.e2e.test.ts",
-    ["chat", "config", "custodian", "model-providers", "new-session"],
-    ["ui/src/components/assistant-panel-solid.tsx", "ui/src/pages/custodian/custodian-surface.tsx"],
+    ["chat", "config", "model-providers", "new-session"],
+    ["ui/src/components/assistant-panel-solid.tsx"],
     ["ui/src/styles/assistant-panel.css"],
   ),
   pageWatch(
@@ -1239,7 +1221,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   ),
   pageWatch(
     "ui/src/e2e/model-setup-cancel.e2e.test.ts",
-    ["config", "connection", "custodian", "model-setup"],
+    ["config", "connection", "model-setup"],
     ["ui/src/components/modal-dialog.tsx", "ui/src/pages/model-setup/model-setup-page.ts"],
   ),
   pageWatch(
@@ -2062,7 +2044,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   ]),
   pageWatch(
     "ui/src/e2e/workspace-panel-startup.e2e.test.ts",
-    ["custodian", "new-session", "terminal"],
+    ["new-session", "terminal"],
     [
       "ui/src/components/assistant-panel-content-solid.tsx",
       "ui/src/components/assistant-panel-solid.tsx",
