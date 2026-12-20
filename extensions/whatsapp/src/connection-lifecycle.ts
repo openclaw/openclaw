@@ -4,8 +4,8 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   WHATSAPP_CONNECTION_CONTROLLER_CAPABILITY,
   WHATSAPP_CONNECTION_OWNER_PENDING_CAPABILITY,
+  type WhatsAppConnectionControllerHandle,
 } from "./connection-controller-runtime-context.js";
-import type { WhatsAppConnectionController } from "./connection-controller.js";
 import {
   attachTransportActivityListener,
   closeConnectionListener,
@@ -14,6 +14,7 @@ import {
   startConnectionTimers,
   type WhatsAppConnectionOptions,
   type WhatsAppLiveConnection,
+  type WhatsAppLiveController,
   type WhatsAppOpenConnectionParams,
   type WhatsAppSocketCleanup,
 } from "./connection-live.js";
@@ -50,7 +51,7 @@ export class WhatsAppConnectionLifecycle {
 
   constructor(
     private readonly params: WhatsAppConnectionOptions,
-    private readonly controller: WhatsAppConnectionController,
+    private readonly controller: WhatsAppConnectionControllerHandle & WhatsAppLiveController,
     private readonly openedAfterRecentInbound: () => boolean,
   ) {
     this.socketTiming = {

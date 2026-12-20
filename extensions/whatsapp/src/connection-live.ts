@@ -2,7 +2,6 @@ import type { GroupMetadata, WASocket, WAMessageKey, proto } from "baileys";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { WhatsAppConnectionController } from "./connection-controller.js";
 import type { ActiveWebListener, WebListenerCloseReason } from "./inbound/types.js";
 import type { ReconnectPolicy } from "./reconnect.js";
 import { waitForCredsSaveQueueWithTimeout } from "./session.js";
@@ -59,6 +58,12 @@ export type WhatsAppConnectionSnapshot = {
   handledMessages: number;
   reconnectAttempts: number;
   uptimeMs: number;
+};
+
+export type WhatsAppLiveController = {
+  noteTransportActivity(): void;
+  getCurrentSnapshot(connection: WhatsAppLiveConnection): WhatsAppConnectionSnapshot | null;
+  forceClose(reason: WebListenerCloseReason): void;
 };
 
 export type WhatsAppConnectionOptions = {
@@ -161,7 +166,7 @@ export function startConnectionTimers(
   connection: WhatsAppLiveConnection,
   params: WhatsAppConnectionOptions,
   { onHeartbeat, onWatchdogTimeout }: WhatsAppOpenConnectionParams,
-  controller: WhatsAppConnectionController,
+  controller: WhatsAppLiveController,
 ): void {
   if (!params.keepAlive) {
     return;
