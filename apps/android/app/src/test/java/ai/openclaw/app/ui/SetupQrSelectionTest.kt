@@ -677,8 +677,15 @@ class SetupQrSelectionTest {
   }
 
   private fun launchedBrowserLogin(port: Int): ReverseProxyBrowserSessions.Attempt {
-    drainWithMainLooper { withTimeout(5_000) { assertEquals("gateway.example.test" to port, tlsAttempt.await()) } }
-    val intent = checkNotNull(shadowOf(activity).nextStartedActivity)
+    var launched: Intent? = null
+    composeRule.waitUntil(5_000) {
+      if (tlsAttempt.isCompleted) {
+        launched = shadowOf(activity).nextStartedActivity
+      }
+      launched != null
+    }
+    runBlocking { assertEquals("gateway.example.test" to port, tlsAttempt.await()) }
+    val intent = checkNotNull(launched)
     assertEquals(BrowserSignInActivity::class.java.name, intent.component?.className)
     return checkNotNull(owner.attempt(intent.getStringExtra(BrowserSignInActivity.ATTEMPT_ID)))
   }
