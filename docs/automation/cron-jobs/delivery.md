@@ -185,6 +185,8 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 Failure-alert webhook destinations must be HTTP or HTTPS URLs; invalid URLs are rejected on save. A lost response leaves the alert **Unknown**. An HTTP rejection or a failure before sending records **Not delivered** and triggers the in-app fallback notification; Unknown does not. For owner-targeted or `directPolicy: "block"` routes, that fallback stays in-session.
 
+Clearing a failure-alert webhook URL restores the normal alert route unless another webhook URL is inherited. Jobs already saved without a webhook URL also use the normal alert and owner-repair policy.
+
 A model run that finishes with a reply saying the task is blocked is a successful run. It follows normal delivery (`NO_REPLY` suppresses it) and does not count as a failure. Provider failures and execution timeouts do.
 
 **Policy.** A job with a failure route is alerted from its first failure, with a 1-hour cooldown between different failures; the same unresolved failure repeats at most once a day. The route is a resolved failure destination or the primary announce target, and a job created from a conversation always has one. Other jobs stay quiet unless a per-job or global `failureAlert` object activates the policy.
