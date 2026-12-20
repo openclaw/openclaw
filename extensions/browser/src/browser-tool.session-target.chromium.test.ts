@@ -451,5 +451,54 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         server.close();
       }
     }, 90_000);
+
+    it("follows the unowned tab named by an explicit targetId over an earlier focus", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const { server, origin } = await startFixtureServer();
+      try {
+        const sessionA = createTracedTool("session-a", cdpPort);
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const opened = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const tabA = (opened.details as { targetId: string }).targetId;
+        const unownedIds: string[] = [];
+        for (const path of ["u", "v"]) {
+          const before = await listPageTargetIds(cdpPort);
+          await fetch(
+            `http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/${path}`)}`,
+            {
+              method: "PUT",
+            },
+          );
+          const created = (await listPageTargetIds(cdpPort)).find((id) => !before.includes(id));
+          expect(created).toBeTypeOf("string");
+          unownedIds.push(created as string);
+        }
+        const [tabU, tabV] = unownedIds;
+
+        await sessionA.execute("focus-u", { action: "focus", targetId: tabU, profile: PROFILE });
+        await sessionA.execute("nav-v", {
+          action: "navigate",
+          url: `${origin}/v-next`,
+          targetId: tabV,
+          profile: PROFILE,
+        });
+        const navigated = await sessionA.execute("nav-implicit", {
+          action: "navigate",
+          url: `${origin}/v-after`,
+          profile: PROFILE,
+        });
+
+        expect(navigated.details).toMatchObject({ targetId: tabV, url: `${origin}/v-after` });
+        const targets = await listPageTargets(cdpPort);
+        expect(targets.find((target) => target.id === tabU)?.url).toBe(`${origin}/u`);
+        expect(targets.find((target) => target.id === tabA)?.url).toBe(`${origin}/a`);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
   },
 );

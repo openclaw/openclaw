@@ -177,6 +177,46 @@ describe("browser tool tab persistence", () => {
     );
   });
 
+  it("records the explicit target of a page action as the selection", async () => {
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", {
+      action: "navigate",
+      url: "https://example.com/",
+      targetId: "OTHER-TAB",
+    });
+
+    expect(sessionTabRegistryMocks.selectSessionBrowserTab).toHaveBeenCalledWith(
+      expect.objectContaining({ targetId: "OTHER-TAB" }),
+    );
+  });
+
+  it("restores the previous selection when the explicit-target call fails", async () => {
+    sessionTabRegistryMocks.selectedSessionBrowserTab.mockReturnValueOnce("USER-TAB");
+    browserActionsMocks.browserNavigate.mockRejectedValueOnce(new Error("navigation failed"));
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await expect(
+      tool.execute("call-1", {
+        action: "navigate",
+        url: "https://example.com/",
+        targetId: "OTHER-TAB",
+      }),
+    ).rejects.toThrow("navigation failed");
+
+    expect(sessionTabRegistryMocks.selectSessionBrowserTab).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetId: "USER-TAB" }),
+    );
+  });
+
+  it("does not select the target of an explicit close", async () => {
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", { action: "close", targetId: "OTHER-TAB" });
+
+    expect(sessionTabRegistryMocks.selectSessionBrowserTab).not.toHaveBeenCalled();
+  });
+
   it("does not resolve a replaced tab through a label a sibling also uses", async () => {
     sessionTabRegistryMocks.latestSessionBrowserTab.mockResolvedValueOnce({
       targetId: "REPLACED-A",

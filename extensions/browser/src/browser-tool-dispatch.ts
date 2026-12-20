@@ -198,6 +198,16 @@ function usesExistingSessionDriver(context: {
   return route?.status === "resolved" && route.driver === "existing-session";
 }
 
+function readExplicitTargetId(context: {
+  action: string;
+  params: Record<string, unknown>;
+  actRequest?: { targetId?: string };
+}): string | undefined {
+  return normalizeOptionalString(
+    context.action === "act" ? context.actRequest?.targetId : context.params.targetId,
+  );
+}
+
 async function readSessionImplicitTargetId(context: {
   action: string;
   params: Record<string, unknown>;
@@ -223,9 +233,7 @@ async function readSessionImplicitTargetId(context: {
   ) {
     return undefined;
   }
-  const explicit =
-    context.action === "act" ? context.actRequest?.targetId : context.params.targetId;
-  if (normalizeOptionalString(explicit)) {
+  if (readExplicitTargetId(context)) {
     return undefined;
   }
   const selectedTargetId = context.sessionTabs.selected();
@@ -261,7 +269,35 @@ async function readSessionImplicitTargetId(context: {
   throw new BrowserTabNotFoundError({ input: tracked.targetId });
 }
 
-export async function executeBrowserTabAction(context: {
+export async function executeBrowserTabAction(
+  context: Parameters<typeof runBrowserTabAction>[0],
+): Promise<AgentToolResult<unknown>> {
+  const explicitTargetId = readExplicitTargetId(context);
+  if (
+    !explicitTargetId ||
+    context.action === "close" ||
+    !SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) ||
+    context.boundTargetId ||
+    usesExistingSessionDriver(context)
+  ) {
+    return await runBrowserTabAction(context);
+  }
+  const { sessionTabs } = context;
+  const previousSelection = sessionTabs.selected();
+  sessionTabs.select(explicitTargetId);
+  try {
+    return await runBrowserTabAction(context);
+  } catch (err) {
+    if (previousSelection) {
+      sessionTabs.select(previousSelection);
+    } else {
+      sessionTabs.deselect();
+    }
+    throw err;
+  }
+}
+
+async function runBrowserTabAction(context: {
   getConfig?: () => OpenClawConfig;
   action: string;
   actRequest?: Parameters<typeof browserAct>[1];
