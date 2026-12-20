@@ -1,4 +1,3 @@
-// Private MIME keeps stray text and file drags from becoming session actions.
 export const SESSION_DRAG_MIME = "application/x-openclaw-session-key";
 const SIDEBAR_SECTION_DRAG_MIME = "application/x-openclaw-session-group";
 const SIDEBAR_ROUTE_DRAG_MIME = "application/x-openclaw-sidebar-route";
@@ -8,7 +7,6 @@ function createDragHandlers(mime: string, copyMove = false) {
     write: (dataTransfer: DataTransfer, value: string): void => {
       dataTransfer.setData(mime, value);
       if (copyMove) {
-        // Sidebar sessions can move between groups or copy into a chat split pane.
         dataTransfer.setData("text/plain", value);
       }
       dataTransfer.effectAllowed = copyMove ? "copyMove" : "move";

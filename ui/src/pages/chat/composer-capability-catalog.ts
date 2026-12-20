@@ -124,7 +124,6 @@ export class ComposerSkillCatalog {
         }
       });
     this.reads.set(agentId, read);
-    // The menu opens before a renderer observes this admitted read.
     void read.catch(() => undefined);
     this.notify();
   }

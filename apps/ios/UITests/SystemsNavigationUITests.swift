@@ -46,11 +46,6 @@ final class SystemsNavigationUITests: XCTestCase {
 
         let app = XCUIApplication()
         defer { app.terminate() }
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
         app.launchArguments = [
             "--openclaw-reset-onboarding",
             "--openclaw-initial-tab", "chat",
@@ -59,21 +54,10 @@ final class SystemsNavigationUITests: XCTestCase {
             "-sidebar.pinnedPages", "overview,usage,cron,systems",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        app.tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
 
         let showSidebar = app.buttons["RootTabs.Sidebar.Show"]
-        XCTAssertTrue(showSidebar.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(showSidebar.wait(for: \.isHittable, toEqual: true, timeout: 60), app.debugDescription)
         showSidebar.tap()
         let systems = app.buttons["RootTabs.Sidebar.Destination.systems"]
         XCTAssertTrue(systems.waitForExistence(timeout: 10), app.debugDescription)

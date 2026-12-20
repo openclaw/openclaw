@@ -34,6 +34,11 @@ vi.mock("../../version.js", () => ({ VERSION: "2026.9.7" }));
 
 const history = vi.hoisted(() => vi.fn(async () => ({ activeRun: undefined, lastRun: undefined })));
 const install = vi.hoisted(() => vi.fn());
+const registry = vi.hoisted(() => vi.fn());
+vi.mock("../../infra/update-check-package-target.js", async (original) => ({
+  ...(await original<typeof import("../../infra/update-check-package-target.js")>()),
+  fetchNpmPackageTargetStatus: registry,
+}));
 const resolveManager = vi.hoisted(() => vi.fn());
 vi.mock("../../infra/ocm-update-client.js", async (original) => ({
   ...(await original<typeof import("../../infra/ocm-update-client.js")>()),
@@ -66,6 +71,7 @@ beforeEach(async () => {
   campaignOwner = new UpdateCampaignController(lifecycle.scheduler);
   lifecycle.campaign = campaignOwner;
   history.mockClear();
+  registry.mockReset();
   vi.mocked(resolveDevGitCommits).mockReset().mockResolvedValue([]);
   install.mockReset().mockRejectedValue(new Error("discovery unavailable"));
   resolveManager.mockReset().mockResolvedValue(null);
@@ -139,11 +145,13 @@ async function requestStatus(
   getRuntimeConfig: () => OpenClawConfig,
   params: { refreshCheckout?: boolean } = {},
   logGateway?: { warn: ReturnType<typeof vi.fn> },
+  caps?: string[],
 ) {
   const respond = vi.fn();
   await updateStatusHandlers["update.status"]!({
     params,
     respond,
+    client: { connect: { caps } },
     context: { getRuntimeConfig, logGateway },
   } as never);
   return respond;
@@ -170,6 +178,60 @@ function announcePackageCampaign() {
   });
   return target;
 }
+
+it.each([
+  { channel: "stable", tags: ["latest"], version: "2026.9.8", tag: "latest" },
+  { channel: "beta", tags: ["beta", "latest"], version: "2026.9.9-beta.2", tag: "beta" },
+] as const)(
+  "checks $channel npm only on demand when background checks are off",
+  async ({ channel, tags, version, tag }) => {
+    install.mockResolvedValue(installAt("package", "/openclaw", { packageManager: "npm" }));
+    registry.mockImplementation(async ({ target }: { target: string }) => ({
+      version: target === "beta" ? "2026.9.9-beta.2" : "2026.9.8",
+    }));
+    const cfg = makeConfig(channel, false, false);
+    expect((await status(cfg)).updateAvailable).toBeNull();
+    expect(registry).not.toHaveBeenCalled();
+    const checked = await status(cfg, { refreshCheckout: true });
+    expect(checked).toMatchObject({
+      effectiveChannel: channel,
+      updateAvailable: { currentVersion: "2026.9.7", latestVersion: version, channel: tag },
+      schedule: { channel, autoEnabled: false, install: { kind: "package" }, target: { version } },
+    });
+    expect(registry.mock.calls.map(([args]) => args.target)).toEqual(tags);
+    expect((await status(cfg)).updateAvailable).toEqual(checked.updateAvailable);
+    expect(registry).toHaveBeenCalledTimes(tags.length);
+    expect(campaignOwner.getState()).toBeUndefined();
+
+    registry.mockResolvedValue({ version: null, error: "registry unreachable" });
+    const respond = await requestStatus(() => cfg, { refreshCheckout: true });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, unavailable);
+    expect((await status(cfg)).updateAvailable).toEqual(checked.updateAvailable);
+
+    registry.mockResolvedValue({ version: "2026.9.7" });
+    const current = await status(cfg, { refreshCheckout: true });
+    expect(current.updateAvailable).toBeNull();
+    expect(current.schedule.target).toBeUndefined();
+  },
+);
+
+it.each(["held", "applying"])("does not replace a %s package campaign on demand", async (state) => {
+  install.mockResolvedValue(installAt("package", "/openclaw", { packageManager: "npm" }));
+  const target = announcePackageCampaign();
+  if (state === "held") {
+    expect(campaignOwner.hold()).toBe(true);
+  } else {
+    expect(campaignOwner.adopt().status).toBe("adopted");
+  }
+  const campaign = campaignOwner.getState();
+  const schedule = getUpdateSchedule();
+  registry.mockResolvedValue({ version: "2026.9.8" });
+  const result = await status(makeConfig("stable", true), { refreshCheckout: true });
+  expect(result.updateAvailable?.latestVersion).toBe("2026.9.8");
+  expect(result.schedule).toMatchObject({ campaign, target });
+  expect(campaignOwner.getState()).toBe(campaign);
+  expect(getUpdateSchedule()).toBe(schedule);
+});
 
 it("preserves a live campaign while hydrating disabled policy", async () => {
   campaignOwner.announce({
@@ -338,6 +400,68 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(result).toEqual({ sentinel: null, updateAvailable: null });
   expect(getUpdateSchedule()).toBeNull();
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
+});
+
+it("serves a cached host install to capable clients and rediscovers it on refresh", async () => {
+  const host = { kind: "host", owner: createMacosAppInstallOwner() } as const;
+  cache({ channel: "stable", autoEnabled: false, install: host });
+  const config = makeConfig(null, true, false);
+  expect((await status(config)).schedule).toEqual({ channel: "stable", autoEnabled: false });
+  for (const channel of ["stable", "beta"] as const) {
+    const cfg = channel === "stable" ? config : makeConfig(channel, true);
+    const respond = await requestStatus(() => cfg, {}, undefined, ["update-host-install"]);
+    expectPartialReply(respond, { schedule: { channel, autoEnabled: false, install: host } });
+  }
+  expect(install).not.toHaveBeenCalled();
+  install.mockResolvedValue(immutableInstall(baseImmutable));
+  const adopted = await requestStatus(
+    () => makeConfig("dev", true),
+    { refreshCheckout: true },
+    undefined,
+    ["update-host-install"],
+  );
+  expect(adopted.mock.calls[0]?.[1].schedule.install).toEqual({
+    kind: "immutable",
+    immutable: baseImmutable,
+  });
+  expect(install).toHaveBeenCalledWith(true, expect.any(AbortSignal));
+  expect(registry).not.toHaveBeenCalled();
+});
+
+it("rediscovers an initialized host install on a default-channel refresh", async () => {
+  const owner = {
+    schemaVersion: 1,
+    owner: "immutable-deployer",
+    displayName: "Immutable deployer",
+    updateHint: "Run openclaw update adopt-immutable.",
+  } as const;
+  install.mockResolvedValue(installAt("host", baseImmutable.currentPath, { installOwner: owner }));
+  await lifecycle.initialize();
+  const before = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
+  expect(before.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner });
+
+  const renamed = { ...owner, updateHint: "Ask the deployer to adopt this release." };
+  install.mockResolvedValue(
+    installAt("host", baseImmutable.currentPath, { installOwner: renamed }),
+  );
+  const refreshed = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
+    "update-host-install",
+  ]);
+  expect(refreshed.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner: renamed });
+  const reread = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
+  expect(reread.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner: renamed });
+
+  install.mockResolvedValue(immutableInstall(baseImmutable));
+  const adopted = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
+    "update-host-install",
+  ]);
+
+  expect(adopted.mock.calls[0]?.[1].schedule.install).toEqual({
+    kind: "immutable",
+    immutable: baseImmutable,
+  });
+  expect(install).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
+  expect(registry).not.toHaveBeenCalled();
 });
 
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {

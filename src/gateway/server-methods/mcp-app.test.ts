@@ -24,7 +24,8 @@ vi.mock("../../agents/agent-bundle-mcp-runtime-config.js", () => ({
 vi.mock("../session-row-projection-access.js", () => ({
   getSessionRowProjection: mocks.getSessionRowProjection,
 }));
-vi.mock("../session-resource-tool-policy.js", () => ({
+vi.mock("../session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: mocks.resolveSessionResourceToolPolicy,
 }));
 vi.mock("../mcp-app-tool-approval.js", () => ({
@@ -75,7 +76,8 @@ import { makeClient } from "../server-broadcast.test-helpers.js";
 import type { RemoteControlUiIngressContext } from "../server/client-identity-types.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { mcpAppHandlers } from "./mcp-app.js";
-import { runtime } from "./mcp-app.test-support.js";
+import { appCatalog, runtime } from "./mcp-app.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 const view = {
   requesterId: undefined as string | undefined,
@@ -124,7 +126,10 @@ async function invoke(
   const respond = vi.fn();
   const cfg = {
     ...config,
-    mcp: { apps: { enabled: mcpAppsEnabled, sandboxOrigin: "https://apps.example.com" } },
+    mcp: {
+      servers: policyServer ? { demo: policyServer } : {},
+      apps: { enabled: mcpAppsEnabled, sandboxOrigin: "https://apps.example.com" },
+    },
   };
   await expectDefined(
     mcpAppHandlers[method],
@@ -325,6 +330,7 @@ describe("MCP App gateway bridge", () => {
       .mockReset()
       .mockImplementation(async (request) => request.assertCurrent());
     view.requesterId = undefined;
+    view.serverName = "demo";
     view.prepareToolCall = undefined;
     mocks.scopedRead.mockReset().mockReturnValue(undefined);
     view.requestCount = 0;
@@ -416,6 +422,117 @@ describe("MCP App gateway bridge", () => {
     expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["mcp.app.readResource", "resources_read", "readResource"],
+    ["mcp.app.listResources", "resources_list", "listResources"],
+    ["mcp.app.listResourceTemplates", "resources_list", "listResourceTemplates"],
+  ] as const)(
+    "applies conversation operation policy before %s reaches the server",
+    async (method, operation, upstream) => {
+      const active = runtime();
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      mocks.loadSessionMcpConfig.mockClear();
+      const params = { uri: "fixture://private" };
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
+      expect(active[upstream]).toHaveBeenCalledOnce();
+      active[upstream].mockClear();
+      policyEntry.toolOverrides = { mcpToolsDeny: { demo: [operation] } };
+      const denied = await invoke(method, params);
+      expect(denied.mock.calls[0]?.[0]).toBe(false);
+      expect(denied.mock.calls[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
+      expect(denied.mock.calls[0]?.[2]?.message).toContain("Ask a Gateway admin");
+      expect(active[upstream]).not.toHaveBeenCalled();
+      expect(mocks.loadSessionMcpConfig).not.toHaveBeenCalled();
+      expect((await invoke("mcp.app.view")).mock.calls[0]?.[0]).toBe(true);
+      policyEntry.toolOverrides = undefined;
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
+      expect(active[upstream]).toHaveBeenCalledOnce();
+      expect(mocks.loadSessionMcpConfig).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["mcp.app.readResource", "resources_read", "readResource"],
+    ["mcp.app.listResources", "resources_list", "listResources"],
+    ["mcp.app.listResourceTemplates", "resources_list", "listResourceTemplates"],
+  ] as const)(
+    "restores %s for a view opened under a denial",
+    async (method, operation, upstream) => {
+      const active = runtime();
+      active.peekCatalog().servers.demo!.deniedToolNames = [operation];
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      policyEntry.toolOverrides = { mcpToolsDeny: { demo: [operation] } };
+      const params = { uri: "fixture://private" };
+      expect((await invoke("mcp.app.view")).mock.calls[0]?.[0]).toBe(true);
+      const denied = await invoke(method, params);
+      expect(denied.mock.calls[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
+      expect(active[upstream]).not.toHaveBeenCalled();
+      policyEntry.toolOverrides = undefined;
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
+      expect(active[upstream]).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("applies current server and effective agent policy to App resources", async () => {
+    const active = runtime();
+    mocks.peekSessionMcpRuntime.mockReturnValue(active);
+    policyServer = { command: "demo", toolFilter: { exclude: ["resources_read"] } };
+    expect(
+      (await invoke("mcp.app.readResource", { uri: "fixture://private" })).mock.calls[0]?.[0],
+    ).toBe(false);
+    policyServer = { command: "demo" };
+    const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+      "../session-resource-tool-policy.js",
+    );
+    mocks.resolveSessionResourceToolPolicy.mockImplementation(
+      policy.resolveSessionResourceToolPolicy,
+    );
+    const denied = await invoke(
+      "mcp.app.readResource",
+      { uri: "fixture://private" },
+      {
+        config: {
+          agents: {
+            entries: { main: { tools: { profile: "full", deny: ["demo__resources_read"] } } },
+          },
+        },
+      },
+    );
+    expect(denied.mock.calls[0]?.[0]).toBe(false);
+    expect(active.readResource).not.toHaveBeenCalled();
+  });
+
+  it("uses canonical native resource names in conversation allowlists", async () => {
+    policyServer = undefined;
+    view.serverName = "1docs";
+    const catalog = appCatalog("1docs", [], { safeServerName: "mcp-1docs", resources: {} });
+    const active = { ...runtime(), assertOwnerCurrent: vi.fn() };
+    active.getCatalog.mockResolvedValue(catalog);
+    active.peekCatalog.mockReturnValue(catalog);
+    mocks.peekSessionMcpRuntime.mockReturnValue(active);
+    const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+      "../session-resource-tool-policy.js",
+    );
+    mocks.resolveSessionResourceToolPolicy.mockImplementation(
+      policy.resolveSessionResourceToolPolicy,
+    );
+    const params = { uri: "fixture://native" };
+    const config = {
+      agents: {
+        entries: { main: { tools: { profile: "full", allow: ["mcp-1docs__resources_read"] } } },
+      },
+    };
+    expect((await invoke("mcp.app.readResource", params, { config })).mock.calls[0]?.[0]).toBe(
+      true,
+    );
+    expect(active.readResource).toHaveBeenCalledWith("1docs", "fixture://native");
+    active.readResource.mockClear();
+    config.agents.entries.main.tools.allow = ["1docs__resources_read"];
+    const denied = await invoke("mcp.app.readResource", params, { config });
+    expect(denied.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
+    expect(active.readResource).not.toHaveBeenCalled();
+  });
+
   it("requires approval for inventory proven by a live native plugin owner", async () => {
     policyServer = undefined;
     policyEntry.permissionMode = "full";
@@ -427,6 +544,10 @@ describe("MCP App gateway bridge", () => {
     expect(mocks.requestMcpAppToolApproval).toHaveBeenCalledOnce();
     expect(active.assertOwnerCurrent).toHaveBeenCalled();
     expect(active.callTool).toHaveBeenCalledOnce();
+    expect(
+      (await invoke("mcp.app.readResource", { uri: "fixture://native" })).mock.calls[0]?.[0],
+    ).toBe(true);
+    expect(active.readResource).toHaveBeenCalledWith("demo", "fixture://native");
   });
 
   it("checks current server filters before requesting approval", async () => {
@@ -441,6 +562,21 @@ describe("MCP App gateway bridge", () => {
     expect(response.mock.calls[0]?.[0]).toBe(false);
     expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
     expect(active.callTool).not.toHaveBeenCalled();
+  });
+
+  it("uses verified native ownership for resource policy without Gateway or plugin metadata", async () => {
+    policyServer = undefined;
+    const active = { ...runtime(), assertOwnerCurrent: vi.fn() };
+    mocks.peekSessionMcpRuntime.mockReturnValue(active);
+    const params = { uri: "fixture://hosted-app" };
+    expect((await invoke("mcp.app.readResource", params)).mock.calls[0]?.[0]).toBe(true);
+    expect(active.readResource).toHaveBeenCalledOnce();
+    active.readResource.mockClear();
+    policyEntry.toolOverrides = { mcpToolsDeny: { demo: ["resources_read"] } };
+    const denied = await invoke("mcp.app.readResource", params);
+    expect(denied.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
+    expect(active.readResource).not.toHaveBeenCalled();
+    expect(active.assertOwnerCurrent).toHaveBeenCalled();
   });
 
   it("retains a preparation guard and checks it before upstream tool effects", async () => {
@@ -478,14 +614,10 @@ describe("MCP App gateway bridge", () => {
       { sessionKey: "global" },
       { config: explicitOwners },
     );
-    expect(missing).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("agent"),
-      }),
-    );
+    expectRpcError(missing, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("agent"),
+    });
 
     await invoke(
       "mcp.app.view",

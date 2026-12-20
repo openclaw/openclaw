@@ -79,7 +79,6 @@ async function deliver(
 }
 
 beforeEach(() => {
-  // These cases cover completion parsing and settlement; the source-reader contract has its own real-file regression.
   vi.spyOn(replyMediaPaths, "createReplyMediaPathNormalizer").mockImplementation(
     () => async (payload) => payload,
   );

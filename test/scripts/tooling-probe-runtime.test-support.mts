@@ -1,4 +1,3 @@
-// Script main guards require their original module boundaries in the prepared graph.
 export const toolingProbeRuntimeEntrypoints = {
   buildAll: {
     currentModuleUrl: import.meta.url,

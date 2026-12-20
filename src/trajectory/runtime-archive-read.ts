@@ -1,19 +1,33 @@
 import {
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSet,
 } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { assertSqliteJsonlReadBudget } from "../infra/sqlite-jsonl-budget.js";
+import { readSqliteTextEncoding } from "../infra/sqlite-schema-admission.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { TRAJECTORY_RUNTIME_FILE_MAX_BYTES } from "./paths.js";
 import { readTrajectoryArchiveStatusInDatabase } from "./runtime-archive.sqlite.js";
+import { scanTrajectoryLogs, trajectoryLogRuns } from "./runtime-log-store.js";
+import {
+  hasTrajectoryLog,
+  readLogRecord,
+  visitTrajectoryLog,
+  type LogRecord,
+  type TrajectoryLogRange,
+  trajectoryLogPath,
+} from "./runtime-log.js";
 import { readTrajectoryPayload } from "./runtime-payload.js";
 
 export type TrajectoryArchiveRun = {
+  logRange?: TrajectoryLogRange;
   agentId: string;
   cursor: number;
   sessionId: string;
@@ -135,15 +149,22 @@ export async function listTrajectoryArchiveRuns(
             throw new Error("Trajectory archive reads require SQLite.");
           }
           const status = readTrajectoryArchiveStatusInDatabase(db, Date.now());
-          const rows = status.backfillComplete
-            ? executeSqliteQuerySync(
-                db,
-                indexedArchiveRuns(db, Math.max(after, status.acknowledgedThrough))
-                  .orderBy("archive_cursor")
-                  .limit(limit),
-              ).rows
-            : [];
-          return { ...status, runs: rows.map((row) => readDescriptor(db, agentId, row)) };
+          const runs: TrajectoryArchiveRun[] = [];
+          if (status.backfillComplete) {
+            const query = indexedArchiveRuns(
+              db,
+              Math.max(after, status.acknowledgedThrough),
+            ).orderBy("archive_cursor");
+            for (const row of iterateSqliteQuerySync(db, query)) {
+              if (!hasTrajectoryLog(path, row.sessionId)) {
+                runs.push(readDescriptor(db, agentId, row));
+                if (runs.length === limit) {
+                  break;
+                }
+              }
+            }
+          }
+          return { status: { ...status, runs }, encoding: readSqliteTextEncoding(db) };
         },
         { databaseLabel: path, operationLabel: "trajectory archive list" },
       ),
@@ -154,15 +175,99 @@ export async function listTrajectoryArchiveRuns(
       "Trajectory archive database is unavailable; open or upgrade the agent database with its Gateway.",
     );
   }
-  return result.value;
+  const { status, encoding } = result.value;
+  const lower = Math.max(after, status.acknowledgedThrough);
+  if (!status.backfillComplete || lower >= status.registeredThrough) {
+    return status;
+  }
+  const logged = await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input), encoding, {
+    after: lower,
+    through: status.registeredThrough,
+  });
+  if (!logged.length) {
+    return status;
+  }
+  const owners = withOpenClawAgentDatabaseReadOnly(
+    ({ db }) =>
+      new Map(
+        executeSqliteQuerySync(
+          db,
+          archiveDb(db)
+            .selectFrom("session_windows")
+            .select(["session_id", "session_key"])
+            .where(
+              "session_id",
+              "in",
+              sqliteStringSet([...new Set(logged.map((row) => row.sessionId))]),
+            ),
+        ).rows.map((row) => [row.session_id, row.session_key]),
+      ),
+    input,
+  );
+  if (!owners.found) {
+    throw new Error("Trajectory archive database is unavailable");
+  }
+  const runs = new Map(status.runs.map((run) => [run.cursor, run]));
+  for (const row of logged) {
+    const { runId, cursor, completedAtMs } = row;
+    const sessionKey = owners.value.get(row.sessionId);
+    if (
+      runId !== null &&
+      cursor !== undefined &&
+      sessionKey !== undefined &&
+      completedAtMs !== undefined
+    ) {
+      runs.set(cursor, {
+        ...row,
+        sessionKey,
+        runId,
+        cursor,
+        completedAtMs,
+        agentId: input.agentId,
+      });
+    }
+  }
+  return {
+    ...status,
+    runs: [...runs.values()].toSorted((a, b) => a.cursor - b.cursor).slice(0, limit),
+  };
 }
 
 export async function readTrajectoryArchiveRun(
-  input: OpenClawAgentDatabaseOptions & { cursor: number },
+  input: OpenClawAgentDatabaseOptions & {
+    cursor: number;
+    sessionId?: string;
+    runId?: string;
+    logRange?: TrajectoryLogRange;
+  },
 ) {
   if (!Number.isSafeInteger(input.cursor) || input.cursor < 1) {
     throw new Error("Invalid trajectory archive cursor.");
   }
+  const candidate =
+    input.sessionId && input.runId
+      ? { sessionId: input.sessionId, runId: input.runId, logRange: input.logRange }
+      : (
+          await listTrajectoryArchiveRuns({ ...input, after: input.cursor - 1, limit: 1 })
+        ).runs.find((run) => run.cursor === input.cursor);
+  const records: LogRecord[] = [];
+  let bytes = -1;
+  const selected = new Set<string | null>(candidate ? [candidate.runId] : []);
+  const log =
+    candidate &&
+    (await visitTrajectoryLog(
+      trajectoryLogPath(resolveOpenClawAgentSqlitePath(input), candidate.sessionId),
+      (_, record) => {
+        if (selected.has(record.runId)) {
+          bytes += record.bytes;
+          if (bytes > TRAJECTORY_RUNTIME_FILE_MAX_BYTES) {
+            throw new Error("Trajectory archive run is too large to export");
+          }
+          records.push(record);
+        }
+      },
+      candidate.logRange,
+    ));
   const result = withOpenClawAgentDatabaseReadOnly(
     ({ db, path, agentId }) =>
       runSqliteReadSnapshotSync(
@@ -172,8 +277,44 @@ export async function readTrajectoryArchiveRun(
             throw new Error("Trajectory archive reads require SQLite.");
           }
           const status = readTrajectoryArchiveStatusInDatabase(db, Date.now());
-          if (!status.backfillComplete || input.cursor <= status.acknowledgedThrough) {
+          if (
+            !status.backfillComplete ||
+            input.cursor <= status.acknowledgedThrough ||
+            input.cursor > status.registeredThrough
+          ) {
             return null;
+          }
+          if (log) {
+            const row = trajectoryLogRuns({ ...log, records }).find(
+              (item) => item.cursor === input.cursor,
+            );
+            if (!row || row.runId === null || row.completedAtMs === undefined) {
+              return null;
+            }
+            const owner = executeSqliteQueryTakeFirstSync(
+              db,
+              archiveDb(db)
+                .selectFrom("session_windows")
+                .select("session_key")
+                .where("session_id", "=", row.sessionId),
+            );
+            if (!owner) {
+              return null;
+            }
+            const lines = records.map(readLogRecord);
+            const run: TrajectoryArchiveRun = {
+              sessionKey: owner.session_key,
+              ...row,
+              logicalBytes:
+                readSqliteTextEncoding(db) === "UTF-8"
+                  ? row.logicalBytes
+                  : lines.reduce((sum, line) => sum + line.length * 2 + 1, 0),
+              agentId: input.agentId,
+              runId: row.runId,
+              cursor: input.cursor,
+              completedAtMs: row.completedAtMs,
+            };
+            return { run, lines };
           }
           const row = executeSqliteQueryTakeFirstSync(
             db,
@@ -183,7 +324,7 @@ export async function readTrajectoryArchiveRun(
               input.cursor,
             ),
           );
-          if (!row) {
+          if (!row || hasTrajectoryLog(path, row.sessionId)) {
             return null;
           }
           const run = readDescriptor(db, agentId, row);

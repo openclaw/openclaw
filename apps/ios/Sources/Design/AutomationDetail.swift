@@ -2,8 +2,8 @@ import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
-/// Status first, then what the automation does, then what it did. Run now, Pause and the
-/// overflow menu stay in a glass bar at the bottom.
+/// The name and one status fact in the top bar, then what the automation does, then what it did. Run now, Pause
+/// and the overflow menu stay in a glass bar at the bottom.
 struct AutomationDetail: View {
     let gateway: AutomationGateway
     let id: String
@@ -18,13 +18,11 @@ struct AutomationDetail: View {
     @State private var busy = false
     @State private var message: String?
     @State private var errorText: String?
-    @State private var titleScrolledAway = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         List {
             if let job {
-                self.header(job)
                 if let key = job.instructionsKey, let text = job.payload[key]?.stringValue?.trimmedNonEmpty {
                     Section {
                         AutomationInstructions(text: text)
@@ -61,21 +59,11 @@ struct AutomationDetail: View {
         .listSectionSpacing(20)
         .contentMargins(.top, 4, for: .scrollContent)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 56 } action: {
-            self.titleScrolledAway = $1
-        }
+        .navigationTitle(Text(verbatim: self.job?.title ?? ""))
+        .modifier(AutomationSubtitle(text: self.message ?? self.job.flatMap { Self.status($0) }))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             OpenClawSheetCloseItem { self.dismiss() }
-            if let job {
-                // The big title scrolls away; a small one takes its place, as in a native large title.
-                ToolbarItem(placement: .principal) {
-                    Text(verbatim: job.title).font(OpenClawType.headline).lineLimit(1)
-                        .opacity(self.titleScrolledAway ? 1 : 0)
-                        .animation(.easeOut(duration: 0.15), value: self.titleScrolledAway)
-                        .accessibilityHidden(!self.titleScrolledAway)
-                }
-            }
             if let job, self.gateway.canManage { ToolbarItem(placement: .primaryAction) {
                 Button { self.editing = job } label: { Text("Edit").font(OpenClawType.headline) }
                     .disabled(self.busy || job.configRevision == nil)
@@ -121,21 +109,6 @@ struct AutomationDetail: View {
     }
 
     // MARK: - Sections
-
-    private func header(_ job: AutomationGateway.Definition) -> some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: job.title).font(OpenClawType.title3SemiBold).lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                AutomationStatusLine(job: job)
-                if let message {
-                    Text(verbatim: message).font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.textSecondary)
-                }
-            }
-            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-            .listRowBackground(Color.clear)
-        }
-    }
 
     private func recentRuns(_ job: AutomationGateway.Definition) -> some View {
         Section {
@@ -200,6 +173,14 @@ struct AutomationDetail: View {
 
     // MARK: - Values
 
+    nonisolated static func status(_ job: AutomationGateway.Definition, now: Date = .now) -> String? {
+        if job.state?.runningAtMs != nil { return String(localized: "Running now") }
+        if !job.enabled { return String(localized: "Paused") }
+        return job.state?.nextRunAtMs.map {
+            AutomationRunFormat.nextRun(Date(timeIntervalSince1970: Double($0) / 1000), now: now)
+        }
+    }
+
     static func runIn(_ target: String) -> String {
         switch target {
         case "isolated": String(localized: "New chat each run")
@@ -263,14 +244,20 @@ struct AutomationDetail: View {
                 AutomationGateway.RunResult.self,
                 "cron.run",
                 ["id": .init(job.id), "mode": .init("force")])
-            if result.enqueued == true {
-                self.message = String(localized: "Run queued.")
+            let feedback = if result.enqueued == true {
+                String(localized: "Run queued.")
             } else if result.ran == true {
-                self.message = String(localized: "Run started.")
+                String(localized: "Run started.")
+            } else if result.reason == "already-running" {
+                String(localized: "This automation is already running.")
             } else {
-                self.message = result
-                    .reason == "already-running" ? String(localized: "This automation is already running.") :
-                    String(localized: "Run didn’t start.")
+                String(localized: "Run didn’t start.")
+            }
+            self.message = feedback
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                guard self.message == feedback else { return }
+                self.reload()
             }
         }
     }
@@ -288,51 +275,15 @@ struct AutomationDetail: View {
 
 // MARK: - Pieces
 
-/// "● Active · Next run Monday, 9:00 AM". Amber only when the last run failed.
-private struct AutomationStatusLine: View {
-    let job: AutomationGateway.Definition
+private struct AutomationSubtitle: ViewModifier {
+    let text: String?
 
-    var body: some View {
-        let state = self.job.state
-        let failed = state?.lastRunStatus == "error"
-        HStack(spacing: 6) {
-            if state?.runningAtMs != nil {
-                ProgressView().controlSize(.mini)
-            } else {
-                Circle().fill(self.dot(failed: failed)).frame(width: 8, height: 8)
-            }
-            Text(self.line(failed: failed)).lineLimit(1)
+    func body(content: Content) -> some View {
+        if let text {
+            content.navigationSubtitle(Text(verbatim: text))
+        } else {
+            content
         }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func dot(failed: Bool) -> Color {
-        guard self.job.enabled else { return OpenClawBrand.textTertiary }
-        return failed ? OpenClawBrand.warn : Color(uiColor: .systemGreen)
-    }
-
-    private func line(failed: Bool) -> AttributedString {
-        var title = AttributedString(self.title(failed: failed))
-        title.font = OpenClawType.subheadSemiBold
-        title.foregroundColor = failed && self.job.enabled ? OpenClawBrand.warn : Color.primary
-        guard let detail else { return title }
-        var rest = AttributedString("  ·  " + detail)
-        rest.font = OpenClawType.subhead
-        rest.foregroundColor = OpenClawBrand.textSecondary
-        return title + rest
-    }
-
-    private func title(failed: Bool) -> String {
-        if self.job.state?.runningAtMs != nil { return String(localized: "Running now") }
-        if !self.job.enabled { return String(localized: "Paused") }
-        return failed ? String(localized: "Last run failed") : String(localized: "Active")
-    }
-
-    private var detail: String? {
-        guard self.job.state?.runningAtMs == nil else { return nil }
-        guard self.job.enabled else { return String(localized: "No upcoming runs") }
-        guard let next = self.job.state?.nextRunAtMs else { return nil }
-        return AutomationRunFormat.nextRun(Date(timeIntervalSince1970: Double(next) / 1000))
     }
 }
 
@@ -482,6 +433,11 @@ enum AutomationRunFormat {
         return Duration.seconds(seconds).formatted(.units(allowed: allowed, width: .narrow).locale(locale))
     }
 
+    static func outcome(_ entry: AutomationGateway.Runs.Entry) -> String {
+        let word = self.statusWord(entry.status) ?? String(localized: "Completed")
+        return word + " · " + self.when(entry.date)
+    }
+
     static func statusWord(_ status: String?) -> String? {
         switch status {
         case "ok": nil
@@ -512,16 +468,6 @@ private struct AutomationRunDetail: View {
 
     var body: some View {
         List {
-            Section {
-                VStack(spacing: 8) {
-                    AutomationRunGlyph(status: self.entry.status).font(OpenClawType.title1)
-                    Text(verbatim: AutomationRunFormat.statusWord(self.entry.status) ?? String(localized: "Completed"))
-                        .font(OpenClawType.title3SemiBold)
-                    Text(verbatim: AutomationRunFormat.when(self.entry.date)).font(OpenClawType.subhead)
-                        .foregroundStyle(OpenClawBrand.textSecondary)
-                }
-                .frame(maxWidth: .infinity).listRowBackground(Color.clear)
-            }
             if let text = (self.entry.error ?? self.entry.summary)?.trimmedNonEmpty {
                 Section {
                     Text(verbatim: text).font(OpenClawType.body).textSelection(.enabled)
@@ -541,7 +487,9 @@ private struct AutomationRunDetail: View {
             }
             .font(OpenClawType.body)
         }
-        .navigationTitle(Text("Run")).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(Text("Run"))
+        .navigationSubtitle(Text(verbatim: AutomationRunFormat.outcome(self.entry)))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

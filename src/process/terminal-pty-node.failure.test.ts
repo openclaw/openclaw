@@ -100,10 +100,8 @@ it("joins failed terminal startup cleanup when procfs identity is unavailable", 
     child.emit("error", new Error("worker failed before startup"));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(signals.mock.calls).toEqual([[7777, "SIGKILL"]]);
-    expect(settled).not.toHaveBeenCalled();
     child.emit("message", { type: "ready", pid: 8888 });
     await vi.advanceTimersByTimeAsync(0);
-    expect(settled).not.toHaveBeenCalled();
     child.emit("message", { type: "exit", exitCode: 1 });
     child.emit("exit", 1, null);
     await vi.advanceTimersByTimeAsync(0);

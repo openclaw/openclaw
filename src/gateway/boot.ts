@@ -1,4 +1,3 @@
-// Runs per-workspace boot checks in a run-owned temporary session.
 import crypto from "node:crypto";
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
@@ -24,6 +23,8 @@ import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { type RuntimeEnv, defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { clearBootEchoContextForSession, setBootEchoContextForSession } from "./boot-echo-guard.js";
 
 function generateBootSessionId(): string {
@@ -70,9 +71,6 @@ async function loadBootFile(
 ): Promise<{ content: string; status: "ok" } | { status: "missing" | "empty" }> {
   const bootPath = path.join(workspaceDir, BOOT_FILENAME);
 
-  // Sandboxed turns receive only workspace-contained sources. Trusted host
-  // turns retain their existing external-link support. Both paths keep the
-  // bounded read and treat disappearance as missing.
   let buffer: Buffer;
   try {
     if (sandboxed) {
@@ -81,7 +79,6 @@ async function loadBootFile(
         rootPath: workspaceDir,
         boundaryLabel: "workspace root",
         symlinks: "follow-within-root",
-        // A hardlink's bytes are already readable through the workspace mount.
         rejectHardlinks: false,
       });
       if (!opened.ok) {
@@ -114,7 +111,6 @@ async function loadBootFile(
   return content ? { status: "ok", content } : { status: "empty" };
 }
 
-/** Result of attempting to run a workspace BOOT.md check. */
 export async function runBootOnce(params: {
   cfg: OpenClawConfig;
   deps: CliDeps;
@@ -135,8 +131,6 @@ export async function runBootOnce(params: {
     : resolveMainSessionKey(params.cfg);
   const sessionId = generateBootSessionId();
   const agentId = resolveAgentIdFromSessionKey(mainSessionKey);
-  // A run-owned key avoids rebinding a retained boot session, which would reject
-  // admission or discard its collaboration state when the session ID rotates.
   const sessionKey = `agent:${agentId}:boot:${sessionId}`;
   const { sandboxed } = resolvePreparedSandboxRuntimeStatus({
     cfg: params.cfg,
@@ -157,12 +151,19 @@ export async function runBootOnce(params: {
     return { status: "skipped", reason: result.status };
   }
 
+  try {
+    const signal = getAsyncWorkSignal();
+    await waitForAgentDatabasePreparation(agentId, { signal });
+    signal?.throwIfAborted();
+  } catch (err) {
+    return { status: "failed", reason: formatErrorMessage(err) };
+  }
+
   const bootPrompt = buildBootPrompt(result.content);
   const storePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
   let ownedSessionId = sessionId;
   let agentFailure: string | undefined;
   let cleanupFailure: string | undefined;
-  // Message tools use this exact run key to suppress unwrapped BOOT.md echoes.
   setBootEchoContextForSession(sessionKey, bootPrompt.echoContext);
   try {
     await agentCommandFromSystem(
@@ -189,7 +190,6 @@ export async function runBootOnce(params: {
       await applySessionEntryLifecycleMutation({
         agentId,
         storePath,
-        // Follow committed run rotations, but preserve an operator's replacement.
         removals: [
           { sessionKey, expectedSessionId: ownedSessionId, archiveRemovedTranscript: false },
         ],

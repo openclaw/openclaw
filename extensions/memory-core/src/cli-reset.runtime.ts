@@ -24,7 +24,6 @@ import {
 } from "./memory/manager-db.js";
 
 export async function runMemoryReset(opts: MemoryResetCommandOptions): Promise<void> {
-  // Reset needs no embedding provider or credentials, including when search is disabled.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const agentIds = resolveMemoryAgentIds(cfg, opts.agent);
   const slotOwner = resolveForeignMemorySlotOwner(cfg);
@@ -69,7 +68,6 @@ export async function runMemoryReset(opts: MemoryResetCommandOptions): Promise<v
     const extensionPath =
       resolveAgentConfig(cfg, agentId)?.memory?.search?.store?.vector?.extensionPath ??
       cfg.memory?.search?.store?.vector?.extensionPath;
-    // Validate only: normal manager opens may repair unrelated session schema.
     const db = openMemoryDatabaseAtPath(dbPath, true);
     try {
       assertOpenClawAgentDatabaseForMaintenance(db, { agentId, pathname: dbPath });

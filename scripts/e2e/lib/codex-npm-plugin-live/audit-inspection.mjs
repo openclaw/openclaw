@@ -1,4 +1,3 @@
-// Inspect the package Gateway's public audit surface after direct-local Codex turns.
 import assert from "node:assert/strict";
 
 const HMAC_REF = /^hmac-sha256:v1:[a-f0-9]{32}:[a-f0-9]{64}$/u;

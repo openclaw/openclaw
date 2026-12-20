@@ -23,7 +23,6 @@ export default defineToolPlugin({
       ...llmTaskToolDefinition,
       optional: true,
       factory: ({ api }) => {
-        // Tool catalog and registration need only metadata; model/schema runtimes load on first use.
         const loadTool = createLazyRuntimeModule(() =>
           import("./src/llm-task-tool.js").then(({ createLlmTaskTool }) => createLlmTaskTool(api)),
         );

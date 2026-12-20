@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel } from "node:worker_threads";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as transcriptPool from "../config/sessions/session-transcript-reconcile-pool.js";
-import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
 import { getPluginValueInstance } from "../plugins/plugin-instance-scope.js";
 import { PluginRuntimeCloseRetainedError } from "../plugins/runtime-close-error.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
@@ -114,9 +113,8 @@ it("seals databases and closes plugin handles after transcript shutdown grace ex
   expect(channel.port1.hasRef()).toBe(false);
   await portClosed;
   for (const database of [agent, shared]) {
-    expect(
-      readSqliteCleanCloseSeal(database.path, statSync(database.path, { bigint: true })),
-    ).toBeDefined();
+    const wal = `${database.path}-wal`;
+    expect(existsSync(wal) ? statSync(wal).size : 0).toBe(0);
   }
   expect(failure).toBeUndefined();
 });

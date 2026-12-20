@@ -4,6 +4,8 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import type { ChatAttachmentControlsProps } from "./components/chat-attachment-controls.types.ts";
+import type { createComposerAudioRecorder } from "./components/chat-audio-recorder.ts";
 import type {
   ComposerDictationRecovery,
   ComposerDictationRecoveryTarget,
@@ -17,8 +19,8 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
-type ComposerDictationFailure = {
-  kind: "interrupted" | "recovering" | "start" | "busy";
+export type ComposerDictationFailure = {
+  kind: "interrupted" | "recovering" | "start" | "busy" | "capture";
   preservesText: boolean;
 };
 
@@ -52,14 +54,14 @@ type ComposerDictationOwnerOptions = {
   onOpenDictationSettings?: () => void;
 };
 
-// Session admission must remain synchronous across user and media callbacks.
 export class ComposerDictationOwner extends EventTarget {
   private readonly playback = new GatewaySpeechPlayback();
   private phase: DictationPhase = "idle";
   private cancellationListeners: AbortController | null = null;
   private captureStart: object | undefined;
+  private recordingRequested = false;
+  private audio?: ReturnType<typeof createComposerAudioRecorder>;
   private session: ComposerDictationSession | null = null;
-  // Created with the lazy capture module, before the first transcript exists.
   private commits: ComposerDictationCommits | undefined;
   private recovery?: RecoveryAttempt;
   private disposed = false;
@@ -76,6 +78,10 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase === "connecting" || this.phase === "recording" || this.phase === "stopping";
   }
 
+  get recordingAudio(): boolean {
+    return this.recordingRequested;
+  }
+
   get connecting(): boolean {
     return this.phase === "connecting";
   }
@@ -84,7 +90,6 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase === "stopping";
   }
 
-  // Stop releases the microphone and typing lock before the final text arrives.
   get transcribing(): boolean {
     return Boolean(this.commits?.size);
   }
@@ -93,7 +98,6 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase !== "idle";
   }
 
-  /** Places a transcript in a draft; there is nothing to place before capture loads. */
   placeTranscript(
     ...args: Parameters<typeof placeComposerDictation>
   ): ReturnType<typeof placeComposerDictation> | undefined {
@@ -101,7 +105,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get inputLevel(): RealtimeTalkLevelSignal | undefined {
-    return this.session?.inputLevel;
+    return this.audio?.inputLevel ?? this.session?.inputLevel;
   }
 
   get transcript(): string {
@@ -124,8 +128,6 @@ export class ComposerDictationOwner extends EventTarget {
     this.recovery?.controller?.act("dismiss");
   }
 
-  // Returns the stop promise so the confirming control can remain tied to the
-  // session that actually inserted text into the draft.
   async finishActive(): Promise<boolean> {
     return (await this.stop({ commit: true })) === true;
   }
@@ -133,9 +135,10 @@ export class ComposerDictationOwner extends EventTarget {
   async finishForSend(): Promise<boolean> {
     const { client, draftKey } = this.options;
     const generation = client?.connectionGeneration;
+    const recording = this.recordingAudio;
     const result = await this.stop({ commit: true });
     return (
-      result !== "deferred" &&
+      (recording ? result === true : result !== "deferred") &&
       !this.disposed &&
       this.options.connected &&
       this.options.draftKey === draftKey &&
@@ -145,14 +148,13 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  startDirect(): boolean {
+  startDirect(recording?: ChatAttachmentControlsProps): boolean {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
     }
-    // Enter the session start path directly so capture, errors, partials and
-    // finalization stay canonical.
+    this.recordingRequested = Boolean(recording);
     this.setPhase("starting");
-    void this.start();
+    void this.start(recording);
     return true;
   }
 
@@ -189,7 +191,6 @@ export class ComposerDictationOwner extends EventTarget {
       const recovering = Boolean(this.session?.recoveryRecordingId);
       const preservesText = keepFinal ? (this.session?.markGatewayDisconnected() ?? false) : false;
       void this.stop({ commit: keepFinal });
-      // Empty drains report through the session; retained text still needs this notice.
       if (keepFinal && preservesText && !recovering) {
         options.onError(t("chat.composer.dictationDisconnected"), {
           kind: "interrupted",
@@ -242,7 +243,6 @@ export class ComposerDictationOwner extends EventTarget {
     const { client, sessionKey, target, generation } = attempt;
     try {
       const pending = await target.list();
-      // Ordinary chat startup should not fetch the recovery chunk.
       if (!pending.length || this.recovery !== attempt) {
         return;
       }
@@ -275,9 +275,7 @@ export class ComposerDictationOwner extends EventTarget {
         generation,
         pending,
       );
-    } catch {
-      // The pending IDs remain durable for the next connection or page open.
-    }
+    } catch {}
   }
 
   cancel(preserveRecovery = false): void {
@@ -307,13 +305,12 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  private async start(): Promise<void> {
+  private async start(recording?: ChatAttachmentControlsProps): Promise<void> {
     const client = this.options.client;
     if (this.phase !== "starting" || !client || !this.canStart()) {
       await this.stop({ commit: false });
       return;
     }
-    // Recording does not depend on window focus or page visibility; explicit controls stop it.
     const captureStart = {};
     this.captureStart = captureStart;
     this.setPhase("connecting");
@@ -322,11 +319,47 @@ export class ComposerDictationOwner extends EventTarget {
     }
     let describeStartError = (error: unknown): [string, ComposerDictationFailure["kind"]] => [
       formatUiError(error),
-      "start",
+      recording ? "capture" : "start",
     ];
     try {
-      // Preserve Safari playback activation before the lazy capture module loads.
       this.playback.prepare(client, () => this.cancel());
+      if (recording) {
+        const { createComposerAudioRecorder } = await retryControlUiImport(
+          () => import("./components/chat-audio-recorder.ts"),
+        );
+        if (
+          this.captureStart !== captureStart ||
+          this.disposed ||
+          !this.connecting ||
+          !this.canStart()
+        ) {
+          return;
+        }
+        const audio = createComposerAudioRecorder(recording, {
+          ready: () => {
+            if (this.audio === audio && this.connecting) {
+              this.setPhase("recording");
+            }
+          },
+          limit: () => {
+            if (this.audio === audio) {
+              void this.stop({ commit: true, atLimit: true });
+            }
+          },
+          cancel: (message) => {
+            if (this.audio !== audio) {
+              return;
+            }
+            if (message) {
+              this.options.onError(message, { kind: "capture", preservesText: false });
+            }
+            this.cancel();
+          },
+        });
+        this.audio = audio;
+        await audio.start();
+        return;
+      }
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
@@ -400,10 +433,27 @@ export class ComposerDictationOwner extends EventTarget {
   private stop(options: {
     commit: boolean;
     preserveRecovery?: boolean;
+    atLimit?: boolean;
   }): Promise<boolean | "deferred"> {
     this.captureStart = undefined;
     if (this.phase === "idle" || this.phase === "stopping") {
       return Promise.resolve(false);
+    }
+    const audio = this.audio;
+    if (audio) {
+      if (!options.commit) {
+        audio.cancel();
+        this.audio = undefined;
+        this.setPhase("idle");
+        this.releasePlayback();
+        return Promise.resolve(false);
+      }
+      this.setPhase("stopping");
+      return audio.finish(options.atLimit === true).finally(() => {
+        this.audio = undefined;
+        this.setPhase("idle");
+        this.releasePlayback();
+      });
     }
     const wasActive = this.active;
     const session = this.session;
@@ -420,8 +470,6 @@ export class ComposerDictationOwner extends EventTarget {
       void session.cancel(options.preserveRecovery).catch(() => undefined);
       return Promise.resolve(false);
     }
-    // Capture and typing unlock immediately. Stopped recordings retain ownership
-    // and commit in capture order, even when a later provider finishes first.
     const committed = this.commits!.add(session, async (lateTranscript) => {
       if (
         !lateTranscript ||
@@ -477,6 +525,9 @@ export class ComposerDictationOwner extends EventTarget {
     if (this.phase === phase) {
       return;
     }
+    if (phase === "idle") {
+      this.recordingRequested = false;
+    }
     this.phase = phase;
     this.syncCancellationListeners();
     this.dispatchEvent(new Event("change"));
@@ -488,7 +539,7 @@ export class ComposerDictationOwner extends EventTarget {
         return;
       }
       this.cancellationListeners = new AbortController();
-      const options = { signal: this.cancellationListeners.signal };
+      const options = { signal: this.cancellationListeners.signal, capture: true };
       listen(document, "keydown", this.handleDocumentKeyDown, options);
     } else {
       this.cancellationListeners?.abort();

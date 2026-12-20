@@ -11,7 +11,6 @@ function legacyInternalTurnSource(value: string | undefined): MsgContext["Intern
   return value ? LEGACY_INTERNAL_TURN_SOURCES.get(value) : undefined;
 }
 
-/** Fold shipped SDK source labels at ingress; runtime channels describe transport only. */
 export function normalizeInternalTurnContext(
   ctx: Pick<MsgContext, "InternalTurnSource" | "Provider" | "Surface" | "OriginatingChannel">,
 ): void {

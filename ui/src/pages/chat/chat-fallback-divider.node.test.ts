@@ -170,6 +170,242 @@ describe("model fallback transcript dividers", () => {
     expect(items.some((item) => item.kind === "divider")).toBe(false);
   });
 
+  describe("context handoff", () => {
+    const reply = (model: string, timestamp: number, contextHandoff?: object) => ({
+      role: "assistant",
+      provider: "fixture",
+      model,
+      content: [{ type: "text", text: `Answer from ${model}` }],
+      stopReason: "stop",
+      timestamp,
+      __openclaw: { id: `reply-${timestamp}`, ...(contextHandoff ? { contextHandoff } : {}) },
+    });
+    const switchTo = (model: string, previous: string, timestamp: number) => ({
+      role: "user",
+      content: "Keep going",
+      timestamp,
+      __openclaw: {
+        id: `input-${timestamp}`,
+        modelSelection: {
+          provider: "fixture",
+          model,
+          previous: { provider: "fixture", model: previous },
+        },
+      },
+    });
+    const fallback = (timestamp: number, fromModel: string, toModel: string) => ({
+      ...notice,
+      timestamp,
+      __openclaw: { id: `fallback-${timestamp}`, runId: `run-${timestamp}` },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, fromModel, toModel },
+    });
+    const userTurn = (timestamp: number, steerTargetRunId?: string) => ({
+      role: "user",
+      content: "Next",
+      timestamp,
+      __openclaw: { id: `input-${timestamp}`, ...(steerTargetRunId ? { steerTargetRunId } : {}) },
+    });
+    const transitions = (messages: unknown[]) =>
+      buildItems({ messages }).flatMap((item) =>
+        item.kind === "notice" || item.kind === "divider" ? [item] : [],
+      );
+
+    const prompt = (message: object, tokens: number) => ({
+      ...message,
+      usage: { contextUsage: { state: "available", promptTokens: tokens } },
+    });
+
+    it("marks a cold return of the same model once, without a model change", () => {
+      const items = transitions([
+        reply("a", 1000),
+        userTurn(2000),
+        // Each round of the returning request records the view.
+        reply("a", 3000, { omitted: 20, idle: true }),
+        reply("a", 3500, { omitted: 20, idle: true }),
+        userTurn(4000),
+        reply("a", 5000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          kind: "notice",
+          key: expect.stringContaining("notice:context-handoff:"),
+          icon: "arrowLeftRight",
+          label: "Idle compacted",
+        }),
+      ]);
+      expect(items[0]).not.toHaveProperty("modelChange");
+    });
+
+    it("shows the recorded prompt size before a cold return with a notice in between", () => {
+      const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+      const idle = { omitted: 221, idle: true, promptTokensBefore: 271_090 };
+      const items = transitions([
+        prompt(reply("a", 1000), 271_090),
+        { ...notice, timestamp: 1500, openclawDeliveryMirror: undefined, usage: zero },
+        userTurn(2000),
+        prompt(reply("a", 3000, idle), 77_938),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({ label: "Idle compacted · 271.1k → 77.9k tokens" }),
+      ]);
+    });
+
+    it("shows no sizes for a cold return recorded without them", () => {
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        userTurn(2000),
+        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+      ]);
+      expect(items).toEqual([expect.objectContaining({ label: "Idle compacted" })]);
+    });
+
+    it("shows the prompt shrinking across a handoff inline and on hover", () => {
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        switchTo("b", "a", 2000),
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
+        userTurn(4000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+      expect(items[0]).not.toHaveProperty("handoffDetail");
+    });
+
+    it("labels the running turn's switch from its live handoff until a reply records it", () => {
+      const live = {
+        runId: "run-live",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 12,
+        sentAt: 2500,
+      };
+      const build = (messages: unknown[], runId: string | null) =>
+        buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
+          item.kind === "notice" || item.kind === "divider" ? [item] : [],
+        );
+      const running = [prompt(reply("a", 1000), 182_400), switchTo("b", "a", 2000)];
+      expect(build(running, "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      expect(build(running, "run-other")).toEqual([
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
+      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      const saved = [
+        ...running,
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
+      ];
+      expect(build(saved, null)).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+    });
+
+    it("compares the prompt sizes without implying a share when the prompt grows", () => {
+      // A bounded view after a short chat plus a long new request can be larger than before.
+      const items = transitions([
+        prompt(reply("a", 1000), 20_000),
+        switchTo("b", "a", 2000),
+        prompt(
+          reply("b", 3000, { previousModel: "fixture/a", omitted: 2, promptTokensBefore: 20_000 }),
+          30_000,
+        ),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          handoffMetric: "20k → 30k tokens",
+        }),
+      ]);
+    });
+
+    it("labels the change into the model whose request was served a recorded view", () => {
+      const detail = (_omitted: number) => "Context handoff done";
+      const handoff = (from: string, to: string, omitted: number, extra = {}) =>
+        expect.objectContaining({
+          ...extra,
+          kind: "notice",
+          icon: "arrowLeftRight",
+          label: `Context handoff fixture/${from} → fixture/${to}`,
+          modelChange: { from: `fixture/${from}`, to: `fixture/${to}` },
+          handoffDetail: detail(omitted),
+        });
+      const items = transitions([
+        reply("a", 1000),
+        switchTo("b", "a", 2000),
+        reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }),
+        // A warm return replays the whole history and records nothing.
+        switchTo("a", "b", 4000),
+        reply("a", 5000),
+        // The failed model's error reply records its view too; the fallback after the answer that
+        // records the next view takes one divider with its reason still shown.
+        switchTo("b", "a", 6000),
+        reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
+        reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
+        fallback(8000, "fixture/b", "fixture/c"),
+        // A fallback to a model that read the whole history keeps its plain divider, while the
+        // bounded view before it keeps its label (no selection changed, so the record adds it).
+        userTurn(9000),
+        reply("b", 9500, { previousModel: "fixture/c", omitted: 12 }),
+        fallback(10_000, "fixture/b", "fixture/a"),
+        reply("a", 10_500),
+        // A changed default shows no model change, so the view adds one, once across a steer.
+        userTurn(11_000),
+        reply("d", 12_000, { previousModel: "fixture/c", omitted: 4 }),
+        userTurn(12_500, "run-12000"),
+        reply("d", 13_000, { previousModel: "fixture/c", omitted: 4 }),
+        userTurn(14_000),
+        reply("d", 15_000),
+        // The model that last answered, not the previous selection, handed the context off.
+        switchTo("c", "b", 16_000),
+        reply("c", 17_000, { previousModel: "fixture/d", omitted: 5 }),
+      ]);
+      expect(items).toEqual([
+        handoff("a", "b", 12),
+        expect.objectContaining({ label: "Model changed from fixture/b to fixture/a." }),
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+        handoff("b", "c", 9, { description: "Reason: empty response" }),
+        handoff("c", "b", 12),
+        expect.objectContaining({
+          kind: "divider",
+          label: "Model fallback: fixture/b → fixture/a",
+          description: "Reason: empty response",
+        }),
+        handoff("c", "d", 4),
+        handoff("d", "c", 5),
+      ]);
+      // Without prompt sizes on both sides there is no inline size.
+      expect(items.some((item) => "handoffMetric" in item)).toBe(false);
+    });
+  });
+
   it("does not interpret a malformed marker as a switch", () => {
     const malformed = {
       ...notice,

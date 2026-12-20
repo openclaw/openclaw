@@ -49,7 +49,6 @@ it("notes a one-shot's runtime only while it differs from the configured occurre
       true,
       `Waiting: Agent is busy since ${formatMs(next)}`,
     ],
-    // The time field already says when it runs.
     [{ nextRunAtMs: Date.parse(at) }, true, null],
     [{}, true, "No next run scheduled"],
   ] as const) {

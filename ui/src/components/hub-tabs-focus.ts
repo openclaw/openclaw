@@ -1,5 +1,3 @@
-// Keyboard navigation replaces route-owned strips. The destination restores focus
-// only while the user has not moved it elsewhere.
 const PENDING_FOCUS_WINDOW_MS = 2000;
 let pendingFocus: { hubId: string; tab: string; at: number; source: Element } | null = null;
 
@@ -20,7 +18,6 @@ export function reclaimHubTabFocus(hubId: string, tab: string, element: Element 
     pendingFocus = null;
     return;
   }
-  // Wait for the destination DOM commit without overriding newer user focus.
   queueMicrotask(() => {
     if (pendingFocus !== pending) {
       return;

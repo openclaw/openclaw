@@ -1,25 +1,3 @@
-/**
- * Synthetic cold-storage owner and serving-maintenance proof; never uses operator state.
- * Prepare identical closed fixtures with --prepare --state-dir <new-dir> [--sessions 4 --events 1500].
- * Default fixture: 50,000 events / 220,291,661 raw UTF-8 bytes, qualified navigation and full FTS.
- * Run against a fresh copy: --state-dir <copy> [--source-root <baseline-checkout>] [--sweep].
- * --sweep selects the candidate's deferred cleanup; baseline has no sweep operation.
- * --snapshot-only stops after preparation and reports snapshots, exact archive metadata and RSS.
- * --snapshot-profile adds stage timings via an in-memory source transform (no production edits).
- * JSON timing includes envelope assembly; row reads include SQLite payload decompression.
- * Publish timing includes write/fsync/link/directory sync and its internal hash readback.
- * --profile records native SQL and zstd costs separately from uninstrumented timings.
- * --flow uses actual maintenance and concurrent transcript appends, with the companion observer preloaded:
- * NODE_OPTIONS=--import=./scripts/perf/session-cold-writer-observer.mjs node --import ./scripts/tsx.mjs \
- *   scripts/perf/session-cold-writer.mjs --state-dir <copy> --flow
- * --restore-flow measures public restoration and concurrent appends from a closed cold fixture.
- * Imports, fixture generation, pre/post digests and close are outside measured owner timings.
- * Elapsed includes preparation and all bounded writes through final publication.
- * Holds include COMMIT, exclude BEGIN wait. Native profile timings include instrumentation overhead.
- * Set OPENCLAW_COLD_WRITER_PROFILE_DIR to an existing directory for sampled allocations
- * (including collected objects) and CPU profiles, flushed before worker teardown.
- * Run >=5 alternating baseline/candidate fresh processes serially; retain host load and all samples.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -290,7 +268,6 @@ async function measureOwners() {
   const host = environment();
   const clock = Date.now;
   try {
-    // Make archive timestamps comparable too; hold timings use performance.now().
     if (values["snapshot-only"]) {
       Date.now = () => 1_800_000_000_000;
     }

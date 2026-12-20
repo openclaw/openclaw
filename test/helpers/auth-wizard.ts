@@ -1,4 +1,3 @@
-// Auth wizard helpers drive authentication wizard flows in tests.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { vi } from "vitest";
@@ -10,9 +9,6 @@ import { createOpenClawTestState } from "../../src/test-utils/openclaw-test-stat
 import type { WizardPrompter } from "../../src/wizard/prompts.js";
 import { createWizardPrompter as createBaseWizardPrompter } from "./wizard-prompter.js";
 
-// Shared auth wizard test helpers for runtime/env setup.
-
-/** Create a RuntimeEnv whose exit method throws for assertions. */
 export function createExitThrowingRuntime(): RuntimeEnv {
   return {
     log: vi.fn(),
@@ -23,7 +19,6 @@ export function createExitThrowingRuntime(): RuntimeEnv {
   };
 }
 
-/** Create a WizardPrompter with default mock answers and caller overrides. */
 export function createWizardPrompter(
   overrides: Partial<WizardPrompter>,
   options?: { defaultSelect?: string },
@@ -31,7 +26,6 @@ export function createWizardPrompter(
   return createBaseWizardPrompter(overrides, { defaultSelect: options?.defaultSelect ?? "" });
 }
 
-/** Create isolated auth state and agent directories for auth tests. */
 type AuthTestEnv = {
   stateDir: string;
   agentDir: string;
@@ -50,7 +44,6 @@ export async function setupAuthTestEnv(
     await fs.mkdir(agentDir, { recursive: true });
     return { stateDir: state.stateDir, agentDir, cleanup: state.cleanup };
   } catch (error) {
-    // Ownership has not reached the caller, so release the acquired state here.
     await state.cleanup();
     throw error;
   }
@@ -61,7 +54,6 @@ type AuthTestLifecycle = {
   cleanup: () => Promise<void>;
 };
 
-/** Capture env and track isolated OpenClaw state fixtures for cleanup. */
 export function createAuthTestLifecycle(envKeys: string[]): AuthTestLifecycle {
   const envSnapshot = captureEnv(envKeys);
   const cleanups: Array<() => Promise<void>> = [];
@@ -71,7 +63,7 @@ export function createAuthTestLifecycle(envKeys: string[]): AuthTestLifecycle {
     },
     async cleanup() {
       clearRuntimeAuthProfileStoreSnapshots();
-      for (const cleanup of cleanups.splice(0).reverse()) {
+      for (const cleanup of cleanups.splice(0).toReversed()) {
         await cleanup();
       }
       envSnapshot.restore();
@@ -79,7 +71,6 @@ export function createAuthTestLifecycle(envKeys: string[]): AuthTestLifecycle {
   };
 }
 
-/** Read auth profiles from the real SQLite-backed persistence owner. */
 export async function readAuthProfilesForAgent<T>(agentDir: string): Promise<T> {
   const store = loadPersistedAuthProfileStore(agentDir);
   if (!store) {

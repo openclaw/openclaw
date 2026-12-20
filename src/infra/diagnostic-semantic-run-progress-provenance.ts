@@ -7,7 +7,6 @@ export const CORE_SEMANTIC_RUN_PROGRESS_METADATA_KEY = "coreSemanticRunProgress"
 
 const coreSemanticRunProgressEvents = new WeakMap<object, CoreSemanticRunProgressProvenance>();
 
-// Exact object identity is the core-only authority; payload fields cannot forge it.
 export function markCoreSemanticRunProgressDiagnosticEvent<T extends CoreSemanticRunProgressEvent>(
   event: T,
   owner?: DiagnosticEmbeddedRunOwner,

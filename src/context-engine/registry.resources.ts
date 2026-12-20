@@ -21,7 +21,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ContextEngine } from "./types.js";
 
-// Adoption preserves entry identity and the original registration source.
 const registrationSources = resolveGlobalSingleton(
   Symbol.for("openclaw.contextEngineRegistrationSources"),
   () => new WeakMap<ContextEngineRegistration, PluginRegistryInspectionResources>(),
@@ -116,7 +115,6 @@ export class ContextEngineFactoryResources {
     } catch (error) {
       failure = { error };
     }
-    // An uncovered donor stays held while primary cleanup finishes, even if that cleanup fails.
     for (const claim of this.claims) {
       try {
         await claim.release();
@@ -124,7 +122,6 @@ export class ContextEngineFactoryResources {
         failure ??= { error };
       }
     }
-    // Scopes' abort reasons can retain snapshot frames too; release the whole drained execution.
     this.execution = undefined;
     if (failure) {
       throw failure.error;
@@ -154,7 +151,6 @@ function retainContextEngineFactorySource(
     const invocations = primary
       ? primary.createInvocationScope(registry)
       : new PluginInvocationScope(registry, instances, {
-          // A managed factory owns a logical consumer even on a caller-owned root view.
           retained:
             registration !== undefined &&
             getPluginValueInstance(registration.factory) !== undefined,
@@ -168,7 +164,6 @@ function retainContextEngineFactorySource(
   }
 }
 
-/** One instance may come from both factories; every source stays held through shared cleanup. */
 export async function disposeContextEngineSources(
   engine: ContextEngine | undefined,
   sources: readonly ContextEngineFactoryResources[],
@@ -181,7 +176,6 @@ export async function disposeContextEngineSources(
   for (const source of sources) {
     source.beginCleanup();
   }
-  // Start instance cleanup before retiring the factory lifetime that it may need to stop.
   const cleanup = sources[0]!.active.cleanupWork.track(() => sources[0]!.runCleanup(dispose));
   for (const source of sources) {
     const { work, context } = source.active;
@@ -223,7 +217,6 @@ type ContextEngineFactoryFailureCleanup = (
   source: ContextEngineFactoryResources | undefined,
 ) => void;
 
-/** Report selection separately while its admitted owner joins failed-factory cleanup. */
 export async function runContextEngineFactoryResolution<T>(
   resolve: (abandon: ContextEngineFactoryFailureCleanup) => Promise<T>,
   onCleanupFailure?: () => void,
@@ -245,7 +238,6 @@ export async function runContextEngineFactoryResolution<T>(
       );
     }
   };
-  // Admit construction before either factory can escape into asynchronous work.
   void captureAsyncWorkTracker()(async () => {
     try {
       result.resolve(await resolve(abandon));
@@ -300,7 +292,6 @@ export type ContextEngineFactoryPreparation = {
   assertCurrent?: () => void;
 };
 
-/** Foreground engine resolution shares the same factory execution and physical resource owner. */
 export async function createContextEngineWithResources<T>(
   registry: PluginRegistry,
   registration: ContextEngineRegistration,

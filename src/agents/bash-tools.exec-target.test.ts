@@ -191,7 +191,8 @@ describe("named node host policy", () => {
 
 describe("foreground node exec wait budgets", () => {
   it.each([
-    { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_810_000 },
+    { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_830_000 },
+    { timeoutSec: 120, timeoutSeconds: 5, expectedMs: 35_000 },
     { timeoutSec: 120, timeoutSeconds: 0, expectedMs: 130_000 },
   ])(
     "keeps prepared and pinned budgets for $timeoutSec/$timeoutSeconds seconds",
@@ -225,4 +226,30 @@ it("offers interruption only for locally owned foreground execution", () => {
     }
     expect(pinExecToolTarget(tool, { host: "node" }).interruptible).toBeUndefined();
   }
+});
+
+it("lets a remote placement reach another node but not the Gateway host", () => {
+  const sandbox = { containerName: "c", workspaceDir: "/w", containerWorkdir: "/w" };
+  const placed = { sandbox: { ...sandbox, placement: true as const } };
+  expect(resolveExecHost({ node: "device-b" }, placed)).toBe("node");
+  expect(resolveExecHost({ host: "node", node: "device-b" }, placed)).toBe("node");
+  expect(resolveExecHost({}, placed)).toBe("sandbox");
+  expect(() => resolveExecHost({ host: "gateway" }, placed)).toThrow("exec host not allowed");
+  const gatewayHosted = { ...placed, host: "gateway" as const };
+  expect(resolveExecHost({}, gatewayHosted)).toBe("sandbox");
+  expect(resolveExecHost({ host: "gateway" }, gatewayHosted)).toBe("sandbox");
+  expect(() => resolveExecHost({ node: "device-b" }, gatewayHosted)).toThrow(
+    "exec host not allowed",
+  );
+  const elevated = { enabled: true, allowed: true, defaultLevel: "on" as const };
+  expect(resolveExecHost({ elevated: true }, { ...placed, elevated })).toBe("sandbox");
+  expect(resolveExecHost({ elevated: true }, { sandbox, elevated })).toBe("gateway");
+  expect(() => resolveExecHost({ node: "device-b" }, { sandbox })).toThrow("exec host not allowed");
+  expect(() => resolveExecHost({ node: "device-b" }, { ...placed, sandboxRequired: true })).toThrow(
+    "this session requires a sandbox",
+  );
+  const hostSchema = (tool: ReturnType<typeof createExecTool>) =>
+    (tool.parameters as { properties: { host: { enum?: string[] } } }).properties.host;
+  expect(hostSchema(createExecTool(placed)).enum).toEqual(["auto", "sandbox", "node"]);
+  expect(hostSchema(createExecTool({ sandbox })).enum).toEqual(["auto", "sandbox"]);
 });

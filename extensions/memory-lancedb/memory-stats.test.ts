@@ -47,7 +47,6 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   };
 });
 
-// Only the native dependency is fake; the stats command and child lifecycle remain real.
 const fixtureModuleUrl = `data:text/javascript,${encodeURIComponent(`
 import { writeSync } from "node:fs";
 function hold() {
@@ -146,7 +145,6 @@ it.each(["fixture://connect", "fixture://count"])("kills %s on timeout", async (
   expect(isPidAlive(pid)).toBe(true);
 
   const deadline = timers.mock.calls.find(([, delay]) => delay === 60_000);
-  // Advance only the command deadline. OS teardown still uses its real exit events.
   const [fire, , ...args] = deadline!;
   fire(...args);
   await rejected;

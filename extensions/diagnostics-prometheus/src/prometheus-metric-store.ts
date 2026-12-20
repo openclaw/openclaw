@@ -65,7 +65,6 @@ export type PrometheusMetricStore = ReturnType<typeof createPrometheusMetricStor
 const DURATION_BUCKETS_SECONDS = [
   0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
 ];
-// Match diagnostics-otel's one-hour agent range without removing existing le series.
 export const AGENT_DURATION_BUCKETS_SECONDS = [...DURATION_BUCKETS_SECONDS, 900, 1800, 3600];
 const DROPPED_SERIES_COUNTER_NAME = "openclaw_prometheus_series_dropped_total";
 
@@ -73,7 +72,6 @@ const DROPPED_FAMILY_COUNTER_NAME = "openclaw_prometheus_family_series_dropped_t
 const RESPONSE_BLOCK_BYTES = 4096;
 const SERIES_GROWTH_BYTES = 64;
 const EMPTY_BLOCK = Buffer.alloc(0);
-// Exporter stop/start resets counters, but warnings are once per family per process.
 const warnedFamilies = new Set<string>();
 
 const isCoreFamily = (name: string): name is PrometheusMetricName =>
@@ -92,7 +90,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
   let droppedPrefix: Buffer | undefined;
   let replacedGauges: typeof gauges.shapes | undefined;
   const headers = new Map<string, { type: string; help: string; bytes: Buffer }>();
-  // Prefix views share only exporter-owned chunks, never unrelated Buffer-pool traffic.
   let prefixBuffer = Buffer.alloc(0);
   let prefixOffset = 0;
   const encodePrefix = (text: string) => {
@@ -171,7 +168,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     familyCounts.set(name, count + 1);
     retainedSeries++;
     if (!shape) {
-      // Each metric can have multiple label shapes (for example GC's optional worker slot).
       shape = {
         keys: Object.keys(labels).toSorted((left, right) => left.localeCompare(right)),
         root: {},
@@ -280,7 +276,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     familyCounts.set(name, (familyCounts.get(name) ?? 0) - removed);
   };
 
-  /** Withdraw stale rows while reusing prepared bytes for series present in both snapshots. */
   const replaceGaugeSnapshot = (record: () => void) => {
     replacedGauges = new Map();
     try {
@@ -305,7 +300,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       const labelText = formatLabels(labels);
       sample = {
         buckets,
-        // Labels and bounds are fixed for this series; reset releases the prepared text.
         bucketPrefixes: [...buckets, "+Inf"].map((le) =>
           encodePrefix(`${name}_bucket${formatLabels({ ...labels, le: String(le) })} `),
         ),
@@ -347,7 +341,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     sample.count += 1;
     sample.sum += value;
     sample.renderedDirty = true;
-    // Bounds are fixed and ascending; cumulative counts are needed only at scrape time.
     for (let index = 0; index < sample.buckets.length; index += 1) {
       const bucket = sample.buckets[index];
       if (bucket !== undefined && value <= bucket) {
@@ -365,12 +358,10 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     buckets?: readonly number[],
   ) => recordHistogram(name, help, labels, value, buckets);
 
-  /** Host-admitted plugin family; its name, labels and buckets were validated at registration. */
   const plugin = (family: PluginMetricFamily, labels: Readonly<LabelSet>, value: number) => {
     if (family.type === "histogram") {
       recordHistogram(family.name, family.help, labels, value, family.buckets);
     } else {
-      // inc(labels, 0) exports a known label set at 0; max keeps an existing series unchanged.
       scalar(
         family.type === "counter" ? counters : gauges,
         family.name,
@@ -382,7 +373,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
     }
   };
 
-  /** Drop every series and header of retired plugin families and release their budget. */
   const retire = (names: readonly string[]) => {
     const retired = new Set(names);
     const drop = <T extends { name: string }>(map: MetricSeries<T>) => {
@@ -454,7 +444,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       if (!emitted.has(name)) {
         emitted.add(name);
         let cached = headers.get(name);
-        // The first sorted series owns the header; admission/removal can change that owner.
         if (!cached || cached.type !== type || cached.help !== help) {
           cached = {
             type,
@@ -507,7 +496,6 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       }
       header(sample.name, "histogram", sample.help);
       if (!sample.rendered || sample.renderedDirty) {
-        // Leave room for growing values without reserving another copy of the prefixes.
         begin(
           sample.rendered ??
             Buffer.allocUnsafeSlow(
@@ -530,12 +518,10 @@ export function createPrometheusMetricStore(onSeriesDropped?: (name: string) => 
       }
       append(sample.rendered);
     }
-    // Round capacity so changing a number's width rarely forces a response copy.
     responseCapacity = Math.ceil(offset / RESPONSE_BLOCK_BYTES) * RESPONSE_BLOCK_BYTES;
     if (output.length !== responseCapacity) {
       output = Buffer.from(output.buffer.transfer(responseCapacity));
     }
-    // The HTTP owner can release this private backing store after the write completes.
     return output.subarray(0, offset);
   };
 

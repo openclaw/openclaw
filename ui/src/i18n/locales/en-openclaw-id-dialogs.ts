@@ -1,11 +1,83 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Strings of the OpenClaw ID dialogs (Make reachable, Signed-in devices, device sign-in) and the
-// member welcome. They load with those views, not with the sidebar, and merge into the
-// openclawId namespace.
 const enOpenClawIdDialogs = {
   openclawId: {
+    enrollmentEmpty:
+      "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
+    enrollmentScope: "Owner access",
+    enrollmentMemberScope: "Member access · {account}",
+    enrollmentMemberCompare:
+      "Check the account and compare the code with the new device before approving.",
+    enrollmentCompare: "Only approve a device you’re setting up. Never share this code.",
+    enrollmentConfirm: "Both devices show the same code.",
+    enrollmentApprove: "Approve device",
+    enrollmentDeny: "Deny device",
+    enrollmentDenied: "Device request denied.",
+    enrollmentApproved: "Device approved. Continue on the new device.",
+    enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",
+    enrollmentApprovalError: "Couldn’t confirm approval. Check the new device before trying again.",
+    resetLoading: "Checking remote access…",
+    resetImpact:
+      "All OpenClaw ID devices, including yours, will lose access. Memberships, recovery kits, invites, pending approvals, nodes and OpenClaw ID sessions will no longer be valid.",
+    resetWork:
+      "Scheduled work that relies on those permissions will stop. Your claw keeps its address, data and local access.",
+    resetMembers: "Members",
+    resetOwnerDevices: "Owner devices",
+    resetMemberDevices: "Member devices",
+    resetNodes: "Nodes",
+    resetInvites: "Open invites",
+    resetApprovals: "Pending approvals",
+    resetSuspended: "Schedules stopped",
+    resetRetained: "Schedules kept",
+    resetUnknown: "unknown",
+    resetConfirm: "I understand that everyone will need to set up remote access again.",
+    resetStart: "Start reset",
+    resetCancel: "Cancel reset",
+    resetWaiting: "Waiting for the owner",
+    resetInstructions:
+      "On another device, sign in with the owner’s OpenClaw ID. Scan the QR code or open this address, enter the code and save the new recovery kit there. Then approve the reset.",
+    resetQr: "Open the approval page on another device",
+    resetCopyUrl: "Copy address",
+    resetExpires: "Code expires at {time}",
+    resetKeys: "Preparing the reset for approval…",
+    resetPlanned: "Approve the reset on the other device.",
+    resetApproved: "Reset approved. Waiting for the Gateway…",
+    resetApplying: "Applying the reset…",
+    resetPending: "Reset complete locally, publication pending",
+    resetClosed:
+      "Remote access stays closed until publication is confirmed. You can close this window and check back later.",
+    resetDone: "Remote access reset",
+    resetEnroll:
+      "Set up a device again with your new recovery kit. Then invite members and approve devices and nodes again.",
+    automationRecreate: "Recreate this automation",
+    automationsRetryVerification: "Retry automation verification",
+    automationUnverified: "Couldn’t verify this automation. Retry to check it again.",
+    automationAdminRequired:
+      "Sign in with the original profile and administrator access to restore this automation.",
+    automationsRestoreEligible: "Restore eligible automations",
+    automationWasOn: "Previously on",
+    automationWasOff: "Previously off",
+    automationsRestore: "Turn all back on",
+    automationsConfirm: "Restore your automations?",
+    automationsExplain:
+      "Only automations that were on before the reset will run again. Those that were off will stay off.",
+    automationsResult: "Turned on: {enabled}. Kept off: {disabled}. Skipped: {skipped}.",
+    automationsSkipped: {
+      changed: "Changed since you reviewed it. Review it again.",
+      running: "Still running. Try again when it finishes.",
+      unavailable: "No longer available to you.",
+      "approval-required": "Needs separate approval.",
+    },
+    automationsLoadError: "Couldn’t check which automations the reset paused.",
+    automationsRestoreError:
+      "Couldn’t confirm the result. Review the remaining automations before trying again.",
+    resetExpired: "The reset request expired.",
+    resetCancelled: "The reset was cancelled.",
+    resetFailed: "The reset failed.",
+    resetError: "Couldn’t confirm the reset status. Check again before starting another reset.",
+    resetNew: "Review another reset",
+    resetCheck: "Check status",
     approvalWaiting: "Waiting for the other device’s verification number…",
     approvalCompare:
       "Compare the verification number on both screens. Approve only a device you are setting up, and only if the numbers match. Never read the number to anyone.",
@@ -178,7 +250,6 @@ const enOpenClawIdDialogs = {
   },
 } satisfies TranslationMap;
 
-/** Registers the OpenClaw ID dialog strings. */
 export const registerOpenClawIdDialogsEnglish = Object.assign(
   () => Object.assign(en.openclawId, enOpenClawIdDialogs.openclawId),
   { catalog: enOpenClawIdDialogs },

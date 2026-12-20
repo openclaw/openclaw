@@ -102,14 +102,10 @@ function summarizeLane(lane: ReturnType<typeof planFor>["lanes"][number]) {
   };
 }
 
-function trustedUpgradeSurvivorCommand(
-  envPrefix = "",
-  shellPrelude = "",
-  harnessDir = ".",
-): string {
+function trustedUpgradeSurvivorCommand(envPrefix = "", shellPrelude = ""): string {
   const prefix = envPrefix ? `${envPrefix} ` : "";
   const prelude = shellPrelude ? `${shellPrelude}; ` : "";
-  return `OPENCLAW_DOCKER_E2E_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" ${prefix}OPENCLAW_SKIP_DOCKER_BUILD=1 bash -c '${prelude}harness="\${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-${harnessDir}}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"'`;
+  return `OPENCLAW_DOCKER_E2E_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" ${prefix}OPENCLAW_SKIP_DOCKER_BUILD=1 bash -c '${prelude}harness="\${OPENCLAW_DOCKER_E2E_TRUSTED_HARNESS_DIR:-.}"; OPENCLAW_LIVE_DOCKER_REPO_ROOT="\${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$PWD}" bash "$harness/scripts/e2e/upgrade-survivor-docker.sh"'`;
 }
 
 function publishedUpgradeSurvivorLane(
@@ -172,16 +168,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       "published-upgrade-survivor-2026.9.2-missing-configured-plugin-migration",
     ]);
     expect(plan.omittedUnsupportedLanes).toEqual([]);
-  });
-
-  it("rejects execution of the retired Teams JSON migration scenario", () => {
-    expect(() =>
-      planFor({
-        selectedLaneNames: ["published-upgrade-survivor"],
-        upgradeSurvivorBaselines: "2026.9.5",
-        upgradeSurvivorScenarios: "msteams-polls",
-      }),
-    ).toThrow("invalid published upgrade survivor scenario");
   });
 
   it.each(["committed", "unapproved checkout"])(
@@ -311,12 +297,14 @@ describe("scripts/lib/docker-e2e-plan", () => {
   },
 ];`;
 
-  it("omits only the first-hop sources a target's own inventory does not record", () => {
+  it.each(["current", "historical"])("filters the first-hop inventory for %s catalogs", (shape) => {
     const targetRoot = tempDirs.make("openclaw-partial-first-hop-target-");
     mkdirSync(join(targetRoot, "scripts/lib"), { recursive: true });
     writeFileSync(
       join(targetRoot, "scripts/runtime-postbuild.mts"),
-      readFileSync("scripts/runtime-postbuild.mts", "utf8"),
+      shape === "current"
+        ? readFileSync("scripts/runtime-postbuild.mts", "utf8")
+        : literalFirstHopPostbuild,
     );
     const [oldest, ...newer] = firstHopSourceVersions;
     writeFileSync(
@@ -333,6 +321,115 @@ describe("scripts/lib/docker-e2e-plan", () => {
       ...newer.map(updateFirstHopCompatLaneName),
       UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
     ]);
+  });
+
+  it.each(["compact", "current"])(
+    "reads shared first-hop metadata once for %s inventory and refreshes the next plan",
+    (shape) => {
+      const root = tempDirs.make("openclaw-first-hop-reads-");
+      mkdirSync(join(root, "scripts/lib"), { recursive: true });
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ openclaw: { updateAdmissionProtocol: 1 } }),
+      );
+      for (const file of [
+        "scripts/lib/update-compat-inventory.json",
+        "scripts/runtime-postbuild.mts",
+      ]) {
+        copyFileSync(file, join(root, file));
+      }
+      if (shape === "compact") {
+        writeFileSync(
+          join(root, "scripts/lib/update-compat-inventory.json"),
+          JSON.stringify({ releases: firstHopSourceVersions.map((version) => ({ version })) }),
+        );
+      }
+      const { sha, git } = commitTarget(root);
+      const reader = createFrozenTargetSource(root, sha);
+      const reads: string[] = [];
+      const options = {
+        selectedLaneNames: firstHopLaneNames,
+        upgradeSurvivorTargetRoot: root,
+        frozenTarget: {
+          mode: "inert" as const,
+          source: {
+            readText: (file: string) => {
+              reads.push(file);
+              return reader.readText(file);
+            },
+          },
+        },
+      };
+      const started = performance.now();
+      const plan = planFor(options);
+      const elapsedMs = performance.now() - started;
+      const initialReads = [...reads];
+      expect(plan.lanes.map((lane) => lane.name)).toEqual(firstHopLaneNames);
+      expect(plan.omittedUnsupportedLanes).toEqual([]);
+      reads.length = 0;
+      const admissionOnly = planFor({
+        ...options,
+        selectedLaneNames: [UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE],
+      });
+      expect(admissionOnly.lanes.map((lane) => lane.name)).toEqual([
+        UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+      ]);
+      expect(reads).toEqual(["package.json"]);
+      reads.length = 0;
+      expect(
+        planFor({ ...options, selectedLaneNames: ["onboard"] }).lanes.map((lane) => lane.name),
+      ).toEqual(["onboard"]);
+      expect(reads).toEqual([]);
+      planFor({ ...options, allowFrozenTargetScenarioOmissions: false });
+      expect(reads).toEqual([]);
+      const oid = git("rev-parse", `${sha}:scripts/lib/update-compat-inventory.json`);
+      rmSync(join(root, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+      expect(() => planFor(options)).toThrow(/unable to read selected source/);
+      console.info(
+        JSON.stringify({
+          case: "first-hop-plan",
+          sourceLanes: sourceFirstHopLaneNames.length,
+          elapsedMs,
+          metadataReads: initialReads.length,
+        }),
+      );
+      expect(initialReads.toSorted()).toEqual([
+        "package.json",
+        "scripts/lib/update-compat-inventory.json",
+        "scripts/runtime-postbuild.mts",
+      ]);
+    },
+  );
+
+  it("does not read postbuild metadata for inventory-excluded source hops", () => {
+    const root = tempDirs.make("openclaw-excluded-first-hop-");
+    mkdirSync(join(root, "scripts/lib"), { recursive: true });
+    writeFileSync(
+      join(root, "scripts/lib/update-compat-inventory.json"),
+      JSON.stringify({ releases: [] }),
+    );
+    writeFileSync(join(root, "scripts/runtime-postbuild.mts"), literalFirstHopPostbuild);
+    const { sha, git } = commitTarget(root);
+    const oid = git("rev-parse", `${sha}:scripts/runtime-postbuild.mts`);
+    rmSync(join(root, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+    const reader = createFrozenTargetSource(root, sha);
+    const reads: string[] = [];
+    const plan = planFor({
+      selectedLaneNames: sourceFirstHopLaneNames,
+      upgradeSurvivorTargetRoot: root,
+      frozenTarget: {
+        mode: "inert",
+        source: {
+          readText: (file: string) => {
+            reads.push(file);
+            return reader.readText(file);
+          },
+        },
+      },
+    });
+    expect(plan.lanes).toEqual([]);
+    expect(plan.omittedUnsupportedLanes).toEqual(sourceFirstHopLaneNames);
+    expect(reads).toEqual(["scripts/lib/update-compat-inventory.json"]);
   });
 
   it("keeps source hops and gates post-convergence proof on candidate admission", () => {
@@ -380,6 +477,7 @@ describe("scripts/lib/docker-e2e-plan", () => {
   it.each([
     ["unrelated", ""],
     ["absent", ""],
+    ["modified", "dist/shared-Y6bNiw2w.js"],
   ])(
     "does not infer first-hop support from %s with missing or unrelated outputs %s",
     (shape, missing) => {
@@ -435,7 +533,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       ["upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["published-upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["package-installed-recovery-older-runtime", "e2e/upgrade-survivor-docker.sh"],
-      ["dreaming-cron-doctor", "e2e/upgrade-survivor-docker.sh"],
       ["root-managed-vps-upgrade", "e2e/upgrade-survivor-docker.sh"],
       ["update-migration", "e2e/upgrade-survivor-docker.sh"],
     ]);
@@ -575,11 +672,11 @@ describe("scripts/lib/docker-e2e-plan", () => {
     const lanes = partitions.flatMap((partition) => partition.lanes);
 
     expect(partitions.map((partition) => partition.lanes.length)).toEqual([
-      5,
-      2,
+      3,
+      1,
       2 + firstHopLaneNames.length,
     ]);
-    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(9 + firstHopLaneNames.length);
+    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(lanes.length);
     expect(lanes.map(summarizeLane)).toEqual(aggregate.lanes.map(summarizeLane));
     const complete = planFor({ ...options, planReleaseAll: true });
     const packageNames = new Set(lanes.map((lane) => lane.name));
@@ -597,13 +694,13 @@ describe("scripts/lib/docker-e2e-plan", () => {
     expect(selected.needs.prepublishPluginRegistry).toBe(false);
   });
 
-  it("keeps restart auth exactly once in the legacy package/update aggregate", () => {
+  it("keeps restart auth out of the legacy package/update aggregate", () => {
     const aggregate = planFor({
       profile: RELEASE_PATH_PROFILE,
       releaseChunk: "package-update",
     });
 
-    expect(aggregate.lanes.filter((lane) => lane.name === "update-restart-auth")).toHaveLength(1);
+    expect(aggregate.lanes.some((lane) => lane.name === "update-restart-auth")).toBe(false);
   });
 
   it("includes OpenWebUI exactly once in each legacy plugin aggregate", () => {
@@ -851,16 +948,18 @@ describe("scripts/lib/docker-e2e-plan", () => {
 
   it.each([
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
-    { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
-    { scenario: "cron-requester-admission", baselines: ["2026.11.5", "2026.12.7"] },
+    {
+      scenario: "cron-requester-admission",
+      baselines: ["2026.11.5", "2026.12.7", "2026.12.8"],
+    },
   ])(
     "plans $scenario only for its exact supported published writers without registry or credential fixtures",
     ({ scenario, baselines }) => {
       const plan = planFor({
         selectedLaneNames: ["published-upgrade-survivor"],
         upgradeSurvivorBaselines:
-          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 latest",
+          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 2026.12.8 2026.12.9 latest",
         upgradeSurvivorScenarios: scenario,
       });
       const expected = baselines.map((baseline) =>

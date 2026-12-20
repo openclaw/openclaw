@@ -1,4 +1,3 @@
-// Provider runtime contract helpers define reusable runtime tests for provider plugins.
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -128,7 +127,6 @@ export function describeAnthropicProviderRuntimeContract(
 
     it("owns anthropic 4.6 forward-compat resolution", () => {
       const provider = getProvider("anthropic");
-      // The dated 4.6 template has no owning manifest row; keep its remap fixture literal.
       const model = resolveFromTemplate(
         provider,
         "claude-sonnet-4.6-20260219",
@@ -279,7 +277,6 @@ export function describeGithubCopilotProviderRuntimeContract(
             modelId,
           }),
         ).toBe(true);
-        // A missing prepared live row also occurs when enabled discovery is unavailable.
         expect(
           provider.resolveDynamicModel?.({
             config,
@@ -394,7 +391,6 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
       ["google", "google-generative-ai", "https://generativelanguage.googleapis.com"],
       ["google-gemini-cli", "google-gemini-cli", "https://cloudcode-pa.googleapis.com"],
     ] as const)("owns %s gemini 3.1 forward-compat resolution", (providerId, api, baseUrl) => {
-      // Runtime-discovered catalogs no longer contain the retired 3.0 template.
       const model = resolveFromTemplate(
         getProvider(providerId),
         "gemini-3.1-pro-preview",
@@ -412,7 +408,6 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
         id: "gemini-3.1-pro-preview",
         provider: providerId,
         reasoning: true,
-        // AI Studio Gemini text models default to Interactions regardless of the template.
         ...(providerId === "google" ? { api: "google-interactions", baseUrl } : {}),
       });
     });
@@ -431,7 +426,6 @@ export function describeOpenAIProviderRuntimeContract(
     } as const;
     const getProvider = installRuntimeHooks(load, "openai", "OpenAI");
 
-    // Literal retired templates keep family patches independent of the current manifest.
     it.each([
       ["gpt-5.4-pro", "gpt-5.2-pro", {}, { contextWindow: 1_050_000, maxTokens: 128_000 }],
       ["gpt-5.5", "gpt-5.4", {}, createManifestModel("gpt-5.5", { name: "gpt-5.5" })],
@@ -467,7 +461,6 @@ export function describeOpenAIProviderRuntimeContract(
 
     it("owns direct openai transport normalization", () => {
       const provider = getProvider("openai");
-      // The normalized gpt-5.4 input is intentionally outside the current OpenAI manifest.
       expectFields(
         provider.normalizeResolvedModel?.({
           provider: "openai",
@@ -519,7 +512,6 @@ export function describeOpenAIProviderRuntimeContract(
           }),
         },
       });
-      // Startup publishes the shared Platform manifest before account discovery.
       expect(registry.find("openai", "gpt-6.1-sol")).toMatchObject({
         api: "openai-responses",
         contextTokens: 272_000,
@@ -588,7 +580,6 @@ export function describeOpenRouterProviderRuntimeContract(
 
     it("owns dynamic OpenRouter model defaults", () => {
       const provider = getProvider("openrouter");
-      // OpenRouter owns a runtime-discovered catalog, so these synthetic defaults stay literal.
       const model = resolveFromTemplate(provider, "x-ai/grok-4-1-fast", null);
 
       expectFields(model, {
@@ -646,7 +637,6 @@ export function describeZAIProviderRuntimeContract(load: ProviderRuntimeContract
         ],
       ] as const) {
         const body = JSON.stringify({ error });
-        // A compatible endpoint can put the envelope in the message instead of SDK error data.
         const headers = new Headers(retryAfter ? { "retry-after": retryAfter } : undefined);
         const sdkError = new APIError(status, undefined, body, headers);
         const errorMessage = sdkError.message;

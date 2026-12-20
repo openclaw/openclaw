@@ -13,7 +13,6 @@ const WAKE = "WAKE-GOAL review the module with a child";
 const text = (response: ServerResponse, value: string) =>
   writeOpenAiResponsesText(response, { text: value, messageId: "m", responseId: "r" });
 
-/** Leaves each `hold-<id>` model request unanswered until released; scripts the child-wake goal. */
 function holdReplies(fixture: Fixture) {
   const open = new Map<string, ServerResponse>();
   const turns = new Map<string, number>();
@@ -39,7 +38,6 @@ function holdReplies(fixture: Fixture) {
     } else if (!body.includes(WAKE)) {
       return id ? hold(id, body, response) : text(response, "Done.");
     } else if (body.includes("Advance the active goal")) {
-      // The goal spawns a child, yields, and its next goal turn holds after the child's result.
       hold("hold-wake", body, response);
     } else if (!body.includes("function_call_output")) {
       writeToolCall(response, "sessions_spawn", {
@@ -86,23 +84,19 @@ const send = (client: Client, sessionKey: string, message: string, extra = {}) =
     ...extra,
   });
 
-/** Lets each held person's turn finish until an automatic goal turn holds. */
 async function untilGoalTurn(stream: Stream, id: string) {
   for (let turns = stream.turns(id); !stream.heldGoalTurn(id); turns = stream.turns(id)) {
     if (stream.held(id)) {
       stream.release(id);
     }
-    // History carries the goal's objective, so every later turn holds under the goal's id.
     await until(() => stream.turns(id) > turns && stream.held(id), `${id} next turn`);
   }
 }
 
-/** `who` starts a goal with /goal; resolves with `id` once a goal turn holds. */
 async function goal(ctx: Ctx, who: Person, id: string, ...between: `${Person} ${string}`[]) {
   const { stream, key, people } = ctx;
   await send(people[who](), key, `/goal start Reply to ${id}`);
   await until(() => stream.held(id), `${id} first turn`);
-  // Messages queued behind the goal's first turn run before its next goal turn.
   for (const queued of between) {
     const [sender, ...words] = queued.split(" ");
     await send(people[sender as Person](), key, words.join(" "), { queueMode: "followup" });
@@ -144,7 +138,6 @@ const ROWS: ReadonlyArray<{
     stops: "alice chat.abort",
   },
   {
-    // /goal set cannot replace an unfinished goal, so dave never becomes its starter.
     name: "her /goal goal, after her follow-up and another member's /goal set and message",
     start: (ctx) => goal(ctx, "carol", "hold-goal", "carol More", "dave /goal set Else", "dave Hi"),
     refused: ["dave chat.abort", "dave /stop"],
@@ -205,7 +198,6 @@ it.for(ROWS)("who can stop $name", async (row, { signal }) => {
       }
       const carolB = await fixture.connectMember("carol", "carol-device-b");
       const dave = await fixture.connectMember("dave", "dave-device");
-      // Read at use: a restart replaces alice's and carol's connections.
       const people = {
         alice: () => fixture.sender,
         carol: () => fixture.invited,
@@ -217,14 +209,13 @@ it.for(ROWS)("who can stop $name", async (row, { signal }) => {
       for (const refused of row.refused ?? []) {
         await expect(attempt(ctx, refused), refused).rejects.toThrow("unauthorized");
       }
-      // Refusals arrive after the plan ran; a stopped turn would already be closing.
       expect(stream.held(id)).toBe(true);
       await attempt(ctx, row.stops);
       await until(() => stream.closed(id), `${row.stops} stopped ${row.name}`);
     },
     {
       cronEnabled: true,
-      carolRole: "creator", // uncapped non-admin writers, so a member's goal turn may spawn a child
+      carolRole: "creator",
       invitedScopes: ["operator.read", "operator.write"],
       tools: {
         allow: ["sessions_spawn", "sessions_yield"],

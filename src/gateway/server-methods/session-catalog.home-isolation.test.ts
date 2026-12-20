@@ -8,6 +8,7 @@ import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   catalogHost,
   catalogProvider as provider,
@@ -127,9 +128,5 @@ it.each([
     }),
   );
 
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ message: "local Test sessions are unavailable in isolated state" }),
-  );
+  expectRpcError(respond, { message: "local Test sessions are unavailable in isolated state" });
 });

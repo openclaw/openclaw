@@ -122,6 +122,7 @@ async function openQuestionPage(
       "chat.abort",
       "chat.metadata",
       "chat.startup",
+      "chat.steerNow",
       "question.get",
       "question.list",
       "question.resolve",
@@ -163,8 +164,6 @@ async function openQuestionPage(
         ],
       } satisfies SessionsListResult,
     },
-    // The handshake must advertise the genuine canonical main; the question
-    // lives in its own existing thread so the real sidebar can render its row.
     sessionKey: mainSessionKey,
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, questionSessionKey));
@@ -178,7 +177,6 @@ async function openQuestionPage(
     .locator(`[data-session-key="${questionSessionKey}"]`)
     .first()
     .waitFor({ state: compactMobileViewport ? "attached" : "visible" });
-  // The mounted chat and sidebar share one authoritative question hydration.
   await expect.poll(async () => (await gateway.getRequests("question.list")).length).toBe(1);
   return { gateway, page };
 }
@@ -356,7 +354,6 @@ suite.define(() => {
     await gateway.emitGatewayEvent("question.requested", request);
     await navigationDrawerToggle(page).tap();
     await expectQuestionAttention(page, request.questions[0]!.question);
-    // The drawer's initial focus move must finish before opening the tooltip.
     await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
     const row = page.locator(`[data-session-key="${questionSessionKey}"]`).first();
     const shell = page.locator(".shell");
@@ -481,7 +478,6 @@ suite.define(() => {
         );
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
       }
-      // The answered question belongs to the child's transcript, not the parent's.
       await expectCount(
         page
           .getByRole("region", { name: "Chat", exact: true })
@@ -543,7 +539,6 @@ suite.define(() => {
     expect(await button(panel, "Submit").isDisabled()).toBe(true);
 
     await panel.getByRole("radio", { name: /I've completed this step/ }).click();
-    // Opening the link with Enter must not trigger the panel's Enter-to-submit shortcut.
     const keyboardPopup = await openExternalStep(page, () => link.press("Enter"));
     await keyboardPopup.close();
     await panel.waitFor();
@@ -1046,5 +1041,51 @@ suite.define(() => {
     await expectQuestionAttention(page, null);
     await page.locator(composerSelector).waitFor();
     await expect.poll(() => favicon.getAttribute("href")).toBe(originalFavicon);
+  });
+
+  it("keeps the keyboard focus ring of a pending question inside the composer clip", async () => {
+    const { gateway, page } = await openQuestionPage();
+    const request = questionRecord("focus-ring-clip");
+    const panel = await showQuestion(page, gateway, request);
+    const group = panel.locator(".chat-question-panel");
+    await group.waitFor();
+
+    // Keyboard focus must reach the panel through the composer context well, the
+    // scroll container that clips any outline painted outside the panel box.
+    await page.locator(composerSelector).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect
+      .poll(() => group.evaluate((element) => element.contains(document.activeElement)))
+      .toBe(true);
+    await group.focus();
+    await expectFocused(group);
+    expect(await group.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+
+    const geometry = await group.evaluate((element) => {
+      const clip = element.closest<HTMLElement>(".chat-footer__context")!;
+      const style = getComputedStyle(element);
+      const clipStyle = getComputedStyle(clip);
+      return {
+        panel: element.getBoundingClientRect().toJSON(),
+        clip: clip.getBoundingClientRect().toJSON(),
+        clipsOverflow: /auto|scroll|hidden|clip/.test(clipStyle.overflow + clipStyle.overflowY),
+        outlineOffset: Number.parseFloat(style.outlineOffset),
+        outlineWidth: Number.parseFloat(style.outlineWidth),
+      };
+    });
+
+    // The well must actually clip, and the panel must sit flush against its edges,
+    // so any outward ring reach would be cut off.
+    expect(geometry.clipsOverflow).toBe(true);
+    expect(geometry.outlineWidth).toBeGreaterThan(0);
+    expect(geometry.panel.left).toBeCloseTo(geometry.clip.left, 0);
+    expect(geometry.panel.right).toBeCloseTo(geometry.clip.right, 0);
+
+    // The ring must paint all four edges inside the clip. A positive offset pushes
+    // the side and bottom segments past the well edge and breaks these bounds.
+    const reach = geometry.outlineWidth + geometry.outlineOffset;
+    expect(geometry.panel.left - reach).toBeGreaterThanOrEqual(geometry.clip.left - 0.5);
+    expect(geometry.panel.right + reach).toBeLessThanOrEqual(geometry.clip.right + 0.5);
+    expect(geometry.panel.bottom + reach).toBeLessThanOrEqual(geometry.clip.bottom + 0.5);
   });
 });

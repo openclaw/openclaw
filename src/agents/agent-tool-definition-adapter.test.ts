@@ -1,4 +1,3 @@
-/** Runtime/client tool coercion, delegation, and conflicts at the definition boundary. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -70,7 +69,7 @@ function toolFixture(name: string, execute: AgentTool["execute"]): AgentTool {
 function executeExec(
   options: Parameters<typeof createExecTool>[0],
   callId: string,
-  params: unknown = {},
+  params: unknown,
 ) {
   return executeTool(createExecTool(options), callId, params);
 }

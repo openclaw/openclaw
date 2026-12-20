@@ -1,11 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareProviderSyntheticAuthWithPlugin } from "../plugins/provider-runtime.js";
 
-/**
- * A rejected Claude Code test looks the same whether nobody signed in or the sign-in stopped
- * working. Claude Code owns its login, so ask it through the Anthropic plugin's `auth status`
- * probe and name the next step. An API key or an unreadable status keeps the original error.
- */
 export async function describeClaudeCliAuthFailure(
   config: OpenClawConfig,
   error: string,

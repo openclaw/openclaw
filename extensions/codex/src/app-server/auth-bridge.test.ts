@@ -1313,14 +1313,11 @@ describe("Codex auth bridge", () => {
     const incompatibleWaiter = f.refresh({
       authHandoff: authHandoff(credential.access, "account-b"),
     });
-    // Ownership lookup may reach the callback before or after the shared rotation settles.
-    // Both boundaries must reject the incompatible workspace without returning its tokens.
     const incompatibleRejection = expect(incompatibleWaiter).rejects.toThrow(
       /ChatGPT workspace changed (?:before|during) Codex token refresh/,
     );
     await started.promise;
 
-    // A successful rotation must outlive the proactive refresh window.
     refresh.resolve(
       rotation("refreshed", { accountId: "account-a", expires: Date.now() + 24 * 60 * 60_000 }),
     );
@@ -1622,8 +1619,6 @@ describe("Codex auth bridge", () => {
       access: "main-refreshed-access-token",
       refresh: "main-refreshed-refresh-token",
     });
-    // Refresh ownership writes the main profile; it does not silently mutate
-    // the stale child clone that request-time resolution intentionally bypassed.
     expect(readProfile(childAgentDir)).toMatchObject(staleChildProfile);
   });
 });

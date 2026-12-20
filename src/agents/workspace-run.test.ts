@@ -1,5 +1,3 @@
-// Workspace run tests cover runtime workspace resolution from explicit input,
-// agent config, session keys, and environment fallback.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -201,7 +199,6 @@ describe("resolveRunWorkspaceDir", () => {
   });
 
   it("throws for malformed agent session keys even with an explicit agent owner", () => {
-    // Explicit ownership must not mask malformed keys as legacy main-session keys.
     const mainWorkspace = path.join(process.cwd(), "tmp", "workspace-main-default");
     const researchWorkspace = path.join(process.cwd(), "tmp", "workspace-research-default");
     const cfg = {

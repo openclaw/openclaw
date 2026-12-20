@@ -2,7 +2,6 @@ import type { CodexAppServerStartOptions } from "./config.js";
 import { createClientHarness } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-// Capture reads runtime files before startup; respond when initialize reaches the wire.
 export function createInitializingClientHarness(
   userAgent = `codex-cli/${CODEX_APP_SERVER_VERSION}`,
 ) {
