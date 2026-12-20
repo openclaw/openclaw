@@ -540,6 +540,12 @@ export async function readOwnGitHubPullRequest(params: {
     : (repository) => hasAccess(repository, author.id, author.login);
   if (!operatorWrite && !ownPublication && !linkedIds.includes(author.id)) {
     if (params.requireAuthorship) {
+      // A participant may still be the author; an unanswered access lookup only means we never
+      // learned whether it is. Keep that uncertainty retryable instead of turning it into a
+      // terminal authorship refusal. An answered denial leaves the flag clear and stays terminal.
+      if (permissionUnverified) {
+        throw unverifiedRead();
+      }
       throw new Error(
         "This PR is not authored by a GitHub account linked to you or your original shared publication.",
       );

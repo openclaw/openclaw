@@ -349,6 +349,9 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     "API error",
     "unavailable read",
     "contributor read unavailable",
+    "contributor denied 403",
+    "contributor denied 404",
+    "later author denied 403",
     "private base denied",
     "private head denied",
   ])("checks publisher PR contribution by account identity (%s)", async (kind) => {
@@ -363,6 +366,8 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     // keeps permission answers real but leaves only the contributor lookup unanswered; "API error"
     // answers the contributor lookup with a GraphQL error body. None of these may collapse into the
     // definitive "not a contributor" refusal, so all three reach the retryable unverified message.
+    // "contributor denied 403/404" and "later author denied 403" are answered HTTP rejections and
+    // must stay terminal, falling through to the "no linked account was verified" refusal.
     const permissionUnavailable = kind === "unavailable read";
     const expectsUnverified = [
       "unavailable read",
@@ -389,6 +394,21 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       if (kind === "contributor read unavailable") {
         return commandResult("", 1);
       }
+      // A non-rate-limit HTTP 403/404 is an answered denial from the reader, not a lookup gap:
+      // it must keep the terminal "not a contributor" refusal, including on the author page query.
+      if (kind === "contributor denied 403" || kind === "contributor denied 404") {
+        return {
+          ...commandResult("", 1),
+          stderr: Buffer.from(
+            kind === "contributor denied 403"
+              ? "gh: Forbidden (HTTP 403)"
+              : "gh: Not Found (HTTP 404)",
+          ),
+        };
+      }
+      if (kind === "later author denied 403" && queries === 2) {
+        return { ...commandResult("", 1), stderr: Buffer.from("gh: Forbidden (HTTP 403)") };
+      }
       if (kind === "later author" && queries === 2) {
         expect(JSON.parse(String(input)).variables).toEqual({
           id: "commit-node",
@@ -398,7 +418,11 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
           JSON.stringify({ data: { node: { authors: { nodes: [linked], pageInfo: lastPage } } } }),
         );
       }
-      const delayed = (kind === "later commit" || kind === "later author") && queries === 1;
+      const delayed =
+        (kind === "later commit" ||
+          kind === "later author" ||
+          kind === "later author denied 403") &&
+        queries === 1;
       if (kind === "later commit" && queries === 2) {
         expect(JSON.parse(String(input)).variables.after).toBe("next-commit");
       }
@@ -416,13 +440,15 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
                         id: "commit-node",
                         authors: {
                           nodes:
-                            delayed || ["committer", "unlinked", "unavailable read"].includes(kind)
+                            (kind === "later author denied 403" ? true : delayed) ||
+                            ["committer", "unlinked", "unavailable read"].includes(kind)
                               ? [other, { user: null }, { user: { databaseId: null } }]
                               : kind === "author"
                                 ? [linked]
                                 : [other, linked],
                           pageInfo:
-                            kind === "later author" && delayed
+                            (kind === "later author" || kind === "later author denied 403") &&
+                            delayed
                               ? { hasNextPage: true, endCursor: "next-author" }
                               : lastPage,
                         },
@@ -445,7 +471,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       ["author", "coauthor", "committer", "later commit", "later author", "private"].includes(kind)
     ) {
       expect(await f.invoke()).toMatchObject({ author: { accountId: 42 } });
-    } else if (kind.endsWith("denied") || expectsUnverified) {
+    } else if (kind.startsWith("private") || expectsUnverified) {
       await expect(f.invoke()).rejects.toThrow("current repository access");
     } else {
       await expect(f.invoke()).rejects.toThrow("no linked account was verified");
@@ -457,7 +483,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     if (kind === "other publisher") {
       expect(queries).toBe(0);
     }
-    if (kind === "later commit" || kind === "later author") {
+    if (kind === "later commit" || kind === "later author" || kind === "later author denied 403") {
       expect(queries).toBe(2);
     }
     expect(f.externalWrites).toEqual([]);

@@ -58,10 +58,10 @@ export async function findGitHubPullRequestContributor(params: {
       variables: { owner, name, number: params.number, after, authorCursor: null },
       ...(noteUnavailable ? { noteUnavailable } : {}),
     });
-    // The reader answers with undefined only when the lookup never happened; a body it could not
-    // parse is the same gap, so both reach the caller as "no answer" rather than "not a contributor".
+    // The reader reports an unanswered transport itself and returns undefined for an answered
+    // rejection, so only a defined body that fails schema validation (for example a GraphQL error
+    // payload) is this helper's own "no answer" to report.
     if (answer === undefined) {
-      noteUnavailable?.();
       return undefined;
     }
     const parsed = pullRequestResponse.safeParse(answer);
@@ -99,8 +99,11 @@ export async function findGitHubPullRequestContributor(params: {
           variables: { id: commit.id, authorCursor },
           ...(noteUnavailable ? { noteUnavailable } : {}),
         });
+        if (moreAnswer === undefined) {
+          return undefined;
+        }
         const more = authorsResponse.safeParse(moreAnswer);
-        if (moreAnswer === undefined || !more.success) {
+        if (!more.success) {
           noteUnavailable?.();
           return undefined;
         }

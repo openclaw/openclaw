@@ -26,6 +26,7 @@ import { updateUserGitHubConnection } from "../state/user-github-connections.tes
 import * as userProfileList from "../state/user-profile-list.js";
 import {
   ensureCanonicalUserProfileForEmail,
+  linkCanonicalUserProfileEmail,
   syncCanonicalGitHubIdentity,
 } from "../state/user-profile-writes.js";
 import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
@@ -666,3 +667,72 @@ it("requires participant PR authorship rather than another publisher PR's contri
   await expect(inspect()).rejects.toThrow("not authored by a GitHub account linked to you");
   expect(f.externalWrites).toEqual([]);
 });
+
+it.each([
+  ["unanswered", "retryable", "current repository access"],
+  ["answered", "terminal", "not authored by a GitHub account linked to you"],
+] as const)(
+  "keeps participant authorship %s when the author's own access lookup is %s",
+  async (lookup, _kind, refusal) => {
+    const f = await participantFixture();
+    // The participant authors the PR as account 101. A second linked account (202) keeps read
+    // access to the private base, so the empty-account guard no longer fires and inspection reaches
+    // the participant authorship check. Whether 101 authors the PR is only unknown when its own
+    // access lookup goes unanswered (HTTP 429); an answered 404 is a real "not a collaborator".
+    await syncCanonicalGitHubIdentity({
+      identity: { accountId: 101, login: "participant" },
+      authenticationAlias: { kind: "email", email: "publication-participant@example.test" },
+    });
+    await syncCanonicalGitHubIdentity({
+      identity: { accountId: 202, login: "secondary" },
+      authenticationAlias: { kind: "email", email: "publication-secondary@example.test" },
+    });
+    await linkCanonicalUserProfileEmail("publication-secondary@example.test", f.guestProfile);
+    const repo = { id: 10, full_name: "owner/repository", private: true };
+    const url = "https://github.com/owner/repository/pull/7";
+    const pr = {
+      number: 7,
+      html_url: url,
+      user: { id: 101, login: "participant" },
+      state: "open",
+      draft: false,
+      merged: false,
+      base: { repo, ref: "main", sha: "a".repeat(40) },
+      head: { repo, ref: "topic", sha: "b".repeat(40) },
+    };
+    const authorPermission = `repos/owner/repository/collaborators/participant/permission`;
+    overrideCommands((argv) => {
+      const endpoint = argv.at(-1);
+      if (endpoint === "user/101") {
+        return commandResult(JSON.stringify({ id: 101, login: "participant" }));
+      }
+      if (endpoint === "user/202") {
+        return commandResult(JSON.stringify({ id: 202, login: "secondary" }));
+      }
+      if (endpoint === authorPermission) {
+        return lookup === "unanswered"
+          ? { ...commandResult("", 1), stderr: Buffer.from("gh: rate limit (HTTP 429)") }
+          : { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)") };
+      }
+      if (endpoint === "repos/owner/repository/collaborators/secondary/permission") {
+        return commandResult(JSON.stringify({ permission: "read", user: { id: 202 } }));
+      }
+      if (endpoint === "repos/owner/repository") {
+        return commandResult(JSON.stringify(repo));
+      }
+      if (endpoint === "repos/owner/repository/pulls/7") {
+        return commandResult(JSON.stringify(pr));
+      }
+      return undefined;
+    });
+    await expect(
+      inspectOwnGitHubPullRequest({
+        pullRequestUrl: url,
+        session: f.session,
+        requester: f.captured.requester,
+        assertCurrent: f.captured.requester.assertCurrent,
+      }),
+    ).rejects.toThrow(refusal);
+    expect(f.externalWrites).toEqual([]);
+  },
+);
