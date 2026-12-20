@@ -32,8 +32,13 @@ export async function loadExistingComposerStore() {
   return (await checking) ? loadDurableComposerStore() : undefined;
 }
 
-export const readDurableComposerDraft: DraftStore["readDurableComposerDraft"] = async (scope) =>
-  (await loadExistingComposerStore())?.readDurableComposerDraft(scope) ?? { status: "not-found" };
+export const readDurableComposerDraft: DraftStore["readDurableComposerDraft"] = async (scope) => {
+  const runtime = await loadExistingComposerStore().catch(() => null);
+  if (runtime === null) {
+    return { status: "storage-failed" };
+  }
+  return runtime?.readDurableComposerDraft(scope) ?? { status: "not-found" };
+};
 
 export const listDurableChatDraftPresence: DraftStore["listDurableChatDraftPresence"] = async (
   owner,

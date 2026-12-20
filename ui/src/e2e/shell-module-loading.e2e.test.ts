@@ -277,6 +277,36 @@ suite.define(() => {
     });
   });
 
+  it("opens the accepted chat when draft cleanup cannot download the store", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const sessionKey = "agent:main:itinerary";
+      const key = "agent:main:weather";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ key: sessionKey, kind: "direct", sessionId: "itinerary" }],
+        methodResponses: { "sessions.create": { key, runId: "weather", runStarted: true } },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.locator(".agent-chat__composer-combobox textarea").fill("Visit the market");
+      await waitForCommittedComposerDraft(
+        page,
+        `chat:v3:${sessionKey}\u0000agent:main`,
+        "Visit the market",
+        0,
+      );
+      const download = page.waitForRequest(draftStore);
+      await page.route(draftStore, (route) => route.abort("failed"));
+      await page.goto(suite.server.baseUrl + "new");
+      await download;
+      const composer = page.locator(".new-session-page__message");
+      await composer.fill("Check the weather");
+      await composer.press("Enter");
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/weather" });
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+      expect(await page.getByText(/Failed to fetch dynamically imported module/).count()).toBe(0);
+    });
+  });
+
   it("recovers a failed source shell import once and restores the same conversation draft", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, { awaitInitialRoster: false });
