@@ -132,12 +132,19 @@ type SidebarPresentationHost = Pick<
   reconciledSidebarZone(): SidebarPinZone;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
-  projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
   agentUnreadCount(agentId: string): number;
   otherAgentsHaveUnread(): boolean;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
+};
+type SidebarHomeHost<Navigation> = SidebarPresentationHost & {
+  getSessionNavigationState(): Navigation;
+  projectHomeSession(
+    row: GatewaySessionRow,
+    agentId: string,
+    navigationState: Navigation,
+  ): SidebarRecentSession;
 };
 type SidebarPresentationReaders = {
   sections(): SidebarVisibleSections["sections"];
@@ -183,8 +190,8 @@ export class SidebarSessionProjection {
     return Array.from(this.#mountedCatalogRows, ({ key }) => rows.get(key));
   }
 
-  shouldPublishSessionData(
-    host: SidebarPresentationHost,
+  shouldPublishSessionData<Navigation>(
+    host: SidebarHomeHost<Navigation>,
     readers: SidebarPresentationReaders,
   ): boolean {
     const data = host.sessionData;
@@ -208,12 +215,15 @@ export class SidebarSessionProjection {
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
     const tree = sessionsVisible ? readers.tree() : [];
-    const homes = [...new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])].flatMap(
-      (id) => {
-        const row = host.mainSessionRow(id);
-        return row ? [host.projectHomeSession(row, id)] : [];
-      },
-    );
+    let navigationState: Navigation | undefined;
+    const homes: SidebarRecentSession[] = [];
+    for (const id of new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])) {
+      const row = host.mainSessionRow(id);
+      if (row) {
+        navigationState ??= host.getSessionNavigationState();
+        homes.push(host.projectHomeSession(row, id, navigationState));
+      }
+    }
     const presentation = [
       host.navigationView,
       railRows.map(({ children: _children, ...row }) => row),
@@ -377,9 +387,9 @@ export class SidebarSessionProjection {
     return rows;
   }
 
-  childSessionParents(
+  childSessionParents<Navigation>(
     rows: SidebarRecentSession[],
-    host: SidebarPresentationHost,
+    host: SidebarHomeHost<Navigation>,
     moved?: Set<string>,
   ): Set<string> {
     const grouped = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
@@ -408,13 +418,16 @@ export class SidebarSessionProjection {
         }
       }
     }
+    let navigationState: Navigation | undefined;
     for (const agentId of homeAgents) {
       const mainRow = host.mainSessionRow(agentId);
       if (mainRow?.sidebarMoves) {
         moved?.add(mainRow.key);
       }
       if (mainRow?.childSessions?.length || mainRow?.sidebarMoves) {
-        for (const key of host.projectHomeSession(mainRow, agentId).childLoadParentKeys ?? []) {
+        navigationState ??= host.getSessionNavigationState();
+        const home = host.projectHomeSession(mainRow, agentId, navigationState);
+        for (const key of home.childLoadParentKeys ?? []) {
           revalidating.add(key);
         }
       }
