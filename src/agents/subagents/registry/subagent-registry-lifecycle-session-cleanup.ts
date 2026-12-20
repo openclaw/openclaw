@@ -157,6 +157,7 @@ export function createSubagentChildSessionCleanup(
               draft.deleteCleanupDispatchedAt = insertedMarker;
             }
           });
+          let cleanupError: unknown;
           const sessionCleanup = await deleteSubagentSessionForCleanup({
             callGateway: params.callGateway,
             gatewayBinding: { resolveGatewayContext: getGatewayContextResolver(entry) },
@@ -167,18 +168,22 @@ export function createSubagentChildSessionCleanup(
             spawnMode: entry.spawnMode,
             expectedSessionId: childAuthority.sessionIdentity.sessionId,
             expectedLifecycleRevision: childAuthority.sessionIdentity.lifecycleRevision,
-            onError: (error) =>
+            onError: (error) => {
+              cleanupError = error;
               params.warn("sessions.delete failed during subagent cleanup", {
                 error: buildSafeLifecycleErrorMeta(error),
                 runId,
                 childSessionKey: entry.childSessionKey,
-              }),
+              });
+            },
           });
           if (sessionCleanup === "deferred") {
             return deferChildDeletion(insertedMarker);
           }
           if (sessionCleanup === "failed") {
-            throw new Error("subagent session cleanup did not complete");
+            throw cleanupError instanceof Error
+              ? cleanupError
+              : new Error("subagent session cleanup did not complete", { cause: cleanupError });
           }
           if (sessionCleanup === "changed") {
             await suppressChildSessionEffects();

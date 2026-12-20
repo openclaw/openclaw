@@ -356,6 +356,10 @@ export const finalizeResumedAnnounceGiveUp = async (
           if (entry.cleanupCompletedAt) {
             return;
           }
+          if (isSubagentRegistryReadbackPending(error)) {
+            retryHistory(MIN_ANNOUNCE_RETRY_DELAY_MS);
+            return;
+          }
           const failureCount = context.incrementCleanupFailureCount(entry);
           if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
             return;

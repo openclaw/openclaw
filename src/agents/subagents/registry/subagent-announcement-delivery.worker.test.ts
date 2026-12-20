@@ -3,7 +3,7 @@ import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../../test/helpers/promise.js";
+import { withinTest, withTestTimeout } from "../../../../test/helpers/promise.js";
 import {
   appendTranscriptMessage,
   loadTranscriptEvents,
@@ -12,6 +12,7 @@ import {
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import * as lifecycleDispatch from "../../../gateway/server-lifecycle-runtime-context.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import * as sessionControllerQueries from "../../../sessions/session-controller.queries.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
@@ -28,6 +29,7 @@ import {
 } from "../../subagent-test-fixtures.test-helpers.js";
 import * as announceDelivery from "../announce/subagent-announce-delivery.runtime.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
+import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import {
   announcementFixture,
   completeRegistered,
@@ -65,6 +67,7 @@ import { testing } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
+vi.mock("../completion/subagent-completion-admission.store.js", { spy: true });
 vi.mock("./subagent-registry-helpers.js", { spy: true });
 vi.mock("./subagent-registry-read-cache.js", { spy: true });
 vi.mock("../../../plugins/hook-runner-global.js", { spy: true });
@@ -832,6 +835,242 @@ it.each(["missing idle", "missing busy", "valid late child"] as const)(
     }
   },
 );
+
+function holdRegistryReadback() {
+  const entered = createDeferred();
+  const released = createDeferred();
+  const finished = createDeferred();
+  const restore = registryPersistence.restoreUncertainSubagentWrites;
+  const readback = vi.spyOn(registryPersistence, "restoreUncertainSubagentWrites");
+  readback.mockImplementation((runs, runReadback) =>
+    restore(runs, async (read) => {
+      const gated = async () => {
+        entered.resolve();
+        await released.promise;
+        try {
+          return await read();
+        } finally {
+          finished.resolve();
+        }
+      };
+      return runReadback ? runReadback(gated) : gated();
+    }),
+  );
+  return {
+    entered: entered.promise,
+    finished: finished.promise,
+    release: () => released.resolve(),
+    [Symbol.dispose]() {
+      released.resolve();
+      readback.mockRestore();
+    },
+  };
+}
+
+it("resumes child deletion after its dispatch guard encounters pending registry readback", async ({
+  signal,
+}) => {
+  vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
+  const run = await registerCompletion("readback-at-delete-guard", {
+    cleanup: "delete",
+    expectsCompletionMessage: false,
+  });
+  using readback = holdRegistryReadback();
+  const dispatchPrepared = createDeferred();
+  const releaseDispatch = createDeferred();
+  const bind = lifecycleDispatch.bindGatewayLifecycleRequest;
+  let held = false;
+  using binding = vi.spyOn(lifecycleDispatch, "bindGatewayLifecycleRequest");
+  binding.mockImplementation((...args) => {
+    const call = bind(...args);
+    return <T>(request: Parameters<typeof call>[0]) =>
+      call<T>({
+        ...request,
+        prepareDispatchCurrent:
+          request.method === "sessions.delete"
+            ? async () => {
+                await request.prepareDispatchCurrent?.();
+                if (!held) {
+                  held = true;
+                  dispatchPrepared.resolve();
+                  await releaseDispatch.promise;
+                }
+              }
+            : request.prepareDispatchCurrent,
+      });
+  });
+  let lost = false;
+  using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+  worker.mockImplementation((context, operation, options) =>
+    withUnreadableReceipt(
+      runWorker,
+      context,
+      operation,
+      options,
+      (command) =>
+        !lost &&
+        isSubagentRegistryWriteCommand(command) &&
+        command.input.values.some(
+          (row) =>
+            row.run_id === run.runId &&
+            rowToSubagentRunRecord(row)?.label === "pending guard readback",
+        ),
+      () => {
+        lost = true;
+      },
+    ),
+  );
+  const gateway = fixture.gateway.getMockImplementation()!;
+  let deletions = 0;
+  fixture.gateway.mockImplementation(async (request) => {
+    if (request.method !== "sessions.delete") {
+      return gateway(request);
+    }
+    await request.prepareDispatchCurrent?.();
+    request.assertDispatchCurrent?.();
+    deletions += 1;
+    return {};
+  });
+  try {
+    completeRegistered(run);
+    await withTestTimeout(dispatchPrepared.promise, 10_000, "delete guard did not prepare");
+    await expect(
+      updateRun(run.runId, (entry) => {
+        entry.label = "pending guard readback";
+        entry.archiveAtMs = undefined;
+      }),
+    ).rejects.toMatchObject({ outcome: "committed" });
+    await withTestTimeout(readback.entered, 10_000, "registry readback did not enter");
+    releaseDispatch.resolve();
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(1));
+    expect(deletions).toBe(0);
+    expect(storedAnnouncement(run.runId)?.cleanupCompletedAt).toBeUndefined();
+    readback.release();
+    await withinTest(readback.finished, signal);
+    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined(), { timeout: 5_000 });
+    await fixture.settle();
+    expect(deletions).toBe(1);
+    expect(fixture.announce).not.toHaveBeenCalled();
+  } finally {
+    releaseDispatch.resolve();
+    readback.release();
+    await fixture.settle();
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+  }
+});
+
+it("keeps retired history cleanup scheduled while its deletion marker awaits readback", async ({
+  signal,
+}) => {
+  vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(
+    registryHelpers.MIN_ANNOUNCE_RETRY_DELAY_MS,
+  );
+  const source = captureOpenClawStateWorkerContext();
+  const run = await registerCompletion("retired-history-marker-readback", { cleanup: "delete" });
+  await updateRun(run.runId, (entry) => {
+    entry.archiveAtMs = undefined;
+  });
+  fixture.announce.mockResolvedValue("undelivered");
+  using settlement = vi.spyOn(completionStore, "settleSubagentCompletionInHistory");
+  settlement.mockClear().mockResolvedValueOnce("requesterBusy");
+  using readback = holdRegistryReadback();
+  using warnings = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+  let lost = false;
+  using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+  worker.mockImplementation((context, operation, options) =>
+    withUnreadableReceipt(
+      runWorker,
+      context,
+      operation,
+      options,
+      (command) =>
+        !lost &&
+        isSubagentRegistryWriteCommand(command) &&
+        command.input.values.some(
+          (row) =>
+            row.run_id === run.runId &&
+            rowToSubagentRunRecord(row)?.deleteCleanupDispatchedAt !== undefined,
+        ),
+      () => {
+        lost = true;
+      },
+    ),
+  );
+  const gateway = fixture.gateway.getMockImplementation()!;
+  let deletions = 0;
+  fixture.gateway.mockImplementation(async (request) => {
+    if (request.method !== "sessions.delete") {
+      return gateway(request);
+    }
+    await request.prepareDispatchCurrent?.();
+    request.assertDispatchCurrent?.();
+    deletions += 1;
+    return {};
+  });
+  const releaseHistory = createDeferred();
+  const setTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+    if (delay !== registryHelpers.MIN_ANNOUNCE_RETRY_DELAY_MS) {
+      return setTimeout(callback, delay, ...args);
+    }
+    return setTimeout(() => {
+      void releaseHistory.promise.then(() => callback(...args));
+    }, 5);
+  });
+  try {
+    completeRegistered(run);
+    await vi.waitFor(() => {
+      expect(settlement).toHaveBeenCalledOnce();
+      expect(settlement.mock.calls[0]?.[0].subagent.runId).toBe(run.runId);
+    });
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(
+      await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
+        requesterNotified: true,
+        retirePendingDelivery: true,
+      }),
+    ).toBe(true);
+    releaseHistory.resolve();
+    await withinTest(readback.entered, signal);
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(1));
+    await vi.waitFor(() =>
+      expect(
+        warnings.mock.calls.filter(
+          ([message]) => message === "subagent history settlement retry failed",
+        ).length,
+      ).toBeGreaterThanOrEqual(6),
+    );
+    expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+    expect(deletions).toBe(0);
+    expect(settlement).toHaveBeenCalledOnce();
+    expect(fixture.announce).toHaveBeenCalledOnce();
+    readback.release();
+    await withinTest(readback.finished, signal);
+    await vi.waitFor(() =>
+      expect(() =>
+        registryPersistence.assertSubagentRegistryWriteOutcomeKnown([run.runId], source.admission),
+      ).not.toThrow(),
+    );
+    await vi.waitFor(() => expect(currentRun(run.runId)).toBeUndefined());
+    expect(deletions).toBe(1);
+  } finally {
+    releaseHistory.resolve();
+    readback.release();
+    await fixture.settle().catch((error: unknown) => {
+      assert(error instanceof AggregateError);
+      // The root observer also records rejections handled by the history retry owner.
+      const retryErrors = warnings.mock.calls.flatMap(([message, meta]) =>
+        message === "subagent history settlement retry failed"
+          ? [asOptionalRecord(meta)?.error]
+          : [],
+      );
+      for (const failure of error.errors) {
+        expect(retryErrors).toContain(failure);
+      }
+    });
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+  }
+});
 
 it.each(["known", "lost"] as const)(
   "finishes cleanup when Stop retires a suspended reply (%s receipt)",
