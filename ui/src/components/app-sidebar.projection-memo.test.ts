@@ -201,6 +201,36 @@ it("shares visibility for consecutive linked threads within one catalog projecti
   expect(agents()).toEqual(["main", "work", "main"]);
 });
 
+it("reuses live roster IDs while admitting restored cards separately", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+  await settleRoster(sidebar);
+  const roster = owner.sessionData.rosterSnapshot!;
+  const readId = vi.fn((id: string) => id);
+  const cards = roster.cards.map((card) => ({
+    ...card,
+    get id() {
+      return readId(card.id);
+    },
+  }));
+  vi.spyOn(owner.sessionData, "rosterSnapshot", "get").mockReturnValue({ ...roster, cards });
+  const live = owner.rosterSessionSource!;
+  expect(live.agentIds).toEqual(["main", "recent", "working"]);
+  expect(owner.rosterSessionSource).toBe(live);
+  expect(readId).not.toHaveBeenCalled();
+
+  owner.sidebarSnapshot = sidebarBootSnapshot(null);
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  expect(owner.rosterSessionSource?.agentIds).toBe(live.agentIds);
+  sidebar.navigationVisible = false;
+  owner.sidebarSnapshot = null;
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  sidebar.navigationVisible = true;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
 it("shares one navigation read across roster Homes per publication", async () => {
   const { sidebar } = await mountRoster(undefined, [
     rosterHome("main", 1),

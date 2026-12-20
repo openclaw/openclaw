@@ -77,6 +77,7 @@ import {
 } from "./native-session-system-prompt.js";
 import { composeCliPromptContext } from "./prompt-context.js";
 import { resolveCliNoOutputTimeoutMs, resolveCliRunTimeoutOverrideMs } from "./reliability.js";
+import { loadCliSessionPromptContext } from "./session-history.js";
 import { recordCliModelCompleted, recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -153,11 +154,31 @@ export async function executePreparedCliRun(
       : !params.cliSessionBinding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !preparedSessionId;
   const historyImages = cliSessionIdToUse ? undefined : context.historyImages;
+  const binding = params.cliSessionBinding;
+  const retryResumeContext =
+    context.resumeContext &&
+    context.cliHistoryAdmission?.replaysHistory &&
+    useResume &&
+    cliSessionIdToUse === preparedSessionId &&
+    params.forkCliSessionOnResume &&
+    binding &&
+    !binding.forkNextResume &&
+    params.cliSessionResumeAt === binding.resumeCheckpointId
+      ? (
+          await loadCliSessionPromptContext({
+            ...params,
+            nativeSessionId: cliSessionIdToUse,
+            cliSessionBinding: { ...binding, forkNextResume: true },
+            forkRequesterUserEntryId:
+              params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          })
+        ).resumeContext
+      : undefined;
   const handoff = historyImages
     ? "Screenshots refer to the numbered attachments in the recovered history."
     : preparedResume || preparedFresh
       ? context.resumeContext
-      : context.freshForkImageContext;
+      : (retryResumeContext ?? context.freshForkImageContext);
   const { contextEngineSystemPromptAddition, promptContext: privateContext } = context;
   let prompt = attemptPrompt;
   let prependContext = privateContext?.prependContext;
