@@ -6,6 +6,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -249,7 +250,9 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     );
   };
   const workerNodeDesktopStreamBroker = params.nodeDesktopStreamBroker;
-  const workerNodePortalCarrier = createWorkerNodePortalCarrier({ store: params.startup.store });
+  const workerNodePortalCarrier = gatewaySubsystems.portals
+    ? createWorkerNodePortalCarrier({ store: params.startup.store })
+    : undefined;
   const workerNodeDesktopCarrier = workerNodeDesktopStreamBroker
     ? createWorkerNodeDesktopCarrier({
         store: params.startup.store,
@@ -779,7 +782,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     bindDeviceNodeControl: (transport) => {
       deviceRuntime.bindNodeTransport(transport);
       if (workerNodeDesktopStreamBroker) {
-        workerNodePortalCarrier.bindRuntime({
+        workerNodePortalCarrier?.bindRuntime({
           transport,
           streamBroker: workerNodeDesktopStreamBroker,
         });
