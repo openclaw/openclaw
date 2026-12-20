@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { getModelLlmRuntime } from "../../llm/model-runtime-binding.js";
 import * as pdfExtract from "../../media/pdf-extract.js";
 import * as webMedia from "../../media/web-media.js";
 import {
@@ -345,7 +345,10 @@ it("stops PDF provider fallback after a model-request policy denial", async () =
     handler: policy,
   });
   initializeGlobalHookRunner(registry);
-  completeMock.mockImplementation(defaultLlmRuntime.completeSimple);
+  completeMock.mockImplementation((model, context, options) => {
+    const runtime = getModelLlmRuntime(model) ?? expect.fail("expected scoped PDF runtime");
+    return runtime.streamSimple(model, context, options).result();
+  });
   try {
     await expect(
       pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
