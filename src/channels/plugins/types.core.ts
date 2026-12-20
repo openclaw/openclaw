@@ -701,6 +701,7 @@ export type ChannelMessageActionAdapter = {
       }
     >
   >;
+  /** Request owner scope for this action from a direct CLI owner only. Does not authorize scheduled writes. */
   requiresDirectOperatorOwner?: (action: ChannelMessageActionName) => boolean;
   requiresTrustedRequesterSender?: (params: {
     action: ChannelMessageActionName;

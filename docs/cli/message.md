@@ -367,9 +367,11 @@ openclaw message thread reopen --channel discord --target channel:123456789
 
 Keep both `actions.threads` and `actions.channels` enabled on the selected
 Discord account. The direct CLI needs Gateway admin access for these two
-controls. Archiving and reopening locked threads require Manage Threads.
-For an unlocked thread, a Discord sender with access and Send Messages in
-Threads can reopen it. Private threads still require access. See
+controls. Generic `channel-edit` uses the channels gate. Both paths check
+the Discord sender's permissions. Archiving and reopening locked threads
+require Manage Threads. A member with access can reopen an unlocked
+thread with Send Messages in Threads. Send Messages on the parent alone
+is insufficient. Private threads still require access. See
 [Discord's permissions](https://docs.discord.com/developers/resources/channel#modify-channel).
 
 Discord `thread list` returns active threads by default. `--include-archived`

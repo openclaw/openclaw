@@ -100,6 +100,15 @@ describe("discordMessageActions", () => {
     expect(asOwner("channel-delete")).toBe(false);
   });
 
+  it.each(["thread-archive", "thread-reopen"] as const)(
+    "keeps direct %s authority separate from scheduled writes",
+    (action) => {
+      const scheduled = discordMessageActions.writeAuthorityActions;
+      expect(scheduled).toContain("channel-edit");
+      expect(scheduled).not.toContain(action);
+    },
+  );
+
   it("requires both thread and channel management in a single Discord account", () => {
     const cfg = discordCfg({
       accounts: {
