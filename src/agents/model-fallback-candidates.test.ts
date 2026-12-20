@@ -214,6 +214,20 @@ describe("resolveImageFallbackCandidates", () => {
     },
   );
 
+  it("keeps the primary provider for explicit bare overrides shared by image providers", async () => {
+    const cfg: OpenClawConfig = {
+      ...imageConfig({ primary: "ollama/moondream" }),
+      models: {
+        providers: {
+          ollama: configuredModels("ollama", ["qwen2.5vl:7b"], ["text", "image"]),
+          other: configuredModels("other", ["qwen2.5vl:7b"], ["text", "image"]),
+        },
+      },
+    };
+    const result = await runImage(cfg, undefined, { modelOverride: "qwen2.5vl:7b" });
+    expect(result.result).toBe("ollama/qwen2.5vl:7b");
+  });
+
   it("retains compatibility refs ahead of matching configured image models", async () => {
     const cfg: OpenClawConfig = {
       ...imageConfig({ primary: "openrouter:auto" }),

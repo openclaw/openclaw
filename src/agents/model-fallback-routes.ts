@@ -104,6 +104,7 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
     };
     let resolved = resolveModelRefFromString(selection);
     if (
+      routeOrigin !== "requested" &&
       resolved &&
       !resolved.alias &&
       !raw.includes("/") &&
