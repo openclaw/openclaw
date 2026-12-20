@@ -597,6 +597,23 @@ conformance("transcript report navigation", (_fixture, engine) => {
     expect(selectReport).toHaveBeenCalledExactlyOnceWith(selected);
   });
 });
+async function expectNoParentPostgresStatements(run: () => Promise<void>) {
+  const statements: unknown[] = [];
+  const observation = channel("openclaw.database.statement");
+  const observe = (event: unknown) => {
+    if (isRecord(event) && event.engine === "postgres") {
+      statements.push(event);
+    }
+  };
+  observation.subscribe(observe);
+  try {
+    await run();
+    expect(statements).toEqual([]);
+  } finally {
+    observation.unsubscribe(observe);
+  }
+}
+
 conformance("post-ready plugin registry", (fixture) => {
   afterEach(() => vi.restoreAllMocks());
   const retained = { retained: { source: "archive" as const, version: "1.0.0" } };
@@ -618,16 +635,8 @@ conformance("post-ready plugin registry", (fixture) => {
   });
 
   it("publishes a durable registry with no PostgreSQL SQL on the main thread", async () => {
-    const statements: unknown[] = [];
-    const observation = channel("openclaw.database.statement");
-    const observe = (event: unknown) => {
-      if (isRecord(event) && event.engine === "postgres") {
-        statements.push(event);
-      }
-    };
     const warn = vi.fn();
-    observation.subscribe(observe);
-    try {
+    await expectNoParentPostgresStatements(async () => {
       await withPluginLifecycleLeaseAsync({ processBound: true }, publish(retained, warn));
       const row = await readPluginMetadataStateRow("installed-index", {});
       expect(row).toBeDefined();
@@ -635,10 +644,7 @@ conformance("post-ready plugin registry", (fixture) => {
         index: { refreshReason: "source-changed", installRecords: retained },
       });
       expect(warn).not.toHaveBeenCalled();
-      expect(statements).toEqual([]);
-    } finally {
-      observation.unsubscribe(observe);
-    }
+    });
   });
 
   it("rejects authority lost during config preparation without replacing the durable registry", async () => {
@@ -793,21 +799,23 @@ conformance("conversation batches", () => {
       } else {
         expect(firstRead?.threadOwnerId).toBe(keep ? "demo-owner" : "other-owner");
       }
-      await registerAddresses(
-        scope,
-        [{ ...address, label: "Stale" }, other, { ...address, fallbackLabel: "Generated" }],
-        200,
-      );
-      expect(await readConversation(scope, other.conversationRef)).toMatchObject({
-        firstSeenAt: 200,
+      await expectNoParentPostgresStatements(async () => {
+        await registerAddresses(
+          scope,
+          [{ ...address, label: "Stale" }, other, { ...address, fallbackLabel: "Generated" }],
+          200,
+        );
+        expect(await readConversation(scope, other.conversationRef)).toMatchObject({
+          firstSeenAt: 200,
+        });
+        const refreshed = await read();
+        expect(refreshed).toMatchObject({
+          threadOwnerId: "demo-owner",
+          label: keep ? "Shipping" : "Generated",
+          lastSeenAt: 200,
+        });
+        expect(refreshed?.importedThread).toBe(keep || undefined);
       });
-      const refreshed = await read();
-      expect(refreshed).toMatchObject({
-        threadOwnerId: "demo-owner",
-        label: keep ? "Shipping" : "Generated",
-        lastSeenAt: 200,
-      });
-      expect(refreshed?.importedThread).toBe(keep || undefined);
     },
   );
 

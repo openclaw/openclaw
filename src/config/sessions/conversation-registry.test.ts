@@ -1023,27 +1023,32 @@ describe("conversation registry", () => {
           updatedAt,
         });
       }, options);
-    write(0, 10);
+    const first = { guildId: "first-guild" };
+    const second = { guildId: "second-guild" };
+    const readLinks = () =>
+      Promise.all(identities.map(({ conversationRef }) => read(conversationRef)));
+    write(0, 10, first);
     const receipts = watchFacts();
-    write(1, 20, { guildId: "receipt-guild" });
-    expect(await read(identities[0]!.conversationRef)).toMatchObject({
-      role: "related",
-      lastSeenAt: 20,
-    });
-    expect(await read(identities[1]!.conversationRef)).toMatchObject({
-      role: "primary",
-      lastSeenAt: 20,
-      routeContext: { guildId: "receipt-guild" },
-    });
+    write(1, 20, second);
+    const committed = await readLinks();
+    expect(committed).toMatchObject([
+      { role: "related", lastSeenAt: 20, routeContext: first },
+      { role: "primary", lastSeenAt: 20, routeContext: second },
+    ]);
     const committedReceipts = [...receipts];
     expect(() =>
       runOpenClawAgentWriteTransaction(() => {
-        write(0, 30);
+        write(0, 30, { guildId: "rolled-back" });
         throw new Error("rollback conversation");
       }, options),
     ).toThrow("rollback conversation");
     expect(receipts).toEqual(committedReceipts);
-    expect(await read(identities[1]!.conversationRef)).toHaveProperty("role", "primary");
+    expect(await readLinks()).toEqual(committed);
+    write(0, 40);
+    expect(await readLinks()).toMatchObject([
+      { role: "primary", lastSeenAt: 40, routeContext: first },
+      { role: "related", lastSeenAt: 40, routeContext: second },
+    ]);
   });
 
   it("publishes binding facts without transporting large catalogue metadata", async () => {

@@ -430,7 +430,7 @@ export function linkSessionConversation(params: {
           )
         : null
       : serializeStoredConversationRouteContext(conversation.routeContext, updatedAt);
-  const associations: ConversationAssociationRow[] = [];
+  const links: ConversationAssociationRow[] = [];
   const removedAssociations: ConversationAssociationRow[] = [];
   if (conversation.role === "primary") {
     const stalePrimaryRows = executeSqliteQuerySync(
@@ -442,35 +442,18 @@ export function linkSessionConversation(params: {
         .where("conversation_id", "!=", conversation.identity.conversationRef)
         .returningAll(),
     ).rows;
-    if (stalePrimaryRows.length > 0) {
-      const related = executeSqliteQuerySync(
-        database.db,
-        db
-          .insertInto("session_conversations")
-          .values(
-            stalePrimaryRows.map((row) => ({
-              session_id: sessionId,
-              conversation_id: row.conversation_id,
-              role: "related",
-              route_context_json: refreshStoredConversationRouteContext(
-                row.route_context_json,
-                row.last_seen_at,
-                updatedAt,
-              ),
-              first_seen_at: row.first_seen_at,
-              last_seen_at: updatedAt,
-            })),
-          )
-          .onConflict((conflict) =>
-            conflict.columns(["session_id", "conversation_id", "role"]).doUpdateSet((eb) => ({
-              route_context_json: eb.ref("excluded.route_context_json"),
-              last_seen_at: updatedAt,
-            })),
-          )
-          .returningAll(),
-      ).rows;
-      associations.push(...related);
-      removedAssociations.push(...stalePrimaryRows);
+    removedAssociations.push(...stalePrimaryRows);
+    for (const row of stalePrimaryRows) {
+      links.push({
+        ...row,
+        role: "related",
+        route_context_json: refreshStoredConversationRouteContext(
+          row.route_context_json,
+          row.last_seen_at,
+          updatedAt,
+        ),
+        last_seen_at: updatedAt,
+      });
     }
   }
 
@@ -484,26 +467,26 @@ export function linkSessionConversation(params: {
       .returningAll(),
   ).rows;
   removedAssociations.push(...removed);
-  const linked = executeSqliteQuerySync(
+  links.push({
+    session_id: sessionId,
+    conversation_id: conversation.identity.conversationRef,
+    role: conversation.role,
+    route_context_json: routeContextJson,
+    first_seen_at: updatedAt,
+    last_seen_at: updatedAt,
+  });
+  const associations = executeSqliteQuerySync(
     database.db,
     db
       .insertInto("session_conversations")
-      .values({
-        session_id: sessionId,
-        conversation_id: conversation.identity.conversationRef,
-        role: conversation.role,
-        route_context_json: routeContextJson,
-        first_seen_at: updatedAt,
-        last_seen_at: updatedAt,
-      })
+      .values(links)
       .onConflict((conflict) =>
-        conflict.columns(["session_id", "conversation_id", "role"]).doUpdateSet({
-          route_context_json: routeContextJson,
+        conflict.columns(["session_id", "conversation_id", "role"]).doUpdateSet((eb) => ({
+          route_context_json: eb.ref("excluded.route_context_json"),
           last_seen_at: updatedAt,
-        }),
+        })),
       )
       .returningAll(),
   ).rows;
-  associations.push(...linked);
   conversationPublication.stageRows(database, { associations, removedAssociations });
 }
