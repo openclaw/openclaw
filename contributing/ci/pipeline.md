@@ -937,13 +937,13 @@ edit qualifies:
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package
   source changes still require approval.
-- Removing `patchedDependencies` registrations from `pnpm-workspace.yaml`, with
-  retained registrations unchanged. Other workspace settings may change only through
-  qualifying override version updates. Corresponding patch
-  files may be deleted only when no retained registration references them.
-  The informational notice lists removed patches; maintainers judge their necessity.
+- Adding, editing, renaming, or removing files under `patches/`, including patch
+  documentation, and `patchedDependencies` registrations in `pnpm-workspace.yaml`.
+  Registrations must map to `.patch` files under `patches/`. Other workspace settings
+  may change only through qualifying override version updates. Patch-only PRs qualify
+  without a manifest version change.
 - Companion lockfile changes with declaration updates/removals, override version
-  updates, or patch removals.
+  updates, or patch changes.
   New transitive packages are permitted; individual lockfile edits are not verified
   against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
@@ -955,12 +955,13 @@ including alpha, beta, and correction forms; decreases and divergence are allowe
 Unrelated source and unprotected metadata edits may coexist.
 
 Approval remains required for new packages, unverified reuse, source changes, tags,
-manifest additions/removals/renames, renamed or standalone lockfiles,
-patch additions/edits/renames, and other workspace
-policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
+manifest additions/removals/renames, renamed or standalone lockfiles, and other
+workspace policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
 also requires approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
-against the PR merge base.
+against the PR merge base. External contributor patch changes still require Admin
+or SecOps approval. Maintainers can change third-party dependency code through
+patches without that approval, consistent with their authority to change product code.
 
 All versions of controlled `@openclaw/*` packages and the exact names
 `@clawdbot/lobster`, `acpx`, `clawpdf`, `libopus-wasm`, `openclaw`, and `rastermill`
