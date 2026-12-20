@@ -52,6 +52,49 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it("keeps prose outside tables on rich sends, edits and HTML captions", async () => {
+    const text = "| A | B |\n|---|---|\n| 1 | 2 |\nTail";
+    const telegram = {
+      ...cfg.channels.telegram,
+      richMessages: true,
+      markdown: { tables: "block" as const },
+    };
+    const opts = { cfg: { channels: { telegram } }, api: bot.api };
+    await sendMessageTelegram("123", text, opts);
+    await editMessageTelegram("123", 321, text, opts);
+    await sendMessageTelegram("123", text, {
+      ...opts,
+      mediaUrl: photoPath,
+      mediaLocalRoots: [mediaDir],
+    });
+    await editMessageTelegram("123", 321, text, { ...opts, editMode: "caption" });
+    const rich = { blocks: [{ type: "table" }, { type: "paragraph", text: "Tail" }] };
+    const caption = expect.stringMatching(/<\/code><\/pre>\s+Tail$/u);
+    expect(requests).toMatchObject([
+      { method: "sendRichMessage", fields: { rich_message: rich } },
+      { method: "editMessageText", fields: { rich_message: rich } },
+      { method: "sendPhoto", fields: { caption } },
+      { method: "editMessageCaption", fields: { caption } },
+    ]);
+  });
+
+  it("keeps a legacy table tail out of HTML code on send and edit", async () => {
+    const telegram = {
+      ...cfg.channels.telegram,
+      richMessages: false,
+      markdown: { tables: "code" as const },
+    };
+    const opts = { cfg: { channels: { telegram } }, api: bot.api };
+    const source = "| A | B |\n|---|---|\n| 1 | 2 |\nTail";
+    await sendMessageTelegram("123", source, opts);
+    await editMessageTelegram("123", 321, source, opts);
+    const fields = { parse_mode: "HTML", text: expect.stringMatching(/<\/code><\/pre>\s+Tail$/u) };
+    expect(requests).toMatchObject([
+      { method: "sendMessage", fields },
+      { method: "editMessageText", fields },
+    ]);
+  });
+
   it("preserves literal code spacing in captions sent over HTTP", async () => {
     await sendMessageTelegram("123", "````\n```\n• literal bullet\n3. literal number\n````", {
       cfg,

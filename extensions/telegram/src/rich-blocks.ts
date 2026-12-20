@@ -2,7 +2,6 @@ import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import {
   FormatCapabilityProfile,
   isAutoLinkedFileRef,
-  markdownToIRWithMeta,
   renderMarkdownWithMarkers,
   sliceMarkdownIR,
   type MarkdownIR,
@@ -11,6 +10,7 @@ import {
   type MarkdownTableCell,
   type MarkdownTableMeta,
 } from "openclaw/plugin-sdk/text-chunking";
+import { parseTelegramMarkdown } from "./format.js";
 import {
   inputRichBlocksToPlainText,
   MAX_RICH_BLOCK_NESTING,
@@ -505,16 +505,7 @@ export function markdownToTelegramRichBlocks(
 } {
   const tableMode = options.tableMode ?? "block";
   const skipEntityDetection = options.skipEntityDetection === true;
-  const { ir, tables } = markdownToIRWithMeta(markdown ?? "", {
-    assistantTranscriptRoleHeaders: true,
-    linkify: true,
-    enableSpoilers: true,
-    enableTaskLists: true,
-    headingStyle: "rich",
-    blockquotePrefix: "",
-    tableMode,
-    allowAllLinkSchemes: true,
-  });
+  const { ir, tables } = parseTelegramMarkdown(markdown ?? "", { richLists: true, tableMode });
 
   let rootDegradationReasons = new Set<TelegramRichBlocksDegradationReason>();
   const rootHtmlNodes = parseHtmlFragment(ir);

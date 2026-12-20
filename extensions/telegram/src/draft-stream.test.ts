@@ -619,6 +619,29 @@ describe("createTelegramDraftStream", () => {
     );
   });
 
+  it("uses the configured code table mode in a legacy Markdown preview", async () => {
+    const api = createMockDraftApi();
+    const stream = createDraftStream(api, {
+      renderText: (text) => ({ text, markdownSource: { text, tableMode: "code" } }),
+    });
+    await updateAndFlush(stream, "| A | B |\n|---|---|\n| 1 | 2 |\nTail");
+    expect(api.sendMessage.mock.calls[0]?.[1]).toMatch(/<\/code><\/pre>\s+Tail$/u);
+  });
+
+  it("keeps a table tail outside the table as a rich preview grows", async () => {
+    const api = createMockDraftApi();
+    const stream = createDraftStream(api, { richMessages: true });
+    const table = "| A | B |\n|---|---|\n| 1 | 2 |";
+    await updateAndFlush(stream, table);
+    await updateAndFlush(stream, table + "\nTail");
+    expect(api.raw.sendRichMessage.mock.calls[0]?.[0]).toMatchObject({
+      rich_message: { blocks: [{ type: "table" }] },
+    });
+    expect(api.raw.editMessageText.mock.calls[0]?.[0]).toMatchObject({
+      rich_message: { blocks: [{ type: "table" }, { type: "paragraph", text: "Tail" }] },
+    });
+  });
+
   it("uses rich send and edit for previews when explicitly enabled", async () => {
     const api = createMockDraftApi();
     const stream = createDraftStream(api, { richMessages: true });

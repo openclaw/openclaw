@@ -1,10 +1,16 @@
+import { parse as parseMicromark, postprocess, preprocess } from "micromark";
+import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
+import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
+import { getMarkdownTableSource } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  applyMarkdownTextEdits,
   findCodeRegions,
   isAutoLinkedFileRef,
   isInsideCode,
-  markdownToIR,
+  markdownToIRWithMeta,
+  type MarkdownTextEdit,
   type MarkdownLinkSpan,
   type MarkdownIR,
   renderMarkdownIRChunksWithinLimit,
@@ -25,10 +31,15 @@ import {
   escapeTelegramHtmlAttr,
   findTelegramHtmlEntityEnd,
   prepareTelegramHtmlTextSplitter,
+  TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
   TELEGRAM_TIME_TAG_ATTRS_PATTERN,
   type TelegramHtmlTextSplitter,
 } from "./format-html.js";
-import { parseHtmlAttrs } from "./rich-blocks-html.js";
+import {
+  isLiteralTelegramHtmlChild,
+  isTelegramInlineTag,
+  parseHtmlAttrs,
+} from "./rich-blocks-html.js";
 import { renderTelegramMonospaceGrid } from "./text-width.js";
 
 export { escapeTelegramHtml } from "./format-html.js";
@@ -126,6 +137,310 @@ function continuesEnclosingOrderedList(lines: readonly string[], index: number):
   return false;
 }
 
+type TelegramMarkdownOptions = { richLists: boolean; tableMode?: MarkdownTableMode };
+
+function quotePrefix(line: string, depth: number) {
+  let end = 0;
+  let column = 0;
+  for (let i = 0; i < depth; i++) {
+    const marker = /^([ \t]*)>[ \t]?/u.exec(line.slice(end));
+    if (!marker || markdownColumn(marker[1] ?? "", column) - column > 3) {
+      break;
+    }
+    end += marker[0].length;
+    column = markdownColumn(marker[0], column);
+  }
+  return line.slice(0, end);
+}
+
+function spoilerBoundary(char: string, opening: boolean) {
+  return (
+    /[\s\p{P}\p{S}]/u.test(char) &&
+    !/[*_~|`]/u.test(char) &&
+    !(opening ? /[)\]}>]/u : /[([{<]/u).test(char)
+  );
+}
+
+function markdownColumn(prefix: string, start = 0) {
+  let column = start;
+  for (const char of prefix) {
+    column += char === "\t" ? 4 - (column % 4) : 1;
+  }
+  return column;
+}
+
+function quoteColumn(prefix: string) {
+  return prefix.endsWith("\t") ? markdownColumn(prefix.slice(0, -1)) + 1 : markdownColumn(prefix);
+}
+
+function quoteDepth(prefix: string) {
+  return prefix.match(/>/gu)?.length ?? 0;
+}
+
+function paragraphSeparators(source: string, kind: "line" | "cell") {
+  const parser = parseMicromark({
+    extensions: [
+      { disable: { null: ["htmlFlow"] } },
+      gfmStrikethrough({ singleTilde: false }),
+      cjkFriendlyExtension(),
+    ],
+  });
+  const events = postprocess(parser.document().write(preprocess()(source, undefined, true)));
+  const protectedPipes = new Set<number>();
+  if (kind === "cell") {
+    let protectedThrough = 0;
+    for (const [phase, token] of events) {
+      if (
+        phase === "enter" &&
+        token.start.offset >= protectedThrough &&
+        token.start.line === token.end.line &&
+        (token.type === "codeText" || token.type === "link" || token.type === "image")
+      ) {
+        protectedThrough = token.end.offset;
+        for (const match of source.slice(token.start.offset, protectedThrough).matchAll(/\|/gu)) {
+          protectedPipes.add(token.start.offset + match.index);
+        }
+      }
+    }
+  }
+  const lines =
+    kind === "cell"
+      ? source
+          .replace(/\|/gu, (pipe, at: number) => (protectedPipes.has(at) ? "x" : pipe))
+          .split("\n")
+      : [];
+  const breaks: [number, number][] = [];
+  let paragraphEnd = 0;
+  const parents: string[] = [];
+  const tags = new Map<
+    string,
+    { count: number; line: number; column: number; standalone: boolean }[]
+  >();
+  let spoiler: { count: number; prose: boolean; line: number; column: number } | undefined;
+  let lastPipe = 0;
+  let lastFramed = 0;
+  let lineStart = 0;
+  const rows = lines.map((line, index) => {
+    const row = { start: lineStart, last: -1, lastPipe, lastFramed };
+    lineStart += line.length + 1;
+    if (/^[ \t>]*\|.*(?<!\\)\|[ \t]*$/u.test(line)) {
+      lastFramed = index + 1;
+    }
+    for (const match of line.matchAll(/(?<!\\)\|/gu)) {
+      row.last = match.index;
+      lastPipe = index + 1;
+    }
+    return row;
+  });
+  const priorPipe = (line: number, count = breaks.length) =>
+    (breaks[count - 1]?.[0] ?? -1) >= (rows[line - 1]?.start ?? Infinity);
+  const spansRows = (
+    first: number,
+    last: number,
+    startColumn: number,
+    endColumn: number,
+    count = breaks.length,
+  ) => {
+    const opening = rows[first - 1];
+    const closing = rows[last - 1];
+    return (
+      first !== last &&
+      opening &&
+      closing &&
+      (priorPipe(first, count) ||
+        closing.last >= endColumn - 1 ||
+        closing.lastFramed > first ||
+        (opening.last >= 0 &&
+          closing.last >= 0 &&
+          /[\p{L}\p{N}]/u.test(lines[first - 1]?.[startColumn - 2] ?? "") &&
+          /[\p{L}\p{N}]/u.test(lines[last - 1]?.[endColumn - 1] ?? "")))
+    );
+  };
+  let hardBreak = -1;
+  let restoredThrough = 0;
+  for (const [phase, token] of events) {
+    if (
+      token.type === "blockQuote" ||
+      (phase === "enter" && token.type === "listItemPrefix") ||
+      (phase === "exit" && (token.type === "listOrdered" || token.type === "listUnordered"))
+    ) {
+      for (const name of tags.keys()) {
+        if (name !== "pre" && name !== "code") {
+          tags.delete(name);
+        }
+      }
+    }
+    if (phase === "exit") {
+      parents.pop();
+      if (token.type === "paragraph" || token.type === "setextHeadingText") {
+        if (kind === "cell") {
+          tags.clear();
+        }
+        spoiler = undefined;
+      }
+      continue;
+    }
+    if (token.type === "paragraph") {
+      paragraphEnd = token.end.offset;
+    }
+    const parent = parents.at(-1);
+    parents.push(token.type);
+    if (token.start.offset < restoredThrough) {
+      continue;
+    }
+    if (
+      kind === "cell" &&
+      (token.type === "link" ||
+        token.type === "image" ||
+        token.type === "codeText" ||
+        token.type === "htmlText") &&
+      token.start.line !== token.end.line &&
+      ((token.type === "htmlText" &&
+        !tokenizeHtmlTags(source.slice(token.start.offset, token.end.offset)).next().value) ||
+        (token.type === "codeText" &&
+          (/(?:^|\|)[ \t]*`+[ \t]*(?:\||$)/u.test(lines[token.start.line - 1] ?? "") ||
+            findCodeRegions(lines[token.end.line - 1] ?? "").some(
+              (span) => span.start === token.end.column - 2,
+            ))) ||
+        spansRows(token.start.line, token.end.line, token.start.column, token.end.column))
+    ) {
+      restoredThrough = token.end.offset;
+      for (const match of source
+        .slice(token.start.offset, restoredThrough)
+        .matchAll(/(?<!\\)\|/gu)) {
+        breaks.push([token.start.offset + match.index, 0]);
+      }
+    }
+    if (
+      !parents.includes("paragraph") &&
+      !(kind === "cell" && parents.includes("setextHeadingText"))
+    ) {
+      continue;
+    }
+    if (
+      parents.includes("resource") ||
+      parents.includes("reference") ||
+      parents.includes("image")
+    ) {
+      continue;
+    }
+    if (token.type === "hardBreakEscape" || token.type === "hardBreakTrailing") {
+      hardBreak = token.end.offset;
+    } else if (
+      token.type === "lineEnding" &&
+      kind === "line" &&
+      parent === "paragraph" &&
+      token.start.offset !== hardBreak
+    ) {
+      breaks.push([token.end.offset, paragraphEnd]);
+    } else if (token.type === "htmlText") {
+      for (const tag of tokenizeHtmlTags(source.slice(token.start.offset, token.end.offset))) {
+        const literal = tags.get("code")?.length
+          ? "code"
+          : tags.get("pre")?.length
+            ? "pre"
+            : undefined;
+        if (
+          tag.selfClosing ||
+          isLiteralTelegramHtmlChild(literal, tag) ||
+          (tag.name !== "pre" &&
+            !isTelegramInlineTag(tag.name) &&
+            !(
+              TELEGRAM_HTML_BLOCK_ISLAND_TAGS.includes(tag.name) &&
+              (parents.includes("listOrdered") || parents.includes("listUnordered"))
+            ))
+        ) {
+          continue;
+        }
+        const stack = tags.get(tag.name) ?? [];
+        if (tag.closing) {
+          const open = stack.pop();
+          if (
+            open &&
+            (kind === "line" ||
+              ((open.line === token.end.line || !open.standalone) &&
+                !spansRows(open.line, token.end.line, open.column, token.end.column, open.count)))
+          ) {
+            breaks.length = Math.min(open.count, breaks.length);
+          }
+        } else {
+          const standalone =
+            kind === "cell" &&
+            (priorPipe(token.start.line) || /^[ \t]*\|/u.test(source.slice(token.end.offset)));
+          if (standalone && (tag.name === "code" || tag.name === "pre")) {
+            continue;
+          }
+          stack.push({
+            count: breaks.length,
+            line: token.start.line,
+            column: token.start.column,
+            standalone,
+          });
+          tags.set(tag.name, stack);
+        }
+      }
+    } else if (token.type === "data") {
+      const literal = tags.get("code")?.length || tags.get("pre")?.length;
+      const text = source.slice(token.start.offset, token.end.offset);
+      for (const match of text.matchAll(/\|\||\|/gu)) {
+        const at = token.start.offset + match.index;
+        if (!literal && match[0] === "||") {
+          const styled = parent !== "paragraph" && parent !== "setextHeadingText";
+          const before = source.slice(Math.max(0, at - 2), at).match(/.$/su)?.[0] ?? " ";
+          const after = String.fromCodePoint(source.codePointAt(at + 2) ?? 32);
+          const column = token.start.column + match.index;
+          const closes =
+            /[^\s|]/u.test(before) &&
+            ((styled && /[*_~]/u.test(after)) || spoilerBoundary(after, false));
+          if (
+            spoiler &&
+            (kind === "line" ||
+              (closes &&
+                !spansRows(
+                  spoiler.line,
+                  token.start.line,
+                  spoiler.column,
+                  column + 2,
+                  spoiler.count,
+                ) &&
+                (breaks.length === spoiler.count + 1 ||
+                  (spoiler.prose &&
+                    ((rows[token.start.line - 1]?.lastPipe ?? 0) <= spoiler.line ||
+                      /\p{P}/u.test(after))))))
+          ) {
+            breaks.length = Math.min(spoiler.count, breaks.length);
+            spoiler = undefined;
+            continue;
+          }
+          const placeholder =
+            kind === "cell" &&
+            /\p{Pd}/u.test(before) &&
+            /^[\s>\p{Pd}]+$/u.test(
+              lines[token.start.line - 1]?.slice(0, token.start.column - 1 + match.index) ?? "",
+            );
+          if (
+            kind === "line" ||
+            (!placeholder &&
+              ((styled && /[*_~]/u.test(before)) || spoilerBoundary(before, true)) &&
+              /[^\s|]/u.test(after))
+          ) {
+            spoiler = {
+              count: breaks.length,
+              line: token.start.line,
+              column,
+              prose: /^[ \t>]*[^ \t>|]/u.test(lines[token.start.line - 1] ?? ""),
+            };
+          }
+        }
+        if (kind === "cell" && !parents.includes("link")) {
+          breaks.push([at, 0]);
+        }
+      }
+    }
+  }
+  return new Map(breaks);
+}
+
 function preserveTelegramListBoundarySpacing(markdown: string): string {
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   let previousLine = "";
@@ -148,16 +463,350 @@ function preserveTelegramListBoundarySpacing(markdown: string): string {
     .join("\n");
 }
 
+function telegramTableEdits(
+  source: string,
+  original?: ReturnType<typeof markdownToIRWithMeta>,
+): MarkdownTextEdit[] {
+  const lines = source.split("\n");
+  if (
+    lines.length < 3 ||
+    !lines.some((line, index) => index > 0 && line.includes("-") && /^[ \t>:|-]+$/u.test(line))
+  ) {
+    return [];
+  }
+  const candidates = new Map<number, string>();
+  const starts: number[] = [];
+  const listBoundaries = new Set<number>();
+  function inspect(existing?: typeof original) {
+    let start = 0;
+    const positions = new Map<number, number>();
+    const probe = lines
+      .map((line, index) => {
+        starts[index] ??= start;
+        const blank = candidates.get(index) ?? "";
+        positions.set(start + blank.length, index);
+        start += blank.length + line.length + 1;
+        return blank + line;
+      })
+      .join("\n");
+    const { tables, ir } =
+      existing ??
+      markdownToIRWithMeta(probe, {
+        tableMode: "block",
+        linkify: false,
+        autolink: false,
+      });
+    if (!candidates.size) {
+      for (const item of ir.listItems ?? []) {
+        if (item.kind === "ordered" && item.sourceStartLine !== undefined) {
+          listBoundaries.add(item.sourceStartLine);
+        }
+        if (item.sourceEndLine !== undefined && item.sourceEndLine < lines.length) {
+          listBoundaries.add(item.sourceEndLine);
+        }
+      }
+    }
+    const headers = new Map<number, NonNullable<ReturnType<typeof getMarkdownTableSource>>>();
+    for (const table of tables) {
+      const range = getMarkdownTableSource(table);
+      if (!range) {
+        continue;
+      }
+      const line = probe.lastIndexOf("\n", range.start - 1) + 1;
+      const header = positions.get(line);
+      if (header !== undefined) {
+        headers.set(header, range);
+      }
+    }
+    return headers;
+  }
+  const initial = inspect(original);
+  if (!initial.size) {
+    return [];
+  }
+  for (const [header, { rows }] of initial) {
+    for (let index = header + 2; index <= header + 1 + rows.length; index++) {
+      const line = lines[index] ?? "";
+      if (line.includes("|") && /^[ \t>]*[:|-][ \t:|-]*$/u.test(lines[index + 1] ?? "")) {
+        candidates.set(index, (/^[ \t>]*/u.exec(line)?.[0] ?? "") + "\n");
+      }
+    }
+  }
+  let headers = candidates.size ? inspect() : initial;
+  const count = candidates.size;
+  for (const index of candidates.keys()) {
+    if (!headers.has(index)) {
+      candidates.delete(index);
+    }
+  }
+  if (candidates.size !== count) {
+    headers = candidates.size ? inspect() : initial;
+  }
+  const body = lines
+    .map((line, index) => {
+      const entry = headers.get(index);
+      if (!entry) {
+        return line;
+      }
+      const prefix = line.slice(0, entry.prefix.length);
+      return prefix.padEnd(line.length, prefix === entry.prefix ? " " : "x");
+    })
+    .join("\n");
+  const pipes = paragraphSeparators(body, "cell");
+  const edits: MarkdownTextEdit[] = [];
+  for (const [header, { rows, prefix }] of headers) {
+    let tail: number | undefined;
+    for (let i = header + 1 + rows.length; i > header + 1; i--) {
+      const start = starts[i]!;
+      if ([...lines[i]!.matchAll(/\|/gu)].some((match) => pipes.has(start + match.index))) {
+        break;
+      }
+      tail = start;
+    }
+    if (tail !== undefined) {
+      edits.push({ start: tail, end: tail, text: prefix + "\n" });
+      const next = header + 2 + rows.length;
+      if (initial.has(next) || listBoundaries.has(next)) {
+        edits.push({ start: starts[next]!, end: starts[next]!, text: prefix + "\n" });
+      }
+    }
+  }
+  return edits;
+}
+
+export function parseTelegramMarkdown(
+  markdown: string,
+  { richLists, tableMode }: TelegramMarkdownOptions,
+) {
+  const source = (richLists ? markdown : preserveTelegramListBoundarySpacing(markdown)).replace(
+    /\r\n?/gu,
+    "\n",
+  );
+  const mode = !richLists && tableMode === "block" ? "code" : tableMode;
+  const parse = (text: string, renderMode = mode) =>
+    markdownToIRWithMeta(text, {
+      assistantTranscriptRoleHeaders: true,
+      linkify: true,
+      enableSpoilers: true,
+      enableTaskLists: richLists,
+      headingStyle: richLists ? "rich" : "none",
+      blockquotePrefix: "",
+      tableMode: renderMode,
+      allowAllLinkSchemes: true,
+    });
+  const scanMode = mode && mode !== "off" && source.includes("|") ? "block" : mode;
+  const parsed = richLists ? parse(source, scanMode) : undefined;
+  const listEdits = parsed ? telegramListEdits(source, parsed) : [];
+  const adjusted = applyMarkdownTextEdits(source, listEdits);
+  const tableEdits =
+    mode && mode !== "off" && adjusted.text.includes("|")
+      ? telegramTableEdits(adjusted.text, !listEdits.length ? parsed : undefined)
+      : [];
+  if (
+    parsed &&
+    (scanMode === mode || !parsed.tables.length) &&
+    !listEdits.length &&
+    !tableEdits.length
+  ) {
+    return parsed;
+  }
+  const final = applyMarkdownTextEdits(adjusted.text, tableEdits);
+  const result = parse(final.text);
+  if (!parsed?.ir.listItems || !listEdits.length) {
+    return result;
+  }
+  const original = new Map<number, string>();
+  for (const item of parsed.ir.listItems) {
+    if (item.kind === "ordered" && item.sourceMarker && item.listMarker) {
+      original.set(
+        final.mapOffset(adjusted.mapOffset(item.sourceMarker.start)),
+        parsed.ir.text.slice(item.listMarker.start, item.listMarker.end),
+      );
+    }
+  }
+  const { ir, tables } = result;
+  const replacements: MarkdownTextEdit[] = [];
+  for (const item of ir.listItems ?? []) {
+    if (item.kind === "ordered" && item.sourceMarker && item.listMarker) {
+      const text = original.get(item.sourceMarker.start);
+      if (text && text !== ir.text.slice(item.listMarker.start, item.listMarker.end)) {
+        replacements.push({ ...item.listMarker, text });
+      }
+    }
+  }
+  if (!replacements.length) {
+    return result;
+  }
+  const { text, mapOffset } = applyMarkdownTextEdits(ir.text, replacements);
+  ir.text = text;
+  function remap(span?: { start?: number; end?: number }) {
+    if (span?.start !== undefined) {
+      span.start = mapOffset(span.start);
+    }
+    if (span?.end !== undefined) {
+      span.end = mapOffset(span.end);
+    }
+  }
+  for (const span of [
+    ...ir.styles,
+    ...ir.links,
+    ...(ir.annotations ?? []),
+    ...(ir.blocks ?? []),
+    ...(ir.htmlTags ?? []),
+  ]) {
+    remap(span);
+  }
+  for (const item of ir.listItems ?? []) {
+    remap(item);
+    remap(item.listMarker);
+    remap(item.taskMarker);
+    if (item.contentStart !== undefined) {
+      item.contentStart = mapOffset(item.contentStart);
+    }
+    if (item.contentEnd !== undefined) {
+      item.contentEnd = mapOffset(item.contentEnd);
+    }
+  }
+  for (const table of tables) {
+    table.placeholderOffset = mapOffset(table.placeholderOffset);
+  }
+  return result;
+}
+
+function telegramListEdits(
+  source: string,
+  { ir, tables }: ReturnType<typeof markdownToIRWithMeta>,
+): MarkdownTextEdit[] {
+  if (!ir.listItems?.length) {
+    return [];
+  }
+  const edits: MarkdownTextEdit[] = [];
+  const masks: MarkdownTextEdit[] = [];
+  for (const table of tables) {
+    const range = getMarkdownTableSource(table);
+    if (range) {
+      const { start, end } = range;
+      const text = source.slice(start, end).replace(/[^\n]+/gu, (line) => " ".repeat(line.length));
+      masks.push({ start, end, text });
+    }
+  }
+  const listSource = applyMarkdownTextEdits(source, masks).text;
+  let breaks: Map<number, number> | undefined;
+  type Owner = { start: number; end: number; indent: number; padding?: MarkdownTextEdit };
+  const owners = new Map<number, Owner[]>();
+  for (const item of ir.listItems) {
+    if (item.sourceMarker && item.sourceContent) {
+      const { start: marker, end } = item.sourceMarker;
+      const line = source.lastIndexOf("\n", marker - 1) + 1;
+      const prefix = source.slice(line, marker);
+      const quote = quotePrefix(prefix, quoteDepth(prefix));
+      const opened = owners.get(line) ?? [];
+      const owner: Owner = {
+        start: marker,
+        end: item.sourceContent.end,
+        indent: (item.sourceIndent ?? 0) - quoteColumn(quote),
+      };
+      const padding = /^[ \t]*/u.exec(source.slice(end))?.[0] ?? "";
+      if (padding.includes("\t")) {
+        const column = markdownColumn(source.slice(line, end));
+        let width = 0;
+        let count = 0;
+        for (const char of padding) {
+          width = markdownColumn(char, column + width) - column;
+          count++;
+          if (width > 4) {
+            break;
+          }
+        }
+        owner.padding = { start: end, end: end + count, text: " ".repeat(width) };
+      }
+      opened.push(owner);
+      owners.set(line, opened);
+    }
+  }
+  const literalIndent = new Map<number, string>();
+  for (const block of ir.blocks ?? []) {
+    if (block.kind !== "code_block" || block.sourceStartLine === undefined) {
+      continue;
+    }
+    let line = block.sourceStartLine + (block.codeOrigin === "fenced" ? 1 : 0);
+    for (const content of ir.text.slice(block.start, block.end).split("\n")) {
+      const indent = /^ *(\t[ \t]*)/u.exec(content)?.[1];
+      if (indent) {
+        literalIndent.set(line, indent);
+      }
+      line++;
+    }
+  }
+  for (const item of ir.listItems) {
+    if (item.depth !== 0 || !item.sourceContent) {
+      continue;
+    }
+    const { start, end } = item.sourceContent;
+    const quoted = quoteDepth(source.slice(source.lastIndexOf("\n", start - 1) + 1, start));
+    let releasedThrough = start;
+    let releasedAt = -1;
+    const active = (owners.get(source.lastIndexOf("\n", start - 1) + 1) ?? []).toReversed();
+    let lineNumber = item.sourceStartLine ?? 0;
+    for (const match of source.slice(start, end).trimEnd().matchAll(/\n/gu)) {
+      lineNumber++;
+      const at = start + match.index + 1;
+      const quote = quotePrefix(source.slice(at), quoted);
+      const lineStart = at + quote.length;
+      const residual = quote.endsWith("\t") && markdownColumn(quote) > quoteColumn(quote);
+      while (active.length && active.at(-1)!.end <= at) {
+        active.pop();
+      }
+      const promotedIndent = active.findLast((owner) => owner.start < releasedAt)?.indent;
+      const opened = owners.get(at);
+      if (opened) {
+        active.push(...opened.toReversed());
+      }
+      if (promotedIndent) {
+        const raw = /^[ \t]*/u.exec(source.slice(lineStart))?.[0] ?? "";
+        const literal = literalIndent.get(lineNumber);
+        const indent = literal && raw.endsWith(literal) ? raw.slice(0, -literal.length) : raw;
+        const remaining = markdownColumn(quote + indent) - quoteColumn(quote) - promotedIndent;
+        if (remaining >= 0) {
+          for (const owner of opened ?? []) {
+            if (owner.padding) {
+              edits.push(owner.padding);
+            }
+          }
+          edits.push({
+            start: lineStart - Number(residual),
+            end: lineStart + indent.length,
+            text: " ".repeat(remaining + Number(residual)),
+          });
+        }
+      }
+      if (at < releasedThrough || residual || !/[^ \t\n]/u.test(source[lineStart] ?? "")) {
+        continue;
+      }
+      const paragraphEnd = (breaks ??= paragraphSeparators(listSource, "line")).get(at);
+      if (paragraphEnd !== undefined) {
+        edits.push({ start: at, end: at, text: quote + "\n" });
+        releasedThrough = paragraphEnd;
+        releasedAt = at;
+        const resume = paragraphEnd + 1;
+        if (resume < end && owners.has(resume)) {
+          edits.push({
+            start: resume,
+            end: resume,
+            text: quotePrefix(source.slice(resume), quoted) + "\n",
+          });
+        }
+      }
+    }
+    if (releasedAt !== -1 && owners.has(end)) {
+      edits.push({ start: end, end, text: quotePrefix(source.slice(end), quoted) + "\n" });
+    }
+  }
+  return edits;
+}
+
 function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTableMode): MarkdownIR {
-  return markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
-    assistantTranscriptRoleHeaders: true,
-    linkify: true,
-    enableSpoilers: true,
-    headingStyle: "none",
-    blockquotePrefix: "",
-    tableMode: tableMode === "block" ? "code" : tableMode,
-    allowAllLinkSchemes: true,
-  });
+  return parseTelegramMarkdown(markdown ?? "", { richLists: false, tableMode }).ir;
 }
 
 export function markdownToTelegramHtml(
