@@ -551,14 +551,15 @@ it("combines only visible help for the same plain string field within one plugin
   const other = Type.Optional(Type.String({ description: "List cursor." }));
   const filter = Type.String({ description: "Stable filter.", pattern: "^abc" });
   const outside = Type.String({ description: "Separate plugin." });
+  const schema: ChannelMessageToolSchemaContribution[] = [
+    { actions: ["read"], properties: { cursor, filter } },
+    { actions: ["send"], properties: { cursor: outside } },
+    { actions: ["thread-list"], properties: { cursor: other, filter: other } },
+  ];
   activate(
     discoveryPlugin("demo", () => ({
       actions: ["read", "thread-list", "send"],
-      schema: [
-        { actions: ["read"], properties: { cursor, filter } },
-        { actions: ["send"], properties: { cursor: outside } },
-        { actions: ["thread-list"], properties: { cursor: other, filter: other } },
-      ],
+      schema,
     })),
     discoveryPlugin("other", () => ({
       actions: ["read"],
