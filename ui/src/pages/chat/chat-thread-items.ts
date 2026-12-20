@@ -351,7 +351,10 @@ export function sanitizeStreamText(text: string): string {
   return stripped.trim().length > 0 ? stripped : "";
 }
 
-export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unknown> | null {
+export function queuedSendThreadMessage(
+  item: ChatQueueItem,
+  steerTargetRunId?: string,
+): Record<string, unknown> | null {
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -360,6 +363,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unk
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
+    steerTargetRunId,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {

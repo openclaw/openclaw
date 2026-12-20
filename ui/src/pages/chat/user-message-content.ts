@@ -128,6 +128,7 @@ export function buildLocalUserMessage(
     content,
     timestamp: input.createdAt,
     __openclaw: {
+      ...(!pending && input.runId && retention === "complete" ? { kind: "submitted-send" } : {}),
       ...(input.appContext ? { appContext: input.appContext } : {}),
       ...(input.workContext
         ? { workContext: { snapshot: input.workContext, text: input.text } }

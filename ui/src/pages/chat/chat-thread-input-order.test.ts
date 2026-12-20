@@ -557,6 +557,33 @@ describe("transcript input order", () => {
     },
   );
 
+  it("keeps live text above a correction and the progress row below it until delivery", () => {
+    const runId = "active";
+    const original = nativeMessage("user", "Original", 1, {
+      idempotencyKey: `${runId}:user`,
+      seq: 1,
+    });
+    const correction = acceptedInput("Correction", 2);
+    correction.steerNow = { status: "blocked", tools: ["exec"] };
+    const props = createInput({
+      messages: [original],
+      runId,
+      runWorking: true,
+      stream: "Reviewing",
+      streamStartedAt: 1,
+      pendingInputs: [correction, acceptedInput("Next turn", 3)],
+    });
+    const order = () =>
+      buildCachedChatItems({ ...props }).flatMap((item) =>
+        item.kind === "group"
+          ? item.messages.map(({ message }) => extractTextCached(message))
+          : [item.kind],
+      );
+    expect(order()).toEqual(["Original", "stream", "Correction", "reading-indicator", "Next turn"]);
+    props.stream = null;
+    expect(order()).toEqual(["Original", "Correction", "reading-indicator", "Next turn"]);
+  });
+
   it("keeps an accepted steer before younger optimistic steers through confirmation", () => {
     const runId = "active-run";
     const original = nativeMessage("user", "Original", 1_000, {

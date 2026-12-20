@@ -177,7 +177,12 @@ export function placeChatInputs(
     if (!shouldRenderQueuedSendInThread(queued)) {
       continue;
     }
-    const message = queuedSendThreadMessage(queued);
+    const message = queuedSendThreadMessage(
+      queued,
+      queued.queueMode === "steer" && currentRunId && currentRunId !== queued.sendRunId
+        ? currentRunId
+        : undefined,
+    );
     if (!message) {
       continue;
     }
@@ -286,5 +291,11 @@ export function placeChatInputs(
     }
     orderState.keys.push(item.key);
   }
-  return { pendingKeys, historicalKeys, activeInputKey };
+  const steersCurrentRun = (item: ChatItem) =>
+    currentRunId !== null &&
+    item.kind === "message" &&
+    (orderState.targets?.get(item.key) === currentRunId ||
+      previousTargets?.get(item.key) === currentRunId ||
+      steerTargetRunId(item.message) === currentRunId);
+  return { pendingKeys, historicalKeys, activeInputKey, steersCurrentRun };
 }
