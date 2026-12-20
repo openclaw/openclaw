@@ -68,7 +68,7 @@ suite.define(() => {
     });
     assert(receipt);
     await suite.withPage(diagnosticContext, async ({ page }) => {
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         sessionKey,
         sessions: [{ key: sessionKey, status: "failed", lastRunId: runId }],
         historyMessages: [
@@ -83,20 +83,19 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const notice = page.locator(".chat-run-failure");
-      await notice.getByRole("button", { name: "Try again" }).waitFor();
-      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [notice], {
-          elements: [notice],
-          animations: "disabled",
-        });
-        await writeFile(path.join(suite.artifactDir, "persistent-chain.png"), frame.png);
-        await writeFile(
-          path.join(suite.artifactDir, "persistent-bounds.json"),
-          JSON.stringify(frame.elements[0]?.bounds),
-        );
-      }
+      const retry = notice.getByRole("button", { name: "Try again", exact: true });
+      await retry.waitFor();
       expect(await notice.textContent()).toContain("Persistent lost the response chain");
       expect(await notice.textContent()).toContain("completed actions");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await retry.click();
+      const send = await gateway.waitForRequest("chat.send");
+      expect(send.params).toMatchObject({
+        idempotencyKey: "retry:" + runId,
+        message:
+          "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
 
