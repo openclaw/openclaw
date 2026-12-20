@@ -30,6 +30,7 @@ import {
 import {
   readTranscriptReportNavigation,
   readTranscriptReportEvent,
+  readUnconditionalReportParent,
 } from "./session-transcript-report-read.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
@@ -47,6 +48,12 @@ export function prepareTranscriptReportSelection(
   selection: TranscriptReportSelection,
   generation?: string | null,
 ): PreparedTranscriptReport {
+  if (selection.kind === "custom" && selection.customTypes.length === 0) {
+    const appendParentId = readUnconditionalReportParent(database, resolved.sessionId);
+    if (appendParentId !== undefined) {
+      return { appendParentId, suppressed: false, latest: undefined };
+    }
+  }
   const runId = selection.kind === "custom" ? selection.customRunId : undefined;
   const ids = generation && runId ? reportRunIds(database.db) : undefined;
   return selectTranscriptReport(
