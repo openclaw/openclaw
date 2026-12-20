@@ -146,9 +146,14 @@ it.each([
         }
         if (!containerExists) {
           if (process.platform !== "win32") {
-            for (const resource of params.readOnlyResourceMounts ?? []) {
-              await fsp.chmod(resource.hostPath, 0o700);
-              await fsp.mkdir(path.join(resource.hostPath, "plugins/reference"), {
+            const documentation = params.readOnlyResourceMounts?.find(
+              (mount) =>
+                mount.containerPath ===
+                path.posix.join(params.cfg.docker.workdir, ".openclaw/sandbox-docs"),
+            );
+            if (documentation) {
+              await fsp.chmod(documentation.hostPath, 0o700);
+              await fsp.mkdir(path.join(documentation.hostPath, "plugins/reference"), {
                 recursive: true,
                 mode: 0o700,
               });
