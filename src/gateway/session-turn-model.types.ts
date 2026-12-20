@@ -4,5 +4,5 @@ export type GatewayTurnModel = {
   inherited?: true;
   replacedOverride?: true;
   probeFallback?: { provider: string; model: string };
-  channelSelection?: "primary" | "replacement";
+  channelSelection?: true;
 };

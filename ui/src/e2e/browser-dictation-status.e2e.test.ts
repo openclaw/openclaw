@@ -317,16 +317,21 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
-  it.each(["inherited", null] as const)(
-    "refreshes an open inherited recording target on a parent-only model change (initial: %s)",
-    (initial) =>
+  it.each([
+    { initial: "inherited", from: "voice" },
+    { initial: null, from: "voice" },
+    { initial: null, from: "plain" },
+  ] as const)(
+    "refreshes an open inherited recording target on a parent-only model change (initial: $initial, from: $from)",
+    ({ initial, from }) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const to = from === "voice" ? "plain" : "voice";
         const parent = {
           key: "agent:main:parent",
           sessionId: "parent",
           agentId: "main",
           modelProvider: "demo",
-          model: "voice",
+          model: from,
           modelOverrideSource: initial ? ("user" as const) : null,
           sessionModelRevision: "p1",
           updatedAt: 10,
@@ -337,20 +342,23 @@ suite.define(() => {
           agentId: "main",
           parentSessionKey: parent.key,
           modelProvider: "demo",
-          model: "voice",
+          model: from,
           modelOverrideSource: initial,
           sessionModelRevision: "c1",
           updatedAt: 10,
         };
         const { gateway } = await openDictation(page, {
           ...recordingScenario,
+          agentModel: `demo/${from}`,
           sessions: [child, parent],
           methodResponses: {
             "models.list": { models: recordingScenario.models, sessionModelRevision: "c1" },
           },
         });
         const mic = page.locator(".chat-send-btn--voice");
-        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(from === "voice" ? "Record audio" : "Dictation");
         const count = async () =>
           (await gateway.getRequests("models.list")).filter(
             (r) => asNullableRecord(r.params)?.sessionKey === child.key,
@@ -359,14 +367,14 @@ suite.define(() => {
         const next = {
           ...child,
           modelOverrideSource: "inherited" as const,
-          model: "plain",
+          model: to,
           sessionModelRevision: "c2",
           updatedAt: 20,
         };
         const changed = {
           ...parent,
           modelOverrideSource: "user" as const,
-          model: "plain",
+          model: to,
           sessionModelRevision: "p2",
           updatedAt: 20,
         };
@@ -388,7 +396,9 @@ suite.define(() => {
           session: changed,
         });
         await expect.poll(count).toBeGreaterThan(before);
-        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(to === "voice" ? "Record audio" : "Dictation");
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );

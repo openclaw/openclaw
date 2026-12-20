@@ -511,7 +511,9 @@ export function materializeSessionRow(
       "modelOverrideSource",
       input.selectedModel?.storedOverrideSource === "parent"
         ? "inherited"
-        : overrideSource === "auto" && !hasSessionAutoModelSelection(entry)
+        : (input.selectedModel?.replacedOverride &&
+              input.selectedModel.storedOverrideSource === null) ||
+            (overrideSource === "auto" && !hasSessionAutoModelSelection(entry))
           ? null
           : overrideSource,
     ),

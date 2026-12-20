@@ -162,9 +162,8 @@ export function resolveSessionSelectedModelRef(
     primary && {
       ...primary,
       storedOverrideSource: null,
-      ...(channelModel
-        ? { channelSelection: replacement ? ("replacement" as const) : ("primary" as const) }
-        : {}),
+      ...(channelModel ? { channelSelection: true as const } : {}),
+      ...(replacement ? { replacedOverride: true as const } : {}),
     };
   if (!storedOverride) {
     return asPrimary(false);

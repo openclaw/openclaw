@@ -404,7 +404,7 @@ it.each([
             : { provider, model: saved },
       };
       if (legacy) {
-        expect(readScope.turnModel).toEqual({ provider, model: id });
+        expect(readScope.turnModel).toEqual({ provider, model: id, replacedOverride: true });
       }
       const read = await prepareSessionModelsList({
         context,

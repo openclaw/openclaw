@@ -649,6 +649,105 @@ it.each(["voice", "plain"])(
   },
 );
 
+it.each(["gemini-2.5-flash", "plain"])(
+  "presents the effective %s primary before the parent gains a permitted pin",
+  async (primary, f) => {
+    const voice = "gemini-2.5-flash";
+    const other = primary === voice ? "plain" : voice;
+    const cfg: OpenClawConfig = f.config;
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        model: `google/${primary}`,
+        modelPolicy: { allow: [`google/${voice}`, "google/plain"] },
+        sandbox: { mode: "off" },
+      },
+    };
+    cfg.gateway = { ...cfg.gateway, controlUi: { experimental: { audioRecordings: true } } };
+    await f.state.writeConfig(cfg);
+    const parentSessionKey = "agent:main:initial-parent",
+      sessionKey = "agent:main:initial-child";
+    const parent = await f.saveSession(parentSessionKey);
+    const child = await f.saveSession(sessionKey, {
+      parentSessionKey,
+      providerOverride: "google",
+      modelOverride: "gemini-2.0-flash",
+      modelOverrideSource: "user",
+      agentRuntimeOverride: "codex",
+    });
+    const entry = expectDefined(loadSessionEntry(child), "child entry");
+    f.context.readPreparedModelsList = async () => ({
+      models: [
+        { provider: "google", id: "plain", name: "Plain", input: ["text"] },
+        {
+          provider: "google",
+          id: voice,
+          name: "Voice",
+          input: ["text", "audio"],
+          agentRuntime: { id: "openclaw", source: "model" },
+        },
+      ],
+    });
+    for (const inherit of [false, true]) {
+      if (inherit) {
+        await f.saveSession(parentSessionKey, {
+          providerOverride: "google",
+          modelOverride: other,
+          modelOverrideSource: "user",
+        });
+      }
+      const expected = inherit ? other : primary;
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        sessionKey,
+        entry,
+        agentId: "main",
+      });
+      const row = buildGatewaySessionRow({
+        cfg,
+        agentId: "main",
+        key: sessionKey,
+        entry,
+        store: {
+          [sessionKey]: entry,
+          [parentSessionKey]: expectDefined(loadSessionEntry(parent), "parent entry"),
+        },
+        storePath: "",
+        skipTranscriptUsageFallback: true,
+        lightweightListRow: true,
+      });
+      expect
+        .soft(row)
+        .toMatchObject({ model: expected, modelOverrideSource: inherit ? "inherited" : null });
+      expect
+        .soft(turn)
+        .toMatchObject({ provider: "google", model: expected, replacedOverride: true });
+      const params = attachmentParams(
+        `child-${expected}`,
+        "clip.wav",
+        Buffer.from(
+          "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+          "hex",
+        ),
+        { message: "", sessionKey },
+      );
+      Object.assign(expectDefined(params.attachments[0], "recording attachment"), {
+        type: "native-audio",
+        mimeType: "audio/wav",
+      });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: turn },
+        context: f.context,
+        abortCleanup: () => {},
+      });
+      expect.soft(result.ok).toBe(expected === voice);
+      expect(loadSessionEntry(child)).toEqual(entry);
+    }
+  },
+);
+
 it("only exposes the allowed parent after an authoritative child reset", async (f) => {
   const cfg: OpenClawConfig = f.config;
   cfg.agents = {

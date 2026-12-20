@@ -3,7 +3,6 @@ import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { findModelCatalogEntry, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
-import { hasLegacyAutoFallbackWithoutOrigin } from "../../config/sessions/model-override-provenance.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -137,12 +136,8 @@ export async function prepareChatSendAttachments(params: {
       const row = findModelInCatalog(models, provider, model);
       const replacement =
         resolvedSessionModel.replacedOverride ||
-        resolvedSessionModel.channelSelection === "replacement" ||
         provider !== resolvedSessionModel.provider ||
-        model !== resolvedSessionModel.model ||
-        (!sessionEntry?.modelSelectionLocked &&
-          (hasLegacyAutoFallbackWithoutOrigin(sessionEntry) ||
-            (sessionEntry?.providerOverride && sessionEntry.providerOverride !== provider)));
+        model !== resolvedSessionModel.model;
       const runtime = resolveSessionCatalogRuntime(
         sessionEntry,
         replacement ? { cfg, provider } : undefined,
