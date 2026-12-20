@@ -37,6 +37,7 @@ export async function prepareGatewayLifecycleDispatch<T>(params: {
   signal?: AbortSignal;
   prepare: () => Promise<T>;
 }): Promise<{ value: Awaited<T>; timeoutMs: number | undefined }> {
+  params.signal?.throwIfAborted();
   const startedAt = performance.now();
   const preparation = params.prepare();
   let timeoutMs = params.timeoutMs;

@@ -36,7 +36,15 @@ it.each(["before", "during"] as const)(
   },
 );
 
-it.each(["timeout", "abort", "abort without deadline"] as const)(
+const hostedPreparationEndReasons = [
+  "timeout",
+  "abort",
+  "abort without deadline",
+  "already aborted",
+  "already aborted without deadline",
+] as const;
+
+it.each(hostedPreparationEndReasons)(
   "ends hosted preparation on request %s without dispatching later",
   async (reason) => {
     const prepared = createDeferred();
@@ -51,19 +59,24 @@ it.each(["timeout", "abort", "abort without deadline"] as const)(
     const onDispatch = vi.fn();
     const context = { lifecycleRuntime: runtime } as GatewayRequestContext;
     const call = bindGatewayLifecycleRequest(() => context);
+    const alreadyAborted = reason.startsWith("already aborted");
+    if (alreadyAborted) {
+      controller.abort(failure);
+    }
+    const prepare = vi.fn(() => prepared.promise);
     const running = call({
       method: "sessions.delete",
       params: {},
-      timeoutMs: reason === "abort without deadline" ? null : reason === "timeout" ? 30 : 10_000,
+      timeoutMs: reason.endsWith("without deadline") ? null : reason === "timeout" ? 30 : 10_000,
       signal: controller.signal,
-      prepareDispatchCurrent: () => prepared.promise,
+      prepareDispatchCurrent: prepare,
       onDispatch,
     });
     const outcome = running.then(
       () => undefined,
       (error: unknown) => error,
     );
-    if (reason !== "timeout") {
+    if (reason !== "timeout" && !alreadyAborted) {
       controller.abort(failure);
     }
     try {
@@ -83,6 +96,7 @@ it.each(["timeout", "abort", "abort without deadline"] as const)(
     }
     expect(runtime.dispatchSessionMethod).not.toHaveBeenCalled();
     expect(onDispatch).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(alreadyAborted ? 0 : 1);
   },
 );
 
