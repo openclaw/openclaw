@@ -163,46 +163,37 @@ it("skips live row scans until a linked catalog thread is visible", async () => 
   expect(memoizedSidebarCatalogRows(memo, owner, filtered).size).toBe(0);
 });
 
-it("keeps both background moves and the first request’s approval on one sidebar row", async () => {
-  const original = session("south", { backgroundChatKey: key("chat") });
-  const moved = (name: string, from: GatewaySessionRow) =>
-    session(name, {
-      parentSessionKey: from.key,
-      forkSource: { sessionKey: from.key, sessionId: from.sessionId! },
-      workflowContinuation: true,
-      movedRunId: `run-${from.key}`,
-    });
-  const second = moved("harbor", original);
-  const current = moved("chat", second);
-  const other = session("other");
-  const { sidebar, row, publishApprovals } = await mount([original, second, current, other]);
-  await update(sidebar, { activeRouteId: "chat", sessionKey: other.key });
-  const trail = () => row(current.key)?.querySelector(".session-row-trail")?.textContent;
-  expect(trail()).toMatch(/2\s+running/);
-  await update(sidebar, () =>
-    publishApprovals([
-      {
-        id: "south-approval",
-        kind: "exec",
-        createdAtMs: Date.now(),
-        expiresAtMs: Date.now() + 60_000,
-        request: { command: "git diff", sessionKey: original.key, agentId: "main" },
-      },
-    ]),
+it("shares visibility for consecutive linked threads within one catalog projection", async () => {
+  const linked = [
+    session("first"),
+    session("second"),
+    session("third", { key: "agent:work:third" }),
+    session("fourth", { key: "agent:work:fourth" }),
+    session("last"),
+  ];
+  const other = session("unlinked");
+  const { sidebar, sessions } = await mount([...linked, other]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const { catalogs } = catalogPage(
+    linked.map(({ key: sessionKey }) => ({ threadId: sessionKey, name: sessionKey, sessionKey })),
   );
-  expect(trail()).toBe("Approval needed");
-  await update(sidebar, { activeRouteId: "chat", sessionKey: original.key });
-  expect(row(current.key)).not.toBeNull();
-  expect(row(original.key)).toBeNull();
-  expect(row(second.key)).toBeNull();
-  const link = (rowKey: string) =>
-    row(rowKey)?.querySelector(".sidebar-recent-session__link")?.getAttribute("href");
-  const currentHref = link(current.key);
-  expect(currentHref).toBeTruthy();
-  await update(sidebar, { sidebarEntries: [`session:${original.key}`] });
-  expect(row(original.key)).not.toBeNull();
-  expect(row(current.key)).toBeNull();
-  expect(link(original.key)).toBe(currentHref);
+  const visible = projectSidebarSessionCatalogs(catalogs, null, linked);
+  const memo = new SidebarProjectionMemo<ReturnType<typeof owner.catalogSessionRows>>();
+  owner.getSessionNavigationState();
+  const checks = vi.spyOn(sessions.sessions, "deletionState");
+  const agents = () =>
+    checks.mock.calls.flatMap(([id, agent]) => (id === other.key ? [agent] : []));
+
+  const rows = memoizedSidebarCatalogRows(memo, owner, visible);
+  expect([...rows.keys()]).toEqual(linked.map((row) => row.key));
+  expect(memoizedSidebarCatalogRows(memo, owner, visible)).toBe(rows);
+  expect(agents()).toEqual(["main", "work", "main"]);
+
+  checks.mockClear();
+  const refreshed = memoizedSidebarCatalogRows(memo, owner, [...visible]);
+  expect([...refreshed.keys()]).toEqual([...rows.keys()]);
+  expect(agents()).toEqual(["main", "work", "main"]);
 });
 
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
@@ -923,4 +914,46 @@ describe("sidebar projection memo", () => {
     expect(sections).toHaveBeenCalledTimes(1);
     expect(projectRows).not.toHaveBeenCalled();
   });
+});
+
+it("keeps both background moves and the first request’s approval on one sidebar row", async () => {
+  const original = session("south", { backgroundChatKey: key("chat") });
+  const moved = (name: string, from: GatewaySessionRow) =>
+    session(name, {
+      parentSessionKey: from.key,
+      forkSource: { sessionKey: from.key, sessionId: from.sessionId! },
+      workflowContinuation: true,
+      movedRunId: `run-${from.key}`,
+    });
+  const second = moved("harbor", original);
+  const current = moved("chat", second);
+  const other = session("other");
+  const { sidebar, row, publishApprovals } = await mount([original, second, current, other]);
+  await update(sidebar, { activeRouteId: "chat", sessionKey: other.key });
+  const trail = () => row(current.key)?.querySelector(".session-row-trail")?.textContent;
+  expect(trail()).toMatch(/2\s+running/);
+  await update(sidebar, () =>
+    publishApprovals([
+      {
+        id: "south-approval",
+        kind: "exec",
+        createdAtMs: Date.now(),
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "git diff", sessionKey: original.key, agentId: "main" },
+      },
+    ]),
+  );
+  expect(trail()).toBe("Approval needed");
+  await update(sidebar, { activeRouteId: "chat", sessionKey: original.key });
+  expect(row(current.key)).not.toBeNull();
+  expect(row(original.key)).toBeNull();
+  expect(row(second.key)).toBeNull();
+  const link = (rowKey: string) =>
+    row(rowKey)?.querySelector(".sidebar-recent-session__link")?.getAttribute("href");
+  const currentHref = link(current.key);
+  expect(currentHref).toBeTruthy();
+  await update(sidebar, { sidebarEntries: [`session:${original.key}`] });
+  expect(row(original.key)).not.toBeNull();
+  expect(row(current.key)).toBeNull();
+  expect(link(original.key)).toBe(currentHref);
 });
