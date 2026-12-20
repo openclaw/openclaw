@@ -5,6 +5,7 @@ import type { CommandsListResult } from "../../../packages/gateway-protocol/src/
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
+import * as discovery from "../../skills/runtime/refresh.js";
 import { writeSkill } from "../../skills/test-support/e2e-test-helpers.js";
 import { registerNodeSkillWorkspace } from "../../skills/test-support/node-skill-workspace.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -99,7 +100,11 @@ test("draft catalogs keep enabled library defaults private through publication",
       skillCommands(
         await listCommands(cfg, { projectId }, CREATOR_SCOPES, undefined, profileId),
       ).map((command) => command.name);
+    using plans = vi.spyOn(discovery, "prepareSkillSourcePlan");
+    using files = vi.spyOn(discovery, "runSkillLibraryFilesystemTask");
     expect(await names(alice.id)).toEqual([aliceSkill.entry.name]);
+    expect(plans).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
     expect(await names(bob.id)).toEqual([bobSkill.entry.name]);
     expect(await names()).toEqual([]);
     expect((await names(alice.id, registered.id)).toSorted()).toEqual(

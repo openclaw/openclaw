@@ -11,12 +11,9 @@ import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-ski
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
-import { projectRequesterForClient } from "../project-access.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
-import { buildCommandsListResult } from "./commands-list-result.js";
-import { withSessionDiscoveryAccess } from "./session-discovery-access.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -47,7 +44,10 @@ async function prepareProjectSkillScope(
       throw new ProjectCommandScopeChangedError();
     }
   };
-  const { resolveSessionProjectSkillRoot } = await import("../session-project-source.js");
+  const [{ resolveSessionProjectSkillRoot }, { projectRequesterForClient }] = await Promise.all([
+    import("../session-project-source.js"),
+    import("../project-access.js"),
+  ]);
   const admit = () =>
     resolveSessionProjectSkillRoot({
       cfg,
@@ -117,13 +117,15 @@ export const commandsHandlers: GatewayRequestHandlers = {
         sessionEntry?: SessionEntry,
         projectSkillRoot?: ExecutionSkillWorkspace,
       ) => {
-        const skillScope =
+        const [{ buildCommandsListResult }, skillScope] = await Promise.all([
+          import("./commands-list-result.js"),
           sessionEntry ??
-          (await prepareSkillLibrarySessionCreation(
-            client,
-            context.getRuntimeConfig,
-            resolveOperatorSessionCreation(client),
-          ));
+            prepareSkillLibrarySessionCreation(
+              client,
+              context.getRuntimeConfig,
+              resolveOperatorSessionCreation(client),
+            ),
+        ]);
         if (!sessionEntry) {
           draftSelections = skillScope.skillLibrarySelections;
         }
@@ -165,6 +167,11 @@ export const commandsHandlers: GatewayRequestHandlers = {
         }
         return;
       }
+      if (!params.sessionKey) {
+        respondCurrent(true, await discover(), undefined);
+        return;
+      }
+      const { withSessionDiscoveryAccess } = await import("./session-discovery-access.js");
       await withSessionDiscoveryAccess(
         {
           client,

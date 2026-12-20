@@ -203,6 +203,7 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
     workspaceDir: string;
     params: WorkspaceSkillCommandParams;
     options: ReturnType<typeof resolveWorkspaceSkillCommandOptions>;
+    libraryOnly: boolean;
     gatewayOnly: boolean;
   }> = [];
   for (const agentId of agentIds) {
@@ -226,22 +227,23 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
     const remote = allowRemote
       ? Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills)
       : hasRemoteWorkspace(workspaceDir);
-    if (!remote && !options.librarySelections?.length && !options.executionWorkspaceDir) {
-      if (!fs.existsSync(workspaceDir)) {
-        logVerbose(`Skipping agent "${agentId}": workspace does not exist: ${workspaceDir}`);
-        continue;
-      }
+    let libraryOnly = false;
+    if (!remote && !options.executionWorkspaceDir) {
       try {
         fs.realpathSync(workspaceDir);
       } catch {
-        logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
-        continue;
+        if (!options.librarySelections?.length) {
+          logVerbose(`Skipping agent "${agentId}": cannot resolve workspace: ${workspaceDir}`);
+          continue;
+        }
+        libraryOnly = true;
       }
     }
     workspaceAgents.push({
       workspaceDir,
       params: workspaceParams,
       options,
+      libraryOnly,
       gatewayOnly: remote && !allowRemote,
     });
   }
@@ -261,14 +263,16 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     workspaceDir,
     params: workspaceParams,
     options,
+    libraryOnly,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params)) {
     entries.push(
       buildWorkspaceSkillCommandSpecs(workspaceDir, {
         ...options,
         eligibility: resolveSkillCommandEligibility(
-          resolveNodeExecEligibilityLegacy(workspaceParams),
+          libraryOnly ? { canExec: false } : resolveNodeExecEligibilityLegacy(workspaceParams),
         ),
+        libraryOnly,
         gatewayOnly,
         reservedNames,
       }),
@@ -289,14 +293,18 @@ export async function prepareSkillCommandsForAgents(
     workspaceDir,
     params: workspaceParams,
     options,
+    libraryOnly,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params, true)) {
-    const nodeSkills = await resolveNodeExecEligibilityAsync(workspaceParams);
+    const nodeSkills = libraryOnly
+      ? { canExec: false }
+      : await resolveNodeExecEligibilityAsync(workspaceParams);
     params.signal?.throwIfAborted();
     const commands = await racePromiseWithAbortSignal(
       prepareWorkspaceSkillCommandSpecs(workspaceDir, {
         ...options,
         eligibility: resolveSkillCommandEligibility(nodeSkills),
+        libraryOnly,
         gatewayOnly,
         reservedNames,
       }),

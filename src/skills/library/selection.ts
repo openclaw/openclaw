@@ -11,10 +11,12 @@ import {
   captureOpenClawStateReadWorkerContext,
   captureOpenClawStateWorkerContext,
 } from "../../state/openclaw-state-worker-context.js";
-import { runSkillLibraryFilesystemTask } from "../runtime/refresh.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillEntry } from "../types.js";
-import { materializeSkillLibrarySelection } from "./filesystem.kernel.js";
+import {
+  materializeSkillLibrarySelection,
+  readPreparedSkillLibrarySelection,
+} from "./filesystem.kernel.js";
 import { skillLibraryRevisionDir } from "./paths.js";
 import type { SkillLibraryReadQueries, SkillLibrarySelectionRead } from "./read.contract.js";
 import {
@@ -276,6 +278,18 @@ export async function prepareSkillLibrarySelection(
       : [],
   );
   assertCurrent();
+  if (prepared && revisions) {
+    const entries = await readPreparedSkillLibrarySelection(
+      selections,
+      revisions,
+      capturedOptions.env,
+      assertCurrent,
+    );
+    assertCurrent();
+    metadata.assertCurrent();
+    return cacheSkillLibrarySelection(cacheKey, catalogRevision, entries);
+  }
+  const { runSkillLibraryFilesystemTask } = await import("../runtime/refresh.js");
   const result =
     revisions &&
     (await runSkillLibraryFilesystemTask({
