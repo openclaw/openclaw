@@ -111,9 +111,7 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
       !resolveConfiguredOpenRouterCompatAlias(selection)
     ) {
       const matches = findConfiguredImageModelRefs({ cfg: params.cfg, ref: raw });
-      if (matches.length > 1) {
-        resolved = null;
-      } else if (matches[0]) {
+      if (matches.length === 1 && matches[0]) {
         resolved = resolveModelRefFromString({ ...selection, raw: matches[0] });
       }
     }

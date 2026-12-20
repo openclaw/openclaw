@@ -113,6 +113,13 @@ describe("resolveImageFallbackCandidates", () => {
   it.each([
     ["bare primary", undefined, "moondream", "qwen2.5vl:7b", []],
     [
+      "fallback shared by image providers",
+      undefined,
+      "ollama/moondream",
+      "qwen2.5vl:7b",
+      ["qwen2.5vl:7b"],
+    ],
+    [
       "override of ambiguous primary",
       "ollama/moondream",
       "moondream",
