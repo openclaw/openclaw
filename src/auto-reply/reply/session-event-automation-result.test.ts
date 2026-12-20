@@ -16,6 +16,7 @@ import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/co
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { FailoverError } from "../../agents/failover/error.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -48,7 +49,7 @@ import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "../../gateway/openclaw-id/tunnel-principal.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
@@ -85,6 +86,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
@@ -654,6 +656,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
 
 it.for([
   { result: "progress" },
+  { result: "retry-after-refusal" },
   { result: "no_change" },
   { result: "failed" },
   { result: "thrown" },
@@ -674,7 +677,7 @@ it.for([
 ] as const)(
   "settles automation $result ($notification/$messageTool/$alias/$labelResults) through its shared session owner",
   async (scenario, { signal }) => {
-    const progress = scenario.result === "progress";
+    const progress = scenario.result === "progress" || scenario.result === "retry-after-refusal";
     const failed = scenario.result === "failed" || scenario.result === "thrown";
     const notification = "notification" in scenario ? scenario.notification : undefined;
     const nativeOnly = notification === "native-only";
@@ -814,6 +817,20 @@ it.for([
           job.schedule = { kind: "at", at: new Date(due).toISOString() };
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
+        if (failed) {
+          job.failureAlert = scenario.result === "failed" ? false : { ...route, after: 1 };
+        }
+        const rateLimitResetAt = Date.now() + 3_600_000;
+        const failedResult = () => ({
+          payloads: [
+            {
+              text: failure,
+              isError: true,
+              failure: { provider: "test", failoverReason: "rate_limit" as const },
+            },
+          ],
+          meta: { durationMs: 1, error: { kind: "retry_limit" as const, message: failure } },
+        });
         let automationRunId: string | undefined;
         let modelAt = 0;
         model.mockReset().mockImplementation(async (params) => {
@@ -854,13 +871,10 @@ it.for([
             });
           }
           if (scenario.result === "thrown") {
-            throw new Error(failure);
+            throw new FailoverError(failure, { reason: "rate_limit", rateLimitResetAt });
           }
           if (failed) {
-            return {
-              payloads: [{ text: failure, isError: true }],
-              meta: { durationMs: 1, error: { kind: "retry_limit", message: failure } },
-            };
+            return failedResult();
           }
           return {
             payloads: [{ text: "Reasoning for the report.", isReasoning: true }, finalPayload],
@@ -874,11 +888,33 @@ it.for([
           };
         });
         try {
+          if (scenario.result === "retry-after-refusal") {
+            const build = eventContext.buildSessionEventContext;
+            using context = vi.spyOn(eventContext, "buildSessionEventContext");
+            context.mockImplementationOnce((params) => {
+              const ctx = build(params);
+              bindRequesterProfile(ctx, {
+                id: "member-profile",
+                displayName: null,
+                operatorAuthority: { state: "denied", refusal: "role-denies" },
+                isCurrent: () => true,
+              });
+              return ctx;
+            });
+            const refused = await runScheduledEvent(state, signal, job, request);
+            expect(model).not.toHaveBeenCalled();
+            expect(refused).toMatchObject({
+              status: "error",
+              executionStarted: false,
+              summary: operatorRefusalText("role-denies"),
+            });
+            expect.soft(sendText).not.toHaveBeenCalled();
+            expect(refused).toMatchObject({ delivered: false, deliveryAttempted: false });
+          }
           const outcome = await runScheduledEvent(state, signal, job, request);
           expect(outcome, outcome.error).toMatchObject({
             status: failed ? "error" : "ok",
             executionStarted: true,
-            ...(failed ? { error: expect.stringContaining(failure) } : {}),
           });
           expect(outcome.result).toEqual(result);
           const settled = expectDefined(
@@ -966,8 +1002,70 @@ it.for([
                 outcome.deliverySuppressionReason,
               ),
             ).toBe("succeeded");
-          } else if (scenario.result === "failed") {
-            expect(sendText.mock.calls.some(([sent]) => sent.text.includes(failure))).toBe(true);
+          } else {
+            expect(outcome.error).toContain(
+              scenario.result === "thrown" ? "rate-limited" : failure,
+            );
+            const cron = createCronRegressionState({
+              storePath: state.statePath("cron", "jobs.json"),
+              runIsolatedAgentJob: async () => ({ status: "ok" }),
+            });
+            const deferredNotifications: DeferredCronNotifications = [];
+            applyJobResult(
+              cron,
+              job,
+              {
+                ...outcome,
+                startedAt: modelAt,
+                endedAt: Date.now(),
+                errorReason: resolveCronRunErrorReason(
+                  outcome.error,
+                  outcome.provider,
+                  outcome.errorClassification,
+                ),
+              },
+              { deferredNotifications },
+            );
+            expect(job.state.lastRunStatus).toBe("error");
+            if (scenario.result === "thrown") {
+              expect(outcome.rateLimitResetAt).toBe(rateLimitResetAt);
+              expect(job.state.nextRunAtMs).toBeGreaterThanOrEqual(rateLimitResetAt);
+            }
+            expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
+              scenario.result === "failed" ? [] : ["failure-alert"],
+            );
+            if (scenario.result === "failed") {
+              expect(job.state.lastDiagnosticSummary).toContain(failure);
+              const retry = await runScheduledEvent(state, signal, job, request);
+              expect(model).toHaveBeenCalledTimes(2);
+              expect(retry).toMatchObject({
+                status: "error",
+                error: expect.stringContaining(failure),
+              });
+              model.mockImplementationOnce(async (params) => {
+                await admitModelTurn(params);
+                return failedResult();
+              });
+              const wake = await enqueueSessionEventForHost(request, {
+                ...scope,
+                source: "cron",
+                abortSignal: signal,
+              }).settled;
+              expect(model).toHaveBeenCalledTimes(3);
+              expect(wake).toMatchObject({
+                status: "failed",
+                error: expect.stringContaining(failure),
+                summary: expect.any(String),
+              });
+              expect.soft(retry.deliveryAttempted).toBe(false);
+              expect.soft(wake.deliveryAttempted).toBe(false);
+            }
+            expect(sendText).not.toHaveBeenCalled();
+            expect(outcome).toMatchObject({
+              delivered: false,
+              deliveryAttempted: false,
+              summary: expect.any(String),
+            });
           }
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

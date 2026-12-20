@@ -212,7 +212,7 @@ it("executes a recovery event after its producer's plugin scope closes", async (
             prepareCurrent: async () => {},
             assertCurrent: () => {},
             assertEffectCurrent: () => {},
-            sourceReplyDelivered: () => false,
+            shouldSuppressFinal: () => false,
           }).deliver({ text: "Process completed" }, "final"),
         );
         receipt = invocations.run(() =>
