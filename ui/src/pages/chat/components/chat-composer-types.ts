@@ -152,7 +152,6 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   queue: ChatQueueItem[];
   draft: string;
   draftSource?: ComposerDraftSource;
-  restoringDraft?: boolean;
   composerPredictions?: {
     enabled: boolean;
     active: boolean;

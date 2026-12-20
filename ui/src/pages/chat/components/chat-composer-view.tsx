@@ -454,9 +454,7 @@ export function renderChatComposerView(
       <Show when={props.mobileComposer}>
         <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />
       </Show>
-      {showComposerInput() && props.restoringDraft ? (
-        <div class="creation-composer__loading skeleton" aria-hidden="true" />
-      ) : showComposerInput() ? (
+      {showComposerInput() ? (
         <regions.ComposerInputScope>
           <div
             class={[

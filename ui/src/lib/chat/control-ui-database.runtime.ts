@@ -106,6 +106,11 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
   return opening;
 }
 
+export async function readStoredComposerRecord(key: string): Promise<unknown> {
+  const database = await openControlUiDatabase();
+  return requestResult(database.transaction(STORE_NAME).objectStore(STORE_NAME).get(key));
+}
+
 export async function hasStoredComposerDrafts(): Promise<boolean> {
   try {
     const database = await openControlUiDatabase();

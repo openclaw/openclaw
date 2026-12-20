@@ -148,6 +148,10 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
+  get initialRead() {
+    return this.#durablePersistence.initialRead;
+  }
+
   get restoring(): Promise<void> {
     return this.#durablePersistence.restoring;
   }

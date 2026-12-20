@@ -209,26 +209,25 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         sessionKey: initialState.sessionKey,
       }),
     );
-    const bootComposer = bootComposerElement();
     const splitColdBoot =
       !initialCachedSession &&
       !document.documentElement.hasAttribute("data-openclaw-warm-frame") &&
-      bootComposer &&
+      bootComposerElement() &&
       splitChatConstruction;
     if (runtime.ownsRouteComposer && !initialCachedSession) {
       finishBootFrame();
     }
-    if (!splitColdBoot && (!initialCachedSession || i18n.getLocale() !== "en") && bootComposer) {
+    if (
+      !splitColdBoot &&
+      (!initialCachedSession || i18n.getLocale() !== "en") &&
+      bootComposerElement()
+    ) {
       pendingLayout = yieldAfterLayout(runtime);
     }
-    const persistence = runtime.chatState.composerPersistence;
-    const hasDraft =
-      initialState?.chatMessage || (runtime.ownsRouteComposer && bootComposer?.value);
-    const initialRestore =
-      !hasDraft && persistence.durableScope ? persistence.restoring : undefined;
-    const restoringDraft = createMemo(() => initialRestore?.then(() => false) ?? false, {
-      loadingValue: true,
-    });
+    const draft = runtime.chatState.composerPersistence.initialRead;
+    if (draft && !bootComposerElement()?.value) {
+      pendingLayout = pendingLayout ? Promise.all([pendingLayout, draft]).then(() => {}) : draft;
+    }
     if (!pendingLayout) {
       return <PreparedFrame />;
     }
@@ -405,12 +404,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(
-            providerReview,
-            readRealtimeTalkConversation,
-            retry()?.retryTimer,
-            restoringDraft(),
-          );
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry()?.retryTimer);
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );

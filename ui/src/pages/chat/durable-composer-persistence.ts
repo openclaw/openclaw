@@ -2,6 +2,7 @@ import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
+import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/composer-draft-store-codec.ts";
 import type {
   DurableComposerDraft,
   DurableComposerDraftScope,
@@ -10,6 +11,7 @@ import type {
 import {
   loadDurableComposerStore,
   loadExistingComposerStore,
+  readInitialChatDraft,
 } from "../../lib/chat/composer-draft-store.ts";
 import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
 import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
@@ -40,9 +42,7 @@ type RestoredDraft = Pick<
 
 const reportedStorageOwners = new Set<string>();
 
-export function durableComposerScopeIdentity(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
-}
+export { durableComposerScopeIdentity };
 
 export function reportDurableComposerStorageError(
   scope: DurableComposerDraftScope,
@@ -141,6 +141,7 @@ export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
   restoring: Promise<void> = Promise.resolve();
+  initialRead?: Promise<void>;
 
   constructor(
     private readonly onStorageError: (operation: "save" | "restore") => void,
@@ -152,6 +153,7 @@ export class DurableChatComposerPersistence {
   }
 
   resetRestoreScope() {
+    this.initialRead = undefined;
     this.restoreGeneration += 1;
     this.restoredScopeKey = "";
   }
@@ -209,27 +211,32 @@ export class DurableChatComposerPersistence {
         active.revision === baseline.latestRevision
       );
     };
-    this.restoring = (async () => {
+    const initial =
+      scope.scopeKey.startsWith("chat:v3:") && typeof indexedDB !== "undefined"
+        ? readInitialChatDraft(scopeIdentity)
+        : undefined;
+    const recover = async () => {
       const store = await loadExistingComposerStore().catch(() => null);
       if (store === null) {
-        if (isCurrent()) {
-          this.onStorageError("restore");
-        }
-        return;
+        return { status: "storage-failed" as const };
       }
       if (!store) {
-        if (isCurrent()) {
-          onCurrentWins(0);
-        }
-        return;
+        return { status: "not-found" as const, revision: undefined, writeId: undefined };
       }
-      if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
-        const recovery = await store.prepareDurableComposerRecovery(baseline.scope);
+      if (scope.scopeKey.startsWith("chat:v3:")) {
+        const recovery = await store.prepareDurableComposerRecovery(scope);
         if (recovery.status === "storage-failed") {
           return;
         }
       }
-      const result = await store.readDurableComposerDraft(baseline.scope);
+      return store.readDurableComposerDraft(scope);
+    };
+    const restoring = (async () => {
+      const saved = initial && (await initial);
+      const result = saved ? { status: "found" as const, draft: saved } : await recover();
+      if (!result) {
+        return;
+      }
       if (result.status === "storage-failed") {
         if (isCurrent()) {
           this.onStorageError("restore");
@@ -274,5 +281,7 @@ export class DurableChatComposerPersistence {
         attachments,
       });
     })();
+    this.restoring = restoring;
+    this.initialRead = initial?.then((saved) => (saved ? restoring : undefined));
   }
 }

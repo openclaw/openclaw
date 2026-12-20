@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
@@ -191,17 +192,26 @@ suite.define(() => {
       expect(initial.requests()).toBe(0);
 
       const draft = "Please check the revised itinerary.";
+      const scopeKey = `chat:v3:${sessionKey}\u0000agent:main`;
+      const file = "itinerary.txt";
       await composer.fill(draft);
-      await waitForCommittedComposerDraft(page, `chat:v3:${sessionKey}\u0000agent:main`, draft, 0);
+      await page.locator(".agent-chat__file-input").setInputFiles({
+        name: file,
+        mimeType: "text/plain",
+        buffer: Buffer.from("Morning walk"),
+      });
+      await waitForCommittedComposerDraft(page, scopeKey, draft, [file]);
       const held = await holdModuleResponse(page, draftStore);
       try {
         await page.reload({ waitUntil: "commit" });
         await held.request;
         await composer.waitFor();
         expect(await composer.inputValue()).toBe(draft);
+        await composer.fill(draft + " Thanks!");
       } finally {
         held.release();
       }
+      await waitForCommittedComposerDraft(page, scopeKey, draft + " Thanks!", [file]);
 
       const fresh = await page.context().newPage();
       await installMockGateway(fresh, scenario);
@@ -211,11 +221,13 @@ suite.define(() => {
         await fresh.goto(url, { waitUntil: "commit" });
         await pending.request;
         await fresh.getByText("The itinerary is ready.", { exact: true }).waitFor();
-        expect(await restored.isVisible()).toBe(false);
+        expect(await restored.inputValue()).toBe(draft + " Thanks!");
+        await restored.fill(draft);
+        expect(await restored.inputValue()).toBe(draft);
       } finally {
         pending.release();
       }
-      expect(await restored.inputValue()).toBe(draft);
+      await waitForCommittedComposerDraft(fresh, scopeKey, draft, [file]);
     });
   });
 

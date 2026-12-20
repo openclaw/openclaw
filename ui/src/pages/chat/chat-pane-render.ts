@@ -87,7 +87,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
     readRealtimeTalkConversation?: ChatProps["readRealtimeTalkConversation"],
     retryTimer?: ChatProps["retryTimer"],
-    restoringDraft = false,
   ) {
     const state = this.state;
     if (!state) {
@@ -503,7 +502,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,
       draft: state.chatMessage,
-      restoringDraft,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {
         enabled: this.context.config.current.composerPredictionsEnabled === true,

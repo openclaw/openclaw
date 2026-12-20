@@ -1,4 +1,13 @@
-import { hasStoredComposerDrafts } from "./control-ui-database.runtime.ts";
+import {
+  DRAFT_EXPIRY_MS,
+  draftRecordKey,
+  parseStoredDraft,
+  restoreStoredDraft,
+} from "./composer-draft-store-codec.ts";
+import {
+  hasStoredComposerDrafts,
+  readStoredComposerRecord,
+} from "./control-ui-database.runtime.ts";
 
 type DraftStore = typeof import("./composer-draft-store.runtime.ts");
 let store: Promise<DraftStore> | undefined;
@@ -31,3 +40,18 @@ export const listDurableChatDraftPresence: DraftStore["listDurableChatDraftPrese
     status: "ready",
     presence: new Map(),
   };
+
+export async function readInitialChatDraft(key: string) {
+  try {
+    const record = parseStoredDraft(await readStoredComposerRecord(key));
+    if (
+      record &&
+      (record.text || record.attachments.length) &&
+      draftRecordKey(record) === key &&
+      record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
+    ) {
+      return restoreStoredDraft(record);
+    }
+  } catch {}
+  return undefined;
+}
