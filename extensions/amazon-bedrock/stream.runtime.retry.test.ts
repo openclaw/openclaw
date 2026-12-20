@@ -11,7 +11,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("preserves SDK Document and blob normalization without policy preparation", async ({ signal }) => {
+it("preserves SDK Document and blob normalization without policy preparation", async ({
+  signal,
+}) => {
   const requests: unknown[] = [];
   await withServer(
     (request, response) => {

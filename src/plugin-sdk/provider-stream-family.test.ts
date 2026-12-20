@@ -4,7 +4,10 @@ import { runWithImageModelFallback } from "../agents/model-fallback-image.js";
 import type { AssistantMessage, Context, Model, SimpleStreamOptions } from "../llm/types.js";
 import { createMediaAssistantTextCoercer } from "../media-understanding/assistant-text.js";
 import type { PluginHookBeforeModelRequestEvent } from "../plugins/hook-model.types.js";
-import { initializeGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
 import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import type { ConverseProxyTransport } from "./provider-converse-stream.js";
@@ -47,7 +50,9 @@ const fallbackConfig = {
   },
 };
 
-function installPolicy(handler: (event: PluginHookBeforeModelRequestEvent) => { payload: unknown }) {
+function installPolicy(
+  handler: (event: PluginHookBeforeModelRequestEvent) => { payload: unknown },
+) {
   const registry = createMockPluginRegistry([]);
   addTestHook({
     registry,
@@ -92,7 +97,10 @@ it.for(["denial", "cyclic Document"] as const)(
   async (failure, { signal }) => {
     const send = vi.fn<ConverseProxyTransport["send"]>(async () => ({
       statusCode: 500,
-      headers: { "content-type": "application/json", "x-amzn-errortype": "InternalServerException" },
+      headers: {
+        "content-type": "application/json",
+        "x-amzn-errortype": "InternalServerException",
+      },
       body: new TextEncoder().encode(JSON.stringify({ message: "unexpected send" })),
     }));
     const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
