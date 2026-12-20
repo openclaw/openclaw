@@ -142,7 +142,7 @@ export async function mutateSubagentRunForKill(
     ) {
       await markKilledBestEffort();
     }
-    if (!isCurrent()) {
+    if (!isCurrent() && !continuationRetired) {
       return { killed: false, superseded: true };
     }
     return {
@@ -181,6 +181,11 @@ export async function mutateSubagentRunForKill(
     );
   let capturedQueued: SubagentKillInputSnapshot[] = [];
   let preparationResult: SubagentRunKillResult | undefined;
+  let cancellationSuperseded = false;
+  const supersededResult = (): SubagentRunKillResult => {
+    cancellationSuperseded = true;
+    return { killed: false, superseded: true };
+  };
   let admission: "ready" | "declined" | "busy" = "ready";
   let diagnosticPhase: "prepare" | "run" = "prepare";
   const { subphaseDurationsMs, observeWait } = createLifecycleDiagnosticWaitRecorder(
@@ -201,6 +206,11 @@ export async function mutateSubagentRunForKill(
           assertCurrent: () => {
             assertState();
             params.cancellationControl.assertCurrent();
+            const current = currentEntry();
+            if (!current || !params.isCurrent(current)) {
+              preparationResult = supersededResult();
+              throw new Error("Subagent ownership changed before kill claim; retry.");
+            }
           },
         });
         killClaim = claim;
@@ -217,8 +227,8 @@ export async function mutateSubagentRunForKill(
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;
       }
-      if (isSessionDeliveryGenerationRevokedError(error)) {
-        preparationResult = { killed: false, superseded: true };
+      if (cancellationSuperseded || isSessionDeliveryGenerationRevokedError(error)) {
+        preparationResult = supersededResult();
       } else {
         preparationResult = {
           killed: false,
@@ -279,7 +289,11 @@ export async function mutateSubagentRunForKill(
   };
   const killSettlement = createSubagentKillSettlementOwner({
     currentEntry,
-    isCurrent,
+    isCurrent: () => {
+      const current = currentEntry();
+      // Accepted cancellation still settles after retirement releases requester custody.
+      return current !== undefined && (stopAcceptance.accepted || params.isCurrent(current));
+    },
     assertState,
     targetState,
     getClaim: () => killClaim,
@@ -318,7 +332,7 @@ export async function mutateSubagentRunForKill(
         if (!isSessionDeliveryGenerationRevokedError(error)) {
           throw error;
         }
-        preparationResult = { killed: false, superseded: true };
+        preparationResult = supersededResult();
         return;
       }
       const captured = captureSubagentKillSources({
@@ -372,14 +386,14 @@ export async function mutateSubagentRunForKill(
         }
         if (killClaim) {
           if (!killSettlement.isCurrent()) {
-            preparationResult = { killed: false, superseded: true };
+            preparationResult = supersededResult();
             return;
           }
         }
       }
       assertState();
       if (!killSettlement.isCurrent()) {
-        preparationResult = { killed: false, superseded: true };
+        preparationResult = supersededResult();
         return;
       }
       const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
@@ -481,13 +495,13 @@ export async function mutateSubagentRunForKill(
         readFailure = { error };
       }
       if (!isCurrent()) {
-        return { killed: false, superseded: true };
+        return supersededResult();
       }
       if (!readFailure) {
         await observeWait("descendants", params.refreshDescendants());
       }
       if (!isCurrent()) {
-        return { killed: false, superseded: true };
+        return supersededResult();
       }
       const targetStateAfterAdmission = targetState();
       if (targetStateAfterAdmission) {
@@ -512,10 +526,7 @@ export async function mutateSubagentRunForKill(
         }
       }
       if (!killClaim) {
-        return {
-          killed: false,
-          superseded: true,
-        };
+        return supersededResult();
       }
       const claimedKill = killClaim;
       try {
@@ -540,7 +551,7 @@ export async function mutateSubagentRunForKill(
         }
         const active = capturedStop?.operations.some((operation) => !operation.result) === true;
         if (!killSettlement.isCurrent()) {
-          return { killed: false, superseded: true };
+          return supersededResult();
         }
         commands?.observe(currentEntry());
         const stopped = capturedStop
@@ -563,7 +574,7 @@ export async function mutateSubagentRunForKill(
         const noControllerRecord = !capturedStop?.inputs.length && !capturedStop?.operations.length;
         const refused = capturedRuntimeRefused();
         if (!killSettlement.isCurrent()) {
-          return { killed: false, superseded: true };
+          return supersededResult();
         }
         const selected = capturedQueued
           .filter(
@@ -626,8 +637,13 @@ export async function mutateSubagentRunForKill(
       }
     },
     finalize: async () => {
-      if (killClaim && killSettlement.ownsIntent(currentEntry(), killClaim)) {
-        params.withdrawQueuedReservation();
+      const current = currentEntry();
+      if (killClaim && current && killSettlement.ownsIntent(current, killClaim)) {
+        if (!stopAcceptance.accepted && (cancellationSuperseded || !params.isCurrent(current))) {
+          await releaseKillClaim(killClaim);
+        } else {
+          params.withdrawQueuedReservation();
+        }
       }
     },
   });

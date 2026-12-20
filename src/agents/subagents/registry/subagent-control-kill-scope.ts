@@ -49,7 +49,7 @@ import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
+import { captureRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 type KillBinding = {
@@ -67,6 +67,7 @@ export type KillTree = KillBinding & {
   errors: Set<string>;
   completedCleanupError?: string;
   cleanupPending?: true;
+  stopAccepted?: true;
   discoveryFailed: boolean;
   dispatchHold?: ReturnType<typeof holdQueuedSwarmRun>;
 };
@@ -143,11 +144,25 @@ export async function withSubagentKillScope<T>(
     const controller = owner ? { ...owner } : undefined;
     for (const snapshot of runs) {
       assertCurrent();
-      if (
-        parent &&
-        (params.exactRunSelection || !isCurrentSubagentRun(parent.entry, params.cfg)) &&
-        snapshot.requesterTurnRunId !== parent.entry.runId
-      ) {
+      const requesterRunId = subagentRuns.resolveRequesterRunId(snapshot);
+      const parentRunId = parent?.entry.runId;
+      const exactParent =
+        parent && (params.exactRunSelection || !isCurrentSubagentRun(parent.entry, params.cfg));
+      const parentOwns = (candidate: SubagentRunRecord, accepted = false) => {
+        if (!parent) {
+          return true;
+        }
+        const requester = subagentRuns.resolveRequesterRunId(candidate);
+        return (
+          requester === parentRunId ||
+          requester === parent.entry.runId ||
+          ((!exactParent ||
+            (requesterRunId === undefined && isCurrentSubagentRun(parent.entry, params.cfg))) &&
+            requester === requesterRunId) ||
+          (accepted && requester === undefined)
+        );
+      };
+      if (!parentOwns(snapshot)) {
         continue;
       }
       const detachRequester =
@@ -198,11 +213,17 @@ export async function withSubagentKillScope<T>(
       ) {
         continue;
       }
-      const ownerCurrent = (candidate: SubagentRunRecord) =>
+      const requesterIdentity = (candidate: SubagentRunRecord) => ({
+        ...captureRequesterSettleRunIdentity(candidate),
+        requesterTurnRunId: subagentRuns.resolveRequesterRunId(candidate),
+      });
+      const detachedIdentity = detachRequester ? requesterIdentity(snapshot) : undefined;
+      const ownerCurrent = (candidate: SubagentRunRecord, stopAccepted = false) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-        (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
+        parentOwns(candidate, stopAccepted) &&
+        (!detachedIdentity || isDeepStrictEqual(requesterIdentity(candidate), detachedIdentity)) &&
         parent?.canTraverse() !== false &&
-        ownsRoot?.(candidate) !== false &&
+        (stopAccepted || ownsRoot?.(candidate) !== false) &&
         (!controller ||
           !ensureSubagentControllerOwnsRun({ cfg: params.cfg, controller, entry: candidate }));
       if (!ownerCurrent(entry) || (!exact && !isCurrentSubagentRun(entry, params.cfg))) {
@@ -215,8 +236,11 @@ export async function withSubagentKillScope<T>(
       let session: SubagentKillSession | undefined;
       const { childSessionKey } = entry;
       const latest = () => getLatestOwnedSubagentRun(childSessionKey, childOwner, params.cfg);
-      const retirement = subagentRuns.captureRetirement(entry, (candidate) =>
-        isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
+      const retirement = subagentRuns.captureRetirement(
+        entry,
+        (candidate) =>
+          (!exact || candidate.runId === entry.runId || candidate.execution.status !== "queued") &&
+          isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;
@@ -235,7 +259,7 @@ export async function withSubagentKillScope<T>(
       };
       const canTraverse = () => {
         const current = selectedEntry();
-        if (!current || !ownerCurrent(current) || !ownsRun()) {
+        if (!current || !ownsRun() || !ownerCurrent(current, tree.stopAccepted === true)) {
           return false;
         }
         const replacement = latest();
@@ -374,8 +398,11 @@ export async function withSubagentKillScope<T>(
       if (!tree.canTraverse()) {
         return;
       }
-      if (tree.isCurrent(tree.entry)) {
+      const current = tree.isCurrent(tree.entry);
+      if (current) {
         hold(tree);
+      }
+      if (current || tree.stopAccepted) {
         const controller = controllerFor(tree);
         const candidates = await withSubagentRunReadSnapshot(
           subagentRuns,
