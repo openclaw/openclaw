@@ -130,6 +130,7 @@ function DraftAgentSelect(props: {
   return (
     <Show when={place().agents().length > 1}>
       <AgentSelect
+        disambiguate
         interactionRef={props.interactionRef}
         ref={(node) => {
           props.page().agentPicker = node;
