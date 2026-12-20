@@ -544,4 +544,57 @@ describe("goal tools", () => {
       });
     },
   );
+
+  it("allows create_goal after switching from acpx to built-in openclaw even with stale agentHarnessId", async () => {
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", {
+      agentHarnessId: "acp-claude",
+      agentRuntimeOverride: "openclaw",
+    });
+    const result = await createCreateGoalTool({ ...options, agentHarnessId: "openclaw" }).execute(
+      "call-switched-to-openclaw",
+      { objective: "Continue on built-in runtime" },
+    );
+
+    expect(result.details).toMatchObject({
+      status: "created",
+      goal: { objective: "Continue on built-in runtime", status: "active" },
+    });
+    expect(readGoal()).toMatchObject({
+      objective: "Continue on built-in runtime",
+      status: "active",
+    });
+  });
+
+  it("refuses create_goal when switching from openclaw to an unsupported runtime override", async () => {
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", {
+      agentHarnessId: "openclaw",
+      agentRuntimeOverride: "acp-claude",
+    });
+
+    await expect(
+      createCreateGoalTool(options).execute("call-switched-to-acpx", {
+        objective: "Never pursued after override",
+      }),
+    ).rejects.toThrow('Goals are not supported on runtime "acp-claude".');
+    expect(readGoal()).toBeUndefined();
+  });
+
+  it("allows create_goal without executing harness when agentRuntimeOverride switches back to openclaw", async () => {
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", {
+      agentHarnessId: "acp-claude",
+      agentRuntimeOverride: "openclaw",
+    });
+
+    const result = await createCreateGoalTool(options).execute("call-override-back-to-openclaw", {
+      objective: "Selected override wins over stale harness",
+    });
+    expect(result.details).toMatchObject({
+      status: "created",
+      goal: { objective: "Selected override wins over stale harness", status: "active" },
+    });
+    expect(readGoal()).toMatchObject({
+      objective: "Selected override wins over stale harness",
+      status: "active",
+    });
+  });
 });

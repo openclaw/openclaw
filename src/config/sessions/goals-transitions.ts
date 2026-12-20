@@ -12,12 +12,16 @@ export function isGoalSupportedAgentRuntime(agentHarnessId: string | undefined):
 }
 
 export function resolveGoalRuntimeRefusal(params: {
+  executingAgentHarnessId?: string;
   agentHarnessId?: string;
   agentRuntimeOverride?: string;
   sessionKey?: string;
   acpMeta?: SessionEntry["acp"] | null;
 }): string | undefined {
-  const runtime = params.agentHarnessId?.trim() || params.agentRuntimeOverride?.trim();
+  const runtime =
+    params.executingAgentHarnessId?.trim() ||
+    params.agentRuntimeOverride?.trim() ||
+    params.agentHarnessId?.trim();
   if (runtime && !isGoalSupportedAgentRuntime(runtime)) {
     return `Goals are not supported on runtime "${runtime}".`;
   }
