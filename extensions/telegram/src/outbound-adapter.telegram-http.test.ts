@@ -830,9 +830,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       fixture.responseFor = (method) =>
         method === "getChat"
           ? chat
-          : method === "sendMessage"
+          : method === "sendMessage" || method === "sendLocation"
             ? {
-                message_id: 102,
+                message_id: method === "sendMessage" ? 102 : 103,
                 date: 1_700_000_000,
                 chat,
                 direct_messages_topic: { topic_id: 42 },

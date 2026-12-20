@@ -399,7 +399,7 @@ describe("sendMessage replyToId threading", () => {
           expect(queued.map((entry) => entry.threadId)).toEqual([expected]);
           expect(telegram).toHaveBeenCalledExactlyOnceWith(
             address.to,
-            "hi",
+            route === "inbox" ? "[from -100123] hi" : "hi",
             expect.objectContaining({
               messageThreadId: expected === undefined ? undefined : Number(expected),
             }),

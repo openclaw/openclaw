@@ -17,6 +17,7 @@ import {
   runMessageActionDiscovery,
   runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
+import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
 import { acceptsDeliveryThreadId } from "../../channels/plugins/thread-actions.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
@@ -34,7 +35,10 @@ import { SessionRowProjectionBinding } from "../../gateway/session-row-projectio
 import { stripTargetProviderPrefix } from "../../infra/outbound/channel-target-prefix.js";
 import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
 import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
-import { resolveAllowedMessageActions } from "../../infra/outbound/outbound-policy.js";
+import {
+  resolveAllowedMessageActions,
+  resolveEffectiveMessageToolsConfig,
+} from "../../infra/outbound/outbound-policy.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeRouteBindingChannelId } from "../../routing/binding-scope.js";
 import {
@@ -437,6 +441,45 @@ function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams)
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
+function acceptsThreadId(channel: ReturnType<typeof listMessageActionDiscoveryChannels>[number]) {
+  return "capabilities" in channel
+    ? acceptsDeliveryThreadId(channel)
+    : channel.acceptsThreadId !== false;
+}
+
+function* hasConfiguredSenderSteps(
+  params: MessageToolDiscoveryParams,
+  threaded = false,
+): MessageActionDiscoverySteps<boolean> {
+  for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
+    if (
+      !isAccountEnabled(params.cfg.channels?.[channel.id]) ||
+      (threaded && !acceptsThreadId(channel))
+    ) {
+      continue;
+    }
+    const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
+      channel.id,
+      params.preparedMessageToolCatalog,
+    );
+    if (!outbound) {
+      continue;
+    }
+    const configured = yield {
+      pluginId: channel.id,
+      actions: outbound,
+      context: createMessageActionDiscoveryContext(
+        buildMessageActionDiscoveryInput(params, channel.id),
+      ),
+      includeActions: true,
+    };
+    if (configured.actions.includes("send")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function* resolveMessageToolSchemaActionsSteps(
   params: MessageToolDiscoveryParams,
 ): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
@@ -482,30 +525,7 @@ function* resolveMessageToolSchemaActionsSteps(
     }
   }
   if (!available) {
-    for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
-      if (!isAccountEnabled(params.cfg.channels?.[channel.id])) {
-        continue;
-      }
-      const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
-        channel.id,
-        params.preparedMessageToolCatalog,
-      );
-      if (!outbound) {
-        continue;
-      }
-      const configured = yield {
-        pluginId: channel.id,
-        actions: outbound,
-        context: createMessageActionDiscoveryContext(
-          buildMessageActionDiscoveryInput(params, channel.id),
-        ),
-        includeActions: true,
-      };
-      if (configured.actions.includes("send")) {
-        available = true;
-        break;
-      }
-    }
+    available = yield* hasConfiguredSenderSteps(params);
   }
   actions.add("send");
   if (!currentChannel) {
@@ -612,9 +632,14 @@ function* buildMessageToolSchemaSteps(
   return buildMessageToolSchemaFromActions(schemaActions, {
     includeThreadId:
       channels.length === 0 ||
-      channels.some((entry) =>
-        "capabilities" in entry ? acceptsDeliveryThreadId(entry) : entry.acceptsThreadId !== false,
-      ),
+      channels.some(acceptsThreadId) ||
+      (schemaActions.some(
+        (action) => resolveChannelMessageActionFacts(action)?.threadTarget === "delivery",
+      ) &&
+        (!params.currentChannelProvider ||
+          resolveEffectiveMessageToolsConfig(params)?.crossContext?.allowAcrossProviders !==
+            false) &&
+        (yield* hasConfiguredSenderSteps(params, true))),
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,
