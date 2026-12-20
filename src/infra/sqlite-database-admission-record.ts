@@ -46,6 +46,9 @@ export function readSqliteDatabaseAdmissionFact<T>(
   fact: AdmissionFactValue,
   key: SqliteDatabaseFactKey<T>,
 ): T | undefined {
+  if (fact.mapUpdate) {
+    return undefined;
+  }
   fact[decodedValue] ??= { value: key.read ? key.read(fact.value) : fact.value };
   // SAFETY: Each key names its typed publisher's value; boundary keys retain their decoder.
   return fact[decodedValue].value as T | undefined;
