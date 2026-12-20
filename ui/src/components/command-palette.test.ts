@@ -507,7 +507,9 @@ describe("CommandPalette search", () => {
       pressKey(input, "ArrowDown");
       await palette.updateComplete;
     }
-    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Orchard Charlie");
+    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "Orchard Charlie",
+    );
     refresh.resolve({
       ...roster,
       agents: roster.agents.slice(2),
