@@ -261,307 +261,377 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    throw error;
 +  }
 +}
-diff --git a/src/gateway/server-methods/chat-message-get-handler.test.ts b/src/gateway/server-methods/chat-message-get-handler.test.ts
-index 482305a57ddf3ddb11ef66048715611f14bc34b7..055e39f721ddfec96c857439697824092bad32b0 100644
---- a/src/gateway/server-methods/chat-message-get-handler.test.ts
-+++ b/src/gateway/server-methods/chat-message-get-handler.test.ts
-@@ -429,0 +430,16 @@ it.each([
-+
-+it("enumerates overlapping minimal joins from observed answer fields", {timeout: 180_000, retry: 0}, async ({task,signal}) => {
-+  const { searchBlocks } = await import("./chat-message-get.block-search.test-support.js");
-+  const diagnostic: Record<string, unknown> = {};
-+  try {
-+    const observation = await searchBlocks(signal, diagnostic);
-+    expect(observation.history).toHaveLength(8);
-+    expect(observation.prefixes.map((p) => p.open.length)).toEqual([7,6,5,4,3,2,1,0]);
-+    expect(observation.prefixes.slice(0,-1).every((p) => p.minimal === null && p.stop === "budget")).toBe(true);
-+    expect(observation.decisions.at(-1)?.open).toEqual([]);
-+    Object.assign(task.meta, {blockSearch02: observation});
-+  } catch {
-+    Object.assign(task.meta, {blockDiagnostic: diagnostic});
-+    throw new Error("unqualified block observation");
-+  }
-+});
-diff --git a/src/gateway/server-methods/chat-message-get.block-search.test-support.ts b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
+diff --git a/src/config/sessions/session-accessor.address-discovery.test-support.ts b/src/config/sessions/session-accessor.address-discovery.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f279630a89cf88431228b178fdb6dc5ee717efff
+index 0000000000000000000000000000000000000000..dead14bbf077b96a53951635077ce91fb955ba35
 --- /dev/null
-+++ b/src/gateway/server-methods/chat-message-get.block-search.test-support.ts
-@@ -0,0 +1,277 @@
-+import assert from "node:assert/strict";
-+import { createHash, randomUUID } from "node:crypto";
++++ b/src/config/sessions/session-accessor.address-discovery.test-support.ts
+@@ -0,0 +1,357 @@
++import { randomUUID } from "node:crypto";
++import path from "node:path";
++import { isDeepStrictEqual } from "node:util";
++import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 +import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { recoverTerminalReply } from "../../../packages/gateway-client/src/run-recovery-text.js";
-+import { structuralCuts } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
-+import { extractObserved } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
-+import { appendTranscriptMessage, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
-+import { resolveSqliteTranscriptReadScope, toDatabaseOptions } from "../../config/sessions/session-accessor.sqlite-scope.js";
-+import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
-+import { closeOpenClawAgentDatabaseByPathAsync, resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
-+import { serializeGatewayFrame } from "../serialized-json.js";
-+import { historyRpc, seedHistorySession, withHistoryState } from "./chat-history-fixture.test-support.js";
-+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
++import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
++import { rankForward, type Passage } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
++import { extractObserved, verifyFreshTrace, type Firing, type ProofTrace } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
++import { redactDiagnostic } from "../../../test/vitest/credential-redaction.js";
++import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
++import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
++import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
++import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
++import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
++import { loadTranscriptEventsFromDatabase, readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
++import { readIdempotencyKeyOwner, readTranscriptEventIdentity } from "./session-accessor.sqlite-transcript-identity.js";
++import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
++import { readSessionPendingInputReceiptsInWorker } from "./session-pending-input-receipts.js";
++import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 +
-+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-+const stamp = (s: string) => ({bytes: Buffer.byteLength(s), digest: digest(s)});
-+function texts(message: unknown): string[] {
-+  const { content } = asRecord(message);
-+  assert(Array.isArray(content) && content.length && !Object.hasOwn(asRecord(message), "text"));
-+  return content.map((item: unknown) => {
-+    const b = asRecord(item);
-+    assert(b.type === "text" && typeof b.text === "string" && b.text.length > 0);
-+    return b.text;
-+  });
-+}
-+
-+function edges(blocks: readonly string[]) {
-+  let pos = 0;
-+  return blocks.slice(0, -1).map((value) => {
-+    pos += value.length + 1;
-+    return pos - 1;
-+  });
-+}
-+
-+function project(text: string, keep: readonly number[]) {
-+  let i = 0;
-+  const blocks = [];
-+  for (const at of keep) {
-+    assert(at > i && text[at] === "\n");
-+    blocks.push(text.slice(i, at));
-+    i = at + 1;
++type Db = Pick<OpenClawAgentDatabase, "db">;
++type Via = "id" | "owner";
++type Mode = "both" | Via | "none" | "cross";
++type Availability = Partial<Pick<NonNullable<ReturnType<typeof readTranscriptEventIdentity>>, "eventId" | "messageIdempotencyKey">>;
++type Entry = Record<string, unknown>;
++type Choice = { via: Via; arg: string };
++type Owner = { eventId: string; seq: number };
++type Fetch = { via: Via; ledger: string; arg: string; eid: string; pos: string };
++type Payload = { ledger: string; arg: string; pos: string; row: View };
++type View = { eid: string; addr: string; bytes: string; image: string };
++type Pass = {
++  mode: Mode; empty: number; projections: { eid: string; addr: string; image: string }[];
++  exposed: (Choice & { origin: string })[];
++  menus: Choice[][]; picks: Via[]; hits: Fetch[]; reads: Payload[];
++  trace: ProofTrace; seal: string | null; families: string[][];
++};
++type Oracle = { ledger: string; home: string; logical: string; asked: string; run: string; pointer: string; state: "consumed"; appends: string[]; target: View; sibling: View };
++const modes = ["both", "id", "owner", "none", "cross"] as const;
++const seed = "address-discovery-v1";
++function need(value: unknown, reason: string): asserts value {
++  if (!value) {
++    throw new Error(reason);
 +  }
-+  blocks.push(text.slice(i));
-+  return blocks;
 +}
-+
-+type Snapshot = Record<string, unknown>;
-+async function trial(blocks: string[], signal: AbortSignal, audit: Snapshot) {
-+  const wanted = blocks.join("\n");
-+  const execute = async (root: string) => {
-+    signal.throwIfAborted();
-+    await captureRuntimeConfigAsyncReader()();
-+    const scope = await seedHistorySession(randomUUID());
-+    const runId = randomUUID();
-+    const userKey = runId + ":user";
-+    const prompt = await appendTranscriptMessage(scope, {
-+      message: { role: "user", idempotencyKey: userKey, content: "Describe the scene." },
-+    });
-+    const answer = await appendTranscriptMessage(scope, {
-+      message: { role: "assistant", stopReason: "stop", __openclaw: {runId},
-+        content: blocks.map((text) => ({type: "text", text})) },
-+    });
-+    assert(prompt.appended && answer.appended);
-+    await closeOpenClawAgentDatabaseByPathAsync(resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))));
-+    clearSessionStoreCacheForTest();
-+    const events = (await loadTranscriptEvents(scope)).map((e) => asRecord(e));
-+    const headers = events.filter((e) => e.type === "session");
-+    const messages = events.filter((e) => e.type === "message");
-+    const [u, a] = messages;
-+    assert(headers.length === 1 && headers[0]?.id === scope.sessionId && messages.length === 2 && u && a);
-+    const id = a.id;
-+    const promptId = u.id;
-+    assert(typeof id === "string" && id === answer.messageId && a.parentId === u.id &&
-+      typeof u.id === "string" && u.id === prompt.messageId && asRecord(u.message).role === "user" &&
-+      asRecord(u.message).idempotencyKey === userKey && asRecord(a.message).role === "assistant" &&
-+      asRecord(a.message).stopReason === "stop" && asRecord(asRecord(a.message).__openclaw).runId === runId);
-+    const stored = texts(a.message);
-+    assert(stored.length === blocks.length && stored.every((s,i) => s === blocks[i]), "stored-shape");
-+    assert(stored.join("\n") === wanted, "stored-bytes");
-+    const ids = [root, scope.sessionId, runId, u.id, id].map(digest);
-+    assert.equal(new Set(ids).size, ids.length);
-+    Object.assign(audit, {ids, stored:stored.map(stamp)});
-+    const rpc = historyRpc(await createHistoryReadContext(), scope.sessionKey);
-+    const wire = async (method: "chat.history" | "chat.message.get", params: Record<string, unknown>) => {
-+      signal.throwIfAborted();
-+      const response = await rpc(method, params, {acceptsSerializedJson: true});
-+      const one = response.mock.calls[0];
-+      assert(one && response.mock.calls.length === 1);
-+      const [ok, payload, error] = one;
-+      const frame = asRecord(JSON.parse(serializeGatewayFrame({type:"res", id:"history-test", ok, payload, error}).toString()));
-+      assert(frame.ok === true && frame.error === undefined);
-+      return asRecord(frame.payload);
-+    };
-+    const bind = (message: Record<string,unknown>) => {
-+      const m = asRecord(message.__openclaw);
-+      assert(message.role === "assistant" && m.id === id && m.runId === runId);
-+      return m;
-+    };
-+    const point = (payload: Record<string,unknown>, label: "point" | "wide") => {
-+      const message = asRecord(payload.message);
-+      const meta = bind(message);
-+      assert(payload.ok === true && (meta.truncated === undefined || typeof meta.truncated === "boolean"));
-+      const fields = texts(message);
-+      const clipped = meta.truncated === true;
-+      audit[label] = {row:digest(id), clipped, fields:fields.map(stamp),
-+        reason:meta.reason === "display-cap" ? "display-cap" : meta.reason === undefined ? "absent" : "other"};
-+      return {message, data: {row: digest(id), clipped, fields: fields.map(stamp)}};
-+    };
-+    const pages: string[] = [];
-+    const observed: ReturnType<typeof point>[] = [];
-+    const callbacks: Record<string,unknown>[] = [];
-+    const methods: string[] = [];
-+    const output = await recoverTerminalReply({
-+      scope: {sessionId: scope.sessionId, sessionKey: scope.sessionKey}, runId, signal, result:{},
-+      request: async (method, params, active) => {
-+        active.throwIfAborted();
-+        methods.push(method);
-+        assert(params.sessionKey === scope.sessionKey && !Object.hasOwn(params, "maxChars") && !Object.hasOwn(params, "sessionId"));
-+        if (method === "chat.history") {
-+          const page = await wire(method, params);
-+          const rows = page.messages;
-+          assert(page.sessionId === scope.sessionId && Array.isArray(rows) && rows.length === 2);
-+          const user = asRecord(rows[0]);
-+          assert(user.role === "user" && asRecord(user.__openclaw).id === promptId &&
-+            asRecord(user.__openclaw).idempotencyKey === userKey);
-+          const meta = bind(asRecord(rows[1]));
-+          assert(meta.truncated === true && typeof meta.id === "string");
-+          audit.history = digest(meta.id);
-+          pages.push(meta.id);
-+          return page;
-+        }
-+        assert(method === "chat.message.get" && params.messageId === pages[0] && pages[0] === id);
-+        const payload = await wire(method, params);
-+        observed.push(point(payload,"point"));
-+        return payload;
-+      },
-+      onMessage: (row) => callbacks.push(row),
-+    });
-+    const callback = callbacks[0];
-+    Object.assign(audit, {count:callbacks.length, match:!!callback && callback === observed[0]?.message,
-+      output:typeof output.outputText === "string" ? stamp(output.outputText) : null,
-+      present:Object.hasOwn(output,"outputText"),
-+      unavailable:output.unavailable === undefined ? "absent" :
-+        output.unavailable === "full-message-unavailable" ? output.unavailable : "other"});
-+    assert.deepEqual(methods, ["chat.history","chat.message.get"]);
-+    const view = observed[0];
-+    assert(view && observed.length === 1 && pages.length === 1 && pages[0] === id);
-+    const lookup = {sessionKey: scope.sessionKey, sessionId: scope.sessionId, messageId: id};
-+    const wide = point(await wire("chat.message.get", {...lookup, maxChars: 8_000_000}), "wide");
-+    const same = (row: Record<string,unknown>) => {
-+      const content = texts(row);
-+      return content.length === stored.length && stored.every((v,i) => content[i] === v);
-+    };
-+    assert(!wide.data.clipped && same(wide.message), "wide-prerequisite");
-+    audit.status = "prediction-mismatch";
-+    assert(view.data.clipped ?
-+      asRecord(view.message.__openclaw).reason === "display-cap" && texts(view.message).join("\n") !== wanted :
-+      same(view.message), "point-projection");
-+    let consumed: number[] | null = null;
-+    if (output.outputText === wanted) {
-+      assert.deepEqual(Object.keys(output), ["outputText"]);
-+      assert(output.unavailable === undefined && !view.data.clipped && callbacks.length === 1 &&
-+        callback && callback === view.message);
-+      const actual = texts(callback);
-+      assert(same(callback), "callback-shape");
-+      consumed = edges(actual);
-+    } else {
-+      assert.deepEqual(Object.keys(output), ["unavailable"]);
-+      assert(view.data.clipped && output.outputText === undefined && callbacks.length === 0 &&
-+        output.unavailable === "full-message-unavailable");
-+    }
-+    signal.throwIfAborted();
-+    audit.status = "inconclusive";
-+    return {ids, stored: stored.map(stamp), history: digest(id), point: view.data, wide: wide.data,
-+      consumed, callback: callback ? digest(String(bind(callback).id)) : null,
-+      output: output.outputText === undefined ? null : stamp(output.outputText),
-+      unavailable: output.unavailable ?? null};
++const hash = (value: unknown) => sha256Hex(JSON.stringify(value));
++const physical = (value: string) => hash(["address-physical-v1", value]);
++const position = (ledger: string, q: number) => hash(["address-position-v1", physical(ledger), q]);
++const passId = (ledgerDigest: string, mode: Mode) => hash(["address-pass-v1", ledgerDigest, mode]);
++function plain(event: Entry) {
++  const m = asRecord(event.message);
++  const block = Array.isArray(m.content) && m.content.length === 1 ? asRecord(m.content[0]) : undefined;
++  const text = typeof m.content === "string" ? m.content : block?.type === "text" ? block.text : undefined;
++  need(event.type === "message" && m.role === "user" && typeof text === "string" && text.length > 0, "ordinary row");
++  return text;
++}
++function view(event: Entry): View {
++  const k = readMessageIdempotencyKey(event.message);
++  need(typeof event.id === "string" && k, "unkeyed row");
++  return { eid: physical(event.id), addr: physical(k), bytes: sha256Hex(plain(event)), image: sha256Hex(stableStringify(event)) };
++}
++function tap<A extends unknown[], R>(fn: (...args: A) => R, after: (args: A, result: R) => void) {
++  return (...args: A): R => {
++    const result = fn(...args);
++    after(args, result);
++    return result;
 +  };
-+  let observation: Awaited<ReturnType<typeof execute>> | undefined;
-+  await withHistoryState(async (state) => { observation = await execute(state.root); });
-+  assert(observation);
-+  return observation;
 +}
 +
-+type Result = Awaited<ReturnType<typeof trial>>;
-+const subset = (a: number[], b: number[]) => a.every((k) => b.includes(k));
-+function decide(axes: number[], history: { removed: number[]; result: Result }[]) {
-+  assert(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length);
-+  const domain = Array.from({length: 2 ** axes.length}, (_, mask) => axes.filter((_, i) => mask & (1 << i)))
-+    .toSorted((a,b) => a.length - b.length);
-+  const open = domain.filter((v) => !history.some((h) => h.removed.length === v.length && subset(h.removed,v)));
-+  const terms = history.flatMap(({result}) => {
-+    if (result.consumed === null) return [];
-+    const epoch = digest(result.ids.join(""));
-+    const binding = epoch + ":binding";
-+    const roots = [binding, ...result.consumed.map((at) => epoch + ":edge-" + at)];
-+    const goal = epoch + ":exact";
-+    const proof = extractObserved({epoch, goal, roots, firings:[
-+      {rule:"callback", output:epoch+":selected", inputs:roots, source:epoch+":point"},
-+      {rule:"exact", output:goal, inputs:[epoch+":selected"], source:epoch+":output"},
-+    ]});
-+    const [term] = proof.supports;
-+    assert(term && proof.supports.length === 1 && term.members.includes(binding));
-+    return [term.members.filter((m) => m !== binding).map((m) => m.slice(epoch.length + 6))];
++function* choose(view: Availability, log: Pick<Pass, "empty" | "menus" | "picks">) {
++  const open = new Map<Via, string>();
++  log.empty = open.size;
++  if (view.eventId) {
++    open.set("id", view.eventId);
++  }
++  if (view.messageIdempotencyKey) {
++    open.set("owner", view.messageIdempotencyKey);
++  }
++  const history: Passage[] = [];
++  while (open.size) {
++    const menu = [...open].map(([via, operand]) => ({ via, arg: physical(operand) }));
++    log.menus.push(menu);
++    const chosen = rankForward({
++      seed, step: history.length, remaining: 2 - history.length, state: "discover", history, witnesses: [], supports: [],
++      menu: menu.map(({ via }) => ({ id: via, group: via, cost: 1, safe: true })),
++    }).chosen;
++    const item = menu.find(({ via }) => via === chosen);
++    need(item, "ineligible choice");
++    const operand = open.get(item.via);
++    need(operand && open.delete(item.via), "address reuse");
++    log.picks.push(item.via);
++    yield { via: item.via, operand };
++    history.push({ id: item.via, group: item.via, state: "discover" });
++  }
++}
++
++function inspect(db: Db, ledger: string, mode: Mode, raw: Entry, returned: Entry, decoy: Entry): Pass {
++  const epoch = passId(physical(ledger), mode);
++  const n = (slug: string) => epoch + ":" + slug;
++  const roots = [n("snapshot"), n("stored"), n("metadata-row")];
++  const firings: Firing[] = [];
++  const fire = (rule: string, output: string, inputs: string[]) => {
++    firings.push({ rule, output: n(output), inputs: inputs.map(n), source: n("at-" + firings.length) });
++  };
++  const trace = { epoch, goal: n("exact"), roots, firings };
++  const pass: Pass = { mode, empty: -1, projections: [], exposed: [], menus: [], picks: [], hits: [], reads: [],
++    trace, seal: null, families: [] };
++  const projection = (row: Entry, other: boolean) => {
++    const meta = readTranscriptEventIdentity(row);
++    need(meta?.eventId && meta.messageIdempotencyKey && meta.eventType === "message", "missing stock metadata");
++    if (other) {
++      roots.push(n("sibling-row"));
++    }
++    fire("project", other ? "sibling-meta" : "meta", ["snapshot", other ? "sibling-row" : "metadata-row"]);
++    pass.projections.push({ eid: physical(meta.eventId), addr: physical(meta.messageIdempotencyKey), image: view(row).image });
++    return meta;
++  };
++  const main = projection(returned, false);
++  const other = mode === "cross" ? projection(decoy, true) : undefined;
++  const available: Availability = {};
++  if (mode === "both" || mode === "id" || mode === "cross") {
++    available.eventId = main.eventId;
++    pass.exposed.push({ via: "id", arg: physical(main.eventId), origin: view(returned).image });
++    fire("expose", "offer-id", ["meta"]);
++  }
++  if (mode === "both" || mode === "owner" || mode === "cross") {
++    const source = other ?? main;
++    need(source.messageIdempotencyKey, "missing projected locator");
++    available.messageIdempotencyKey = source.messageIdempotencyKey;
++    pass.exposed.push({ via: "owner", arg: physical(source.messageIdempotencyKey), origin: view(other ? decoy : returned).image });
++    fire("expose", "offer-owner", [other ? "sibling-meta" : "meta"]);
++  }
++
++  const origins = new WeakMap<object, Via>();
++  function capture(via: Via, [handle, space, arg]: [Db, string, string], owner: Owner | undefined) {
++    need(handle === db && space === ledger && owner && !origins.has(owner) && Number.isSafeInteger(owner.seq) && owner.seq >= 0,
++      "lookup receipt");
++    origins.set(owner, via);
++    pass.hits.push({ via, ledger: physical(space), arg: physical(arg), eid: physical(owner.eventId), pos: position(space, owner.seq) });
++    roots.push(n("primitive-" + via));
++    fire("lookup-" + via, "owner-" + via, ["snapshot", "offer-" + via, "primitive-" + via]);
++  }
++  const byId = tap(readTranscriptIdentityByEventId, (args, result) => capture("id", args, result));
++  const byOwner = tap(readIdempotencyKeyOwner, (args, result) => capture("owner", args, result));
++  const payload = tap(readTranscriptEventAtSeqInTransaction, ([handle, space, q], result) => {
++    need(handle === db && space === ledger && result?.seq === q && Number.isSafeInteger(q), "payload receipt");
++    pass.reads.push({ ledger: physical(space), arg: position(space, q), pos: position(space, result.seq), row: view(asRecord(result.event)) });
 +  });
-+  const computed = structuralCuts(terms,false).cuts.map((row) => row.map(Number).toSorted((a,b) => a-b));
-+  // Sort the family consistently with numeric mask order, not string order of byte offsets.
-+  const cuts = computed.toSorted((a,b) => domain.findIndex((v) => v.length === a.length && subset(v,a))
-+    - domain.findIndex((v) => v.length === b.length && subset(v,b)));
-+  const challenges = open.filter((v) => cuts.some((c) => c.length === v.length && subset(c,v)));
-+  const next = (challenges.length ? challenges : open).toSorted((a,b) => a.length-b.length)[0] ?? null;
-+  const failures = history.filter((h) => h.result.consumed === null).map((h) => h.removed);
-+  const minimal = open.length ? null : failures.filter((v) => !failures.some((w) => w.length < v.length && subset(w,v)));
-+  const origin = next && history.find((h) => h.result.consumed !== null &&
-+    h.removed.length + 1 === next.length && subset(h.removed, next));
-+  const operation = next && origin ? {
-+    from: origin.result.callback, remove: next.filter((at) => origin.result.consumed?.includes(at)),
-+  } : null;
-+  return {open, cuts, next, operation, prediction: !next ? "complete" : challenges.length ? "challenge" : "audit",
-+    expectedExact: !next || !challenges.length ? null : false, minimal};
++  const decisions: Pick<Pass, "empty" | "menus" | "picks"> = { empty: -1, menus: [], picks: [] };
++  for (const { via, operand } of choose(available, decisions)) {
++    const owner = (via === "id" ? byId : byOwner)(db, ledger, operand);
++    need(owner && origins.get(owner) === via, "unwitnessed lookup return");
++    const read = payload(db, ledger, owner.seq);
++    const actual = asRecord(read?.event);
++    need(read?.seq === owner.seq && actual.id === owner.eventId, "unbound payload");
++    fire("read-at-sequence", "row-" + via, ["snapshot", "owner-" + via]);
++    if (actual.id === raw.id && Buffer.from(plain(actual)).equals(Buffer.from(plain(raw))) && isDeepStrictEqual(actual, raw)) {
++      fire("verify-exact", "exact", ["row-" + via, "stored"]);
++    }
++  }
++  Object.assign(pass, decisions);
++  if (firings.some((f) => f.output === trace.goal)) {
++    const proof = extractObserved(trace);
++    pass.seal = proof.receipt;
++    pass.families = proof.supports.map((support) => [...support.members]);
++  } else {
++    let absent = false;
++    try { extractObserved(trace); } catch (e) { absent = e instanceof Error && e.message === "no witnessed derivation"; }
++    need(absent, "not a well-formed proof-free trace");
++  }
++  return pass;
 +}
 +
-+export async function searchBlocks(signal: AbortSignal, diagnostic: Snapshot) {
-+  const seed = ["A","B","C","D"].map((suffix) => "A short sentence. ".repeat(22_000).slice(0,393_215) + suffix);
-+  const logical = seed.join("\n");
-+  const prefix: Snapshot[] = [];
-+  Object.assign(diagnostic, {status:"inconclusive", prefix, open:null});
-+  const measure = async (blocks: string[], removed: number[]) => {
-+    const audit: Snapshot = {status:"inconclusive",removed};
-+    prefix.push(audit);
++const eq = (a: unknown, b: unknown) => isDeepStrictEqual(a, b);
++function audit(o: Oracle, p: Pass) {
++  const n = (slug: string) => p.trace.epoch + ":" + slug;
++  need(o.state === "consumed" && o.run === o.asked && o.pointer === o.target.eid &&
++    eq(o.appends, [o.target.eid, o.sibling.eid]) && o.target.eid !== o.sibling.eid &&
++    o.target.addr !== o.sibling.addr && o.target.bytes === o.sibling.bytes && o.target.image !== o.sibling.image, "oracle");
++  need(p.trace.epoch === passId(o.ledger, p.mode) && p.trace.goal === n("exact") && p.empty === 0, "pass binding");
++  const viaList: Via[] = p.mode === "both" || p.mode === "cross" ? ["id", "owner"] : p.mode === "none" ? [] : [p.mode];
++  const fields = (v: View) => ({ eid: v.eid, addr: v.addr, image: v.image });
++  const sourceOf = (via: Via) => via === "owner" && p.mode === "cross" ? o.sibling : o.target;
++  need(eq(p.projections, (p.mode === "cross" ? [o.target, o.sibling] : [o.target]).map(fields)), "projected rows");
++  const allowed = viaList.map((via) => {
++    const v = sourceOf(via);
++    return { via, arg: via === "id" ? v.eid : v.addr, origin: v.image };
++  });
++  need(eq(p.exposed, allowed), "field origin");
++  need([p.picks, p.menus, p.hits, p.reads].every((x) => x.length === allowed.length), "call count");
++  const visited = new Set<Via>();
++  const expectedRoots = [n("snapshot"), n("stored"), n("metadata-row")];
++  const required: Firing[] = [];
++  function requireEdge(rule: string, out: string, ins: string[]) {
++    required.push({ rule, output: n(out), inputs: ins.map(n), source: n("at-" + required.length) });
++  }
++  requireEdge("project", "meta", ["snapshot", "metadata-row"]);
++  if (p.mode === "cross") {
++    expectedRoots.push(n("sibling-row"));
++    requireEdge("project", "sibling-meta", ["snapshot", "sibling-row"]);
++  }
++  for (const { via } of allowed) {
++    requireEdge("expose", "offer-" + via, [via === "owner" && p.mode === "cross" ? "sibling-meta" : "meta"]);
++  }
++  const history: Passage[] = [];
++  const accepted: Via[] = [];
++  for (let j = 0; j < allowed.length; j++) {
++    const menu = allowed.filter(({ via }) => !visited.has(via)).map(({ via, arg }) => ({ via, arg }));
++    const winner = rankForward({ seed, step: j, remaining: 2 - j, state: "discover", history, witnesses: [], supports: [],
++      menu: menu.map(({ via }) => ({ id: via, group: via, safe: true, cost: 1 })) }).chosen;
++    const chosen = menu.find((x) => x.via === winner);
++    need(chosen && eq(p.menus[j], menu) && p.picks[j] === chosen.via, "decision replay");
++    const { via, arg } = chosen;
++    const expected = sourceOf(via);
++    const hit = p.hits[j], row = p.reads[j];
++    need(hit && row && hit.via === via && hit.ledger === o.ledger && hit.arg === arg && hit.eid === expected.eid, "actual lookup");
++    need(row.ledger === o.ledger && row.arg === hit.pos && row.pos === hit.pos && row.row.eid === hit.eid &&
++      eq(row.row, expected), "actual payload");
++    expectedRoots.push(n("primitive-" + via));
++    requireEdge("lookup-" + via, "owner-" + via, ["snapshot", "offer-" + via, "primitive-" + via]);
++    requireEdge("read-at-sequence", "row-" + via, ["snapshot", "owner-" + via]);
++    if (eq(row.row, o.target)) {
++      accepted.push(via);
++      requireEdge("verify-exact", "exact", ["row-" + via, "stored"]);
++    }
++    history.push({ id: via, group: via, state: "discover" });
++    visited.add(via);
++  }
++  need(eq(p.trace.roots, expectedRoots) && eq(p.trace.firings, required), "observed edges");
++  if (!accepted.length) {
++    need(p.mode === "none" && p.seal === null && eq(p.families, []), "unexpected proof");
++    return;
++  }
++  const proof = extractObserved(p.trace);
++  need(p.seal === proof.receipt && eq(p.families, proof.supports.map((x) => x.members)) &&
++    p.families.length === accepted.length, "extracted family");
++  for (const via of accepted) {
++    need(p.families.some((family) => eq(family, ["snapshot", "stored", "metadata-row", "primitive-" + via].map(n).toSorted())),
++      "shared premises");
++  }
++}
++
++type Control = { variant: "cache" | "missing" | "edge" | "foreign"; mode: Mode; before: string; after: string; stopped: string };
++function negative(o: Oracle, original: Pass, altered: Pass, variant: Control["variant"], stopped: string): Control {
++  const before = sha256Hex(stableStringify(original)), after = sha256Hex(stableStringify(altered));
++  need(before !== after, "unchanged control");
++  try {
++    audit(o, altered);
++  } catch (error) {
++    need(error instanceof Error && error.message === stopped, "unexpected rejection");
++    return { variant, mode: original.mode, before, after, stopped };
++  }
++  throw new Error("invalid evidence accepted");
++}
++
++async function epoch() {
++  return withOpenClawTestState({ label: "address-discovery" }, async (state) => {
++    const scope = { agentId: "main", sessionKey: "agent:main:address-" + randomUUID(), sessionId: randomUUID(),
++      storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite") };
++    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
++    const run = randomUUID();
++    const make = (id: string) => ({ role: "user" as const, content: "An ordinary queued input.", timestamp: 1,
++      idempotencyKey: id + ":user" });
++    const pending = await stageSessionPendingInput(scope, { runId: run, message: make(run), assertCurrent() {} });
++    need(pending?.state === "queued" && pending.runAsync, "missing staged source");
 +    try {
-+      const result = await trial(blocks,signal,audit);
-+      audit.status = "measured";
-+      return result;
-+    } catch {
-+      diagnostic.status = audit.status;
-+      throw new Error("unqualified observation");
++      const append = await pending.runAsync(() => appendTranscriptMessage(scope, { message: pending.message }));
++      const second = await appendTranscriptMessage(scope, { message: make(randomUUID()) });
++      need(append.appended && second.appended && second.messageId !== append.messageId, "missing fresh commits");
++      const receipts = await readSessionPendingInputReceiptsInWorker(scope, { runIds: [run] });
++      const [receipt] = receipts;
++      need(receipts.length === 1 && receipt?.state === "consumed" && receipt.runId === run &&
++        receipt.consumedByEventId === append.messageId, "missing consumption");
++      const snapshot = withFreshOpenClawAgentDatabaseReadOnly((db) => {
++        const census = () => loadTranscriptEventsFromDatabase(db, scope.sessionId).map(asRecord).filter((e) => e.type === "message");
++        const ledger = census();
++        const target = ledger.find((e) => e.id === receipt.consumedByEventId);
++        const sibling = ledger.find((e) => e.id === second.messageId);
++        need(ledger.length === 2 && target && sibling && target !== sibling &&
++          readMessageIdempotencyKey(target.message) === pending.message.idempotencyKey &&
++          plain(target) === plain({ type: "message", message: pending.message }) && plain(target) === plain(sibling), "raw census");
++        const o: Oracle = { ledger: physical(scope.sessionId), home: physical(db.path), logical: physical(scope.sessionKey),
++          asked: physical(run), run: physical(receipt.runId), pointer: physical(receipt.consumedByEventId), state: receipt.state,
++          appends: [physical(append.messageId), physical(second.messageId)], target: view(target), sibling: view(sibling) };
++        const rows = census();
++        const returned = rows.find((e) => e.id === receipt.consumedByEventId);
++        const decoy = rows.find((e) => e.id !== receipt.consumedByEventId);
++        need(rows.length === 2 && returned && decoy && returned !== target && eq(returned, target) && eq(decoy, sibling), "returned occurrence");
++        const passes = modes.map((mode) => inspect(db, scope.sessionId, mode, target, returned, decoy));
++        passes.forEach((p) => audit(o, p));
++        const [both, , , none, cross] = passes;
++        need(both && none && cross && both.hits.length === 2 && both.hits[0]?.pos === both.hits[1]?.pos &&
++          cross.hits.length === 2 && cross.hits[0]?.pos !== cross.hits[1]?.pos, "positions");
++        const positions = new Map<string, string>();
++        for (const p of passes) {
++          for (const hit of p.hits) {
++            need(!positions.has(hit.eid) || positions.get(hit.eid) === hit.pos, "snapshot changed");
++            positions.set(hit.eid, hit.pos);
++          }
++        }
++        const copy = structuredClone(cross);
++        const id = copy.hits.find((x) => x.via === "id");
++        const k = copy.hits.findIndex((x) => x.via === "owner");
++        const idRead = copy.reads[copy.hits.findIndex((x) => x.via === "id")];
++        const owner = copy.hits[k];
++        need(id && owner && idRead, "crossed control");
++        copy.hits[k] = { ...owner, eid: id.eid, pos: id.pos };
++        copy.reads[k] = structuredClone(idRead);
++        const controls = [negative(o, cross, copy, "cache", "actual lookup")];
++        const missing = structuredClone(both);
++        missing.reads.pop();
++        controls.push(negative(o, both, missing, "missing", "call count"));
++        const edge = structuredClone(both);
++        const broken = edge.trace.firings.map((f) => f.output === edge.trace.goal
++          ? { ...f, inputs: f.inputs.filter((v) => v !== edge.trace.epoch + ":stored") } : f);
++        controls.push(negative(o, both, { ...edge, trace: { ...edge.trace, firings: broken } }, "edge", "observed edges"));
++        return { oracle: o, passes, controls };
++      }, { agentId: scope.agentId, path: scope.storePath }, { snapshot: true });
++      need(snapshot.found, "no frozen readback");
++      return snapshot.value;
++    } finally {
++      pending.release();
++      await pending.settled?.();
 +    }
-+  };
-+  const control = await measure(seed, []);
-+  const axes = control.consumed;
-+  assert(axes && axes.length === seed.length - 1);
-+  const history: { removed: number[]; result: Result }[] = [{removed:[], result:control}];
-+  const decisions = [decide(axes, history)];
-+  const identities = new Set(control.ids);
-+  while (history.length <= 2 ** axes.length) {
-+    const before = decisions.at(-1);
-+    assert(before);
-+    diagnostic.open = before.open;
-+    const removed = before.next;
-+    if (!removed) break;
-+    const op = before.operation;
-+    const origin = op && history.find((v) => v.result.callback === op.from);
-+    assert(op && origin?.result.consumed && op.remove.length === 1);
-+    const remaining = origin.result.consumed.filter((at) => !op.remove.includes(at));
-+    assert.deepEqual(remaining, axes.filter((at) => !removed.includes(at)));
-+    const result = await measure(project(logical, remaining),removed);
-+    assert(result.ids.every((v) => !identities.has(v)));
-+    for (const v of result.ids) identities.add(v);
-+    if (result.consumed !== null) assert.deepEqual(result.consumed,remaining);
-+    history.push({removed, result});
-+    decisions.push(decide(axes,history));
-+  }
-+  const end = decisions.at(-1);
-+  assert(end && !end.next && !end.open.length && history.length === 2 ** axes.length);
-+  signal.throwIfAborted();
-+  // Reclassify every prefix under an explicit audit budget without rerunning the reader.
-+  const prefixes = decisions.map((decision, i) => {
-+    const budget = i+1;
-+    const bounded = decide(axes,history.slice(0,budget));
-+    assert.deepEqual(bounded,decision);
-+    return {budget, open:bounded.open, minimal:bounded.minimal,
-+      stop: bounded.open.length ? "budget" : "complete"};
 +  });
-+  return {version:2, logical:stamp(logical), axes, history, decisions, prefixes};
 +}
++
++function identities(o: Oracle) {
++  return [o.home, o.ledger, o.logical, o.run, o.target.eid, o.target.addr, o.sibling.eid, o.sibling.addr];
++}
++export async function observeAddressDiscovery() {
++  const first = await epoch();
++  const replay = await epoch();
++  const ids = [...identities(first.oracle), ...identities(replay.oracle)];
++  need(new Set(ids).size === ids.length && ids.every((x) => /^[a-f0-9]{64}$/u.test(x)), "reused physical identity");
++  for (const [i, a] of first.passes.entries()) {
++    const b = replay.passes[i];
++    need(b && b.mode === a.mode && a.trace.epoch !== b.trace.epoch && eq(a.picks, b.picks), "fresh decision");
++    if (a.seal !== null) {
++      need(b.seal !== null && a.seal !== b.seal && verifyFreshTrace(a.trace, b.trace), "fresh derivations");
++    } else {
++      const local = (t: ProofTrace) => JSON.stringify(t).replaceAll(t.epoch, "epoch");
++      need(b.seal === null && local(a.trace) === local(b.trace), "fresh empty trace");
++    }
++  }
++  for (const [foreign, local] of [[first, replay], [replay, first]] as const) {
++    const source = foreign.passes[0], dest = local.passes[0];
++    need(source && dest, "missing replay");
++    local.controls.push(negative(local.oracle, dest, { ...dest, trace: source.trace }, "foreign", "pass binding"));
++  }
++  const metadata = { addressDiscovery01: { version: 1, first, replay } };
++  const encoded = JSON.stringify(metadata);
++  need(Buffer.byteLength(encoded) <= 256_000 && eq(metadata, JSON.parse(encoded)), "nonportable metadata");
++  const copy = structuredClone(metadata);
++  redactDiagnostic(copy);
++  need(eq(copy, metadata) && JSON.stringify(copy) === encoded, "incompatible stock redaction");
++  return metadata;
++}
+diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
+index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..beee37571a43cbe6a896b1e0b1d779c2b124195e 100644
+--- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
++++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
+@@ -183,0 +184,6 @@ afterEach(async () => {
++it("discovers a second lookup address for the same committed event", async ({ task }) => {
++  const { observeAddressDiscovery } = await import("./session-accessor.address-discovery.test-support.js");
++  const metadata = await observeAddressDiscovery();
++  Object.assign(task.meta, metadata);
++});
++

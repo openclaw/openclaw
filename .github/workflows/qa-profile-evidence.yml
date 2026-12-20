@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Measure overlapping minimal reply partitions
+    name: Discover lookup addresses from one observed event
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == b3c65692a61515824901c73546b15266fd7dcc9e && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 166052ede6f0a79a19b2f359c1b4055407ba525c && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo '4a470e0ba382108108c5c9d4a4ead2df7bd8b2fb50df765f770079530ad20f46  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo 'c86f942d210acfabbfefc09d43d3369e36be06b95977f0bc98ae8def581adebb  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,183 +967,179 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "4a470e0ba382108108c5c9d4a4ead2df7bd8b2fb50df765f770079530ad20f46  $box/fixture.patch" | sha256sum -c -
+          echo "c86f942d210acfabbfefc09d43d3369e36be06b95977f0bc98ae8def581adebb  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == 2a000cafe2bc601d9cfa84beaff0c365f762e00c ]]
+          [[ "$(git write-tree)" == 67cb9fbfa6b4d913a7be70f9565e2ed76b50885c ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {
-            "version": 1,
-            "base": "652780671000868b20ed4fb29b73f62d42c5a38f",
-            "tree": "2a000cafe2bc601d9cfa84beaff0c365f762e00c",
-            "patch": "4a470e0ba382108108c5c9d4a4ead2df7bd8b2fb50df765f770079530ad20f46",
-            "verifier": "8f2dba1a2c407d60adbfb0496cd27449eec71a9577386709ec66121e6e0f386a",
-            "files": {
-              "src/gateway/server-methods/chat-message-get-handler.test.ts": "d4293651f02f8795dc01337fa982a9899a631935aea519be5496e570cbb8409c",
-              "src/gateway/server-methods/chat-message-get.block-search.test-support.ts": "76ec5c8a8a30e23b15cf49701c6b31354b05ddf55810ca0f84d0b1c7670f8d40",
-              "scripts/qa/chaos-claw/lineage-planner.ts": "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501",
-              "scripts/qa/chaos-claw/observed-lineage.ts": "1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730"
-            },
-            "suites": {
-              "src/gateway/server-methods/chat-message-get-handler.test.ts": {
-                "project": "gateway-methods",
-                "suite": [],
-                "titles": [
-                  "enumerates overlapping minimal joins from observed answer fields"
-                ],
-                "filteredSiblings": [
-                  "uses indexed reads across hidden announce chunks while retaining recovered and partial replies",
-                  "fetches a retained history reference without crossing conversation or pending-input ownership",
-                  "reopens SQLite with bounded history previews and exact recoverable tool text",
-                  "rejects a full structured message above the transport budget",
-                  "reads agent:retired:global and validates explicit retired selection",
-                  "reads agent:codex:acp:11111111-1111-4111-8111… and validates explicit codex selection",
-                  "reads agent:main:message-get-owner and validates explicit main selection",
-                  "reads agent:main:acp:binding:slack:default:th… and validates explicit main selection"
-                ]
-              }
-            },
-            "processes": [
-              "first",
-              "replay"
-            ],
-            "designManifestSha256": "05eb79e1cede079defb8cccb5c7106bfb7240092929c55c5add219d7aca9d46f"
-          }
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","scripts/qa/chaos-claw/observed-lineage.ts":"1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730","src/config/sessions/session-accessor.address-discovery.test-support.ts":"9b7dfe1d3dc5672de88cd6f5efe35e0a46766bc55838f313249a7a1a1e55b7f6","src/config/sessions/session-accessor.pending-inputs-consumed.test.ts":"c898bba6ea8ba245a93f749f61750ee1eec40b5465eef06690d72fb44349c528"},"patch":"c86f942d210acfabbfefc09d43d3369e36be06b95977f0bc98ae8def581adebb","processes":["queue-first","queue-replay"],"reports":{"queue":{"keys":["addr","after","appends","arg","asked","before","bytes","controls","eid","empty","epoch","exposed","families","firings","first","goal","hits","home","image","inputs","ledger","logical","menus","mode","oracle","origin","output","passes","picks","pointer","pos","projections","reads","replay","roots","row","rule","run","seal","sibling","source","state","stopped","target","trace","variant","version","via"],"literals":["both","cache","consumed","cross","edge","expose","foreign","id","lookup-id","lookup-owner","missing","none","owner","project","read-at-sequence","verify-exact"],"roles":["at-0","at-1","at-2","at-3","at-4","at-5","at-6","at-7","at-8","at-9","exact","meta","metadata-row","offer-id","offer-owner","owner-id","owner-owner","primitive-id","primitive-owner","row-id","row-owner","sibling-meta","sibling-row","snapshot","stored"],"schemaSha256":"168f3e960aa53d6918ac0540ecfdb52b1c1a00775da307bbffc85cf858c25e42","validatorSha256":"3bf0be007e0e85329dce5a601d63d3c954d33e7be06920df8219f576f3a66ec4"}},"selectorSha256":"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c","suites":{"queue":{"ancestorTitles":[],"config":"test/vitest/vitest.runtime-config.config.ts","file":"src/config/sessions/session-accessor.pending-inputs-consumed.test.ts","metaKey":"addressDiscovery01","project":"runtime-config","title":"discovers a second lookup address for the same committed event","version":1}},"tree":"67cb9fbfa6b4d913a7be70f9565e2ed76b50885c","version":1}
           SPEC
-          sha256sum -c - <<< "a51654be850f15da0842ca3d816c31828e1bdadb42d9389e71d1b9f5491e9848  $box/spec.json"
+          sha256sum -c - <<< "46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
-      - name: Prepare independent reply partition checker
+      - name: Prepare independent address evidence checker
         run: |
           set -euo pipefail
+          umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/check.py" <<'CHECK'
-          import copy,hashlib,itertools,json,re
+          """Independent, finite checker for the address-discovery fixture. No I/O.
+          No claim that transcripts are independently stored or that the planner learned a ranking.
+          The runner must still check the selected title, isolated exits and cleanup.
+          """
+          import copy, hashlib, json, re
 
-          def block_need(ok):
+          def addr_require(ok, reason):
               if not ok:
-                  raise ValueError("block evidence")
+                  raise ValueError(reason)
 
-          def block_eq(a,b):
-              def encode(x):
-                  return json.dumps(x,allow_nan=False,sort_keys=True,separators=(",",":"))
-              block_need(encode(a)==encode(b))
+          def addr_bytes(x, canonical=True):
+              return json.dumps(x, sort_keys=canonical, separators=(",",":"), ensure_ascii=False, allow_nan=False).encode()
 
-          def block_stamp(s):
-              raw=s.encode("ascii")
-              return dict(bytes=len(raw),digest=hashlib.sha256(raw).hexdigest())
+          def addr_hash(x, canonical=True):
+              return hashlib.sha256(addr_bytes(x,canonical)).hexdigest()
 
-          def block_check(doc,seen):
-              block_need(type(doc)==dict and set(doc)=={"version","logical","axes","history","decisions","prefixes"})
-              block_eq(doc["version"],2)
-              piece=("A short sentence. "*22000)[:393215]
-              fields=[piece+x for x in "ABCD"]
-              target="\n".join(fields)
-              logical=block_stamp(target)
-              axes=[i for i,c in enumerate(target) if c=="\n"]
-              block_eq(doc["logical"],logical)
-              block_eq(doc["axes"],axes)
-              domain=[list(c) for i in range(len(axes)+1) for c in itertools.combinations(axes,i)]
-              rows,decisions=doc["history"],doc["decisions"]
-              block_need(type(rows)==type(decisions)==list and len(rows)==len(decisions)==len(domain)==8)
-              block_need(type(doc["prefixes"])==list and len(doc["prefixes"])==8)
-              block_eq(axes,[393216,786433,1179650])
-              block_eq(logical["bytes"],1572867)
-              predicted=[];lost=[];success=[];paths=[];remaining=domain.copy()
-              for row,decision in zip(rows,decisions,strict=True):
-                  block_need(type(row)==dict and set(row)=={"removed","result"})
-                  block_eq(row["removed"],predicted)
-                  remaining.remove(predicted)
-                  keep=[at for at in axes if at not in predicted]
-                  pieces=[target[a+1:b] for a,b in zip([-1]+keep,keep+[len(target)])]
-                  block_eq("\n".join(pieces),target)
-                  measured=row["result"]
-                  ids=measured["ids"]
-                  block_need(type(ids)==list and len(ids)==5)
-                  for key in ids:
-                      block_need(type(key)==str and re.fullmatch("[0-9a-f]{64}",key) and key not in seen)
-                      seen.add(key)
-                  root,physical,run,prompt,answer=ids
-                  exact=list(map(block_stamp,pieces))
-                  projection=[p if len(p)<=1000000 else p[:1000000]+"\n...(truncated)..." for p in pieces]
-                  clipped=projection!=pieces
-                  point=dict(row=answer,clipped=clipped,fields=list(map(block_stamp,projection)))
-                  wide=dict(row=answer,clipped=False,fields=exact)
-                  ok=measured["output"] is not None
-                  if not ok:
-                      block_need(clipped)
-                      lost.append(predicted)
-                  else:
-                      block_need(not clipped)
-                      success.append(set(keep))
-                  block_eq(measured,dict(ids=ids,stored=exact,history=answer,point=point,wide=wide,
-                      consumed=keep if ok else None,callback=answer if ok else None,
-                      output=logical if ok else None,unavailable=None if ok else "full-message-unavailable"))
-                  paths.append([predicted,ok])
-                  block_need(success)
-                  hits=[v for v in domain if all(set(v)&p for p in success)]
-                  cuts=[v for v in hits if not any(set(w)<set(v) for w in hits)]
-                  candidates=[v for v in remaining if v in cuts]
-                  predicted=(candidates or remaining or [None])[0]
-                  minimal=None if remaining else [v for v in lost if not any(set(w)<set(v) for w in lost)]
-                  block_eq(doc["prefixes"][len(paths)-1],dict(budget=len(paths),open=remaining,minimal=minimal,
-                      stop="budget" if remaining else "complete"))
-                  operation=None
-                  if predicted is not None:
-                      eligible=[item for item in rows[:len(paths)] if item["result"]["output"] is not None and
-                          set(item["removed"])<set(predicted) and len(item["removed"])+1==len(predicted)]
-                      block_need(eligible)
-                      origin=eligible[0]
-                      operation=dict(remove=sorted(set(predicted)-set(origin["removed"])),from_=origin["result"]["callback"])
-                      operation["from"]=operation.pop("from_")
-                  block_eq(decision,dict(open=remaining,cuts=cuts,next=predicted,operation=operation,
-                      prediction="challenge" if candidates else "audit" if remaining else "complete",
-                      expectedExact=False if candidates else None,minimal=minimal))
-              block_need(not remaining and predicted is None and minimal is not None)
-              # Literal independent forecast, not available to the chooser.
-              a,b,c=axes
-              block_eq(sorted(lost),sorted([[a,b],[b,c],[a,b,c]]))
-              block_eq(sorted(minimal),sorted([[a,b],[b,c]]))
-              block_need([[a,c],True] in paths)
-              return dict(paths=paths,loss=lost,minimum=minimal,evaluated=len(paths),open=0)
+          def addr_eq(x,y,reason):
+              addr_require(addr_bytes(x)==addr_bytes(y),reason)
 
-          def block_pair(runs):
-              block_need(set(runs)=={"first","replay"})
-              seen=set()
-              a,b=(block_check(runs[k],seen) for k in ("first","replay"))
-              block_eq(a,b)
-              block_need(len(seen)==80)
-              return a
+          def addr_keys(x, names):
+              addr_require(type(x) is dict and set(x)==set(names.split()), "fields")
 
-          def block_controls(runs):
-              report=block_pair(runs)
-              def reject(mut):
+          def addr_hex(x):
+              addr_require(type(x) is str and re.fullmatch("[0-9a-f]{64}",x), "digest")
+              return x
+
+          def addr_oracle(o):
+              addr_keys(o,"ledger home logical asked run pointer state appends target sibling")
+              target, sibling = o["target"],o["sibling"]
+              for row in target,sibling:
+                  addr_keys(row,"eid addr bytes image")
+                  for x in row.values(): addr_hex(x)
+              ids=[o[k] for k in ("ledger","home","logical","run")]+[r[k] for r in (target,sibling) for k in ("eid","addr")]
+              for x in ids: addr_hex(x)
+              addr_require(len(set(ids))==8, "reused identity")
+              addr_eq([o["asked"],o["state"],o["pointer"],o["appends"]],
+                      [o["run"],"consumed",target["eid"],[target["eid"],sibling["eid"]]], "receipt join")
+              addr_require(target["image"]!=sibling["image"] and target["bytes"]==sibling["bytes"]==
+                           hashlib.sha256(b"An ordinary queued input.").hexdigest(), "equal-text control")
+              return ids+[target["image"],sibling["image"]]
+
+          ADDR_MODES=("both","id","owner","none","cross")
+          def addr_pass(o,mode,p,positions):
+              addr_keys(p,"mode empty projections exposed menus picks hits reads trace seal families")
+              epoch=addr_hash(["address-pass-v1",o["ledger"],mode])
+              name=lambda role:epoch+":"+role
+              addr_keys(p["trace"],"epoch goal roots firings")
+              addr_eq([p["mode"],p["empty"],p["trace"]["epoch"],p["trace"]["goal"]],
+                      [mode,0,epoch,name("exact")],"pass binding")
+              target=o["target"]
+              alt=o["sibling"] if mode=="cross" else target
+              offered=[target,alt] if mode=="cross" else [target]
+              addr_eq(p["projections"],[{k:r[k] for k in ("eid","addr","image")} for r in offered],"projected rows")
+              menu={}
+              if mode in ("both","id","cross"):menu["id"]=target["eid"]
+              if mode in ("both","owner","cross"):menu["owner"]=alt["addr"]
+              addr_eq(p["exposed"],[dict(via=v,arg=x,origin=(alt if v=="owner" else target)["image"]) for v,x in menu.items()],"field origin")
+              for k in ("menus","picks","hits","reads"):
+                  addr_require(type(p[k]) is list and len(p[k])==len(menu),"call count")
+              roots=list(map(name,("snapshot","stored","metadata-row")))
+              graph=[]
+              def edge(rule,out,*ins):
+                  graph.append(dict(rule=rule,output=name(out),inputs=list(map(name,ins)),source=name("at-"+str(len(graph)))))
+              edge("project","meta","snapshot","metadata-row")
+              if mode=="cross":
+                  roots.append(name("sibling-row"))
+                  edge("project","sibling-meta","snapshot","sibling-row")
+              for via in menu:
+                  edge("expose","offer-"+via,"sibling-meta" if via=="owner" and mode=="cross" else "meta")
+              winners=[]
+              while menu:
+                  j=len(winners)
+                  # One cost-one action per unused group; no group can have a prior attempt.
+                  # rankForward has no witnesses/supports for this chooser; only its seed tie applies.
+                  winner=min(menu,key=lambda v:(addr_hash(["address-discovery-v1",j,"discover",v]),v))
+                  addr_eq(p["menus"][j],[dict(via=v,arg=x) for v,x in menu.items()],"untried addresses")
+                  addr_eq(p["picks"][j],winner,"ranking")
+                  winners.append(winner)
+                  expected=target if winner=="id" else alt
+                  h=p["hits"][j]
+                  addr_keys(h,"via ledger arg eid pos")
+                  pos=addr_hex(h["pos"])
+                  addr_eq(h,dict(via=winner,ledger=o["ledger"],arg=menu.pop(winner),eid=expected["eid"],pos=pos),"actual lookup")
+                  addr_eq(p["reads"][j],dict(ledger=o["ledger"],arg=pos,pos=pos,row=expected),"actual payload")
+                  addr_require(positions.setdefault(h["eid"],pos)==pos and len(set(positions.values()))==len(positions),"snapshot position")
+                  roots.append(name("primitive-"+winner))
+                  edge("lookup-"+winner,"owner-"+winner,"snapshot","offer-"+winner,"primitive-"+winner)
+                  edge("read-at-sequence","row-"+winner,"snapshot","owner-"+winner)
+                  if expected==target:edge("verify-exact","exact","row-"+winner,"stored")
+              addr_eq(p["trace"],dict(epoch=epoch,goal=name("exact"),roots=roots,firings=graph),"observed edges")
+              # Independent backward traversal of the observed OR goal; do not import the subject.
+              def leaves(key,limit):
+                  if key in roots:return {key}
+                  choices=[i for i in range(limit) if graph[i]["output"]==key]
+                  addr_require(len(choices)==1,"ambiguous intermediate")
+                  i=choices[0]
+                  return set().union(*(leaves(x,i) for x in graph[i]["inputs"]))
+              terms=sorted(sorted(set().union(*(leaves(x,i) for x in g["inputs"])))
+                           for i,g in enumerate(graph) if g["output"]==name("exact"))
+              expected_routes={"both":["id","owner"],"id":["id"],"owner":["owner"],"none":[],"cross":["id"]}[mode]
+              addr_eq(terms,sorted(sorted([*roots[:3],name("primitive-"+v)]) for v in expected_routes),"shared prerequisites")
+              addr_eq(p["families"],terms,"witness family")
+              # Firing property order is part of extractObserved's JSON.stringify receipt.
+              seal=addr_hash([epoch,name("exact"),roots,graph],False) if terms else None
+              addr_eq(p["seal"],seal,"extractor receipt")
+              return (mode,winners,len(terms))
+
+          def addr_controls(local,other):
+              both,_,_,_,cross=local["passes"]
+              controls=[]
+              def control(p,x,variant,reason):
                   try:
-                      block_pair(mut)
-                  except ValueError:
-                      return
-                  raise ValueError("false acceptance")
-              for i in range(14):
-                  m=copy.deepcopy(runs)
-                  d=m["replay"];hist=d["history"];plans=d["decisions"]
-                  if i==0:hist[1],hist[2]=hist[2],hist[1]
-                  if i==1:hist[-1]["result"]["ids"][0]=m["first"]["history"][0]["result"]["ids"][0]
-                  if i==2:hist[-1]["result"]["wide"]["row"]=hist[0]["result"]["history"]
-                  if i==3:plans[0]["minimal"]=[]
-                  if i==4:plans[0]["open"].pop()
-                  if i==5:hist[0]["result"]["consumed"].pop()
-                  if i==6:plans[-1]["minimal"]=[[0]]
-                  if i==7:plans[0]["operation"]["from"]=hist[1]["result"]["callback"]
-                  if i==8:d["prefixes"][-2]["minimal"]=plans[-1]["minimal"]
-                  if i==9:d["prefixes"][0]["stop"]="complete"
-                  if i==10:plans[-1]["minimal"].pop()
-                  if i==11:plans[-1]["minimal"].append([d["axes"][0],d["axes"][2]])
-                  if i==12:plans[-2]["operation"]["from"]=hist[1]["result"]["callback"]
-                  if i==13:d["prefixes"][-2]["open"]=[]
-                  reject(m)
-              return report
+                      addr_pass(local["oracle"],p["mode"],x,{})
+                  except ValueError as e:
+                      addr_require(str(e)==reason,"control rejected for wrong reason")
+                  else:
+                      raise ValueError("alteration not rejected")
+                  controls.append(dict(variant=variant,mode=p["mode"],before=addr_hash(p),after=addr_hash(x),stopped=reason))
+              x=copy.deepcopy(cross)
+              i=x["picks"].index("id"); j=x["picks"].index("owner")
+              for k in ("eid","pos"):x["hits"][j][k]=x["hits"][i][k]
+              x["reads"][j]=copy.deepcopy(x["reads"][i])
+              control(cross,x,"cache","actual lookup")
+              x=copy.deepcopy(both);x["reads"].pop()
+              control(both,x,"missing","call count")
+              x=copy.deepcopy(both)
+              for g in x["trace"]["firings"]:
+                  if g["output"]==x["trace"]["goal"]:g["inputs"].remove(x["trace"]["epoch"]+":stored")
+              control(both,x,"edge","observed edges")
+              x=copy.deepcopy(both);x["trace"]=other["passes"][0]["trace"]
+              control(both,x,"foreign","pass binding")
+              addr_eq(local["controls"],controls,"copied controls")
+
+          def addr_check(document):
+              addr_keys(document,"version first replay")
+              addr_eq(document["version"],1,"schema version")
+              addr_require(len(addr_bytes({"addressDiscovery01":document}))<=256000,"oversized")
+              trials=[document["first"],document["replay"]]
+              unique=set()
+              results=[]
+              for trial in trials:
+                  addr_keys(trial,"oracle passes controls")
+                  o=trial["oracle"]
+                  ids=addr_oracle(o)
+                  positions={}
+                  addr_require(type(trial["passes"]) is list and len(trial["passes"])==5,"mode count")
+                  results.append([addr_pass(o,m,p,positions) for m,p in zip(ADDR_MODES,trial["passes"],strict=True)])
+                  ids.extend(positions.values())
+                  ids.extend(p["trace"]["epoch"] for p in trial["passes"])
+                  addr_require(len(set(ids))==len(ids)==17 and unique.isdisjoint(ids),"fresh ledger")
+                  unique.update(ids)
+              addr_eq(results[0],results[1],"decision replay")
+              addr_controls(*trials)
+              addr_controls(*reversed(trials))
+              return unique,results[0]
 
           import re
           from pathlib import Path
@@ -1182,90 +1178,9 @@ jobs:
               require_test(re.fullmatch("[a-f0-9]{64}",meta["image"]["imageID"]))
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
-
-          slots=("first","replay")
-          project="gateway-methods"
-          def confirm_processes(p,plan):
-              require_test(set(p)=={"tree","rows","hashes"} and p["tree"]==plan["tree"])
-              require_match(p["rows"],[dict(slot=k,project=project,status="pass",exit=0) for k in slots])
-              names={k+suffix for k in slots for suffix in [".json",".json.capture.json"]}
-              require_test(set(p["hashes"])==names and all(re.fullmatch("[a-f0-9]{64}",v) for v in p["hashes"].values()))
-
-
-          def _transport_values(v, depth=0):
-              keys = {"version","logical","axes","history","decisions","bytes","digest","removed","result","ids",
-                      "stored","point","wide","consumed","callback","output","unavailable","row","clipped","fields",
-                      "open","cuts","next","prediction","expectedExact","minimal","operation","from","remove","prefixes","budget","stop"}
-              require_test(depth <= 16)
-              if type(v) is dict:
-                  require_test(set(v) <= keys)
-                  for x in v.values(): _transport_values(x,depth+1)
-              elif type(v) is list:
-                  require_test(len(v)<=64)
-                  for x in v: _transport_values(x,depth+1)
-              elif type(v) is str:
-                  require_test(v in {"challenge","audit","complete","budget","full-message-unavailable"} or
-                               re.fullmatch("[0-9a-f]{64}",v) is not None)
-              else:
-                  require_test(v is None or type(v) is bool or (type(v) is int and 0<=v<=8_000_000))
-
-          def read_block_pair(box,out):
-              # Called only after the parent binds and checks a normally successful job.
-              plan=load_json(box/"spec.json","a51654be850f15da0842ca3d816c31828e1bdadb42d9389e71d1b9f5491e9848")
-              test_file,=plan["suites"]
-              suite=plan["suites"][test_file]
-              title,=suite["titles"]
-              confirm_host(load_json(out/"container.json"))
-              p=load_json(box/"processes.json")
-              confirm_processes(p,plan)
-              runs={}
-              for slot in slots:
-                  name=slot+".json"
-                  report=load_json(box/name,p["hashes"][name])
-                  capname=name+".capture.json"
-                  c=load_json(box/capname,p["hashes"][capname])
-                  require_test(c["root"]=="/workspace" and c["processTimedOut"] is False and
-                               c["ignoreUnhandledErrors"] is False)
-                  require_match(c["ended"],dict(reason="passed",unhandledErrors=0,failedModules=0,suiteErrors=0))
-                  path="/workspace/"+test_file
-                  module,=c["modules"]
-                  require_match([module[k] for k in ("file","name","config","pool","root")],
-                                [path,project,"/workspace/test/vitest/vitest.gateway-methods.config.ts","forks","/workspace"])
-                  require_test(report["success"] is True and not report["snapshot"].get("failure"))
-                  row,=report["testResults"]
-                  require_test(row["name"]==path and row["status"]=="passed" and not row.get("message"))
-                  assertions=row["assertionResults"]
-                  require_match([report[k] for k in ("numPassedTests","numTotalTests","numFailedTests","numFailedTestSuites")],
-                                [1,len(assertions),0,0])
-                  seen=set()
-                  for a in assertions:
-                      name=a["title"]
-                      require_test(name not in seen and a["ancestorTitles"]==[] and not a.get("failureMessages"))
-                      seen.add(name)
-                      meta=a.get("meta") or {}
-                      if name!=title:
-                          require_test(name in suite["filteredSiblings"] and a["status"]=="skipped" and
-                                       "blockSearch02" not in meta)
-                          continue
-                      require_test(a["status"]=="passed")
-                      cert=meta["blockSearch02"]
-                      require_test(type(cert) is dict and set(cert)=={"version","logical","axes","history","decisions","prefixes"})
-                      require_test(len(json.dumps(cert,separators=(",",":"),allow_nan=False).encode())<=65536)
-                      _transport_values(cert)
-                      runs[slot]=cert
-                  require_match(sorted(seen),sorted([title,*suite["filteredSiblings"]]))
-                  require_match([report[k] for k in ("numTotalTests","numPendingTests","numTodoTests")],[9,8,0])
-              require_test(set(runs)==set(slots))
-              # Supplied by the parent's separately hash-verified block validator. Propagate all errors.
-              try:
-                  summary=block_controls(runs)
-              except (ValueError,KeyError,TypeError,AssertionError):
-                  with (box/"contrary.json").open("x") as fd:json.dump(runs,fd,allow_nan=False)
-                  raise
-              return runs,summary
           CHECK
-          sha256sum -c - <<< "dd22ac1c0f3d6a7d88e23e7dad95b9ae8a37c66a5ed99745ae13a286b3494b1d  $box/check.py"
-      - name: Prepare pinned GATE for isolated proof run
+          sha256sum -c - <<< "84aa5d606d44dee45497928ad75c462f72aa817d4eb2d721b9b1e7bfa877241a  $box/check.py"
+      - name: Prepare pinned GATE for isolated ledger reads
         run: |
           set -euo pipefail
           umask 077
@@ -1328,6 +1243,7 @@ jobs:
           clearTimeout(watchdog);
           import { execFileSync } from "node:child_process";
           import { createRequire } from "node:module";
+          import { slots,laneOf,checkSpec,admitReport } from "./report-interface.mjs";
           import { mkdirSync, readdirSync, statfsSync } from "node:fs";
           import { createHash } from "node:crypto";
           step("user");
@@ -1357,9 +1273,14 @@ jobs:
           mkdirSync("/workspace/.openclaw/tmp",{mode:0o700});
           step("input");
           const specBytes=readFileSync("/opt/cc/spec.json");
-          assert.equal(createHash("sha256").update(specBytes).digest("hex"),"a51654be850f15da0842ca3d816c31828e1bdadb42d9389e71d1b9f5491e9848");
+          const specPin=process.argv[5];assert(/^[a-f0-9]{64}$/.test(specPin) && process.argv.length===6);
+          assert.equal(createHash("sha256").update(specBytes).digest("hex"),specPin);
           const spec=JSON.parse(specBytes);
-          assert.equal(spec.tree,"2a000cafe2bc601d9cfa84beaff0c365f762e00c");
+          const selectorBytes=readFileSync("/opt/cc/selectors.json");
+          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+          assert.equal(spec.selectorSha256,"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+          const selectors=JSON.parse(selectorBytes);
+          checkSpec(spec,selectors);
           for (const [name, digest] of Object.entries(spec.files)) {
             assert.equal(createHash("sha256").update(readFileSync(name)).digest("hex"),digest);
           }
@@ -1376,20 +1297,6 @@ jobs:
 
           import { spawnSync } from "node:child_process";
           import { existsSync,lstatSync,realpathSync,renameSync } from "node:fs";
-          const file="src/gateway/server-methods/chat-message-get-handler.test.ts", project="gateway-methods";
-          const config="test/vitest/vitest.gateway-methods.config.ts";
-          const slots=["first","replay"];
-          assert.deepEqual(spec.processes,slots);
-          assert.deepEqual(Object.keys(spec.suites),[file]);
-          const s=spec.suites[file];
-          assert(s.project===project && Object.hasOwn(spec.files,file));
-          assert.deepEqual(s.suite,[]);
-          const titles=s.titles;
-          assert.deepEqual(titles,["enumerates overlapping minimal joins from observed answer fields"]);
-          assert.deepEqual(s.filteredSiblings,["uses indexed reads across hidden announce chunks while retaining recovered and partial replies","fetches a retained history reference without crossing conversation or pending-input ownership","reopens SQLite with bounded history previews and exact recoverable tool text","rejects a full structured message above the transport budget","reads agent:retired:global and validates explicit retired selection","reads agent:codex:acp:11111111-1111-4111-8111… and validates explicit codex selection","reads agent:main:message-get-owner and validates explicit main selection","reads agent:main:acp:binding:slack:default:th… and validates explicit main selection"]);
-          const pattern="^"+titles[0]+"$";
-          const include="/opt/cc/block-files.json";
-          assert.deepEqual(JSON.parse(readFileSync(include,"utf8")),[file]);
           const hash=(bytes)=>createHash("sha256").update(bytes).digest("hex");
           function bytes(f,cap){
             const st=lstatSync(f);
@@ -1413,17 +1320,21 @@ jobs:
               assert.equal(hash(bytes("/workspace/"+f,1<<20)),digest);
           }
           for(const slot of slots){
+            const {file,project,config,title}=selectors.lanes[laneOf(slot)];
+            assert(/^[a-z ]+$/.test(title));
+            const pattern="^"+title+"$";
             const report="/results/"+slot+".json", capture=report+".capture.json", mine=[report,capture];
             const progress={slot,project,status:"starting",exit:null};
+            let phase="inputs";
             journal.push(progress);
             record();
             try {
               checkInputs();checkSeals();
               assert(mine.every(f=>!existsSync(f)));
-              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,
-                OPENCLAW_VITEST_INCLUDE_FILE:include};
+              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot};
               mkdirSync(env.HOME,{mode:0o700});
               mkdirSync(env.TMPDIR,{mode:0o700});
+              phase="launcher";
               const args=["scripts/run-vitest.mjs","run","--config",config,"--configLoader=runner",
                 "--pool=forks","--isolate","--maxWorkers=1","--no-file-parallelism","--retry=0",
                 "--reporter=json","--reporter=/workspace/scripts/lib/vitest-report-capture.mts",
@@ -1440,35 +1351,12 @@ jobs:
               }
               progress.status="verify";progress.exit=0;record();
               checkInputs();
+              phase="native-reports";
               const docs=mine.map(f=>bytes(f,1<<20));
               const a=JSON.parse(docs[0]), c=JSON.parse(docs[1]);
-              const testPath="/workspace/"+file;
-              assert(a.success===true && !a.snapshot?.failure && a.numFailedTests===0 && a.numFailedTestSuites===0 &&
-                a.numPassedTests===1);
-              assert.deepEqual(a.testResults.map(row=>row.name),[testPath]);
-              assert(c.root==="/workspace" && c.processTimedOut===false && c.ignoreUnhandledErrors===false);
-              assert.deepEqual(c.ended,{reason:"passed",unhandledErrors:0,failedModules:0,suiteErrors:0});
-              assert.deepEqual(c.modules.map(m=>m.file),[testPath]);
-              assert(c.modules[0].name===project && c.modules[0].config==="/workspace/"+config &&
-                c.modules[0].pool==="forks" && c.modules[0].root==="/workspace");
-              const row=a.testResults[0];
-              assert(row.status==="passed" && !row.message);
-              const seen=new Set();
-              for(const test of row.assertionResults){
-                assert(!seen.has(test.title) && !test.failureMessages?.length);
-                seen.add(test.title);
-                assert.deepEqual(test.ancestorTitles,[]);
-                if(test.title===titles[0]){
-                  const cert=test.meta?.blockSearch02;
-                  assert(test.status==="passed" && cert && typeof cert==="object" && !Array.isArray(cert));
-                  assert(Buffer.byteLength(JSON.stringify(cert))<=65536);
-                }else{
-                  assert(s.filteredSiblings.includes(test.title) && test.status==="skipped");
-                  assert(test.meta?.blockSearch02===undefined);
-                }
-              }
-              assert.deepEqual([...seen].sort(),[...s.filteredSiblings,titles[0]].sort());
-              assert(a.numTotalTests===9 && a.numPendingTests===8 && a.numTodoTests===0);
+              phase="target-envelope";
+              admitReport(slot,spec,selectors,a,c);
+              phase="output-seal";
               for(const [j,f] of mine.entries())seals.set(f,hash(docs[j]));
               checkSeals();
               progress.status="pass";record();
@@ -1476,19 +1364,20 @@ jobs:
               if(["starting","verify","running"].includes(progress.status))progress.status="incomplete";
               record();
               process.exitCode=1;
+              writeFileSync("/results/slot-failure.json",JSON.stringify({slot,phase}),{flag:"wx",mode:0o600});
               break;
             }
           }
           if(!process.exitCode){
-            assert(journal.length===slots.length && journal.every(x=>x.status==="pass" && x.exit===0) && seals.size===4);
+            assert(journal.length===slots.length && journal.every(x=>x.status==="pass" && x.exit===0) && seals.size===slots.length*2);
             checkInputs();
             checkSeals();
             writeFileSync("/results/report-hashes.json",JSON.stringify(Object.fromEntries(
               [...seals].map(([f,seal])=>[f.slice("/results/".length),seal])))+"\n",{flag:"wx",mode:0o600});
           }
           GATE
-          sha256sum -c - <<< "28416262e70b01c86715973be46bf2661f976292a436a961ba1f8a710438a441  $box/isolation.mjs"
-      - name: Prepare pinned HOST for isolated proof run
+          sha256sum -c - <<< "5707bb62f1ed9f90f5b2494c5995d70ea7ab3142a2e0f20ebe6d187eabb377d8  $box/isolation.mjs"
+      - name: Prepare pinned HOST for isolated ledger reads
         run: |
           set -euo pipefail
           umask 077
@@ -1505,11 +1394,11 @@ jobs:
           const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
-          const slots=["first","replay"], project="gateway-methods";
-          const testFile="src/gateway/server-methods/chat-message-get-handler.test.ts";
-          const outputs=slots.flatMap(slot=>[slot+".json",slot+".json.capture.json"]);
+          let slots,laneOf,admitReport,failureClass,checkSpec,selectors;
+          const specPin=process.argv[2];
           const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
-          let spec;
+          let spec,successEnvelope;
+          let failure={kind:"no-target-evidence"};
           const env={PATH:"/usr/bin:/bin",HOME:process.env.HOME,LANG:"C.UTF-8",
             XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR};
           function call(args,seconds=35,attach=false){
@@ -1559,11 +1448,17 @@ jobs:
             assert(fs.realpathSync(root)===root && fs.realpathSync(runDir)===runDir);
             info.stage="inputs";
             const raw=bounded(box+"/spec.json");
-            assert.equal(sha(raw),"a51654be850f15da0842ca3d816c31828e1bdadb42d9389e71d1b9f5491e9848");
+            assert(process.argv.length===3 && /^[a-f0-9]{64}$/.test(specPin) && sha(raw)===specPin);
             spec=JSON.parse(raw);
-            assert(spec.base==="652780671000868b20ed4fb29b73f62d42c5a38f" && spec.tree==="2a000cafe2bc601d9cfa84beaff0c365f762e00c");
-            for(const f of [...outputs,"processes.json"])
-              assert(!fs.lstatSync(box+"/"+f,{throwIfNoEntry:false}));
+            const rules=bounded(box+"/selectors.json");
+            assert.equal(sha(rules),"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+            assert.equal(spec.selectorSha256,"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+            selectors=JSON.parse(rules);
+            assert.equal(sha(bounded(box+"/report-interface.mjs")),"574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2");
+            ({slots,laneOf,admitReport,failureClass,checkSpec}=await import(pathToFileURL(box+"/report-interface.mjs")));
+            checkSpec(spec,selectors);
+            for(const f of [box+"/ledger-results.json",out+"/ledger-diagnostic.json",out+"/container.json"])
+              assert(!fs.lstatSync(f,{throwIfNoEntry:false}));
             const git=(...args)=>execFileSync("/usr/bin/git",["-c","core.fsmonitor=false",...args],{cwd:root,
               env:{PATH:"/usr/bin:/bin",HOME:env.HOME,GIT_OPTIONAL_LOCKS:"0",GIT_NO_LAZY_FETCH:"1",GIT_TERMINAL_PROMPT:"0"},
               encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:32*1024*1024,timeout:20000});
@@ -1572,9 +1467,6 @@ jobs:
             git("diff","--no-ext-diff","--no-textconv","--quiet","--");
             assert.deepEqual(git("diff","--cached","--name-only","--no-renames","-z",spec.base,"--").split("\0").filter(Boolean).sort(),
               Object.keys(spec.files).sort());
-            assert.deepEqual(spec.processes,slots);
-            assert.deepEqual(Object.keys(spec.suites),[testFile]);
-            assert(Object.keys(spec.files).length===4 && Object.hasOwn(spec.files,testFile));
             for(const [f,want] of Object.entries(spec.files)) assert.equal(sha(bounded(root+"/"+f)),want);
             info.stage="rootless";
             for(const file of ["/usr/share/containers/mounts.conf","/etc/containers/mounts.conf",env.HOME+"/.config/containers/mounts.conf"]){
@@ -1603,12 +1495,12 @@ jobs:
             const pin=JSON.parse(fs.readFileSync("scripts/lib/openclaw-bun.json","utf8")).artifacts["linux-x64"];
             assert.equal(createHash("sha256").update(bun).digest("hex"),pin.executableSha256);
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
-            for(const file of ["spec.json","isolation.mjs"]) fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
-            assert.equal(sha(bounded(tools+"/isolation.mjs")),"28416262e70b01c86715973be46bf2661f976292a436a961ba1f8a710438a441");
-            assert.equal(sha(bounded(tools+"/spec.json")),sha(raw));
-            const include=Object.keys(spec.suites).filter(f=>spec.suites[f].project===project);
-            assert.deepEqual(include,[testFile]);
-            fs.writeFileSync(tools+"/block-files.json",JSON.stringify(include),{flag:"wx",mode:0o400});
+            for(const file of ["spec.json","selectors.json","report-interface.mjs","isolation.mjs"])
+              fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
+            assert.equal(sha(bounded(tools+"/isolation.mjs")),"5707bb62f1ed9f90f5b2494c5995d70ea7ab3142a2e0f20ebe6d187eabb377d8");
+            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2");
+            assert.equal(sha(bounded(tools+"/selectors.json")),"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+            assert.equal(sha(bounded(tools+"/spec.json")),specPin);
             info.stage="snapshot";
             const helper="scripts/lib/vitest-isolated-source.mts";
             assert.equal(sha(bounded(root+"/"+helper)),"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d");
@@ -1644,7 +1536,7 @@ jobs:
               "--image-volume=ignore","--unsetenv-all","--log-driver=none","--timeout=880","--stop-timeout=5",
               "--workdir=/workspace",...entries.flatMap(v=>["--env",v]),
               ...binds.flatMap(([file,target,rw])=>["--mount","type=bind,src="+file+",dst="+target+","+(rw?"rw":"ro")]),
-              "--entrypoint=/usr/local/bin/node",imageID,"/opt/cc/isolation.mjs",hostNS,String(uid),String(gid)];
+              "--entrypoint=/usr/local/bin/node",imageID,"/opt/cc/isolation.mjs",hostNS,String(uid),String(gid),specPin];
             info.stage="create";
             assert.equal(call(["container","exists",name]).status,1);
             attempted=true;
@@ -1704,36 +1596,33 @@ jobs:
                 assert(Array.isArray(rows) && rows.length>0 && rows.length<=slots.length);
                 for(const [i,row] of rows.entries()){
                   assert.deepEqual(Object.keys(row).sort(),["exit","project","slot","status"]);
-                  assert(row.slot===slots[i] && row.project===project && ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"].includes(row.status));
+                  assert(row.slot===slots[i] && row.project===selectors.lanes[laneOf(slots[i])].project &&
+                    ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"].includes(row.status));
                   assert(row.exit===null || (Number.isInteger(row.exit) && row.exit>=0 && row.exit<=255));
                   if(i<rows.length-1 || row.status==="pass")assert(row.status==="pass" && row.exit===0);
                 }
-                if(info.exit!==0 && rows.at(-1)?.status==="nonzero"){
-                  const slot=rows.at(-1).slot;
-                  const evidence=plain(results+"/"+slot+".json");
-                  const modules=evidence.testResults;
-                  assert(modules.length===1 && modules[0].name==="/workspace/"+testFile);
-                  const matches=modules[0].assertionResults.filter(x=>x.title===spec.suites[testFile].titles[0]);
-                  assert(matches.length===1 && matches[0].status==="failed" && matches[0].ancestorTitles.length===0);
-                  const diagnostic=matches[0].meta?.blockDiagnostic;
-                  const raw=JSON.stringify({slot,diagnostic});
-                  assert(diagnostic && Buffer.byteLength(raw)<32768);
-                  fs.writeFileSync(box+"/diagnostic.json",raw,{flag:"wx",mode:0o600});
+                const last=rows.at(-1);
+                failure={slot:last.slot,project:last.project,status:last.status,exit:last.exit,kind:"no-target-evidence"};
+                if(info.exit!==0){
+                  try{
+                    const f=plain(results+"/slot-failure.json");
+                    if(f.slot===last.slot && ["inputs","launcher","native-reports","target-envelope","output-seal"].includes(f.phase))
+                      failure.phase=f.phase;
+                  }catch{}
                 }
-                const hashes={};
-                let complete=true;
-                for(const f of outputs){
-                  const file=results+"/"+f;
-                  if(!fs.lstatSync(file,{throwIfNoEntry:false})){complete=false;continue;}
-                  if(info.exit!==0 || rows.length!==2 || !rows.every(row=>row.status==="pass" && row.exit===0)){complete=false;continue;}
-                  const raw=bounded(file,1<<20);
-                  JSON.parse(raw);
-                  fs.writeFileSync(box+"/"+f,raw,{flag:"wx",mode:0o600});
-                  hashes[f]=sha(raw);
+                if(info.exit!==0 && last.status==="nonzero"){
+                  try{failure.kind=failureClass(last.slot,selectors,plain(results+"/"+last.slot+".json"));}catch{}
                 }
-                fs.writeFileSync(box+"/processes.json",JSON.stringify({tree:spec.tree,rows,hashes})+"\n",{flag:"wx",mode:0o600});
-                assert(complete && rows.length===slots.length && rows.every(x=>x.status==="pass" && x.exit===0) && info.exit===0);
+                assert(info.exit===0 && rows.length===slots.length && rows.every(x=>x.status==="pass" && x.exit===0));
+                const projections=[],hashes={};
+                for(const slot of slots){
+                  const f=slot+".json",c=f+".capture.json",a=bounded(results+"/"+f),b=bounded(results+"/"+c);
+                  hashes[f]=sha(a);hashes[c]=sha(b);
+                  projections.push(admitReport(slot,spec,selectors,JSON.parse(a),JSON.parse(b)));
+                }
                 assert.deepEqual(hashes,plain(results+"/report-hashes.json"));
+                successEnvelope={version:1,protocol:specPin,tree:spec.tree,rows,hashes,projections};
+                assert(Buffer.byteLength(JSON.stringify(successEnvelope))<=786432);
                 info.reportsComplete=true; code=0;
               } catch {code=1;process.exitCode=1;}
             }
@@ -1744,102 +1633,450 @@ jobs:
                 info.scratchRemoved=!fs.existsSync(runDir);
               } catch {code=1;process.exitCode=1;}
             }
+            if(!code && !process.exitCode && info.gatePassed && info.reportsComplete && info.scratchRemoved && info.removed && successEnvelope){
+              fs.writeFileSync(box+"/ledger-results.json",JSON.stringify(successEnvelope)+"\n",{flag:"wx",mode:0o600});
+            }else{
+              code=1;
+              if(!info.removed || !info.scratchRemoved)failure.kind="cleanup-unconfirmed";
+              fs.writeFileSync(out+"/ledger-diagnostic.json",JSON.stringify({version:1,verified:false,stage:info.stage,...failure})+"\n",{flag:"wx",mode:0o600});
+            }
             fs.writeFileSync(out+"/container.json",JSON.stringify(info)+"\n",{flag:"wx",mode:0o600});
           }
           process.exitCode=(process.exitCode || code || (!info.scratchRemoved?1:0));
           HOST
-          sha256sum -c - <<< "992d058c1e88fff604650af5d30b837313283c0ef09c4f18b978cb4ac11ac8b7  $box/container.mjs"
-      - name: Run bounded reply observations in two fresh processes
+          sha256sum -c - <<< "558a41c93b0282a33d6ab9bfada9db651b0c3e5f14a390f9c36dc861a0a4a6a6  $box/container.mjs"
+      - name: Prepare pinned SELECTORS for isolated ledger reads
+        run: |
+          set -euo pipefail
+          umask 077
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/selectors.json" <<'SELECTORS'
+          {
+            "slots": [
+              "queue-first",
+              "queue-replay"
+            ],
+            "lanes": {
+              "queue": {
+                "file": "src/config/sessions/session-accessor.pending-inputs-consumed.test.ts",
+                "title": "discovers a second lookup address for the same committed event",
+                "ancestorTitles": [],
+                "metaKey": "addressDiscovery01",
+                "version": 1,
+                "project": "runtime-config",
+                "config": "test/vitest/vitest.runtime-config.config.ts",
+                "filteredSiblings": [
+                  {
+                    "title": "retries display-only input after its receipt is retired without accepting changed text",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "permits exact persistence after custody closes (collected: false)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "permits exact persistence after custody closes (collected: true)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "releases custody without a writer lock (false, false)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "releases custody without a writer lock (true, true)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "commits one collected message and retains exact source receipts across rewrite and restart",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "never replays a steer the worker committed when the Gateway restarts before settling it",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves legacy consumed input identity with empty-metadata",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves legacy consumed input identity with transport-metadata",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves legacy consumed input identity with changed-payload",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves legacy consumed input identity with changed-sender",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "retains collected source correlation when private completion commits",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "matches a shipped settle source by its whole request hash (pending)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "matches a shipped settle source by its whole request hash (completed)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "matches a shipped settle source by its whole request hash (transcript)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "matches a shipped settle source by its whole request hash (prepared transcript)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "matches a shipped settle source by its whole request hash (public pending)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when content differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when sender differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when tool differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when run differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when outside cohort differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when session differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle completed when authority differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle transcript when content differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle transcript when run differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle transcript when outside cohort differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle transcript when authority after prepare differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "does not substitute a settle transcript when malformed differs",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "rejects a committed missing source before lossy preparation",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "rejects a committed outside cohort source before lossy preparation",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "rejects a committed wrong tool source before lossy preparation",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "opens a same-version store without completion tracking and installs it only on private use",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves a message-hook veto when retrying already committed private input",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves private retry semantics after operator stop",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "preserves private retry semantics after provider failure",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "rejects a private completion after owner changes",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "rejects a private completion after session changes",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "rejects a private completion after lifecycle changes",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "terminalizes rolled-back consumption (true, outer)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "terminalizes rolled-back consumption (false, savepoint)",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "atomically retires legacy owed output without model context or duplicate display",
+                    "ancestorTitles": []
+                  },
+                  {
+                    "title": "publishes a legacy output retirement through ordinary transcript notifications",
+                    "ancestorTitles": []
+                  }
+                ]
+              }
+            }
+          }
+          SELECTORS
+          sha256sum -c - <<< "0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c  $box/selectors.json"
+      - name: Prepare pinned INTERFACE for isolated ledger reads
+        run: |
+          set -euo pipefail
+          umask 077
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/report-interface.mjs" <<'INTERFACE'
+          import assert from "node:assert/strict";
+
+          export const slots=["queue-first","queue-replay"];
+          export const laneOf=slot=>slot.split("-")[0];
+          const hex=/^[a-f0-9]{64}$/;
+          const object=x=>x!==null && typeof x==="object" && !Array.isArray(x);
+          const keys=(o,names)=>{assert(object(o));assert.deepEqual(Object.keys(o).sort(),[...names].sort());};
+          const permittedFiles=new Set(["scripts/qa/chaos-claw/lineage-planner.ts", "scripts/qa/chaos-claw/observed-lineage.ts", "src/config/sessions/session-accessor.address-discovery.test-support.ts", "src/config/sessions/session-accessor.pending-inputs-consumed.test.ts"]);
+          export function checkSpec(spec,selectors){
+            keys(spec,["version","base","tree","patch","selectorSha256","suites","processes","files","reports"]);
+            assert(spec.version===1 && spec.base==="652780671000868b20ed4fb29b73f62d42c5a38f" &&
+              /^[0-9a-f]{40}$/.test(spec.tree) && hex.test(spec.patch) && /^[0-9a-f]{64}$/.test(spec.selectorSha256));
+            assert.deepEqual(spec.processes,slots);
+            assert.deepEqual(selectors.slots,slots);
+            keys(spec.suites,["queue"]);keys(spec.reports,["queue"]);
+            assert(object(spec.files) && Object.keys(spec.files).length===4);
+            for(const [path,digest] of Object.entries(spec.files)){
+              assert(permittedFiles.has(path) && !path.includes("..") && typeof digest==="string" && hex.test(digest));
+            }
+            for(const lane of ["queue"]){
+              const {filteredSiblings,...s}=selectors.lanes[lane];
+              assert.deepEqual(s,spec.suites[lane]);assert(Object.hasOwn(spec.files,s.file));
+              assert(filteredSiblings.length===43);
+              const r=spec.reports[lane];keys(r,["schemaSha256","validatorSha256","keys","literals","roles"]);
+              assert(hex.test(r.schemaSha256) && hex.test(r.validatorSha256));
+              for(const field of ["keys","literals","roles"]){
+                const list=r[field];assert(Array.isArray(list) && list.length<=512 && new Set(list).size===list.length);
+                assert(list.every(x=>typeof x==="string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,95}$/.test(x)));
+              }
+              assert(["version","first","replay"].every(k=>r.keys.includes(k)));
+            }
+          }
+          function safeCertificate(m,s,policy){
+            assert(object(m) && m.version===s.version && object(m.first) && object(m.replay) && !Object.hasOwn(m,"status"));
+            assert(Buffer.byteLength(JSON.stringify(m))<=131072);
+            const fields=new Set(policy.keys), literals=new Set(policy.literals), roles=new Set(policy.roles);
+            const stop=new Set(["actual lookup","call count","observed edges","pass binding"]);
+            const seen=new Set();
+            let nodes=0;
+            function visit(x,epoch,depth,field){
+              assert(++nodes<=8192 && depth<=24);
+              if(x===null)return;
+              if(typeof x==="number"){assert(Number.isSafeInteger(x) && x>=0);return;}
+              if(typeof x==="string"){
+                if(field==="stopped"){assert(stop.has(x));return;}
+                if(hex.test(x)||literals.has(x))return;
+                assert(epoch && x.startsWith(epoch+":") && roles.has(x.slice(epoch.length+1)));
+                return;
+              }
+              if(Array.isArray(x)){assert(x.length<=128);for(const y of x)visit(y,epoch,depth+1,field);return;}
+              assert(object(x) && Object.keys(x).length<=128);
+              for(const [k,y] of Object.entries(x)){assert(fields.has(k));visit(y,epoch,depth+1,k);}
+            }
+            keys(m,["version","first","replay"]);
+            for(const trial of [m.first,m.replay]){
+              keys(trial,["oracle","passes","controls"]);
+              assert(Array.isArray(trial.passes) && trial.passes.length===5);
+              assert(Array.isArray(trial.controls) && trial.controls.length===4);
+              visit(trial.oracle,null,0,"oracle");
+              visit(trial.controls,null,0,"controls");
+              for(const p of trial.passes){
+                const epoch=p.trace.epoch;
+                assert(typeof epoch==="string" && hex.test(epoch) && !seen.has(epoch));
+                seen.add(epoch);
+                visit(p,epoch,0,"pass");
+              }
+            }
+            return m;
+          }
+          export function admitReport(slot,spec,selectors,a,c){
+            assert(slots.includes(slot));const lane=laneOf(slot),s=selectors.lanes[lane],f="/workspace/"+s.file;
+            const module=c.modules?.[0];
+            assert(c.root==="/workspace" && c.processTimedOut===false && c.ignoreUnhandledErrors===false &&
+              c.modules.length===1 && module.name===s.project && module.file===f && module.root==="/workspace" &&
+              module.config==="/workspace/"+s.config && module.pool==="forks");
+            assert.deepEqual(c.ended,{reason:"passed",unhandledErrors:0,failedModules:0,suiteErrors:0});
+            const n=s.filteredSiblings.length;
+            assert(a.success===true && !a.snapshot?.failure && a.numFailedTests===0 && a.numFailedTestSuites===0 &&
+              a.numTodoTests===0 && a.numPassedTests===1 && a.numPendingTests===n && a.numTotalTests===n+1);
+            assert(a.testResults.length===1);
+            const row=a.testResults[0];
+            assert(row.name===f && row.status==="passed" && !row.message && row.assertionResults.length===n+1);
+            const id=(title,parents)=>JSON.stringify([parents,title]);
+            const left=new Set(s.filteredSiblings.map(x=>id(x.title,x.ancestorTitles)));
+            assert(left.size===n);
+            let certificate;const assertions=[];
+            for(const x of row.assertionResults){
+              assert(!x.failureMessages?.length && Array.isArray(x.ancestorTitles));
+              assert(x.fullName===[...x.ancestorTitles,x.title].join(" "));
+              if(x.title===s.title){
+                assert(!certificate && x.status==="passed");assert.deepEqual(x.ancestorTitles,[]);
+                certificate=safeCertificate(x.meta?.[s.metaKey],s,spec.reports[lane]);
+              }else{
+                assert(left.delete(id(x.title,x.ancestorTitles)) && x.status==="skipped" &&
+                  !Object.hasOwn(x.meta??{},s.metaKey));
+              }
+              assertions.push({title:x.title,ancestorTitles:x.ancestorTitles,status:x.status});
+            }
+            assert(certificate && !left.size);
+            return {slot,lane,project:module.name,config:s.config,file:s.file,title:s.title,metaKey:s.metaKey,
+              root:c.root,pool:module.pool,ended:c.ended,assertions,certificate};
+          }
+          // Negative output is an enum projection. Never copy arbitrary metadata, error text, counts, paths or stack.
+          export function failureClass(slot,selectors,doc){
+            const s=selectors.lanes[laneOf(slot)];
+            if(!Array.isArray(doc?.testResults)||doc.testResults.length!==1 || doc.testResults[0]?.name!=="/workspace/"+s.file)return "no-target-evidence";
+            const a=doc.testResults[0]?.assertionResults;
+            if(!Array.isArray(a))return "no-target-evidence";
+            const hit=a.filter(t=>t?.title===s.title && t?.fullName===s.title &&
+              Array.isArray(t.ancestorTitles) && t.ancestorTitles.length===0);
+            if(hit.length!==1 || hit[0].status!=="failed")return "no-target-evidence";
+            const m=hit[0].meta?.[s.metaKey];
+            if(m?.version===s.version && m.status==="unobserved"){
+              if(m.which==="first")return "target-unobserved-first";
+              if(m.which==="replay")return "target-unobserved-replay";
+            }
+            return "target-failed";
+          }
+          INTERFACE
+          sha256sum -c - <<< "574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2  $box/report-interface.mjs"
+      - name: Check metadata discovery in two fresh processes
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "992d058c1e88fff604650af5d30b837313283c0ef09c4f18b978cb4ac11ac8b7  $box/container.mjs"
-          sha256sum -c - <<< "28416262e70b01c86715973be46bf2661f976292a436a961ba1f8a710438a441  $box/isolation.mjs"
-          sha256sum -c - <<< "a51654be850f15da0842ca3d816c31828e1bdadb42d9389e71d1b9f5491e9848  $box/spec.json"
-          node "$box/container.mjs" </dev/null >/dev/null 2>&1
-      - name: Check every project receipt and retain bounded evidence
+          sha256sum -c - <<< "0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c  $box/selectors.json"
+          sha256sum -c - <<< "574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2  $box/report-interface.mjs"
+          sha256sum -c - <<< "5707bb62f1ed9f90f5b2494c5995d70ea7ab3142a2e0f20ebe6d187eabb377d8  $box/isolation.mjs"
+          sha256sum -c - <<< "558a41c93b0282a33d6ab9bfada9db651b0c3e5f14a390f9c36dc861a0a4a6a6  $box/container.mjs"
+          sha256sum -c - <<< "46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4  $box/spec.json"
+          node "$box/container.mjs" 46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4 </dev/null >/dev/null 2>&1
+      - name: Check each resolved address and retain bounded evidence
         if: always()
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "dd22ac1c0f3d6a7d88e23e7dad95b9ae8a37c66a5ed99745ae13a286b3494b1d  $box/check.py"
+          sha256sum -c - <<< "84aa5d606d44dee45497928ad75c462f72aa817d4eb2d721b9b1e7bfa877241a  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
+          slots=("queue-first","queue-replay")
+          protocol="46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4"
+          selector_hash="0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c"
+          def confirm_processes(p,plan):
+              require_test(set(p)=={"tree","rows","hashes","protocol"} and p["tree"]==plan["tree"] and p["protocol"]==protocol)
+              require_match(plan["processes"],list(slots))
+              require_match(p["rows"],[dict(slot=k,project=plan["suites"][k.split("-")[0]]["project"],status="pass",exit=0) for k in slots])
+              names={k+suffix for k in slots for suffix in [".json",".json.capture.json"]}
+              require_test(type(p["hashes"]) is dict and set(p["hashes"])==names and all(re.fullmatch("[0-9a-f]{64}",v) for v in p["hashes"].values()))
+
+          def compare_lanes(projections,plan,sels):
+              require_test(type(projections) is list and len(projections)==2)
+              observed=set()
+              decisions=[]
+              physical=set()
+              for slot,row in zip(slots,projections,strict=True):
+                  lane=slot.split("-")[0]
+                  suite=plan["suites"][lane]
+                  siblings=sels["lanes"][lane]["filteredSiblings"]
+                  require_match(sels["lanes"][lane],dict(suite,filteredSiblings=siblings))
+                  require_test(len(siblings)==43)
+                  assertions=[dict(title=suite["title"],ancestorTitles=[],status="passed")]+[dict(x,status="skipped") for x in siblings]
+                  require_test(type(row["assertions"]) is list)
+                  order=lambda rows:sorted(rows,key=lambda x:json.dumps([x["title"],x["ancestorTitles"]]))
+                  require_match(order(row["assertions"]),order(assertions))
+                  expected={k:suite[k] for k in ("file","title","metaKey","project","config")}
+                  expected.update(slot=slot,lane=lane,root="/workspace",pool="forks",ended=dict(reason="passed",unhandledErrors=0,failedModules=0,suiteErrors=0))
+                  require_match({k:v for k,v in row.items() if k not in ("certificate","assertions")},expected)
+                  doc=row["certificate"]
+                  require_test(len(addr_bytes(doc))<=131072)
+                  ids,order=addr_check(doc)
+                  require_test(observed.isdisjoint(ids) and len(ids)==34)
+                  observed.update(ids)
+                  decisions.append(order)
+                  for trial in (doc["first"],doc["replay"]):
+                      physical.update(addr_oracle(trial["oracle"])[:8])
+              require_test(len(physical)==32 and len(observed)==68)
+              require_match(*decisions)
+              return dict(processes=2,epochs=4,physicalIdentities=32,perEpoch=decisions[0],scope="returned-row-addresses")
+
           def confirm_evidence(doc,plan):
-              require_test(set(doc)=={"tree","titles","evidence","version"} and doc["tree"]==plan["tree"])
+              require_match(sorted(doc),["projections","selectors","titles","tree","version"])
               require_match(doc["version"],1)
-              suite,=plan["suites"].values()
-              require_match(doc["titles"],suite["titles"])
-              require_test(len(doc["titles"])==1 and set(doc["evidence"])==set(slots))
-              for report in doc["evidence"].values():
-                  _transport_values(report)
-              result=block_controls(doc["evidence"])
-              return dict(processes=2,controls=14,scope="healthy-block-representation-only",**result)
+              require_match(doc["tree"],plan["tree"])
+              require_match(doc["titles"],[plan["suites"][lane]["title"] for lane in ("queue",)])
+              require_match(plan["selectorSha256"],selector_hash)
+              selectors=doc["selectors"]
+              require_match(hashlib.sha256(json.dumps(selectors,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode()).hexdigest(),"3f9c00d5cb6aa9f0aa1cf9de95d50468f48b2451c71660a0304f4b6a1530a765")
+              results=compare_lanes(doc["projections"],plan,selectors)
+              for k in range(3):
+                  bad=copy.deepcopy(doc["projections"])
+                  if k==0:bad[0],bad[1]=bad[1],bad[0]
+                  if k==1:bad[0]["assertions"].pop()
+                  if k==2:bad[1]["certificate"]=bad[0]["certificate"]
+                  try:compare_lanes(bad,plan,selectors)
+                  except ValueError:continue
+                  raise ValueError("projection control")
+              return results
 
           def verify_reports(box,out):
-              plan=load_json(box/"spec.json","a51654be850f15da0842ca3d816c31828e1bdadb42d9389e71d1b9f5491e9848")
               def retain(name,obj):
                   raw=(json.dumps(obj,sort_keys=True,allow_nan=False,separators=(",",":"))+"\n").encode()
-                  require_test(len(raw)<140000)
+                  require_test(len(raw)<160000)
                   with (out/name).open("xb") as fd:fd.write(raw)
-              if (box/"diagnostic.json").exists():
-                  failed=load_json(box/"diagnostic.json")
-                  require_test(set(failed)=={"slot","diagnostic"} and failed["slot"] in slots)
-                  d=failed["diagnostic"]
-                  require_test(set(d)=={"status","prefix","open"} and d["status"] in ("prediction-mismatch","inconclusive"))
-                  require_test(type(d["prefix"]) is list and 1<=len(d["prefix"])<=8)
-                  def safe(v,n=0):
-                      require_test(n<=12)
-                      if type(v) is dict:
-                          require_test(set(v)<={"prefix","status","open","removed","ids","stored","point","wide","history","row","fields","bytes","digest","clipped","reason","count","match","output","present","unavailable"})
-                          for x in v.values():safe(x,n+1)
-                      elif type(v) is list:
-                          require_test(len(v)<=8)
-                          for x in v:safe(x,n+1)
-                      elif type(v) is str:
-                          require_test(v in ("measured","prediction-mismatch","inconclusive","absent","display-cap","other","full-message-unavailable") or re.fullmatch("[a-f0-9]{64}",v))
-                      else:
-                          require_test(v is None or type(v) is bool or (type(v) is int and 0<=v<=8_000_000))
-                  safe(d)
-                  retain("nonqualifying.json",failed)
-                  raise ValueError("unqualified observation")
               status=dict(phase="container",verified=False,projects=[])
               try:
-                  meta=load_json(out/"container.json")
-                  p=load_json(box/"processes.json")
-                  for i,row in enumerate(p["rows"]):
-                      require_test(i<len(slots) and row["slot"]==slots[i] and row["project"]==project)
-                      require_test(row["status"] in ["starting","running","verify","pass","timeout","nonzero","launch","signal","incomplete"])
-                      require_test(row["exit"] is None or (type(row["exit"]) is int and 0<=row["exit"]<=255))
-                      status["projects"].append({k:row[k] for k in ["slot","project","status","exit"]})
-                  confirm_host(meta)
-                  status["phase"]="fingerprints"
+                  plan=load_json(box/"spec.json",protocol)
+                  selectors=load_json(box/"selectors.json",selector_hash)
+                  require_test(not (out/"ledger-diagnostic.json").exists())
+                  confirm_host(load_json(out/"container.json"))
+                  status["phase"]="processes"
+                  raw=load_json(box/"ledger-results.json")
+                  require_match(sorted(raw),["hashes","projections","protocol","rows","tree","version"])
+                  require_match(raw["version"],1)
+                  p={k:raw[k] for k in ("tree","rows","hashes","protocol")}
                   confirm_processes(p,plan)
-                  for filename,digest in p["hashes"].items():
-                      load_json(box/filename,digest)
-                  status["phase"]="receipts"
-                  try:
-                      evidence,summary=read_block_pair(box,out)
-                  except (ValueError,KeyError,TypeError,AssertionError):
-                      if (box/"contrary.json").exists():
-                          data=load_json(box/"contrary.json")
-                          require_test(set(data)==set(slots))
-                          for part in data.values():_transport_values(part)
-                          retain("contrary.json",data)
-                      raise
-                  suite,=plan["suites"].values()
-                  doc=dict(tree=plan["tree"],version=1,titles=suite["titles"],evidence=evidence)
-                  require_match(confirm_evidence(doc,plan),dict(processes=2,controls=14,scope="healthy-block-representation-only",**summary))
+                  status.update(phase="receipts",projects=p["rows"])
+                  doc=dict(tree=plan["tree"],version=1,selectors=selectors,titles=[plan["suites"][lane]["title"] for lane in ("queue",)],projections=raw["projections"])
+                  confirm_evidence(doc,plan)
                   retain("observation.json",doc)
                   retain("processes.json",p)
                   status.update(phase="complete",verified=True)
               finally:
                   retain("assertions.json",status)
           CONTRACT
-          sha256sum -c - <<< "388da35df22c3032a1ff5e4c94d2302a830f6a31dba392cd6bc2b539f5f4180d  $box/contract.py"
+          sha256sum -c - <<< "95b0d4fa3c3abf2eb4b7f9eebff7f3ca606e9400da3015540a4bf58346f0d2e3  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 
