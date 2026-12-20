@@ -23,7 +23,6 @@ export function parseCronThreadIdOption(value: unknown): number | undefined {
 export function normalizeCronSessionTargetOption(
   value: unknown,
 ): CronJob["sessionTarget"] | undefined {
-  // Preserve explicit session ids after `session:` while normalizing the mode prefix.
   const raw = normalizeOptionalString(value);
   if (!raw) {
     return undefined;

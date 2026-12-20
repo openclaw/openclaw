@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"کنترل‌ها"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"گفتگو"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"صدای ساعت با خطا مواجه شد"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"برنامهٔ دیگری کنترل را در دست گرفت. برای تلاش دوباره، روی «زنده» بزنید."</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"مجوز دسترسی به میکروفون لازم است"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"باز کردن تنظیمات"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"تایپ صوتی"</string>

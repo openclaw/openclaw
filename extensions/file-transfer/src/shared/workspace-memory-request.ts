@@ -2,7 +2,6 @@ import path from "node:path";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsParentRefSegment } from "./policy.js";
 
-/** Paths whose existing file grants must admit a native Memory operation. */
 export function readWorkspaceMemoryRequest(value: unknown) {
   const params = asOptionalRecord(value);
   const workspaceDir = params?.workspaceDir;
@@ -46,7 +45,6 @@ export function readWorkspaceMemoryRequest(value: unknown) {
     for (const entry of values) {
       const input = typeof entry === "string" ? entry : asOptionalRecord(entry)?.path;
       const trimmed = typeof input === "string" ? input.trim() : input;
-      // Native extra roots expand Node HOME, which Gateway cannot authorize as a workspace path.
       if (typeof trimmed === "string" && /^~(?:[/\\]|$)/u.test(trimmed)) {
         throw new Error("Memory extra paths require an explicit workspace path");
       }
@@ -68,7 +66,6 @@ export function readWorkspaceMemoryRequest(value: unknown) {
         break;
       case "read": {
         const read = asOptionalRecord(request.params);
-        // The native Memory reader trims relPath before resolving its target.
         add(typeof read?.relPath === "string" ? read.relPath.trim() : read?.relPath);
         extra(read?.extraPaths);
         break;
@@ -87,9 +84,6 @@ export function readWorkspaceMemoryRequest(value: unknown) {
             break;
           case "mkdir":
           case "resolveWritePath":
-          case "writeDreams":
-          case "replaceReport":
-          case "appendCorpus":
             add(args[0], "write");
             break;
           case "rename":
@@ -98,9 +92,6 @@ export function readWorkspaceMemoryRequest(value: unknown) {
             break;
           case "commitContent":
             add(asOptionalRecord(args[0])?.filePath, "write");
-            break;
-          case "resolveDreamsPath":
-            add(workspace);
             break;
           default:
             throw new Error("Unknown Memory maintenance operation");

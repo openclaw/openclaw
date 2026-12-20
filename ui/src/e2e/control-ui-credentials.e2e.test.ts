@@ -1,4 +1,3 @@
-// Control UI tests cover browser credential submission and visible recovery.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";

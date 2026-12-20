@@ -59,18 +59,23 @@ async function requireOutboundActiveWebListener(params: {
     if (listener) {
       return { accountId: resolvedAccountId, listener };
     }
-    // A registered controller without a listener is reconnecting; no controller means never started.
     if (!controller) {
       const cause = new Error(
         `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
       );
-      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
     }
     if (Date.now() >= deadline) {
       const cause = new Error(
-        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s; retry the send.`,
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s.`,
       );
-      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
     }
     await new Promise<void>((resolve) => {
       setTimeout(resolve, OUTBOUND_LISTENER_POLL_MS);
@@ -87,7 +92,6 @@ async function resolveSentChatJid(
   if (!/(@lid|@hosted\.lid)$/.test(jid)) {
     return jid;
   }
-  // Source replies use the phone identity; an unmapped delivery must keep its actual recipient.
   const phone = await resolveJidToE164(jid, {
     authDir: account.authDir,
     logMissing: false,
@@ -122,7 +126,6 @@ export async function sendMessageWhatsApp(
     accountId?: string;
     quotedMessageKey?: WhatsAppQuotedMessageKey;
     preserveLeadingWhitespace?: boolean;
-    /** Report each accepted internal platform send before the next fallible send. */
     onDeliveryResult?: (result: {
       messageId: string;
       toJid: string;
@@ -189,8 +192,6 @@ export async function sendMessageWhatsApp(
       if (mediaPayload) {
         media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
       } else if (primaryMediaUrl) {
-        // Injected readers must carry an explicit local-root boundary. The shared loader enforces
-        // that contract; never restore the former implicit `localRoots: "any"` widening here.
         const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
           maxBytes: resolveWhatsAppMediaMaxBytes(account),
           optimizeImages: options.forceDocument ? false : undefined,
@@ -198,8 +199,6 @@ export async function sendMessageWhatsApp(
           mediaLocalRoots: options.mediaLocalRoots,
           mediaReadFile: options.mediaReadFile,
         });
-        // An explicit upload MIME supersedes the loader's inferred kind; preserving a stale
-        // document guess would incorrectly send native images and videos as documents.
         const mediaWithRequestedType = options.contentType
           ? { ...loadedMedia, contentType: options.contentType, kind: undefined }
           : loadedMedia;
@@ -234,7 +233,6 @@ export async function sendMessageWhatsApp(
         try {
           await active.sendComposingTo(to);
         } catch (err) {
-          // Typing is optional; a failed chatstate update must not block the actual message.
           logger.warn(
             { err: String(err), jid },
             "failed to send composing presence; continuing message delivery",
@@ -266,8 +264,6 @@ export async function sendMessageWhatsApp(
         replyToMode: options.replyToMode,
       });
       const sendPart = async (part: string, buffer?: Buffer, mime?: string) => {
-        // This owner chunks rendered Markdown; keep each native send behind the
-        // durable dispatch fence and record its actual quote before reporting progress.
         await options.onPlatformSendDispatch?.();
         const replyToId = nextReplyToId();
         const partOptions = replyToId ? quotedSendOptions : sendOptions;
@@ -295,8 +291,6 @@ export async function sendMessageWhatsApp(
         };
       };
       const result = await sendPart(text, mediaBuffer, mediaType);
-      // Persist each accepted part before the next fallible send so recovery
-      // cannot replay already-delivered media or text chunks.
       await reportProgress?.(result);
       for (const trailingText of trailingTextChunks) {
         const trailingResult = await sendPart(trailingText);

@@ -2,7 +2,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { mcpRuntimeCopy } from "./en-mcp.ts";
 import { en } from "./en.ts";
 
-// Preserve canonical translation-memory order across the boot and lazy catalogs.
 const enMcp = {
   mcpServers: {
     signIn: "Sign in",
@@ -45,9 +44,9 @@ const enMcp = {
     statusPending: "Not connected yet",
     pendingHint: "Connects the next time an agent uses it.",
     noToolsHint: "No tools from this server in this session. It may be failing or have none.",
-    signInHint: "Connects the next time an agent uses it, once you have signed in.",
+    signInHint: "Anyone allowed to use this Gateway connection can use the account you connect.",
     noToolsSignInHint:
-      "No tools from this server in this session. It may need sign-in, be failing, or have none.",
+      "This session has no tools from the server yet. Anyone allowed to use this Gateway connection can use the account you connect.",
     tools: "Tools",
     fieldCommand: "Command",
     commandRequired:

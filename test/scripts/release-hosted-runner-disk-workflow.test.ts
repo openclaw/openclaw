@@ -35,7 +35,6 @@ it.each([
   expect(admitted("self-hosted", "Linux")).toBe(false);
   expect(admitted("github-hosted", "Windows")).toBe(false);
   expect(admitted("github-hosted", "macOS")).toBe(false);
-  // Targeted Docker lanes are selected at the job boundary, not per step.
   if (job !== "validate_docker_lanes") {
     expect(admitted("github-hosted", "Linux", false)).toBe(false);
   }

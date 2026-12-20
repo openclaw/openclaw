@@ -43,8 +43,6 @@ type StreamingStartOptions = {
 const STREAMING_UPDATE_THROTTLE_MS = 160;
 const STREAMING_SIGNIFICANT_DELTA_CHARS = 18;
 const FEISHU_STREAMING_TOKEN_DEFAULT_LIFETIME_SECONDS = 7200;
-// CardKit closes streaming_mode ten minutes after it was last enabled, then rejects
-// element writes with 200850 (timed out) or 300309 (closed).
 const STREAMING_CLOSED_ERROR = /\(code=(200850|300309)\)$/;
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
@@ -84,9 +82,6 @@ function resolveAllowedHostnames(domain?: FeishuDomain): string[] {
 }
 
 function cancelUnreadResponseBody(response: Response): void {
-  // A rejected response leaves its body unread; start cancellation before the
-  // guarded dispatcher is released so the connection is not leaked. Do not
-  // await: debug capture can tee the stream and deadlock a waiter.
   if (!response.bodyUsed) {
     void response.body?.cancel().catch(() => undefined);
   }
@@ -97,7 +92,6 @@ async function assertSuccessfulCardKitResponse(
   auditContext: string,
   action: string,
 ): Promise<void> {
-  // CardKit reports business errors such as a closed streaming window as HTTP 400 with a code.
   if (!response.ok && response.status !== 400) {
     cancelUnreadResponseBody(response);
     throw new Error(`${action} failed with HTTP ${response.status}`);
@@ -154,7 +148,6 @@ async function getToken(creds: Credentials): Promise<string> {
 
 function truncateSummary(text: string, max = 50): string {
   const clean = text.replace(/\n/g, " ").trim();
-  // Slice on a code-point boundary so CardKit never receives a lone surrogate at the limit.
   return clean.length <= max ? clean : sliceUtf16Safe(clean, 0, max - 3) + "...";
 }
 
@@ -203,7 +196,6 @@ export class FeishuStreamingSession {
             method === "PATCH" ? "application/json; charset=utf-8" : "application/json",
           "User-Agent": getFeishuUserAgent(),
         },
-        // Token renewal can await; read the current sequence only at dispatch.
         body: JSON.stringify(body()),
       },
       policy: { allowedHostnames: resolveAllowedHostnames(this.creds.domain) },
@@ -276,10 +268,6 @@ export class FeishuStreamingSession {
     const cardId = createData.data.card_id;
     const cardContent = JSON.stringify({ type: "card", data: { card_id: cardId } });
 
-    // Prefer message.reply when we have a reply target — reply_in_thread
-    // reliably routes streaming cards into Feishu topics, whereas
-    // message.create with root_id may silently ignore root_id for card
-    // references (card_id format).
     const sendRes = await sendFeishuMessage(
       { client: this.client, receiveId, receiveIdType },
       { ...options, content: cardContent, msgType: "interactive" },
@@ -301,8 +289,6 @@ export class FeishuStreamingSession {
     this.log?.(`Started streaming: cardId=${cardId}${messageId ? `, messageId=${messageId}` : ""}`);
   }
 
-  // Re-enabling streaming_mode in card settings reopens a closed window on the same card.
-  // Setting it while already on does not restart the window, so turn it off first.
   private async putElement(
     element: string,
     operation: string,
@@ -434,8 +420,6 @@ export class FeishuStreamingSession {
     if (!this.state || this.closed || !text) {
       return;
     }
-    // The caller supplies the complete current card text. CardKit derives its own
-    // display delta, so merging snapshots here can duplicate divergent reasoning.
     this.state.currentText = text;
     this.pendingText = text;
     this.clearFlushTimer();
@@ -454,7 +438,6 @@ export class FeishuStreamingSession {
     if (!this.state || !this.state.hasNote) {
       return;
     }
-    // Token failures propagate; only the note request itself is best effort.
     const token = await getToken(this.creds);
     await this.putElement(
       "note/content",
@@ -481,13 +464,9 @@ export class FeishuStreamingSession {
     await this.queue;
 
     const text = finalText ?? this.pendingText ?? this.state.currentText;
-    // A failed final rewrite does not erase previously accepted visible content.
-    // sentText advances only for an accepted write; the return value reports any visible content.
     let visibleContentSent = Boolean(this.state.sentText.trim());
     let finalWriteError: unknown;
 
-    // Only send final update if content differs from what's already displayed.
-    // An explicit empty final text clears a transient preview before closeout.
     if ((text || finalText !== undefined) && text !== this.state.sentText) {
       const replace = !text.startsWith(this.state.sentText);
       const sent = await this.writeCardContent(text, replace, (e) => {
@@ -505,7 +484,6 @@ export class FeishuStreamingSession {
       await this.updateNoteContent(options.note);
     }
 
-    // A rejected final write must not advertise content that CardKit never accepted.
     const acceptedText = this.state.sentText;
     let closeError: unknown;
     try {
@@ -551,7 +529,6 @@ export class FeishuStreamingSession {
     }
     const { cardId, messageId } = this.state;
     if (!messageId) {
-      // Accepted cards without a message receipt can still be cleared by card id.
       return this.closeWithResult("");
     }
     this.closed = true;
@@ -572,7 +549,6 @@ export class FeishuStreamingSession {
     } catch (error) {
       this.log?.(`Discard failed: ${String(error)}`);
       this.closed = false;
-      // A rejected clear leaves accepted text visible; preserve its receipt and failure.
       return this.closeWithResult("");
     }
   }

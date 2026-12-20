@@ -54,7 +54,6 @@ async function withHistoricalPostgresState(
   }) => Promise<void>,
 ) {
   const prefix = `preflight_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  // Resolve the real public contract before redirecting discovery to the narrow fixture.
   const contractPath = resolveBundledPluginPublicModulePath({
     pluginId: "msteams",
     artifactBasename: "config-doctor-api.js",
@@ -118,7 +117,6 @@ async function withHistoricalPostgresState(
                 effectiveEngines: resolveDatabaseFamilyEngines(source),
                 postgres: { connection: connection!, schemaPrefix: prefix },
               });
-              // Do not run preflight while seeding: that would consume the missing decision.
               const boot = await beginGatewayBootLifecycle(state.env, 1_800_000_000_000);
               expect(boot.id).toEqual(expect.any(String));
               await completeGatewayBootLifecycle(
@@ -200,7 +198,6 @@ it.skipIf(!connection)(
         const packageJson = JSON.parse(
           await fs.readFile("extensions/msteams/package.json", "utf8"),
         );
-        // Keep real setup/discovery metadata while matching the prepared graph's ESM output.
         packageJson.openclaw.extensions = ["./index.js"];
         packageJson.openclaw.setupEntry = "./setup-entry.js";
         packageJson.openclaw.build.runtimeFormat = "esm";
@@ -220,7 +217,6 @@ it.skipIf(!connection)(
           {
             ...process.env,
             ...state.envVars,
-            // Real CLI startup rejects test-only bundle roots; use production discovery.
             OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
             NODE_ENV: undefined,
             NODE_OPTIONS: undefined,
@@ -276,7 +272,6 @@ it.skipIf(!connection)(
         });
         await closeStateDatabaseForTest();
         resetDatabaseEngineSelectionForTest();
-        // Enabling Teams on the next boot must not recreate a listener already decided against.
         await state.writeConfig({ ...source, channels: { msteams: { enabled: true } } });
         const restartConfig = await fs.readFile(state.configPath, "utf8");
         const restarted = await runStartupConfigPreflight({ gateway: true, observe: false });

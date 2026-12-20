@@ -8,6 +8,7 @@ import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-norma
 import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-fixtures.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
@@ -130,31 +131,9 @@ const subscribers = new Set<() => void>();
 
 function stubAttachmentIntersection(): () => Promise<void> {
   const callbacks: Array<() => void> = [];
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      private readonly targets = new Set<Element>();
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(target: Element) {
-        this.targets.add(target);
-        callbacks.push(() => {
-          if (this.targets.has(target)) {
-            // SAFETY: The viewport owner reads only target and isIntersecting.
-            this.callback(
-              [{ target, isIntersecting: true } as IntersectionObserverEntry],
-              this as unknown as IntersectionObserver,
-            );
-          }
-        });
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-    },
-  );
+  stubManualIntersectionObserver((_, notify) => {
+    callbacks.push(() => notify(true));
+  });
   return async () => {
     await vi.waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
     callbacks.shift()?.();
@@ -601,17 +580,18 @@ describe("attachment sidebar source ownership", () => {
       code: "unsupported-format",
       label: "settings.toml",
       reason:
-        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
     },
     {
       code: "file-too-large",
       label: "orders-large.zip",
-      reason: "Too large to attach. Look for this file in Files.",
+      reason: "This file is too large to attach.",
     },
     {
       code: "invalid-reference",
       label: "Media not attached",
-      reason: "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
+      reason:
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
     },
   ])("renders $code failures with separable status and reason text", ({ code, label, reason }) => {
     draw(
@@ -664,6 +644,25 @@ describe("attachment sidebar source ownership", () => {
     expect(onOpenSidebar).not.toHaveBeenCalled();
     draw([failure], { sessionKey: options.sessionKey });
     expect(card("__action")).toBeNull();
+    draw([failure], { ...options, sessionKey: undefined });
+    expect(card("__action")).toBeNull();
+    for (const label of ["  ", "Attachment 12"]) {
+      draw([{ ...failure, attachment: { ...failure.attachment, label } }], options);
+      expect(card("__action")).toBeNull();
+    }
+    draw(
+      [{ ...failure, attachment: { ...failure.attachment, label: " Attachment 12.zip " } }],
+      options,
+    );
+    expectDefined(
+      container.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__action"),
+      "Find in Files for an actual filename resembling a placeholder",
+    ).click();
+    expect(onFindWorkspaceFile).toHaveBeenLastCalledWith({
+      name: "Attachment 12.zip",
+      sessionKey: options.sessionKey,
+      agentId: "main",
+    });
     draw([{ ...failure, attachment: { ...failure.attachment, code: "delivery-failed" } }], options);
     expect(card("__action")).toBeNull();
   });

@@ -575,7 +575,6 @@ async function prepareVisitorPublicationFixture(f: {
       cache: false,
       runtimeOptions: {
         gateway,
-        // Service node setup reads this host facet even when Visitor never invokes nodes.
         subagent,
       },
     });

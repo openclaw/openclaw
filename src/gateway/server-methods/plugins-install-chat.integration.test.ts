@@ -65,7 +65,7 @@ const plugin = {
   state: "enabled" as const,
 };
 const note =
-  "The plugin Workboard (workboard) was just installed from the card in this chat and is now enabled. Its tools and skills are available on this turn. Continue the user's most recent request with it. If the plugin offers a tool for what the user asked, call it now. Do not ask the user to repeat the request.";
+  "The plugin Workboard (workboard) was just installed from the card in this chat and is now enabled.";
 beforeEach(async () => {
   await prepareProfiles();
   readMcpStatus.mockReset().mockResolvedValue(undefined);
@@ -174,10 +174,22 @@ describe("plugin install from a chat card", () => {
         { plugin },
         undefined,
       ]);
-      expect(await withinTest(received.promise, signal)).toContain(note);
+      const instructions = await withinTest(received.promise, signal);
+      expect(instructions).toContain(note);
+      expect(instructions).toContain(
+        "If the user only picked the plugin, suggest two or three concise actions",
+      );
+      expect(instructions).toContain(
+        "tool descriptions available for this plugin in the current connection",
+      );
+      expect(instructions).toContain(
+        "Do not access private data or perform an action just to suggest it",
+      );
+      expect(instructions).toContain(
+        "If the user asked for a specific task that needs this plugin",
+      );
       expect(receivedInput).toMatchObject({ role: "user", display: false });
       expect(seenTools).toContain("workboard_connect");
-      // Replay the exact request (even an installer which re-confirms success must not repeat the turn).
       expect(await requestInstall(f, f.scope.sessionKey)).toMatchObject([
         true,
         { plugin },
@@ -297,7 +309,6 @@ describe("plugin install from a chat card", () => {
     const key = f.scope.sessionKey;
     expect((await requestInstall(f))?.[0]).toBe(true);
     expect((await requestInstall(f, "agent:main:missing"))?.[0]).toBe(true);
-    // Already installed: no runtime change took place in this request.
     install.mockResolvedValueOnce({ plugin, application });
     expect((await requestInstall(f, key))?.[0]).toBe(true);
     for (const state of ["already-installed", "disabled", "unloaded", "restart"]) {

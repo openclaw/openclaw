@@ -9,7 +9,6 @@ import {
 it("keeps omitted read limits unlimited and explicit zero limits empty", async () => {
   await using workspace = await createOpenShellTestWorkspace("read-limit");
   const { bridge } = await createMirrorFsBridgeFixture(workspace.dir);
-  // Omitting the caller limit must not inherit fs-safe's default 16 MiB cap.
   const large = Buffer.alloc(16 * 1024 * 1024 + 1, 0x61);
   await fs.writeFile(path.join(workspace.dir, "large.bin"), large);
   expect((await bridge.readFile({ filePath: "large.bin" })).equals(large)).toBe(true);

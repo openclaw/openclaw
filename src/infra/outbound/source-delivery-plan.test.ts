@@ -10,6 +10,7 @@ import {
 vi.mock("./target-normalization.js", () => ({
   normalizeTargetForProvider: (_provider: string, raw?: string) => raw?.trim(),
 }));
+import { extractMessagingToolSend } from "../../agents/embedded-agent-messaging-extraction.js";
 import { resolveSourceDeliveryOutcome, type SourceDeliveryPlan } from "./source-delivery-plan.js";
 import type { SourceDeliveryMessageToolTarget } from "./source-delivery-plan.types.js";
 
@@ -94,6 +95,30 @@ describe("source delivery plan", () => {
     });
   });
 
+  it.each([
+    ["progress only", [false], false],
+    ["omitted final", [undefined], true],
+    ["progress, then final", [false, true], true],
+  ] as const)("only a report send satisfies the source: %s", (_name, finals, satisfies) => {
+    const sent = finals.map((final) =>
+      extractMessagingToolSend("message", {
+        action: "send",
+        channel: "slack",
+        target: "channel:C1",
+        message: "update",
+        ...(final === undefined ? {} : { final }),
+      }),
+    );
+    const outcome = resolveSourceDeliveryOutcome(messageToolPlan(slackDestination), {
+      didSendViaMessageTool: true,
+      messageToolSentTargets: sent.filter((send) => send !== undefined),
+    });
+    expect(outcome).toMatchObject({
+      satisfiesSourceDelivery: satisfies,
+      verifiedMessageToolDelivery: true,
+    });
+  });
+
   it("matches source targets through the same provider normalization used by delivery", () => {
     expect(
       ["message", "discord"].map(
@@ -135,7 +160,6 @@ describe("source delivery plan", () => {
   `(
     "requires matching conversation and thread evidence: $name",
     ({ sent, source }: EvidenceCase) => {
-      // The real Telegram resolver must reach the same verdict as the old fallback.
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
       );

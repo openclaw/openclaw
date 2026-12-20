@@ -118,8 +118,6 @@ async function postWithDeferredHookWake(
   post: HookPost,
   ...args: Parameters<HookPost>
 ): Promise<Response> {
-  // Agent HTTP admission precedes its terminal notice. Join the real Cron receipt,
-  // not a queue poll; test cancellation must still release this observer.
   const previous = terminalWakeObserver.observe;
   const terminalWake = Promise.withResolvers<Awaited<DeferredHookWakePromise>>();
   terminalWakeObserver.observe = (result) => {

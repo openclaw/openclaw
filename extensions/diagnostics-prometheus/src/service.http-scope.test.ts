@@ -1,4 +1,3 @@
-// Guards the Prometheus scrape route's own operator.read authorization.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMetricsHarness, withMetricsServer } from "./service.test-helpers.js";
 
@@ -38,7 +37,6 @@ describe("metrics HTTP handler scope authorization", () => {
       expect(response.status).toBe(403);
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(body).toBe("missing scope: operator.read");
-      expect(body).not.toContain(markerModel);
     });
   });
 
@@ -59,7 +57,6 @@ describe("metrics HTTP handler scope authorization", () => {
       const body = await response.text();
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(body).toBe("missing scope: operator.read");
-      expect(body).not.toContain(markerModel);
     });
   });
 

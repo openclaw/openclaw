@@ -1,5 +1,3 @@
-// Proof overlay: real RPC handler, admitted-run owner, SQLite, transcript and media.
-// Gateway test helpers replace inference; they do not replace the effect owners below.
 import { addAbortListener } from "node:events";
 import fs from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
@@ -70,7 +68,7 @@ describe("agent RPC real delegated-authority effects", () => {
   const pendingCount = async (f: Fixture) => (await listSessionPendingInputs(f.scope)).total;
   const expectAbsent = (file: string) =>
     expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
-  function expectInactive(response: Response, message = "authority is no longer active") {
+  function expectInactive(response: Response, message: string) {
     expect(response).toMatchObject({
       ok: false,
       error: { message: expect.stringContaining(message) },

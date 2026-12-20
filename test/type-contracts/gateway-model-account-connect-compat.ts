@@ -11,7 +11,6 @@ import type {
   UsersUnlinkAuthProfileResult,
 } from "../../packages/gateway-protocol/src/schema/users.js";
 
-// Preserve all seven synchronous v2026.9.8 account contracts and their awaited replacements.
 type Context = CoreHandler["context"];
 expectTypeOf<RuntimeHandler["context"]>().toEqualTypeOf<Context>();
 expectTypeOf<

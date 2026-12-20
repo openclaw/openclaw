@@ -36,12 +36,10 @@ export function getPreparedAgentDeletionDiscovery(statePath: string) {
   return peekSqliteDatabaseAdmissionForPath(statePath, discoveryKey) ?? undefined;
 }
 
-/** Recovery receipt writers invalidate the same discovery fact as journal writers. */
 export function invalidateAgentDeletionDiscovery(database: EngineConnection): void {
   publishSqliteDatabaseAdmission(database, discoveryKey, null);
 }
 
-/** A slow read reply cannot replace a newer journal commit. */
 export function seedAgentDeletionDiscovery(
   statePath: string,
   disposition: AgentDeletionJournalDisposition,
@@ -51,7 +49,6 @@ export function seedAgentDeletionDiscovery(
   }
 }
 
-/** Journal writers update the prepared discovery fact in their own transaction. */
 export function updateAgentDeletionDiscovery(
   database: EngineConnection,
   current: AgentDeletionJournalDisposition,
@@ -80,13 +77,11 @@ export function updateAgentDeletionDiscovery(
 function statusKey(agentId: string): SqliteDatabaseAdmissionKey<AgentDeletionJournalStatus | null> {
   return {
     name: `agent.deletion-status:${normalizeAgentId(agentId)}`,
-    // Journal writers own this row fact; unrelated first-use DDL cannot revoke an agent.
     read: (value) =>
       value === "absent" || value === "pending" || value === "complete" ? value : undefined,
   };
 }
 
-/** The journal writer publishes after commit through the existing database-fact transport. */
 export function publishAgentDeletionJournalStatus(
   database: EngineConnection,
   agentId: string,
@@ -95,7 +90,6 @@ export function publishAgentDeletionJournalStatus(
   publishSqliteDatabaseAdmission(database, statusKey(agentId), status);
 }
 
-/** Offline repairs and raw fixture mutations discard only the affected agent's fact. */
 export function invalidateAgentDeletionJournalStatus(
   database: EngineConnection,
   agentId: string,
@@ -111,7 +105,6 @@ export function getAgentDeletionJournalStatus(
   return getSqliteDatabaseAdmission(database, statusKey(agentId)) ?? undefined;
 }
 
-/** Synchronous guards consume the same committed fact as asynchronous turn admission. */
 export function getOrLoadAgentDeletionJournalStatus(
   statePath: string,
   agentId: string,
@@ -120,7 +113,6 @@ export function getOrLoadAgentDeletionJournalStatus(
   return getOrLoadSqliteDatabaseAdmissionForPath(statePath, statusKey(agentId), load) ?? undefined;
 }
 
-/** Keep the prepared key; the admission owner checks the live fact's revision on every effect. */
 export function prepareAgentDeletionJournalStatus(statePath: string, agentId: string) {
   const key = statusKey(agentId);
   const readCommitted = prepareSqliteDatabaseAdmissionForPath(statePath, key);
@@ -133,7 +125,6 @@ const pendingLoads = resolveGlobalSingleton(
   () => new Map<string, Promise<AgentDeletionJournalStatus>>(),
 );
 
-/** First admission loads once; journal writes replace the shared fact before observers run. */
 export async function loadAgentDeletionJournalStatus(
   statePath: string,
   agentId: string,
@@ -149,7 +140,6 @@ export async function loadAgentDeletionJournalStatus(
   if (!pending) {
     pending = (async () => {
       const loaded = await load();
-      // A deletion committed during the read owns the newer fact.
       return getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => loaded) ?? loaded;
     })();
     pendingLoads.set(pendingKey, pending);

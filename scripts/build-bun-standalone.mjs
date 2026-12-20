@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-// Build a relocatable executable and sidecar from a completed pnpm build.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -136,8 +135,7 @@ const runtimeRoot = path.join(outputRoot, "runtime");
 console.log(`Building ${mode} standalone in ${outputRoot}`);
 
 copyStandaloneRuntime(sourceRoot, runtimeRoot);
-pruneStandalonePluginDirectories(runtimeRoot, plugins);
-// Transfer the canonical portable graph; host workers remain embedded in the image.
+const prunedSourceDirs = pruneStandalonePluginDirectories(runtimeRoot, plugins);
 const { preparePackagedWorkerBundle } = await import("./package-worker-bundle.mts");
 await preparePackagedWorkerBundle(runtimeRoot);
 const declaredPluginAssets = new Set(
@@ -164,7 +162,6 @@ const sqlite = stageStandaloneSqlite({
   bunExecutable: process.execPath,
 });
 
-// The existing install owner governs CLI, Gateway/UI and automatic update admission.
 fs.writeFileSync(
   path.join(runtimeRoot, "openclaw-install-owner.json"),
   JSON.stringify(
@@ -180,7 +177,6 @@ fs.writeFileSync(
   ) + "\n",
 );
 
-// Do not descend into plugin node_modules: Bun's recursive readdir follows their links.
 function runtimeJavaScriptEntries(directory, relative = "") {
   const result = [];
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -202,7 +198,6 @@ function runtimeJavaScriptEntries(directory, relative = "") {
   }
   return result;
 }
-// Public built entries are independently addressable. Shared chunks stay shared and lazy.
 let moduleEntries = runtimeJavaScriptEntries(path.join(runtimeRoot, "dist"))
   .map((entry) => `dist/${entry}`)
   .toSorted();
@@ -214,7 +209,6 @@ for (const packageDir of WORKSPACE_PACKAGE_EXPORT_DIRS) {
       fs.readFileSync(path.join(runtimeRoot, "packages", packageDir, "package.json"), "utf8"),
     );
   } catch {
-    // Root-packaged fallbacks are already present in the dist entry inventory.
     continue;
   }
   workspaceEntries.push(
@@ -265,10 +259,8 @@ const pluginLoader = await stageStandalonePluginLoader({
 const native = createStandaloneNativeAdapter({ runtimeRoot, parse });
 moduleEntries = native.discover(metadataEntries, {
   selectRuntimeEntries: sourceEntries?.selectRuntimeEntries,
-  // Retain the disk loader's builtins without embedding the loader itself.
   scanOnlyEntries: [pluginLoader.modulePath],
 });
-// Include conditional ESM/CJS entries reached through computed imports.
 for (const packageName of ["@openclaw/fs-safe", "@openclaw/proc-safe", "sqlite-vec", "ws"]) {
   const manifest = fs.realpathSync(
     path.join(runtimeRoot, "node_modules", packageName, "package.json"),
@@ -301,7 +293,6 @@ for (const name of ["ws", "undici"]) {
   if (manifest.type !== "module") {
     commonJsPackageRoots.push(directory + path.sep);
   }
-  // The Gateway loads ws/lib directly to bypass Bun's smaller built-in adapter.
   if (name === "ws") {
     moduleEntries.push(
       ...runtimeJavaScriptEntries(path.join(directory, "lib")).map((filename) =>
@@ -370,7 +361,6 @@ for (const [name, entries] of outputNames) {
       moduleInputs.set(entry, { source, output: name });
       continue;
     }
-    // Conditional .cjs/.mjs siblings otherwise both emit index.js. Keep both contracts.
     const facade = path.join(outputRoot, "standalone-entries", `${entry}.mjs`);
     const ast = parse(fs.readFileSync(source, "utf8"), {
       ecmaVersion: "latest",
@@ -559,13 +549,11 @@ const buildOptions = {
   root: outputRoot,
   splitting: true,
   target: "bun",
-  // Platform packages can reference other targets' files behind these fixed host guards.
   define: {
     "process.platform": JSON.stringify(process.platform),
     "process.arch": JSON.stringify(process.arch),
   },
   format: "esm",
-  // These optional upstream imports are absent from this install, including normal Bun.
   external,
   outdir: path.join(outputRoot, "modules"),
   naming: {
@@ -694,7 +682,6 @@ const buildOptions = {
                 parse(contents, { ecmaVersion: "latest", sourceType: "module" }),
               );
             }
-            // The launcher loops over legacy suffixes. Expose existing candidates to Bun's graph.
             if (relative === "openclaw.mjs") {
               const candidates = [
                 ...new Set(
@@ -809,7 +796,6 @@ if (sourceGraph) {
       assertNoUnrenderedModuleUrls(await output.text(), output.path);
     }
   }
-  // Computed worker URLs use the caller's context, even when it never imported the worker.
   workers.updateSourceWorkerAliases(sourceGraph.workerAliases(workerEntries));
   metadata = createStandaloneMetadataAdapter({
     runtimeRoot,
@@ -908,7 +894,6 @@ for (const filename of compiledEntries) {
   if (contents.includes(nativeResources.bootstrapReplacement.search)) {
     nativeTables += 1;
     contents =
-      // Every embedded worker imports this bootstrap before its library loaders.
       (wasm?.registrationPath ? standaloneWasmImport(filename, wasm.registrationPath) : "") +
       contents.replaceAll(
         nativeResources.bootstrapReplacement.search,
@@ -925,8 +910,6 @@ if (builtinTables === 0) {
 if (nativeTables === 0) {
   throw new Error("Standalone bundle omitted its native resource resolution table");
 }
-// Bun preserves CJS -> ESM requires as import.meta.require in split output.
-// Native compilation can move callers again, so pin edges to embedded entry names.
 const splitRequireEdges = [];
 const compiledEntrySet = new Set(compiledEntries);
 for (const filename of compiledEntries) {
@@ -986,7 +969,6 @@ fs.writeFileSync(
 );
 const mainEntry = path.join(outputRoot, "modules/standalone-entry.js");
 const compileRoot = path.join(outputRoot, "modules");
-// Shared chunks remain reachable imports; only public entries and pinned CJS targets need roots.
 const compileEntries = new Set(result.entryOutputs.filter((entry) => compiledEntrySet.has(entry)));
 for (const { to } of splitRequireEdges) {
   compileEntries.add(path.resolve(compileRoot, to));
@@ -1026,6 +1008,7 @@ const artifactsToPublish = await compileStandaloneArtifacts({
   bun: bunIdentity,
   openclaw: openclawIdentity,
   plugins,
+  prunedSourceDirs,
   nativeModules,
   sqlite: sqlite.manifest,
   resourcePlan,
@@ -1084,7 +1067,6 @@ const artifactsToPublish = await compileStandaloneArtifacts({
             for (const log of compiled.logs) {
               console.error(log);
             }
-            // The compiler also resolves package names it never loads; undiscovered loads already throw.
             if (sourceEntrypoints().length !== discoveredRoots) {
               throw new Error("Source graph changed after native resource discovery");
             }

@@ -17,14 +17,20 @@ const positionals = (
   options: Parameters<typeof getCommandPositionalsWithRootOptions>[1],
 ) => getCommandPositionalsWithRootOptions(cliArgs(...args), options);
 
-it("retains Linux Gateway argv for installation identity without retaining inline secrets", () => {
-  const foreground = cliArgs("gateway", "run", "--token-file", "/private/token");
-  expect(shouldPreserveGatewayProcessArgv(foreground, "linux")).toBe(true);
-  expect(shouldPreserveGatewayProcessArgv(foreground, "darwin")).toBe(false);
-  expect(shouldPreserveGatewayProcessArgv(cliArgs("gateway", "status"), "linux")).toBe(false);
-  for (const args of [["--token=fixture"], ["--password", "fixture"]]) {
-    expect(shouldPreserveGatewayProcessArgv(cliArgs("gateway", ...args), "linux")).toBe(false);
-  }
+it.each(["linux", "darwin"] as const)(
+  "retains %s Gateway argv for installation identity without retaining inline secrets",
+  (platform) => {
+    const foreground = cliArgs("gateway", "run", "--token-file", "/private/token");
+    expect(shouldPreserveGatewayProcessArgv(foreground, platform)).toBe(true);
+    expect(shouldPreserveGatewayProcessArgv(cliArgs("gateway", "status"), platform)).toBe(false);
+    for (const args of [["--token=fixture"], ["--password", "fixture"]]) {
+      expect(shouldPreserveGatewayProcessArgv(cliArgs("gateway", ...args), platform)).toBe(false);
+    }
+  },
+);
+
+it("does not retain Gateway argv on Windows", () => {
+  expect(shouldPreserveGatewayProcessArgv(cliArgs("gateway", "run"), "win32")).toBe(false);
 });
 
 it("classifies value-like and flag-like tokens", () => {

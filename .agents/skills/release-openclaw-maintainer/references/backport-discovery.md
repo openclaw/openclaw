@@ -140,6 +140,21 @@ under [Close Selected Contracts Before Qualification](#close-selected-contracts-
 If the commit needs companions, probe and assess the smallest ordered final fix
 rather than treating each clean commit as an independent candidate.
 
+### Optional: preview an unmerged PR against the destination
+
+If the scope of a release-first exception is unclear, you can preview a
+whole-PR merge without changing the checkout:
+
+```bash
+pnpm release:backport-probe -- --baseline "$release_sha" --preview-head "$pr_head_sha"
+```
+
+The `preview-only` JSON lists destination-relative changed paths, conflicts
+and commits reachable only from the PR side. That list can include unrelated
+history or already-covered changes. Conflicted paths are provisional. This
+preview does not model individual cherry-picks or replace the pinned-main
+probe or approval rules.
+
 ## Close Selected Contracts Before Qualification
 
 Extend the same backport ledger; do not create another release-state store or
@@ -294,7 +309,10 @@ Follow the [release owner's intake decision](release-owner.md#prepare-and-admit-
 for early diagnostics and the final qualification dispatch.
 
 Porting workers run only targeted checks for their picks; the lead runs
-branch-wide validation once, after integration.
+branch-wide validation once, after integration. For batches touching session
+ownership, the lead repeats the session identity check below on the integrated
+candidate using the pinned pre-batch release SHA as the base. Resolve failures
+before dispatching FRV.
 
 Every porting brief contains these steps for each pick, in order:
 
@@ -311,10 +329,19 @@ Every porting brief contains these steps for each pick, in order:
    record newly discovered validation errors and subsequent repairs as they
    occur, not only when the pick or batch is finished.
 4. Run focused checks for the touched owners and [report what passed](validation.md#hand-off-a-release-fix).
-   Wrap each local command in `timeout`.
+   Wrap each local command in `timeout`. After each port that changes session
+   identity comparisons, ownership checks or their allowlist, run
+   `timeout 120s pnpm check:session-identity-ratchet --base "$pre_port_sha" --no-merge-base`
+   with `pre_port_sha` set to the exact release tip before the pick. If pins disappeared,
+   review the reported paths, rerun with `--prune`, inspect the allowlist diff
+   and verify again without `--prune`. Never expand the allowance to pass.
 5. Commit, then append the pick's result to the lane report before the next
    pick. Time-box a pick to about 40 minutes and report it as blocked rather
    than continuing past that.
+
+Integrate worker results by exact commit SHA, not by moving branch tips.
+Report late corrections separately and recheck overlapping changes before
+integration.
 
 Reuse the lead checkout's dependencies instead of a fresh install per lane when
 the lockfile matches.

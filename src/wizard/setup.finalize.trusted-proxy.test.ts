@@ -160,9 +160,6 @@ describe("finalizeSetupWizard", () => {
     });
   }, 90_000);
 
-  // A preserved trusted-proxy gateway authenticates same-host clients with the
-  // saved local password and has no token fallback, so finalization has to send
-  // it or it reports a healthy Gateway as unreachable.
   it("probes a trusted-proxy gateway with its saved local password", async () => {
     probeGatewayReachable.mockResolvedValueOnce({ ok: true });
     resolveLocalControlUiProbeLinks.mockReturnValue({
@@ -190,8 +187,6 @@ describe("finalizeSetupWizard", () => {
     );
   });
 
-  // A configured local password may come only from the environment, the same
-  // way the Gateway credential owner resolves it.
   it("probes a trusted-proxy gateway with an ambient environment password", async () => {
     await withEnvAsync({ OPENCLAW_GATEWAY_PASSWORD: "ambient-gateway-password" }, () =>
       finalizeSetupWizard(proxyArgs()),
@@ -201,8 +196,6 @@ describe("finalizeSetupWizard", () => {
     expect(probeParams.password).toBe("ambient-gateway-password"); // pragma: allowlist secret
   });
 
-  // The local password is accepted only for a direct-local request, so the
-  // same-host terminal handoff must not use the advertised LAN address.
   it("hands off a LAN trusted-proxy gateway to the local loopback endpoint", async () => {
     resolveAdvertisedControlUiLinks.mockResolvedValueOnce({
       httpUrl: "http://10.211.55.3:18789/",
@@ -233,8 +226,6 @@ describe("finalizeSetupWizard", () => {
     );
   });
 
-  // A shared token is not a proxy credential, and a preserved trusted-proxy
-  // setup need not have one, so completion must not advertise token commands.
   it("omits token guidance when a trusted-proxy gateway completes", async () => {
     probeGatewayReachable.mockResolvedValue({ ok: true });
     const args = proxyArgs();

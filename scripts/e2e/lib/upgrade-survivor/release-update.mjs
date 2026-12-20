@@ -1,4 +1,3 @@
-// Packed PR head -> source-built schema successor, through the normal update CLI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -27,7 +26,7 @@ fixture.next.tarball = path.join(fixtureRoot, "next.tgz");
 const expected = crash ? fixture.previous : fixture.next;
 fs.mkdirSync(artifacts, { recursive: true });
 // openclaw-temp-dir: allow standalone Docker lane owns its runtime until container removal.
-// Root's converted launcher needs a root-controlled parent chain, unlike /tmp.
+
 const root = fs.mkdtempSync(
   path.join(process.geteuid?.() === 0 ? "/opt" : os.tmpdir(), "openclaw-release-survivor-"),
 );
@@ -139,7 +138,7 @@ async function reportBackwardRead(previous, previousBuild) {
   const probeHome = path.join(root, "backward-read");
   const probeState = path.join(probeHome, ".openclaw");
   const snapshot = path.join(probeState, "state", "openclaw.sqlite");
-  const probePort = 28789; // Keep Gateway-derived sidecar ports away from the live 18789 range.
+  const probePort = 28789;
   const args = [path.join(previous, "openclaw.mjs"), "gateway", "run", "--port", String(probePort)];
   const receipt = {
     scope: "shared-state-database-only",
@@ -174,12 +173,10 @@ async function reportBackwardRead(previous, previousBuild) {
         .join(path.delimiter),
       OPENCLAW_STATE_DIR: probeState,
       OPENCLAW_CONFIG_PATH: path.join(probeState, "openclaw.json"),
-      // This is also how the real release launcher starts T during rollback.
       OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1",
     };
     fs.writeFileSync(probeEnv.OPENCLAW_CONFIG_PATH, JSON.stringify(seedConfig(probePort)));
     const source = new DatabaseSync(database, { readOnly: true });
-    // Match sqlite-backup.ts: native completion needs a callback checkpoint on Node 24.
     const checkpoint = setInterval(() => {}, 100);
     try {
       receipt.snapshot.pages = await backup(source, snapshot);
@@ -208,9 +205,7 @@ async function reportBackwardRead(previous, previousBuild) {
             signal: AbortSignal.timeout(1000),
           })
         ).ok;
-      } catch {
-        // Readiness remains an observation, not a lane assertion.
-      }
+      } catch {}
       if (receipt.ready) {
         identity = startNodeFixture(
           [
@@ -260,7 +255,6 @@ async function reportBackwardRead(previous, previousBuild) {
         root: previous,
       };
     }
-    // These are the two existing product messages, not a general error classifier.
     const schemaRefusal =
       output.includes(
         `${snapshot} uses newer schema version ${fixture.next.schema}; this build supports ${fixture.previous.schema}.`,
@@ -627,7 +621,6 @@ try {
     if (fs.existsSync(source)) {
       const destination = path.join(artifacts, "trial.json");
       fs.copyFileSync(source, destination);
-      // The isolated container owns the copy; the product's live trial stays 0600.
       fs.chmodSync(destination, 0o644);
     }
   } catch (captureError) {
@@ -669,7 +662,6 @@ try {
     console.error(`Could not preserve update state: ${captureError.message}`);
   }
   try {
-    // The foreground launcher inherits Gateway stdout/stderr: this is their shared journal.
     fs.writeFileSync(
       path.join(artifacts, "gateway-launcher.log"),
       fs.readFileSync(path.join(artifacts, "gateway.log")).subarray(-65536),

@@ -11,7 +11,6 @@ export type ImageLightboxItem = {
   loadDisplayImage?: () => Promise<ImageLightboxItem | null>;
   readOriginalBlob?: () => Promise<Blob>;
   gallery?: ImageLightboxGallery;
-  /** The source owner connects only the selected player and releases on navigation/close. */
   connectVideo?: (
     media: HTMLVideoElement,
     notify: (status: "preparing" | "ready" | "unavailable", retryable?: boolean) => void,

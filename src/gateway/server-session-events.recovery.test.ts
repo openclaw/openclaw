@@ -1,6 +1,7 @@
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
@@ -38,8 +39,7 @@ beforeEach(() => {
 });
 
 it("does not turn queued diagnostic errors into a history invalidation", async ({ signal }) => {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const visible = { role: "user", content: "visible" };
   const error = diagnostic("retry");
   loadAccessorSessionEntryReadOnlyMock.mockReturnValue({
@@ -49,8 +49,7 @@ it("does not turn queued diagnostic errors into a history invalidation", async (
   });
   readMessage
     .mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       return stored(visible, 1);
     })
     .mockResolvedValue(stored(error));
@@ -58,17 +57,17 @@ it("does not turn queued diagnostic errors into a history invalidation", async (
   const emit = (messageId: string, message: Update["message"]) =>
     handler(update({ lifecycleRevision: "original", messageId, message }));
   const executing = emit("visible", visible);
-  await withinTest(entered.promise, signal);
+  await withinTest(gate.entered, signal);
   const first = emit("error-1", error);
   const second = emit("error-2", error);
   try {
     expect(first).not.toBe(second);
-    release.resolve();
+    gate.release();
     await withinTest(Promise.all([executing, first, second]), signal);
     expect(readMessage).toHaveBeenCalledTimes(3);
     expect(broadcastToConnIds.mock.calls.map(([event]) => event)).toEqual(["session.message"]);
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([executing, first, second]);
   }
 });
@@ -154,7 +153,6 @@ it.each([
   await handler(failedUpdate);
   expect(broadcastToConnIds).not.toHaveBeenCalled();
 
-  // Keeping the idempotency entry is not evidence that execution is still active.
   setRpcSourceProjectSessionActive(activeRun, false);
   await handler(failedUpdate);
   expect(broadcastToConnIds).not.toHaveBeenCalled();
@@ -192,7 +190,6 @@ it.each(["same run", "other run", "other session"])(
         sessionKey: "agent:main:main",
         messageId: "projected-failure",
         messageSeq: 3,
-        // The transcript identity wins over an unrelated update envelope.
         runId,
         message: diagnostic(scenario === "other run" ? "settled-error-run" : runId),
       });

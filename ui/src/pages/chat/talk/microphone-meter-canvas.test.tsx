@@ -33,7 +33,8 @@ it("keeps silence in CSS and preserves the first level transition when activity 
     const host = view.container.querySelector("openclaw-microphone-activity");
 
     source.set(0.6);
-    expect(renderer.create).toHaveBeenCalledOnce();
+    expect(host?.getAttribute("data-level")).toBe("0.6");
+    await waitForSolid(() => expect(renderer.create).toHaveBeenCalledOnce());
     const active = expectDefined(renderer.create.mock.results[0], "active renderer").value;
     expect(vi.mocked(active.setLevel).mock.calls).toEqual([[0], [0.6]]);
     expect(host?.getAttribute("data-level")).toBe("0.6");
@@ -63,7 +64,7 @@ it("keeps the host while replacing only the status/source canvas lifetime", asyn
     expect(first.setLevel).toHaveBeenLastCalledWith(0.2);
 
     firstSource.set(0.8);
-    setStatus("idle"); // The same normalized visual status must retain its lifetime.
+    setStatus("idle");
     await waitForSolid(() => expect(host?.getAttribute("data-level")).toBe("0.8"));
     expect(renderer.create).toHaveBeenCalledTimes(1);
     expect(first.setLevel).toHaveBeenLastCalledWith(0.8);
@@ -150,4 +151,30 @@ it("uses CSS while connecting and adopts the live source when the meter becomes 
   } finally {
     view.unmount();
   }
+});
+
+it("keeps the peak and current level while the meter loads", async () => {
+  const source = new RealtimeTalkLevelSignal();
+  const view = mountSolid(() => <MicrophoneActivity status="listening" inputLevel={source} />);
+  try {
+    await waitForSolid(() => expect(view.container.querySelector("canvas")).not.toBeNull());
+    source.set(0.2);
+    source.set(0.8);
+    source.set(0);
+    await waitForSolid(() => expect(renderer.create).toHaveBeenCalledOnce());
+    const meter = expectDefined(renderer.create.mock.results[0], "active renderer").value;
+    expect(vi.mocked(meter.setLevel).mock.calls).toEqual([[0], [0.8], [0]]);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("does not start a meter that was unmounted during the import", async () => {
+  const source = new RealtimeTalkLevelSignal();
+  const view = mountSolid(() => <MicrophoneActivity status="listening" inputLevel={source} />);
+  await waitForSolid(() => expect(view.container.querySelector("canvas")).not.toBeNull());
+  source.set(0.4);
+  view.unmount();
+  await vi.dynamicImportSettled();
+  expect(renderer.create).not.toHaveBeenCalled();
 });

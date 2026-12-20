@@ -39,8 +39,6 @@ vi.mock("openclaw/plugin-sdk/fetch-runtime", async (importOriginal) => {
   };
 });
 
-// Isolate the stored destination and credentials; keep registration, send preparation,
-// retries, Teams App/API/Common, and the Axios HTTP adapter on their real paths.
 vi.mock("./send-context.js", () => ({ resolveMSTeamsSendContext }));
 
 const conversationId = "19:handoff@thread.v2";

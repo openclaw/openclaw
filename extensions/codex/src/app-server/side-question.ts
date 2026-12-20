@@ -466,6 +466,7 @@ export async function runCodexAppServerSideQuestion(
         sandboxSessionKey,
         sandbox,
         nativeToolSurfaceEnabled,
+        hostedWebSearchSurfaceEnabled: nativeToolSurfaceEnabled,
         nativeExecutionPolicy,
         nativeProviderWebSearchSupport,
         sessionPermissionPolicy,
@@ -484,12 +485,10 @@ export async function runCodexAppServerSideQuestion(
         nativeProviderWebSearchSupport,
         webSearchAllowed,
       });
-      // Forks inherit dynamic declarations; BTW retains its native-only search policy.
       const webSearchPlan =
         !denyToolCalls && requestedWebSearchPlan.kind === "managed"
           ? resolveCodexWebSearchPlan({ config: sideRunParams.config, webSearchAllowed: false })
           : requestedWebSearchPlan;
-      // Side threads do not own the compaction lifecycle that expires screenshot coordinates.
       const exposedTools = denyToolCalls
         ? tools
         : tools.filter((tool) => tool.name !== "web_search" && tool.name !== "computer");
@@ -526,8 +525,6 @@ export async function runCodexAppServerSideQuestion(
           toolOverrides: params.sessionEntry.toolOverrides,
         }),
       });
-      // Native app prompts must reach their reviewer even when the side thread's
-      // general policy is Never, matching normal plugin-backed turns.
       const approvalPolicy =
         Object.keys(binding.pluginAppPolicyContext?.apps ?? {}).length > 0 ||
         hasCodexMcpToolApprovalOverrides(
@@ -596,6 +593,7 @@ export async function runCodexAppServerSideQuestion(
             paramsForRun: sideRunParams,
             threadId: childThreadId,
             turnId,
+            defaultCwd: sandboxEnvironment?.cwd ?? cwd,
             nativeHookRelay,
             autoApprove: autoApproveMcpTools,
             signal,
@@ -661,7 +659,6 @@ export async function runCodexAppServerSideQuestion(
         options: options.nativeHookRelay,
         assertCurrent,
       });
-      // A tool-enabled fork names spawn under the thread's configured V2 namespace.
       const nativeToolNames = buildCodexNativeToolNames(
         !denyToolCalls && options.nativeHookRelay && options.nativeHookRelay.enabled !== false
           ? resolveCodexNativeModelInputTools(
@@ -722,7 +719,6 @@ export async function runCodexAppServerSideQuestion(
                 runAbortController.signal.throwIfAborted();
               };
               assertCurrentBinding();
-              // The lease pins this snapshot; later native effects still require live authority.
               const current = options.bindingStore.read(bindingIdentity);
               if (
                 !(denyToolCalls
@@ -843,8 +839,6 @@ export async function runCodexAppServerSideQuestion(
                 assertCurrent,
                 assertCurrentBinding,
               );
-              // A terminal answer may still be projecting after transport closure;
-              // native hook authority ends with the route, not that projection.
               if (nativeHookRelay) {
                 collector.route.signal.addEventListener("abort", nativeHookRelay.unregister, {
                   once: true,
@@ -872,7 +866,6 @@ export async function runCodexAppServerSideQuestion(
               } catch (error) {
                 policyWriteUncertain =
                   error instanceof CodexThreadPolicyHandoffError && error.outcome === "unknown";
-                // A child already exists: selection recovery cannot repeat this callback.
                 throw error instanceof CodexThreadPolicyHandoffError
                   ? error
                   : new CodexThreadPolicyHandoffError("not-written", error);
@@ -946,7 +939,6 @@ export async function runCodexAppServerSideQuestion(
           )
           .catch((error: unknown) => {
             if (isCodexAppServerIndeterminateRequestCancellationError(error)) {
-              // Codex serializes an empty-id startup interrupt after this written turn/start.
               turnId = "";
             }
             throw error;
@@ -1011,13 +1003,11 @@ export async function runCodexAppServerSideQuestion(
       primaryFailure = { error };
       throw error;
     } finally {
-      // Cleanup aborts are ownership teardown, not a terminal run outcome.
       nativeToolRunWasAbortedBeforeCleanup = runAbortController.signal.aborted;
       params.opts?.abortSignal?.removeEventListener("abort", abortFromUpstream);
       if (!runAbortController.signal.aborted) {
         runAbortController.abort("codex_side_question_finished");
       }
-      // Join dispatched side tools before releasing their native subscription.
       await Promise.allSettled(activeDynamicToolCalls);
       await cleanupCodexSideQuestion(childClient ?? client, {
         threadId: childThreadId,

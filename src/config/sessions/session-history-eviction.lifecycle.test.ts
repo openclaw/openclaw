@@ -2,15 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { withSqliteReaderOwner } from "../../infra/sqlite-reader-lifecycle.js";
 import * as queue from "../../shared/store-writer-queue.js";
@@ -78,10 +75,9 @@ describe("SQLite post-commit history maintenance", () => {
       const replacementBytes = fs.readFileSync(replacementPath);
       owner.walMaintenance.checkpoint();
       if (boundary === "initial measurement") {
-        // No retained native handle may independently refuse the replacement first.
         await closeOpenClawAgentDatabaseByPathAsync(owner.path);
       }
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const publish = archivePublication.publishSessionStateArchivesInWorker;
       const pause = async <T>(value: T) => {
@@ -105,10 +101,7 @@ describe("SQLite post-commit history maintenance", () => {
       const heldPath = `${owner.path}.held`;
       let replaced = false;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, sweep, `History skipped ${boundary}`),
-          signal,
-        );
+        await entered.waitBefore(sweep, `History skipped ${boundary}`, signal);
         fs.renameSync(owner.path, heldPath);
         fs.renameSync(replacementPath, owner.path);
         replaced = true;
@@ -149,7 +142,6 @@ describe("SQLite post-commit history maintenance", () => {
       for (const name of ["target", "unrelated"]) {
         await historical(name, "retained history".repeat(4096));
       }
-      // Join setup's full sweep chain before pressure; only this lifecycle attempt may force it.
       await joinSessionHistoryBudgetSweeps(queueSpy);
       queueSpy.mockClear();
       const archive = path.join(tempDir, "retained.jsonl.deleted.2026-01-01T00-00-00.000Z");
@@ -208,7 +200,6 @@ describe("SQLite post-commit history maintenance", () => {
                 ...scoped,
                 buildNextEntry: () => {
                   assertActive();
-                  // Keep the replacement live; age retention would protect its history windows.
                   return { sessionId: "target-next", updatedAt: Date.now() };
                 },
                 afterEntryMutation: () => {
@@ -234,8 +225,6 @@ describe("SQLite post-commit history maintenance", () => {
         const swept: Promise<unknown>[] = [];
         await joinSessionHistoryBudgetSweeps(queueSpy, swept);
         expect.soft(checkpoint.mock.calls.length > 0).toBe(committed);
-        // Detailed checkpoint diagnostics and warning deduplication live in
-        // session-history-wal-budget.test.ts; this suite owns lifecycle ordering.
         expect(await Promise.all(swept)).toEqual(
           committed
             ? [
@@ -250,7 +239,6 @@ describe("SQLite post-commit history maintenance", () => {
         );
         expect([fs.existsSync(archive), sessionExists("unrelated-old")]).toEqual([true, true]);
         if (phase === "complete") {
-          // The requested deletion is committed even while unrelated pressure cleanup is deferred.
           expect([sessionExists("target-old"), sessionExists("target-live")]).toEqual([
             false,
             false,

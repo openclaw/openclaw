@@ -29,7 +29,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   cleanupTempDirs(roots);
 });
-// The runner exists for systemd and launchd user services; its fixtures use POSIX shells and links.
 const posix = it.runIf(process.platform !== "win32");
 
 function sh(cwd: string, script: string) {
@@ -41,12 +40,6 @@ function sh(cwd: string, script: string) {
 const GUI = "gui/501";
 const LAUNCHD_LABEL = "ai.openclaw.update-recovery";
 
-/**
- * A checkout on `main` one commit behind its upstream, and the target that the early updater
- * built as the release worktree `state/git-install/releases/r1/build` beside its legacy link.
- * Git runs for real, under a path with `$` in it; the service manager, pnpm and the service are
- * scripted. `supervisor` picks a Linux systemd user unit or a macOS LaunchAgent.
- */
 function install(supervisor: "systemd" | "launchd" = "systemd") {
   const base = makeTempDir(roots, "openclaw-early-$recovery-");
   const [before, target] = sh(
@@ -60,7 +53,6 @@ function install(supervisor: "systemd" | "launchd" = "systemd") {
   ).split("\n") as [string, string];
   const [checkout, stateDir, cli] = ["co", "state", "bin/openclaw"].map((p) => path.join(base, p));
   fs.writeFileSync(path.join(checkout!, "dist", "build-info.json"), `{"commit":"${before}"}`);
-  // A pnpm command shim names its target on its last line.
   const shim = (sha: string, to?: string) =>
     `#!/bin/sh\necho "OpenClaw 1 (${sha.slice(0, 7)})"\n${to ? `# cmd-shim-target=../${to}/openclaw.mjs` : ""}`;
   fs.writeFileSync(cli!, shim(before, "co"), { mode: 0o755 });
@@ -122,6 +114,7 @@ function install(supervisor: "systemd" | "launchd" = "systemd") {
 
 posix("keeps the built release and starts the runner as a transient user service", async () => {
   const fx = install();
+  fx.deps.env.XDG_CONFIG_HOME = "relative-config";
   const result = await startEarlyGitReleaseRecovery(fx.change, fx.deps);
 
   const job = {
@@ -135,7 +128,6 @@ posix("keeps the built release and starts the runner as a transient user service
   const argv = fx.calls.find(([command]) => command === "systemd-run")!;
   const stateDir = `--setenv=OPENCLAW_STATE_DIR=${fx.change.stateDir}`;
   expect(argv).toEqual(expect.arrayContaining(["--property=Restart=on-abnormal", stateDir]));
-  // systemd turns `$$` back into `$` when it expands the command line.
   const [worker, flag, json] = argv.slice(-3).map((arg) => arg.replaceAll("$$", "$"));
   expect(worker).toBe(path.join(release, "dist", "infra", "update-migrated-finalize.worker.js"));
   const plan = { ...JSON.parse(json!), flag };
@@ -148,11 +140,9 @@ posix("keeps the built release and starts the runner as a transient user service
 
 posix("starts the runner as a separate launchd job beside a LaunchAgent Gateway", async () => {
   const fx = install("launchd");
-  // The LaunchAgent's environment file is part of its definition; a missing wrapper is not.
   const envFile = path.join(fx.change.stateDir, "service-env", "ai.openclaw.gateway.env");
   fs.mkdirSync(path.dirname(envFile), { recursive: true });
   fs.writeFileSync(envFile, "OPENCLAW_STATE_DIR=x\n");
-  // A custom LaunchAgent label selects the Gateway the runner's install rewrites.
   fx.deps.env.OPENCLAW_LAUNCHD_LABEL = "ai.openclaw.gateway";
   const result = await startEarlyGitReleaseRecovery(fx.change, fx.deps);
 
@@ -163,7 +153,6 @@ posix("starts the runner as a separate launchd job beside a LaunchAgent Gateway"
   const plistPath = path.join(path.dirname(release), `${LAUNCHD_LABEL}.plist`);
   expect(fx.calls).toContainEqual(["launchctl", "bootstrap", GUI, plistPath]);
   const plist = fs.readFileSync(plistPath, "utf8");
-  // Restarted only after a crash, like systemd's Restart=on-abnormal; no `$` escaping here.
   expect(plist).toContain("<key>KeepAlive</key><dict><key>Crashed</key><true/></dict>");
   const json = /<string>(\{.*\})<\/string><\/array>/u.exec(plist)?.[1] ?? "";
   const plan = JSON.parse(json.replaceAll("&quot;", '"').replaceAll("&amp;", "&")) as RecoveryPlan;
@@ -172,8 +161,6 @@ posix("starts the runner as a separate launchd job beside a LaunchAgent Gateway"
   expect(plist).toContain(`<key>StandardOutPath</key><string>${plan.log}</string>`);
   expect(plist).toContain("<key>OPENCLAW_LAUNCHD_LABEL</key><string>ai.openclaw.gateway</string>");
   expect(plan.definitionFiles).toEqual([fx.service.sourcePath, envFile]);
-  // The early updater prints the check's output with the state directory redacted; a state
-  // directory outside $HOME is named through the variable.
   expect(result.started && result.job.log).toBe(
     'tail -f "${OPENCLAW_STATE_DIR}/logs/update-recovery.log"',
   );
@@ -205,7 +192,6 @@ const refusals: Array<[string, (fx: Fx) => unknown, ("systemd" | "launchd")?]> =
   ["launchctl bootstrap failed", (fx) => (fx.state.bootstrap = 5), "launchd"],
   ["pnpm is not on PATH", (fx) => (fx.state.pnpm = 1)],
   ["updater process could not be identified", (fx) => (fx.deps.findDriver = () => undefined)],
-  // A worktree nested in the checkout, and a linked one the command on PATH runs.
   [`service ${other}`, (fx) => (fx.service.entry = `${fx.checkout}/${git(fx, NESTED)}`)],
   [
     `PATH ${other}`,
@@ -250,7 +236,6 @@ posix("starts nothing while another recovery runs or another check is starting o
     }
     return run(argv, options);
   };
-  // A dead check's lock is taken over. An unset state directory stays out of the service.
   publish(fx, "99999999 1");
   delete fx.deps.env.OPENCLAW_STATE_DIR;
   const first = startEarlyGitReleaseRecovery(fx.change, fx.deps);
@@ -264,7 +249,6 @@ posix("starts nothing while another recovery runs or another check is starting o
   };
   expect(await startEarlyGitReleaseRecovery(second, fx.deps)).toEqual(running);
   expect(fs.existsSync(second.root)).toBe(true);
-  // A lock that is no longer this check's stays with its holder.
   fs.writeFileSync(path.join(fx.prefix, ".recovery-start", "owner"), LIVE);
   gate.resolve();
   expect(await first).toMatchObject({ started: true });
@@ -288,13 +272,11 @@ posix("moves a dead check's lock once, whichever check sees it first", async () 
   const [lock, rename] = [path.join(fx.prefix, ".recovery-start"), fs.renameSync];
   publish(fx, "99999999 1");
   vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-    // Another check that saw the same dead lock moves it and publishes its own first.
     if (from === lock && fs.readFileSync(path.join(lock, "owner"), "utf8") !== LIVE) {
       rename(lock, `${lock}.stale-99999999-1`);
       publish(fx, LIVE);
     }
     rename(from, to);
-    // A third check takes the lock path whenever it is free (a rename-back would lose to it).
     if (from === lock && !fs.existsSync(lock)) {
       publish(fx, "1 third");
     }
@@ -306,27 +288,18 @@ posix("moves a dead check's lock once, whichever check sees it first", async () 
   expect(locks.toSorted()).toEqual([".recovery-start", ".recovery-start.stale-99999999-1"]);
 });
 
-/** The runner's world: a hand-edited service definition, the kept release, the early layout's
- * link, and a scripted service manager. */
 type Opts = {
   fail?: Record<string, number>;
   resumed?: boolean;
   restarts?: number;
   migrates?: boolean;
   past?: boolean;
-  /** How long the release takes to stop. */
   stopMs?: number;
   supervisor?: "systemd" | "launchd";
-  /** The state directory the runner's own environment resolves. */
   stateDir?: string;
-  /** The release's install writes and restarts a definition that names another entry, or
-   * rewrites only the definition's environment file. */
   elsewhere?: "unit" | "env";
-  /** The install of this build writes its definition, then fails before the manager restarts. */
   publishOnly?: "release" | "checkout";
-  /** A new store appears while the runner waits, before any switch. */
   newStore?: boolean;
-  /** Resumed after the checkout's definition was published, before the manager restarted it. */
   finalPublished?: boolean;
 };
 function runner(opts: Opts) {
@@ -352,11 +325,9 @@ function runner(opts: Opts) {
   sh(checkout, opts.past ? `${commit} c` : resumed ? "true" : "git reset -q --hard @~1");
   const planned = { state: 40, agents: { "/a": 1, "/b": 1 } };
   const migrated = { state: 41, agents: { "/a": 2, "/b": 2 } };
-  // The early updater's link names the release that serves the previous build.
   const legacy = path.join(prefix, "lib", "node_modules", "openclaw");
   fs.mkdirSync(path.dirname(legacy), { recursive: true });
   fs.symlinkSync("../../releases/old", legacy);
-  // A second artifact of the definition (a LaunchAgent's environment file) no install changes.
   const envFile = path.join(base, "gateway.env");
   fs.writeFileSync(envFile, "A=1\n", { mode: 0o600 });
   const where = { checkout, release, prefix, serviceFile, unit: "u", branch: "main", target };
@@ -387,10 +358,8 @@ function runner(opts: Opts) {
     (opts.migrates && restarts > 2) || (resumed && opts.past && !opts.stopMs) || opts.finalPublished
       ? migrated
       : planned;
-  // A resumed runner can find the release still migrating; it holds state until ready.
   let [migrating, alive, running, enabled, failed] = [resumed, 2, true, false, false];
   let loaded = true;
-  // What the manager loaded and the process it runs, as `systemctl show` / `launchctl print`.
   let [loadedDef, pid] = [
     opts.finalPublished ? unit(release) : fs.readFileSync(serviceFile, "utf8"),
     100,
@@ -422,7 +391,6 @@ function runner(opts: Opts) {
       return { code: 1, output: "bootstrap failed" };
     }
     if (name.endsWith("gateway install") && !fail[name]) {
-      // While the early link exists, the install binds the service to that updater's launcher.
       const linked = fs.lstatSync(legacy, { throwIfNoEntry: false });
       const bound = linked || opts.elsewhere === "unit" ? `${prefix}/launcher` : cli;
       if (opts.elsewhere === "env") {
@@ -432,13 +400,11 @@ function runner(opts: Opts) {
       }
       [running, enabled, loaded] = [true, true, true];
       startedFrom();
-      // A release that crashes part-way through its boot migration, until its unit fails.
       if (opts.migrates && cli === release) {
         [schema, running, failed] = [migrated, false, true];
       }
     }
     const verb = words[1];
-    // launchctl names a job `gui/<uid>/<label>`, or bootstraps it from its plist.
     const subject =
       supervisor === "systemd"
         ? words[2]
@@ -447,12 +413,10 @@ function runner(opts: Opts) {
           : argv[2]?.split("/").at(-1);
     const gatewayVerb =
       subject === "openclaw-gateway.service" || subject === "ai.openclaw.gateway" ? verb : "";
-    // Killed at the client's timeout while the release still works; it commits a migration later.
     const stopping = gatewayVerb === "stop" || gatewayVerb === "bootout";
     if (stopping && (options?.timeoutMs ?? 120_000) < (opts.stopMs ?? 0)) {
       return { code: null, output: "" };
     }
-    // The release commits one store's migration and exits while it stops.
     schema = stopping && opts.stopMs ? { ...planned, agents: { "/a": 1, "/b": 2 } } : schema;
     if (supervisor === "launchd") {
       if (stopping) {
@@ -480,7 +444,6 @@ function runner(opts: Opts) {
       MainPID: running ? String(pid) : "0",
     };
     const output = facts[(shown ?? "") as keyof typeof facts] ?? "";
-    // A failed unit starts again only after `reset-failed` (systemd refuses a start-limit hit).
     failed = gatewayVerb === "reset-failed" || gatewayVerb === "stop" ? false : failed;
     if (gatewayVerb === "start" && !failed) {
       startedFrom();
@@ -494,7 +457,6 @@ function runner(opts: Opts) {
     log: (line) => void logs.push(line),
     driverAlive: () => calls.push("driver alive") > 0 && alive-- > 0,
     restarts: async () => restarts,
-    // Another state directory holds other stores, or none.
     schema: () =>
       opts.stateDir
         ? null
@@ -503,7 +465,6 @@ function runner(opts: Opts) {
           : schema,
     service: gatewayServiceControl(full, run),
     stateDir: () => opts.stateDir ?? stateDir,
-    // The migrating Gateway holds the state's maintenance lock.
     hold: async () =>
       migrating
         ? Promise.reject(new Error("maintenance"))
@@ -516,7 +477,6 @@ function runner(opts: Opts) {
       if (role === "release" && !fail["release ready"]) {
         [migrating, schema] = [false, migrated];
       }
-      // The previous build refuses migrated data.
       return !fail[`${role} ready`] && !(role === "original" && schema === migrated);
     },
     record: async (outcome) => void (records.push(outcome), calls.push("record")),
@@ -634,30 +594,22 @@ it.each([...runs, ...launchdRuns])("%s", async (_name, opts, serves, reason, sai
   const done = serves === "checkout";
   expect(await recovery.runEarlyGitReleaseRecovery(fx.plan, fx.deps)).toBe(done);
   expect(fx.serves()).toBe(serves);
-  // Nothing moves before the updater that started the runner has exited.
   const merged = fx.calls.indexOf(MERGE);
   expect(merged === -1 || merged > fx.calls.lastIndexOf("driver alive")).toBe(true);
-  // Recorded only once state migrated, and always with a command that finishes the update.
   const recorded = fx.records.map((r) => [r.reason, r.nextAction?.includes("--force")]);
   expect(recorded).toEqual(reason ? [[`early-release-recovery-${reason}`, true]] : []);
-  // The release stays while the service may start it, and until the previous build serves.
   const previousServes = serves === "original" && !opts.fail?.[OLD];
   expect(fs.existsSync(fx.release)).toBe(serves !== "checkout" && !previousServes);
   const copy = `${fx.plan.serviceFile}.before-update-recovery`;
   const kept = fs.existsSync(copy) && fs.readFileSync(copy, "utf8");
   expect(kept).toBe(serves !== "original" && fx.original);
-  // The early link is back only with the previous build: its launcher cannot open migrated data,
-  // and `gateway install --force` binds the service to it while it exists.
   expect(fx.link()).toBe(serves === "original");
-  // Done means the manager runs the rebuilt checkout, not only that its definition names it.
   if (done) {
     expect(fx.runs()).toBe("checkout");
   }
   const timing = opts.resumed ? {} : { downtimeMs: expect.any(Number) };
   expect(fx.finished).toEqual(done ? [{ runId: "run-1", ...timing }] : []);
-  // A Gateway runs at the end, and a disabled autostart ends disabled.
   expect(fx.state()).toEqual({ running: true, enabled: false });
-  // Recorded before the Gateway starts again on the state the runner opened to record.
   const started = Math.max(
     fx.calls.lastIndexOf("systemctl start openclaw-gateway.service"),
     fx.calls.lastIndexOf("launchctl bootstrap"),
@@ -676,7 +628,6 @@ it("gives up on a slow crash loop at the unit's restart allowance, not on a long
       const facts = { StartLimitBurst: "10", NRestarts: String(restarts()), ActiveState: "active" };
       return { code: 0, output: facts[argv[3]?.slice(11) as keyof typeof facts] ?? "" };
     };
-    // Each probe takes 5 s; the migration is done after 15 minutes.
     const probe = async () => (clock += 5000) >= 15 * 60_000;
     const { plan } = runner({});
     const deps = { now: () => clock, log: () => {} };
@@ -717,7 +668,6 @@ it.each([
     fx.plan.plannedAt = Date.parse("2026-11-24T00:00:00Z");
     const lock = path.join(fx.plan.checkout, ".artifacts", "dist-artifacts.lock");
     fs.mkdirSync(lock, { recursive: true });
-    // A PID above the kernel's maximum is never alive.
     const owner = { pid: 99999999, startedAt: new Date(fx.plan.plannedAt - ageMs).toISOString() };
     fs.writeFileSync(path.join(lock, "owner.json"), JSON.stringify(owner));
     await recovery.runEarlyGitReleaseRecovery(fx.plan, fx.deps);
@@ -737,7 +687,6 @@ posix("finishes the held run before its runner releases custody", async () => {
     mkdir .removing-r-1 releases/.removing-r-2 .recovery-start.stale-1-2 && echo '{"attempts":1}' > releases/.trial
     rm lib/node_modules/openclaw && ln -s ../../releases/git-old lib/node_modules/openclaw`,
   );
-  // The real store: the Gateway-started update the early updater failed, then the held run.
   const api = await createUpdateRunAsync({ trigger: "api" });
   await finishUpdateRunAsync(api.runId, { status: "failed", reason: "check-failed" });
   const deps = { ...recovery.defaultRunnerDeps(fx.plan), processes: () => [] };

@@ -97,7 +97,7 @@ it("issues a stream session from the current runtime registration", async () => 
   const { providerCallId, ...callDetails } = call;
   expect(proof.streamSessionIssuer).toHaveBeenCalledExactlyOnceWith({
     providerName: "twilio",
-    callId,
+    callId: providerCallId,
     ...callDetails,
   });
   expect(proof.respond).toHaveBeenCalledExactlyOnceWith(true, {

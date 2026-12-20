@@ -1,15 +1,3 @@
-/**
- * Synthetic rollup publication through the real refresh lock and agent writer.
- * node --import ./scripts/tsx.mjs scripts/perf/usage-rollup-write-measure.ts \
- *   --root .local/rollup-fixture --prepare --sessions 20000
- * Repeat without --prepare; alternate --revision BASE and the working tree, five
- * pairs plus A/A controls. Timing, allocation, plans and CPU profiles are separate
- * passes. Seeding, encoding, admission, warmup and output hashing are not timed.
- * Acceptance: byte-identical rows after every scenario; no table scans; lower
- * writer hold and CPU beyond A/A spread, with allocation regressions reported.
- * This measures the storage owner on a synthetic cache, not whole-Gateway latency
- * or filesystem behavior on a production host. Never point it at an existing store.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -50,7 +38,7 @@ assert(batch * 7 < sessions);
 const root = path.resolve(values.root);
 const manifest = path.join(root, "rollup-fixture.json");
 if (values.prepare) {
-  mkdirSync(root); // Refuse existing directories, including real stores.
+  mkdirSync(root);
   writeFileSync(manifest, JSON.stringify({ sessions, months }));
 }
 assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), { sessions, months });
@@ -154,7 +142,6 @@ if (values.prepare) {
     JSON.stringify(db.prepare("SELECT * FROM sqlite_stat1 WHERE tbl='cache_entries'").all()),
   );
 }
-// Restore the measured statistics before the worker opens, without reseeding data.
 db.exec("DELETE FROM sqlite_stat1 WHERE tbl='cache_entries'");
 if (values.stats === "fresh") {
   db.exec("ANALYZE cache_entries");
@@ -169,7 +156,6 @@ if (values.stats === "stale") {
   }
 }
 db.exec("ANALYZE sqlite_schema");
-// Give every run the same post-refresh starting rows, including the first run.
 const reset = db.prepare(`INSERT INTO cache_entries(scope,key,value_json,blob,expires_at,updated_at)
   VALUES(?,?,?,?,NULL,2) ON CONFLICT(scope,key) DO UPDATE SET
   value_json=excluded.value_json,blob=excluded.blob,expires_at=NULL,updated_at=2`);
@@ -225,7 +211,6 @@ try {
     }));
     for (let sample = -1; sample < samples; sample++) {
       if (scenario === "remove") {
-        // Every sample must delete real rows, not just probe last sample's missing keys.
         const month = encoded.partitions[0]!;
         db.exec("BEGIN");
         for (const row of rows) {
@@ -244,7 +229,6 @@ try {
         JSON.stringify({ scenario, sample, elapsedMs, cpuMs: (used.user + used.system) / 1000 }),
       );
     }
-    // Hash all rows at closeout; per-scenario hashes include every selected row.
     const digest = createHash("sha256");
     const query =
       scenario === "remove"

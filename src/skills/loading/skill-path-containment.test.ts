@@ -17,7 +17,7 @@ import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 vi.mock("./plugin-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-skills.js")>()),
   resolvePluginSkillRoots: () => [],
-  resolvePluginAgentSkillsDirs: () => ["workshop-skills"],
+  resolvePluginAgentSkillsDirs: () => [{ dirName: "workshop-skills", pluginId: "skill-workshop" }],
 }));
 
 const skill = (dir: string, name = path.basename(dir), description = name, body?: string) =>
@@ -237,7 +237,6 @@ describe.runIf(process.platform !== "win32")("symlink containment", () => {
     const pluginRoot = await newDir();
     await skill(path.join(pluginRoot, "canvas"), "canvas", "Canvas");
     await link(path.join(pluginRoot, "canvas"), path.join(stateDir, "plugin-skills", "canvas"));
-    // Like macOS /tmp -> /private/tmp: an alias above the generated links, unrelated to the plugin.
     const alias = await link(stateDir, path.join(await newDir(), "state-alias"));
     const warn = captureWarningLogger();
 

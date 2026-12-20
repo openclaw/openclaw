@@ -19,11 +19,7 @@ import type {
 import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
 
-// Write-application receipts travel with config candidates until one settles them.
-
 export function isConfigReloadSuperseded(error: unknown): boolean {
-  // Only completed rollback preserves the direct cause. Cleanup failures and
-  // published replacements must settle instead of transferring the write.
   const cause =
     error instanceof PluginRuntimeApplicationError && !error.details.committed
       ? error.cause
@@ -47,7 +43,6 @@ function readStackFrames(error: unknown): string {
   return firstFrame < 0 || !stack ? "" : stack.slice(firstFrame);
 }
 
-/** Keeps the established first line and adds where the failure was raised and what caused it. */
 export function formatConfigReloadFailure(error: unknown): string {
   const cause = readErrorCause(error);
   const causeText =
@@ -72,7 +67,6 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
-/** Settle saved-write receipts without keeping their requesting turns alive. */
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
@@ -110,9 +104,7 @@ export function reportConfigReloadFailure(params: {
         onIdle();
       }
     },
-    () => {
-      // Cancellation ends this observation, not the serving plugin's work.
-    },
+    () => {},
   );
   log.info(
     `config reload deferred: ${String(error)}; retrying automatically after admitted work and cleanup settle`,
@@ -148,7 +140,6 @@ export function settleCandidateApplications(
   status: RuntimeConfigWriteApplicationStatus,
 ) {
   for (const application of candidateApplications(candidate)) {
-    // A canonical reread may already contain an external writer's replacement.
     application.settle(
       status === "applied" &&
         candidate &&

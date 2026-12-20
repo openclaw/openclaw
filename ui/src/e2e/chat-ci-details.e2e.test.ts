@@ -527,7 +527,6 @@ suite.define(() => {
         await menu.locator('.chat-ci__status[data-state="running"] .btn__spinner').count(),
       ).toBeGreaterThan(0);
     }
-    // Step text can appear before Floating UI finishes positioning the expanded popup.
     await expect
       .poll(() =>
         menu.evaluate((element) => {
@@ -549,7 +548,6 @@ suite.define(() => {
     const linuxJob = menu.locator('.chat-ci__job[data-check-id="11"]');
     const jobLink = linuxJob.locator(".chat-ci__job-link");
     await jobLink.click({ trial: true });
-    // Focus inside the active page so Escape exercises the nested menu owner.
     await jobLink.focus();
     await polledCount(page.locator("openclaw-tooltip[open]")).toBe(0);
     if (mobile) {

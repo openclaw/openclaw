@@ -75,9 +75,6 @@ vi.mock("../../gateway/local-http-probe.js", async (importOriginal) => {
           if (params.pathname === "/startupz") {
             return requestStartupProbe(params);
           }
-          // Only intercept readiness endpoints when a test provides an explicit
-          // implementation; otherwise fall through to the real loopback transport
-          // so existing real-HTTP readiness tests keep exercising real sockets.
           if (
             (params.pathname === "/healthz" || params.pathname === "/readyz") &&
             requestReadinessProbe.getMockImplementation() !== undefined
@@ -305,8 +302,6 @@ export function resetRestartHealthMocks() {
   requestReadinessProbe.mockReset();
   monotonicClock.nowMs = 0;
   vi.spyOn(performance, "now").mockImplementation(() => monotonicClock.nowMs);
-  // These transport-mocked lifecycle tests spoof OS state; they must not load
-  // native credential storage under a platform different from the running host.
   readBestEffortConfig.mockReset().mockResolvedValue({ gateway: { auth: { mode: "none" } } });
   createConfigIO.mockReset().mockReturnValue({
     readBestEffortConfig: () => readBestEffortConfig(),

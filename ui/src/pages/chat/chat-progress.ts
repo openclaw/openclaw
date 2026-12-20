@@ -4,6 +4,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -20,7 +21,10 @@ const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
 export function isContextCompactionMessage(message: unknown): boolean {
   const record = asRecord(message);
-  return record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE;
+  return (
+    asRecord(record?.["__openclaw"])?.kind === "compaction" ||
+    (record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE)
+  );
 }
 
 export function matchesCompactionOperation(message: unknown, status: CompactionStatus): boolean {
@@ -29,7 +33,7 @@ export function matchesCompactionOperation(message: unknown, status: CompactionS
     status.runId &&
     marker?.runId === status.runId &&
     (!status.itemId || marker.itemId === status.itemId) &&
-    (marker.kind === "compaction" || isContextCompactionMessage(message)),
+    isContextCompactionMessage(message),
   );
 }
 
@@ -47,8 +51,6 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-// Retain presentation timing only within the transcript cache's session window.
-// Evicted sessions reconstruct timing from available activity and observe idle anew.
 const workingProgressBySession = new Map<string, WorkingProgress>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
@@ -68,10 +70,10 @@ export function buildGuardianNoticeItem(
   }
   if (notice.source === "system") {
     return {
-      ...item,
-      icon: "cpu",
-      label: t("common.system"),
-      text: notice.message ?? "",
+      kind: "notice",
+      key: notice.key,
+      timestamp: notice.timestamp,
+      ...readNoticeContent().liveNotice(notice.message ?? ""),
     };
   }
   if (notice.kind === "approved") {
@@ -174,7 +176,6 @@ export function buildResetDividerItem(
 }
 
 function queuedSendStarted(item: ChatQueueItem): boolean {
-  // Submitting offline records timing without attempting delivery.
   return (
     (item.sendAttempts ?? 0) > 0 ||
     (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number")
@@ -193,7 +194,6 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 }
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
-  // Page-local submit timing is not persisted; durable attempts keep restored prompts visible.
   return (
     queuedSendStarted(item) &&
     (item.sendState === "waiting-model" ||
@@ -237,8 +237,6 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  // A submitted send owns the acknowledgment gap; delayed activity from an
-  // earlier run must not claim it. Future queued sends remain a fallback.
   const submittedRunId =
     queuedProgress?.sendState === "submitting" || queuedProgress?.sendState === "sending"
       ? queuedRunId
@@ -250,9 +248,7 @@ export function resolveWorkingProgress(
   const candidates = [
     compatibleCached?.startedAt,
     streamStartedAt,
-    // Recovery rows cannot identify work, but matching durable timing survives reconnects.
     ...visibleSends
-      // The startup owner supplies attempt timing separately from the original prompt time.
       .filter(
         (item) =>
           item.id !== placementTurnId || streamStartedAt === null || isQueuedSendInlineState(item),
@@ -262,7 +258,6 @@ export function resolveWorkingProgress(
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
           : item === queuedProgress,
       )
-      // Send performance fields use performance.now(); the elapsed timer renders against Date.now().
       .map((item) => item.createdAt),
     ...currentSegments
       .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
@@ -297,7 +292,6 @@ export function resetWorkingProgress(): void {
   anonymousWorkingProgressId = 0;
 }
 
-/** Output tokens across the runs of one answer; null unless every run has reported. */
 export function sumRunOutputTokens(
   usageByRun: ReadonlyMap<string, RunOutputUsage> | undefined,
   runIds: readonly string[],

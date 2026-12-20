@@ -3,7 +3,6 @@ import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/sess
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 
-/** Resolves the durable requester owner for legacy rows that predate requesterAgentId. */
 export function resolveSubagentRequesterAgentId(
   cfg: OpenClawConfig,
   entry: { requesterSessionKey: string; requesterAgentId?: string },

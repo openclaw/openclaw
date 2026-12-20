@@ -101,7 +101,6 @@ export function createUpdatesViewDom() {
         ?.closest<HTMLElement>(".settings-row"),
       `Missing settings row: ${title}`,
     );
-  /** The timeline's first event: the current state and its actions. */
   const now = () =>
     expectDefined(
       view.container.querySelector<HTMLElement>(".updates-timeline > .updates-event"),

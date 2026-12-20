@@ -1,4 +1,3 @@
-// Tests node process runner lifecycle and captured output.
 import { spawnSync as realSpawnSync, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fsSync from "node:fs";
@@ -90,7 +89,6 @@ describe("run-node script", () => {
       spawn,
       runRuntimePostBuild: skipRuntimePostBuild,
     });
-    // Lifecycle listeners attach in the spawn call stack, after async build/postbuild work.
     await Promise.race([childSpawned, outcome]);
     try {
       expect(child.listenerCount("exit")).toBe(1);
@@ -155,8 +153,6 @@ describe("run-node script", () => {
           "status",
         ],
       ]);
-      // The canonical profile owns metadata and both stamps; the local runner
-      // only invokes postbuild directly on its separate metadata-only path.
       expect(runRuntimePostBuild).not.toHaveBeenCalled();
       expect(fsSync.existsSync(lockDir)).toBe(false);
       expect(fakeProcess.listenerCount("exit")).toBe(0);
@@ -663,7 +659,6 @@ describe("run-node script", () => {
         OPENCLAW_VITEST_RUNTIME: "node",
       };
       await fs.writeFile(resolvePath(tmp, ROOT_SRC), "export const value = 2;\n");
-      // The first launcher's build signed these dirty inputs.
       writeBuildStamp({ cwd: tmp, inputSignature: resolveRunNodeInputSignature(deps, "build") });
       writeRuntimePostBuildStamp({
         cwd: tmp,

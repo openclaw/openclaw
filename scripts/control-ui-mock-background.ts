@@ -7,7 +7,6 @@ import type {
 import { BUILTIN_THEMES, type ThemeDescriptor } from "../packages/gateway-protocol/src/theme.ts";
 import type { ControlUiMockGateway } from "../ui/src/test-helpers/control-ui-e2e.ts";
 
-/** Page-lifetime mock data only; rendering and all Appearance controls are the real UI. */
 function installBackgroundMock(themes: readonly ThemeDescriptor[]): void {
   const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
     .openclawControlUiE2eGateway;
@@ -150,7 +149,6 @@ function installBackgroundMock(themes: readonly ThemeDescriptor[]): void {
   });
   gateway.setRequestHandler("users.background.upload", ({ params, respond }) => {
     const input = params as UsersBackgroundUploadParams;
-    // Browser JPEG conversion is a fixture, not proof of server-side normalization.
     void createImageBitmap(jpeg(input.imageBase64))
       .then((bitmap) => {
         const previous = preference();

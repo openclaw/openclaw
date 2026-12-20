@@ -95,12 +95,10 @@ describe("matrix reply and thread context", () => {
   );
 
   it.each(["reply", "thread"] as const)("truncates %s on a code-point boundary", async (kind) => {
-    // The truncation boundary bisects this surrogate pair.
     const body = `${"a".repeat(496)}😀bcd`;
     expect(body.length).toBe(501);
     const result = await resolveReplyBody(message(body), kind);
     expect(result).toBe(`${"a".repeat(496)}...`);
-    expect(result).not.toContain("\uD83D");
   });
 
   it.each(["reply", "thread"] as const)("handles media-only %s events", async (kind) => {
@@ -168,7 +166,6 @@ describe("matrix reply and thread context", () => {
 
       await resolveReplyContext("$event-256");
 
-      // Check the survivor before refetching the victim triggers another eviction.
       const survivor = kind === "reply" ? 0 : 1;
       const victim = 1 - survivor;
       expect(await resolveReplyContext(`$event-${survivor}`)).toBe(

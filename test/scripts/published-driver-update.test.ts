@@ -120,6 +120,7 @@ it("resolves the exact candidate through the extended-stable selector without a 
         status: "resolved",
         selector: "extended-stable",
         version,
+        nodeEngine: null,
         packageSpec: "openclaw@2026.10.33",
       });
       const manifest = await (await fetch(registryUrl + "/openclaw/2026.10.33")).json();
@@ -128,7 +129,6 @@ it("resolves the exact candidate through the extended-stable selector without a 
     },
   });
   expect(env).toEqual({ PATH: process.env.PATH });
-  // Check the listener directly: an injected HTTP proxy may answer 502 after shutdown.
   const listening = await new Promise<boolean>((resolve) => {
     const socket = connect(Number(new URL(registryUrl).port), "127.0.0.1");
     socket.once("connect", () => {

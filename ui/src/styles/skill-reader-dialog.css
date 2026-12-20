@@ -1,4 +1,3 @@
-/* A selected path can be longer than the dialog. Keep its label and source in the field column. */
 .skill-library-dialog .oc-dialog__body > .field {
   min-width: 0;
   overflow-wrap: anywhere;

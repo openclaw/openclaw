@@ -7,15 +7,21 @@ import type {
   ProviderFastModePolicyContext,
 } from "openclaw/plugin-sdk/provider-model-types";
 import {
+  isGoogleGemini25ThinkingBudgetModel,
   isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
+  isGoogleThinkingLevelModel,
 } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import {
   normalizeFastMode,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeAntigravityModelId, normalizeGoogleModelId } from "./model-id.js";
+import {
+  normalizeAntigravityModelId,
+  normalizeGoogleModelId,
+  stripGoogleProviderPrefix,
+} from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isGoogleGenerativeAiApi,
@@ -152,33 +158,41 @@ export function resolveGoogleThinkingProfile({
   modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
-  const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
-  if (reasoning === false && !isGemini3ThinkingModel) {
+  const effectiveThinkingLevelMap =
+    thinkingLevelMap ??
+    GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(stripGoogleProviderPrefix(normalizedModelId))
+      ?.thinkingLevelMap;
+  const isGeminiThinkingLevelModel = isGoogleThinkingLevelModel({
+    id: normalizedModelId,
+    thinkingLevelMap: effectiveThinkingLevelMap,
+  });
+  if (reasoning === false && !isGeminiThinkingLevelModel) {
     return undefined;
   }
 
-  // Gemini 3.1 Pro has no MINIMAL thinking level.
+  const isGemini25ThinkingBudgetModel = isGoogleGemini25ThinkingBudgetModel(normalizedModelId);
   const levels: ProviderThinkingProfile["levels"] = [
     { id: "off" },
     ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
     { id: "low" },
     { id: "medium" },
-    { id: "adaptive" },
+    ...(isGemini25ThinkingBudgetModel ? [{ id: "adaptive" as const }] : []),
     { id: "high" },
+    ...(isGeminiThinkingLevelModel && effectiveThinkingLevelMap?.xhigh === "xhigh"
+      ? [{ id: "xhigh" as const }]
+      : []),
   ];
 
-  // Only adopt the implicit Medium when the row offers it. Declining keeps the
-  // reply and standalone fallback rules when metadata disables reasoning or Medium.
   const requestedDefaultLevel =
     reasoning === true &&
     modelProfileDefaultThinkingLevel === "medium" &&
-    thinkingLevelMap?.medium !== null
+    effectiveThinkingLevelMap?.medium !== null
       ? modelProfileDefaultThinkingLevel
       : undefined;
   return {
     levels,
     ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
-    ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
+    ...(isGeminiThinkingLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
 
@@ -217,7 +231,6 @@ export function resolveGoogleFastModeSupport(
   if (normalizeLowercaseStringOrEmpty(ctx.provider) !== "google") {
     return false;
   }
-  // Plan (OAuth) requests drop service_tier (provider-hooks.ts), so Fast would do nothing there.
   if (ctx.authMode === "oauth") {
     return false;
   }

@@ -41,7 +41,6 @@ function makeFixture(version?: string) {
   };
   mkdirSync(binDir);
   if (version !== undefined) {
-    // The installer assigns executable permissions; ZIP modes are not part of this fixture.
     writeFileSync(
       archive,
       makeStoredZip({
@@ -107,7 +106,6 @@ describe.runIf(process.platform !== "win32")("native tool installers", () => {
     ["3.8.1", 1],
   ] as const)("installs the complete bundle and verifies version %s", (version, exitCode) => {
     const { file, stub, run, installed } = makeFixture(version);
-    // Substitute only the digest boundary; extraction, installation, and execution stay real.
     stub("shasum", [
       '[[ "$#" -eq 3 && "$1" == "-a" && "$2" == "256" ]]',
       'cmp "$3" "$TMPDIR/periphery.zip"',
