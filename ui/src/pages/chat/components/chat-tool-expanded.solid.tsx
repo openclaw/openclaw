@@ -9,7 +9,7 @@ import { TabPanel, Tabs } from "../../../components/solid/tabs.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import "../../../components/tooltip.ts";
-import { webSearchPreview } from "../../../lib/chat/source-previews.ts";
+import { vibeSearchPreview } from "../../../lib/chat/source-previews.ts";
 import type { DiffFilePaths } from "../../../lib/chat/tool-call-diff.ts";
 import { resolveToolCallView, type ToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import {
@@ -267,8 +267,8 @@ function prepareOutput(
       : outputDetails;
   const outcome = resolveToolCardOutcome(displayed, options.runActive);
   const search =
-    displayCard.name === "web_search" && outcome === "succeeded" && !unavailable
-      ? webSearchPreview(current)
+    current.name === "vibe.web_search" && outcome === "succeeded" && !unavailable
+      ? vibeSearchPreview(current.outputText)
       : undefined;
   return {
     text,
@@ -388,7 +388,7 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
   );
   const isError = () => output().isError;
   const outcome = () => output().outcome;
-  const detail = () => (output().search ? output().search?.provider : state().detail);
+  const detail = () => (output().search ? "Mistral Vibe" : state().detail);
   const sidebarAction = () => (
     <Show when={props.options.onOpenSidebar}>
       <openclaw-tooltip prop:content={t("chat.toolCards.openDetailsTooltip")}>
@@ -485,7 +485,7 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
             >
               {(search) => (
                 <div class="chat-tool-card__search">
-                  <Show when={search().answer}>{(answer) => <SearchAnswer text={answer()} />}</Show>
+                  <SearchAnswer text={search().answer} />
                   <ChatSourcePreviews sources={search().sources} />
                 </div>
               )}

@@ -872,64 +872,51 @@ it("opens the original execution receipt without repeating it in the expanded ch
   );
 });
 
-it("renders native and managed web answers with one query and inspectable raw output", async () => {
+it("labels Vibe web search and shows its answer and sources without changing the raw result", async () => {
   const args = { query: "penguin adaptations" };
-  const answer = "**Insulation**\n\n- Dense feathers";
-  const sources = [
-    { title: "Polar guide", url: "https://example.org/guide" },
-    { title: "Unsafe", url: "javascript:alert(1)" },
-  ];
-  for (const [name, outputText] of [
-    [
-      "vibe.web_search",
-      '<untrusted_web_content source="web_search">\n' +
-        JSON.stringify({ ...args, answer, sources }) +
-        "\n</untrusted_web_content>",
+  const result = {
+    ...args,
+    answer: "**Insulation**\n\n- Dense feathers",
+    sources: [
+      { title: "Polar guide", url: "https://example.org/guide" },
+      { title: "Unsafe", url: "javascript:alert(1)" },
     ],
-    [
-      "web_search",
-      JSON.stringify({
-        kind: "answer",
-        content: wrapWebContent(answer, "web_search"),
-        citations: sources,
-        externalContent: { source: "web_search", untrusted: true, wrapped: true },
-      }),
-    ],
-  ] as const) {
-    const card = await mountTool(name, { args, outputText, completed: true });
-    expect(card.textContent?.split(args.query)).toHaveLength(2);
-    expect(card.querySelector("strong")?.textContent).toBe("Insulation");
-    expect(card.querySelector("li")?.textContent).toBe("Dense feathers");
-    expect(card.textContent).not.toContain("Unsafe");
-    expect(card.textContent).not.toContain("untrusted_web_content");
-    getByRole(card, "button", { name: /Polar guide/ }).click();
-    await waitForSolid(() =>
-      expect(getByRole(document.body, "link", { name: "Open source" }).getAttribute("href")).toBe(
-        "https://example.org/guide",
-      ),
-    );
-    getByRole(document.body, "button", { name: "Close" }).click();
-    getByRole(card, "button", { name: "Raw details" }).click();
-    await waitForSolid(() => expect(card.textContent).toContain(outputText));
-  }
+  };
+  const outputText =
+    '<untrusted_web_content source="web_search">\n' +
+    JSON.stringify(result) +
+    "\n</untrusted_web_content>";
+  const card = await mountTool("vibe.web_search", { args, outputText, completed: true });
+  expect(textOf(card, ".chat-tool-row__title")).toBe("Searched the web for “penguin adaptations”");
+  expect(card.textContent).toContain("Mistral Vibe");
+  expect(card.textContent?.split(args.query)).toHaveLength(2);
+  expect(card.querySelector("strong")?.textContent).toBe("Insulation");
+  expect(card.querySelector("li")?.textContent).toBe("Dense feathers");
+  expect(card.textContent).not.toContain("Unsafe");
+  expect(card.textContent).not.toContain("untrusted_web_content");
+  getByRole(card, "button", { name: /Polar guide/ }).click();
+  await waitForSolid(() =>
+    expect(getByRole(document.body, "link", { name: "Open source" }).getAttribute("href")).toBe(
+      "https://example.org/guide",
+    ),
+  );
+  getByRole(document.body, "button", { name: "Close" }).click();
+  getByRole(card, "button", { name: "Raw details" }).click();
+  await waitForSolid(() => expect(card.textContent).toContain(outputText));
 });
 
-it("shows managed web result titles and domains but leaves incomplete frames as text", async () => {
-  const outputText = JSON.stringify({
-    kind: "results",
-    results: [
-      {
-        title: wrapWebContent("Field guide", "web_search"),
-        url: "https://example.org/birds",
-        snippet: "Emperor penguins",
-      },
-    ],
+it("limits the Vibe preview to complete native search results", async () => {
+  const managed = JSON.stringify({
+    kind: "answer",
+    content: wrapWebContent("Managed answer", "web_search"),
     externalContent: { source: "web_search", untrusted: true, wrapped: true },
   });
-  const card = await mountTool("web_search", { outputText, completed: true });
-  expect(getByRole(card, "button", { name: /Field guide/ }).textContent).toContain("example.org");
   const incomplete = '<untrusted_web_content source="web_search">\n{"answer":"Partial"}';
-  expect(
-    (await mountTool("vibe.web_search", { outputText: incomplete, completed: true })).textContent,
-  ).toContain(incomplete);
+  for (const [name, outputText] of [
+    ["web_search", managed],
+    ["vibe.web_search", incomplete],
+  ] as const) {
+    const card = await mountTool(name, { outputText, completed: true });
+    expect(card.textContent).toContain(outputText);
+  }
 });
