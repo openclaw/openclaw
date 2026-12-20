@@ -111,33 +111,34 @@ function prepareProviderApiKeyCandidates(params: ProviderApiKeyCandidatesParams)
   if (!store) {
     return { candidates };
   }
-  const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) =>
-    resolveAuthProfileOrder({ cfg: params.state.cfg, store, provider }),
-  );
-  const provider = candidate?.configuredProvider;
-  if (provider) {
-    const cfg = params.state.cfg;
-    const reference = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
-    if (reference.kind === "profile" || reference.kind === "profile-incompatible") {
-      // A saved profile ID is never a token. Usage endpoints need provider ownership
-      // even when two inference connections share a base URL.
-      candidates.length = 0;
-      const profileId = reference.profileId;
-      if (
-        reference.kind === "profile" &&
-        resolveAuthProfileEligibility({ cfg, provider, store, profileId }).eligible
-      ) {
-        // The binding can sit outside the rotation. Insert it first when healthy,
-        // or at its recovery time without disturbing the order of other accounts.
-        const unavailableUntil = (id: string) =>
-          resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
-        const until = unavailableUntil(profileId);
-        const index =
-          until > Date.now() ? profileIds.findIndex((id) => unavailableUntil(id) >= until) : 0;
-        profileIds.splice(index < 0 ? profileIds.length : index, 0, profileId);
-      }
-    }
+  const { cfg } = params.state;
+  const configured =
+    candidate?.configuredProvider && normalizeProviderId(candidate.configuredProvider);
+  const reference = configured
+    ? resolveProviderEntryApiKeyProfileReference({ cfg, provider: configured, store })
+    : undefined;
+  // A saved profile ID is never a token, including an incompatible binding.
+  if (reference?.kind === "profile" || reference?.kind === "profile-incompatible") {
+    candidates.length = 0;
   }
+  const profileIds = normalizeProviderIds(params.providerIds).flatMap((provider) => {
+    const order = resolveAuthProfileOrder({ cfg, store, provider });
+    if (reference?.kind !== "profile" || provider !== configured) {
+      return order;
+    }
+    const { profileId } = reference;
+    // Usage endpoints still require provider ownership when inference URLs match.
+    if (!resolveAuthProfileEligibility({ cfg, provider, store, profileId }).eligible) {
+      return order;
+    }
+    // Insert the binding within its provider, first when healthy or by recovery
+    // time when cooling. Different providers have independent rotations.
+    const unavailableUntil = (id: string) =>
+      resolveProfileUnusableUntil(readAuthProfileUsageStats(store, id) ?? {}) ?? 0;
+    const until = unavailableUntil(profileId);
+    const index = until > Date.now() ? order.findIndex((id) => unavailableUntil(id) >= until) : 0;
+    return order.toSpliced(index < 0 ? order.length : index, 0, profileId);
+  });
   return { candidates, store, profileIds: dedupeProfileIds(profileIds) };
 }
 

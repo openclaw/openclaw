@@ -362,6 +362,54 @@ describe("provider usage auth boundary", () => {
       );
     },
   );
+  it("keeps a cooling binding in its own provider rotation", async () => {
+    const first = "minimax:api";
+    const bound = "minimax-portal:manual";
+    const active = "minimax-portal:active";
+    const store: AuthProfileStore = seed(
+      {
+        [first]: { type: "api_key", provider: "minimax", key: "first-key" },
+        [bound]: { type: "api_key", provider: "minimax-portal", key: "bound-key" },
+        [active]: { type: "api_key", provider: "minimax-portal", key: "active-key" },
+      },
+      { minimax: [first], "minimax-portal": [active] },
+    );
+    const now = Date.now();
+    store.usageStats = {
+      [first]: { cooldownUntil: now + 60_000 },
+      [bound]: { cooldownUntil: now + 30_000 },
+    };
+    resolveKey.mockImplementation(async ({ profileId }) => {
+      const credential = store.profiles[profileId];
+      return credential?.type === "api_key" && credential.key
+        ? { apiKey: credential.key, provider: credential.provider }
+        : null;
+    });
+    let candidates: string[] | undefined;
+    let legacy: string | undefined;
+    resolvePlugin.mockImplementationOnce(async ({ context }) => {
+      const options = { providerIds: ["minimax", "minimax-portal"] };
+      candidates = await context.resolveApiKeyCandidatesFromConfigAndStore?.(options);
+      legacy = context.resolveApiKeyFromConfigAndStore(options);
+      return { handled: true };
+    });
+    await resolveProviderAuths({
+      providers: ["minimax"],
+      env: {},
+      config: {
+        models: {
+          providers: {
+            "minimax-portal": { baseUrl: "https://api.minimaxi.com", apiKey: bound, models: [] },
+          },
+        },
+      },
+      store,
+    });
+    expect(candidates).toEqual(["first-key", "active-key", "bound-key"]);
+    expect(legacy).toBe("first-key");
+    expect(resolveKey.mock.calls.map(([call]) => call.profileId)).toEqual([first, active, bound]);
+  });
+
   it("keeps a literal config api key as the first usage candidate", async () => {
     seed({}, { deepseek: [] });
     let firstCandidate: string | undefined;
