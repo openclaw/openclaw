@@ -64,17 +64,19 @@ export function findSidebarHovercardRow(
   sessionKey: string,
   projectedRows: readonly SidebarRecentSession[],
 ): SidebarSessionHovercardRow | undefined {
-  const projected = findSidebarSessionInTree(projectedRows, (row) => row.key === sessionKey);
-  const navigationState = source.getSessionNavigationState();
-  const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);
-  const liveRow =
-    projected ??
-    findProjectedSidebarSession({
+  let liveRow = findSidebarSessionInTree(projectedRows, (row) => row.key === sessionKey);
+  if (!liveRow) {
+    const navigationState = source.getSessionNavigationState();
+    liveRow = findProjectedSidebarSession({
       sessionKey,
       navigationState,
       sessionResultsByAgent: source.sessionData.sessionResultsByAgent,
-    }) ??
-    (child ? navigationState.toSidebarSession(child, true) : undefined);
+    });
+    if (!liveRow) {
+      const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);
+      liveRow = child ? navigationState.toSidebarSession(child, true) : undefined;
+    }
+  }
   return findCatalogSessionHovercardRow({
     catalogs: source.visibleSessionCatalogs(),
     sessionKey,

@@ -127,6 +127,9 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   if (entry.origin === "paste" || entry.origin === "file") {
     restored.origin = entry.origin;
   }
+  if (entry.recordedAudio === true) {
+    restored.recordedAudio = true;
+  }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
   if (selectionAnnotation) {
     restored.selectionAnnotation = selectionAnnotation;

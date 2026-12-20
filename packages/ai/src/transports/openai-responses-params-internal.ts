@@ -3,6 +3,7 @@ import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-cat
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { preparedRequestSuffix } from "../provider-options.js";
+import { PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
   isOpenAIGpt6Model,
@@ -136,6 +137,7 @@ function responsesInputOptions(
     !usesNativeOpenAICodexResponsesBackend(model) &&
     (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
   return {
+    providerInput: options?.[PROVIDER_MODEL_INPUT],
     includeSystemPrompt: !payloadPolicy.usesInstructionsField,
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,

@@ -119,6 +119,9 @@ const scopedWrites = createSqliteDatabaseWriteReceipts({
   suspended: (database) => state.suspended.has(database),
   hasPendingSchemaMutation: (database) =>
     database.isTransaction && sqliteSchemaOwners.get(database)?.transactionalSchema === true,
+  noteWriteScopeAdvance(record, previousRevision) {
+    state.registry.noteLocalWriteScopeAdvance(record, previousRevision);
+  },
   publish(record, keys) {
     state.registry.publish(record, keys);
     exchange(record);

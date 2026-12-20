@@ -301,6 +301,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.skills.test.ts",
   "extensions/codex/src/app-server/run-attempt.skills.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.safe-deny.native.test.ts",
+  "extensions/codex/src/app-server/run-attempt.code-mode-transcript.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.computer-deny.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.bundle-mcp-policy.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.activation.test.ts",

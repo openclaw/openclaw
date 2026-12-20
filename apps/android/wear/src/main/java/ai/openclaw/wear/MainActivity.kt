@@ -469,7 +469,7 @@ internal fun OpenClawWearApp(
         realtimePlaying = state.realtimePlaying,
         realtimeStopping = state.talkStopping,
         realtimeMouthLevel = state.realtimeMouthLevel,
-        realtimePlaybackFailed = state.realtimePlaybackFailed || speechFailed,
+        realtimePlaybackFailure = if (speechFailed) WearTalkAudioFailure.AUDIO else state.realtimePlaybackFailure,
         microphonePermissionRequired = microphoneDenied && !microphoneGranted,
         microphoneSettingsRequired = microphoneSettingsRequired,
         onMicrophoneRecovery = {

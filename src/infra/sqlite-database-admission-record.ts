@@ -86,6 +86,7 @@ export function retainSqliteDatabaseWriteScope(
   record: Admission,
   key: string,
   revision: ScopedWriteRevision,
+  onScopeRevisionAdvance?: (previousRevision: number) => void,
 ): void {
   const scopes = record.writeScopes;
   let retention = scopeRetention.get(scopes);
@@ -100,10 +101,13 @@ export function retainSqliteDatabaseWriteScope(
     retention.bytes += writeScopeBytes(key);
   }
   scopes.set(key, revision);
-  pruneSqliteDatabaseWriteScopes(record);
+  pruneSqliteDatabaseWriteScopes(record, onScopeRevisionAdvance);
 }
 
-export function pruneSqliteDatabaseWriteScopes(record: Admission): boolean {
+export function pruneSqliteDatabaseWriteScopes(
+  record: Admission,
+  onScopeRevisionAdvance?: (previousRevision: number) => void,
+): boolean {
   const retention = scopeRetention.get(record.writeScopes)!;
   if (retention.bytes <= MAX_WRITE_SCOPE_BYTES) {
     return false;
@@ -115,7 +119,8 @@ export function pruneSqliteDatabaseWriteScopes(record: Admission): boolean {
       continue;
     }
     Atomics.store(value.state, 1, 1);
-    advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
+    const previousRevision = advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
+    onScopeRevisionAdvance?.(previousRevision);
     record.writeScopes.delete(oldest);
     retention.bytes -= writeScopeBytes(oldest);
     retention.retired.add(oldest);
@@ -560,6 +565,12 @@ export class SqliteDatabaseAdmissionRegistry {
     return true;
   }
 
+  noteLocalWriteScopeAdvance(record: Admission, previousRevision: number): void {
+    if (this.scopeSweeps.get(record) === previousRevision) {
+      this.scopeSweeps.set(record, (previousRevision + 1) | 0);
+    }
+  }
+
   publish(
     selected?: Admission | AdmissionPublications,
     scopeKeys?: readonly string[],
@@ -788,12 +799,14 @@ export class SqliteDatabaseAdmissionRegistry {
             continue;
           }
           if (threadId === 0) {
-            const previousRevision = advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
-            if (this.scopeSweeps.get(record) === previousRevision) {
-              this.scopeSweeps.set(record, (previousRevision + 1) | 0);
-            }
+            this.noteLocalWriteScopeAdvance(
+              record,
+              advanceSqliteDatabaseGeneration(record, "writeScopeRevision"),
+            );
           }
-          retainSqliteDatabaseWriteScope(record, key, revision);
+          retainSqliteDatabaseWriteScope(record, key, revision, (previousRevision) =>
+            this.noteLocalWriteScopeAdvance(record, previousRevision),
+          );
           (scopeKeys ??= []).push(key);
         }
       }
