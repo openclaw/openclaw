@@ -657,7 +657,7 @@ openclaw channels status
   </Accordion>
 
   <Accordion title="No active listener when sending">
-    Outbound sends fail immediately when no gateway listener is registered for the target account; confirm the gateway is running and the account is linked. During a reconnect, sends wait up to 10 seconds for the replacement listener, and a send that still fails after that wait reports a reconnecting connection, not a missing link: retry it.
+    If `message send` reports pending delivery, do not resend. Wait for the queued result to avoid a duplicate. Outbound sends fail immediately when no gateway listener is registered for the target account; confirm the gateway is running and the account is linked. During a reconnect, sends wait up to 10 seconds for the replacement listener, and a send that still fails after that wait reports a reconnecting connection, not a missing link: retry it.
   </Accordion>
 
   <Accordion title="Reply appears in transcript but not in WhatsApp">

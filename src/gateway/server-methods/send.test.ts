@@ -595,6 +595,7 @@ describe("gateway send conversation ownership", () => {
     );
     expect(firstRespondCall(respond)[2]).toMatchObject({
       code: ErrorCodes.UNAVAILABLE,
+      message: "connect ECONNREFUSED",
       details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
     });
     expect(firstRespondCall(respond)[2]?.retryable).toBeUndefined();
