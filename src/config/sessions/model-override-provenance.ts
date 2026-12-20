@@ -12,6 +12,7 @@ type ModelOverrideProvenanceEntry = Pick<
 
 export function hasSessionAutoModelFallbackProvenance(
   entry: ModelOverrideProvenanceEntry | undefined,
+  selected?: { provider: string; model: string },
 ): boolean {
   const provider = normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider);
   const model = normalizeOptionalString(entry?.modelOverrideFallbackOriginModel);
@@ -19,7 +20,9 @@ export function hasSessionAutoModelFallbackProvenance(
     return false;
   }
   return entry.modelOverrideSource === "user"
-    ? entry.providerOverride === provider && entry.modelOverride === model
+    ? normalizeOptionalString(entry.providerOverride) === provider &&
+        normalizeOptionalString(entry.modelOverride) === model &&
+        (!selected || (selected.provider === provider && selected.model === model))
     : Boolean(
         normalizeOptionalString(entry.providerOverride) ||
         normalizeOptionalString(entry.modelOverride),

@@ -17,6 +17,7 @@ export type BuildStatusTextParams = {
   agentId?: string;
   modelSelectionContext?: "chat";
   fallbackSessionEntry?: SessionEntry;
+  modelFallbacksOverride?: string[];
   sessionEntry?: SessionEntry;
   sessionKey: string;
   parentSessionKey?: string;

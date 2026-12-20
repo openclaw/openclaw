@@ -143,16 +143,10 @@ async function executeAgentTurnInternalLoop(
     run: FollowupRun["run"],
     err: LiveSessionModelSwitchError,
   ): void => {
-    if (
-      run.provider !== err.provider ||
-      run.model !== err.model ||
-      run.authProfileId !== err.authProfileId
-    ) {
-      if (run.hasSessionModelOverride) {
-        run.modelOverrideSource = "user";
-      }
-      delete run.hasAutoFallbackProvenance;
+    if (run.hasSessionModelOverride) {
+      run.modelOverrideSource = "user";
     }
+    delete run.hasAutoFallbackProvenance;
     run.provider = err.provider;
     run.model = err.model;
     run.authProfileId = err.authProfileId;

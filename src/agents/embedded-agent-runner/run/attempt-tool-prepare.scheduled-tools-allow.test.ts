@@ -839,6 +839,7 @@ describe("embedded current-session status fallback chain", () => {
     expected?: string;
   }>([
     { name: "untagged human input", expected: "backup/rescue" },
+    { name: "turn with backups disabled", attempt: { modelFallbacksOverride: [] } },
     { name: "host event", attempt: { trigger: "event" } },
     {
       name: "parent assignment",
@@ -847,7 +848,11 @@ describe("embedded current-session status fallback chain", () => {
     { name: "internal prompt", attempt: { skipPreparedUserTurnMessage: true } },
     { name: "one-shot command", attempt: { oneShotCliRun: true } },
     { name: "locked selection", entry: { modelSelectionLocked: true } },
-    { name: "unattributed input", recorded: false },
+    { name: "unattributed user input", recorded: false, expected: "backup/rescue" },
+    {
+      name: "host event carrying the original input",
+      attempt: { trigger: "event", inputProvenance: { kind: "external_user" } },
+    },
   ])("uses recorded provenance without relaxing $name", async (scenario) => {
     expect(
       await renderCurrentStatus({

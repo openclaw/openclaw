@@ -1,7 +1,6 @@
 import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import {
   assertAdmittedRunOperatorAuthority,
@@ -605,8 +604,6 @@ async function runWithModelFallbackInternal<T>(
     if (err instanceof LiveSessionModelSwitchError) {
       selectionChanged = true;
       if (
-        (isSubagentSessionKey(params.sessionKey) &&
-          (err.provider !== params.provider || err.model !== params.model)) ||
         hasDifferentLiveSessionRuntimeSelection({
           error: err,
           currentAgentHarnessRuntimeOverride: candidateHarnessAuth.agentHarnessRuntimeOverride,

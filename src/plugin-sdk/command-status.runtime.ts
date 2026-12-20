@@ -9,6 +9,7 @@ import type { ReplyPayload } from "../auto-reply/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../gateway/session-utils-store-worker.js";
+import { resolveDirectStoredModelOverride } from "../sessions/stored-model-overrides.js";
 import { resolveStatusChannelModel } from "../status/status-text.js";
 
 export type ResolveDirectStatusReplyForSessionParams = {
@@ -58,16 +59,16 @@ export async function resolveDirectStatusReplyForSessionCore(
     sessionKey: statusSessionKey,
     defaultProvider,
   });
+  const selection =
+    channelModel ??
+    resolveDirectStoredModelOverride({
+      sessionEntry: statusEntry,
+      defaultProvider: statusEntry?.modelProvider?.trim() || defaultProvider,
+      allowPluginNormalization: false,
+    });
   const selectedProvider =
-    channelModel?.provider ||
-    statusEntry?.providerOverride?.trim() ||
-    (!defaultModel && statusEntry?.modelProvider?.trim()) ||
-    defaultProvider;
-  const selectedModel =
-    channelModel?.model ||
-    statusEntry?.modelOverride?.trim() ||
-    defaultModel ||
-    statusEntry?.model?.trim();
+    selection?.provider || (!defaultModel && statusEntry?.modelProvider?.trim()) || defaultProvider;
+  const selectedModel = selection?.model || defaultModel || statusEntry?.model?.trim();
   if (!selectedModel) {
     return { text: NO_MODEL_CONFIGURED_MESSAGE };
   }

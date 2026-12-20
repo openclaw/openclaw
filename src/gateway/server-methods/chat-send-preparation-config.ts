@@ -1,11 +1,14 @@
 import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
-import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import {
   modelFallbackOverrideFromAvailability,
+  resolveDefaultModelForAgent,
   resolveSessionModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
 import { findNormalizedProviderValue } from "../../agents/model-selection-normalize.js";
-import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
+import {
+  resolveConfiguredModelPolicyAllow,
+  resolveModelRefWithConfiguredAliases,
+} from "../../agents/model-selection-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -29,32 +32,44 @@ export function chatSendPreparationConfig(
     sessionKey,
     entry,
     selected,
+    "chat",
   );
   const fallbacks = modelFallbackOverrideFromAvailability(availability);
-  const modelRefs = selected
-    ? resolveModelCandidateChain({
+  const modelRefs = selected ? [selected] : [];
+  if (selected && cfg.models?.providers && availability.kind === "active") {
+    const defaultProvider = entry?.modelOverride
+      ? (resolveDefaultModelForAgent({ cfg, agentId, allowPluginNormalization: false })?.provider ??
+        selected.provider)
+      : selected.provider;
+    for (const raw of availability.models) {
+      const resolved = resolveModelRefWithConfiguredAliases({
         cfg,
         agentId,
-        ...selected,
-        requestedRouteResolution: "resolved",
+        defaultProvider,
+        raw,
         allowPluginNormalization: false,
-        fallbacksOverride: fallbacks,
-      })
-    : [];
+      });
+      if (resolved) {
+        modelRefs.push(resolved.ref);
+      }
+    }
+  }
   const providers = Object.fromEntries(
-    [...new Set(modelRefs.map(({ provider }) => provider))].map((id) => {
+    [...new Set(modelRefs.map(({ provider }) => provider))].flatMap((id) => {
       const provider = findNormalizedProviderValue(cfg.models?.providers, id);
-      return [
-        id,
-        provider
-          ? {
-              ...provider,
-              models: provider.models?.filter(({ id: model }) =>
-                modelRefs.some((ref) => ref.provider === id && ref.model === model),
-              ),
-            }
-          : undefined,
-      ];
+      return provider
+        ? [
+            [
+              id,
+              {
+                ...provider,
+                models: provider.models?.filter(({ id: model }) =>
+                  modelRefs.some((ref) => ref.provider === id && ref.model === model),
+                ),
+              },
+            ] as const,
+          ]
+        : [];
     }),
   );
   const channels = [

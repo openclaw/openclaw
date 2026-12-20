@@ -575,7 +575,8 @@ describe("status fallback policy", () => {
       });
     const text = await render();
     expect(text).toContain("Model: child/chosen");
-    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("backup/rescue, origin/default");
+    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("backup/rescue");
+    expect(text).not.toContain("pinned session");
     expect(text).not.toContain("child/default");
     expect(entry).toEqual(before);
     applyModelOverrideToSessionEntry({

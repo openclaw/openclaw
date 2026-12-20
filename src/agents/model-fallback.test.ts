@@ -923,6 +923,36 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
+  it.each([{ backups: [] }, { backups: ["cheap/backup"] }])(
+    "limits an explicit worker launch to its configured backups ($backups)",
+    async ({ backups }) => {
+      const cfg = createModelFallbackConfig("expensive/primary", backups);
+      const selectedModel = { provider: "cheap", model: "mini" };
+      const calls: string[] = [];
+      await expect(
+        runWithModelFallback({
+          cfg,
+          ...selectedModel,
+          fallbacksOverride: resolveEffectiveModelFallbacks({
+            cfg,
+            agentId: "main",
+            sessionKey: "agent:main:subagent:worker",
+            selectedModel,
+            hasSessionModelOverride: true,
+            modelOverrideSource: "user",
+            hasAutoFallbackProvenance: true,
+            subagentSpawnLineage: true,
+          }),
+          run: async (provider, model) => {
+            calls.push(`${provider}/${model}`);
+            throw new FailoverError("rate limited", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow();
+      expect(calls).toEqual(["cheap/mini", ...backups]);
+    },
+  );
+
   it("tries inherited fallbacks before primary for override credential validation errors", async () => {
     const cfg = makeCfg();
     const run = vi.fn(async (provider: string, model: string) => {
@@ -1500,19 +1530,6 @@ describe("model fallback live selection", () => {
         { isFinalFallbackAttempt: true, modelRoutingProvenance: { selectionChanged: true } },
       ],
     ]);
-  });
-
-  it("returns a worker switch to the retry owner even if the target was a backup", async () => {
-    const change = new LiveSessionModelSwitchError(switchTarget);
-    const run = vi.fn().mockRejectedValueOnce(change).mockResolvedValue("wrong policy");
-    await expect(
-      runWithModelFallback({
-        sessionKey: "agent:main:subagent:worker",
-        fallbacksOverride: ["anthropic/claude-sonnet-4-6", "backup/rescue"],
-        run,
-      }),
-    ).rejects.toBe(change);
-    expect(run).toHaveBeenCalledOnce();
   });
 
   it("returns runtime-changing live switches to the retry owner before redirecting", async () => {

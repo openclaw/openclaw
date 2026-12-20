@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import { resolveAgentModelConfigForRuntime, resolveAgentConfig } from "./agent-scope-config.js";
 import {
+  hasLegacyAutoFallbackWithoutOrigin,
   resolveAgentModelFallbacksOverride,
   resolveSubagentSpawnModelFallbacksOverride,
 } from "./agent-scope.js";
@@ -129,9 +130,10 @@ export function resolveModelFallbackAvailability(params: {
     params.modelOverrideSource === "user" &&
     params.hasAutoFallbackProvenance === true;
   const canUseConfiguredFallbacks =
+    spawnModel ||
     params.modelOverrideSource === "auto" ||
     (params.modelOverrideSource === undefined && params.hasAutoFallbackProvenance === true);
-  let hasSessionModelOverride = params.hasSessionModelOverride && !spawnModel;
+  let hasSessionModelOverride = params.hasSessionModelOverride;
   if (hasSessionModelOverride && !canUseConfiguredFallbacks) {
     const selected = params.selectedModel;
     const primary = selected && resolveDefaultModelForAgent(params);
@@ -152,7 +154,7 @@ export function resolveModelFallbackAvailability(params: {
     hasSessionModelOverride = false;
   }
   const useSubagentFallbacks = hiddenSubagent
-    ? spawnModel || hasSessionModelOverride
+    ? hasSessionModelOverride
     : params.subagentSpawnLineage === true &&
       (hasSessionModelOverride || params.modelOverrideSource !== "user");
   const fallbacksOverride = useSubagentFallbacks
@@ -178,6 +180,34 @@ export function resolveAutomaticSpawnFallbacks(cfg: OpenClawConfig, agentId: str
   );
 }
 
+export function sessionModelFallbackSelection(
+  entry: SessionEntry | undefined,
+  selected?: ModelRef,
+  turnModelOverride?: string,
+) {
+  const subagentSpawnLineage = (entry?.spawnDepth ?? 0) > 0;
+  const oneOff = subagentSpawnLineage && Boolean(normalizeOptionalString(turnModelOverride));
+  const hasSessionModelOverride =
+    !oneOff &&
+    entry?.modelOverrideSource !== "default" &&
+    Boolean(
+      normalizeOptionalString(entry?.modelOverride) ||
+      normalizeOptionalString(entry?.providerOverride),
+    ) &&
+    !hasLegacyAutoFallbackWithoutOrigin(entry);
+  return {
+    hasSessionModelOverride: oneOff || hasSessionModelOverride,
+    modelOverrideSource:
+      hasSessionModelOverride && entry?.modelOverrideSource !== "default"
+        ? entry?.modelOverrideSource
+        : undefined,
+    hasAutoFallbackProvenance:
+      (hasSessionModelOverride && hasSessionAutoModelFallbackProvenance(entry, selected)) ||
+      undefined,
+    subagentSpawnLineage: subagentSpawnLineage && !oneOff,
+  };
+}
+
 export function resolveSessionModelFallbackAvailability(
   cfg: OpenClawConfig,
   agentId: string,
@@ -193,12 +223,8 @@ export function resolveSessionModelFallbackAvailability(
     sessionKey,
     selectedModel,
     selectionContext,
-    hasSessionModelOverride: Boolean(entry?.modelOverride),
-    modelOverrideSource:
-      entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
+    ...sessionModelFallbackSelection(entry, selectedModel),
     modelSelectionLocked: entry?.modelSelectionLocked || modelSelectionLocked,
-    subagentSpawnLineage: (entry?.spawnDepth ?? 0) > 0,
-    hasAutoFallbackProvenance: hasSessionAutoModelFallbackProvenance(entry),
   });
 }
 

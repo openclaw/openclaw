@@ -22,7 +22,10 @@ import {
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../../routing/session-key.js";
-import type { InputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isHostGeneratedInputProvenance,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
 import {
   getSessionStateVersion,
   listSessionStateEventsSince,
@@ -206,6 +209,9 @@ export function createSessionStatusTool(opts?: {
   activeModelId?: string;
   inputProvenance?: InputProvenance;
   recordedInputProvenance?: InputProvenance;
+  trigger?: string;
+  skipPreparedUserTurnMessage?: boolean;
+  modelFallbacksOverride?: string[];
   oneShotCliRun?: boolean;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
@@ -608,8 +614,23 @@ export function createSessionStatusTool(opts?: {
                   ...(activeModelProvider ? { provider: activeModelProvider } : {}),
                 }
               : undefined;
+          const status = await loadCommandsStatusRuntime();
+          const statusChannel = sessionDeliveryChannel(scopedResolved.entry) ?? "unknown";
+          const channelModel =
+            !activeModelIdentity && cfg.channels?.modelByChannel
+              ? status.resolveStatusChannelModel({
+                  cfg,
+                  agentId,
+                  sessionEntry: scopedResolved.entry,
+                  statusChannel,
+                  sessionKey: scopedResolved.key,
+                  defaultProvider: configured?.provider ?? "",
+                })
+              : undefined;
           const runtimeModelIdentity =
             activeModelIdentity ??
+            channelModel ??
+            (scopedResolved.entry.modelProvider?.trim() ? configured : undefined) ??
             resolveSessionModelIdentityRef(
               cfg,
               scopedResolved.entry,
@@ -624,7 +645,7 @@ export function createSessionStatusTool(opts?: {
           const runtimeProviderForCard = runtimeModelIdentity?.provider?.trim();
           const runtimeModelForCard = runtimeModelIdentity?.model.trim() ?? "";
           const defaultProviderForCard = hasExplicitModelOverride
-            ? (configured?.provider ?? "")
+            ? scopedResolved.entry.modelProvider?.trim() || configured?.provider || ""
             : (runtimeProviderForCard ?? "");
           const defaultModelForCard = hasExplicitModelOverride
             ? (configured?.model ?? "")
@@ -660,17 +681,20 @@ export function createSessionStatusTool(opts?: {
               ? { workspaceDir: statusSessionEntry.spawnedWorkspaceDir }
               : {}),
           });
-          const { buildStatusText } = await loadCommandsStatusRuntime();
           const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
           const runFastMode = runModes?.requesterFastMode;
-          const statusText = await buildStatusText({
+          const input = opts?.inputProvenance ?? opts?.recordedInputProvenance;
+          const statusText = await status.buildStatusText({
             cfg,
             agentId,
-            fallbackSessionEntry: activeModelIdentity ? scopedResolved.entry : undefined,
+            fallbackSessionEntry: scopedResolved.entry,
+            modelFallbacksOverride: runModes?.modelFallbacksOverride,
             modelSelectionContext:
               isLiveRunSession &&
               !opts?.oneShotCliRun &&
-              (opts?.inputProvenance ?? opts?.recordedInputProvenance)?.kind === "external_user"
+              !opts?.skipPreparedUserTurnMessage &&
+              (opts?.trigger === "user" || (!opts?.trigger && input?.kind === "external_user")) &&
+              !isHostGeneratedInputProvenance(input)
                 ? "chat"
                 : undefined,
             sessionEntry: statusSessionEntry,
@@ -678,7 +702,7 @@ export function createSessionStatusTool(opts?: {
             parentSessionKey: statusSessionEntry.parentSessionKey,
             sessionScope: cfg.session?.scope,
             storePath,
-            statusChannel: sessionDeliveryChannel(statusSessionEntry) ?? "unknown",
+            statusChannel,
             workspaceDir: statusSessionEntry.spawnedWorkspaceDir,
             provider: providerForCard,
             model: defaultModelForCard,

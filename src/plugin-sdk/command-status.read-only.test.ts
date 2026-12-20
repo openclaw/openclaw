@@ -152,6 +152,28 @@ describe("direct status selection is read-only", () => {
     },
   );
 
+  it("uses the saved provider for a bare model override", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const config = {
+        ...cfg,
+        agents: {
+          ...cfg.agents,
+          defaults: {
+            ...cfg.agents?.defaults,
+            models: { ...cfg.agents?.defaults?.models, "openai/gpt-5.4": {} },
+          },
+        },
+      };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey, env: state.env },
+        { sessionId: "bare", updatedAt: 1, modelProvider: "openai", modelOverride: "gpt-5.4" },
+      );
+      expect((await directStatus(config))?.text).toContain("Model: openai/gpt-5.4");
+    });
+  });
+
   it("does not reset a disallowed saved model while rendering status", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       await state.writeConfig(cfg);

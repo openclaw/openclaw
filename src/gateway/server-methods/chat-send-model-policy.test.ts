@@ -177,5 +177,5 @@ it("invalidates child preparation when the ordered named-account backups change"
   expect(prepare().fallbacks).toEqual([]);
   delete entry.modelOverrideFallbackOriginModel;
   cfg.agents!.defaults!.subagents!.model = { fallbacks: ["fixture/backup"] };
-  expect(prepare().fallbacks).toEqual([]);
+  expect(prepare().fallbacks).toEqual(["fixture/default-backup"]);
 });

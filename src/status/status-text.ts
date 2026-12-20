@@ -12,7 +12,7 @@ import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
-import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
+import { isExplicitCliSelection } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveAgentHarnessAutoSelectionHint } from "../agents/harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
@@ -82,6 +82,7 @@ import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import {
   deliveryContextFromSession,
+  sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../utils/delivery-context.read.js";
 import { formatTokenCount } from "../utils/token-format.js";
@@ -224,9 +225,12 @@ export function resolveStatusChannelModel(
   const origin = sessionDeliveryOrigin(entry);
   const channel = resolveChannelModelOverride({
     cfg,
-    channel: params.statusChannel,
+    channel:
+      params.statusChannel === "unknown"
+        ? sessionDeliveryChannel(entry)
+        : params.statusChannel || sessionDeliveryChannel(entry),
     groupId: entry?.groupId,
-    groupChatType: entry?.chatType,
+    groupChatType: entry?.chatType ?? origin?.chatType,
     groupChannel: entry?.groupChannel,
     groupSubject: entry?.subject,
     parentSessionKey: entry?.parentSessionKey ?? params.sessionKey,
@@ -806,16 +810,17 @@ export async function buildStatusReplyParts(
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
   const fallbackSessionEntry = params.fallbackSessionEntry ?? sessionEntry;
+  const channelModel = resolveStatusChannelModel({
+    cfg,
+    agentId: statusAgentId,
+    statusChannel,
+    sessionEntry: fallbackSessionEntry,
+    sessionKey: parentSessionKey ?? sessionKey,
+    defaultProvider: configuredDefaultRef?.provider ?? provider,
+    manifestPlugins: fallbackManifestPlugins,
+  });
   const fallbackModel = params.fallbackSessionEntry
-    ? (resolveStatusChannelModel({
-        cfg,
-        agentId: statusAgentId,
-        statusChannel,
-        sessionEntry: fallbackSessionEntry,
-        sessionKey: parentSessionKey ?? sessionKey,
-        defaultProvider: configuredDefaultRef?.provider ?? provider,
-        manifestPlugins: fallbackManifestPlugins,
-      }) ??
+    ? (channelModel ??
       resolveSessionModelRef(cfg, fallbackSessionEntry, statusAgentId, {
         allowPluginNormalization: false,
       }) ??
@@ -823,9 +828,9 @@ export async function buildStatusReplyParts(
     : modelRefs.selected;
   const isChatCli =
     params.modelSelectionContext === "chat" &&
-    (fallbackSessionEntry?.modelOverrideSource === "user" ||
-      fallbackSessionEntry?.agentRuntimeOverrideSource === "user") &&
-    resolveRunEntryCliRuntime({
+    isExplicitCliSelection({
+      modelOverrideSource: fallbackSessionEntry?.modelOverrideSource,
+      runtimeOverrideSource: fallbackSessionEntry?.agentRuntimeOverrideSource,
       config: cfg,
       ...fallbackModel,
       agentId: statusAgentId,
@@ -836,16 +841,20 @@ export async function buildStatusReplyParts(
         cfg,
       }),
       pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
-    }).useCliExecution;
-  const fallbackAvailability = resolveSessionModelFallbackAvailability(
-    cfg,
-    statusAgentId,
-    sessionKey,
-    fallbackSessionEntry,
-    fallbackModel,
-    params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
-    isChatCli,
-  );
+    });
+  const fallbacksOverride =
+    params.modelFallbacksOverride ??
+    modelFallbackOverrideFromAvailability(
+      resolveSessionModelFallbackAvailability(
+        cfg,
+        statusAgentId,
+        sessionKey,
+        fallbackSessionEntry,
+        fallbackModel,
+        params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
+        isChatCli,
+      ),
+    );
   const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,
@@ -862,6 +871,9 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
+    channelModelSelected:
+      channelModel?.provider === selectedLookupProvider &&
+      channelModel.model === selectedLookupModel,
     preparedFallbacks: resolveFallbackCandidatesUncached({
       cfg,
       agentId: statusAgentId,
@@ -869,7 +881,7 @@ export async function buildStatusReplyParts(
       requestedRouteResolution: "resolved",
       allowPluginNormalization: false,
       manifestPlugins: fallbackManifestPlugins,
-      fallbacksOverride: modelFallbackOverrideFromAvailability(fallbackAvailability),
+      fallbacksOverride,
     })
       .slice(1)
       .map(({ provider: fallbackProvider, model: backupModel, configuredFallbackProfileId }) => {

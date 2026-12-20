@@ -676,11 +676,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           await deferredLifecycle.complete();
           throw new Error(retryLimitMessage, { cause: caught });
         }
-        const modelChanged = err.model !== model || err.provider !== provider;
-        if (modelChanged || err.authProfileId !== sessionEntryForAttempt?.authProfileOverride) {
-          hasStoredAutoFallbackProvenance = false;
-        }
-        if (storedModelOverride || modelChanged) {
+        hasStoredAutoFallbackProvenance = false;
+        if (storedModelOverride || err.model !== model || err.provider !== provider) {
           storedModelOverride = err.model;
           storedModelOverrideSource = "user";
         }
