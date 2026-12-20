@@ -113,6 +113,33 @@ describe("splitMediaFromOutput", () => {
     );
   });
 
+  it.each([
+    "/tmp/final re`port image.png",
+    "/tmp/final `report image.png",
+    "/tmp/final.v1 `draft image.png",
+    "/tmp/final (`report) image.png",
+    "deliveries/final re`port image.png",
+    "./data/first re`port file.png",
+    "C:\\docs\\my re`port draft.png",
+  ])("does not let a spaced path consume the next directive: %s", (file) => {
+    expectOrderedMediaOutputCase(`MEDIA:${file}\n${secondLine}`, [file, secondTickPath]);
+  });
+
+  it("keeps a multiline example that closes outside the spaced filename", () => {
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    const result = splitMediaFromOutput(`MEDIA:/tmp/final.v1 \`draft image.png\n${example}`);
+    expect(result.mediaUrls).toEqual(["/tmp/final.v1 `draft image.png"]);
+    expect(result.text).toBe(example);
+  });
+
+  it("tracks a local path that is also a suffix of a rejected URL", () => {
+    const input = `MEDIA:http://example.com${firstTickPath} ${firstTickPath}\n${secondLine}`;
+    const result = expectParsedMediaOutputCase(input, {
+      mediaUrls: [firstTickPath, secondTickPath],
+    });
+    expect(result.rejectedMediaCount).toBe(1);
+  });
+
   it.each(["http://example.com/a`b.png", "../a`b.png"])(
     "rejects %s without hiding the next attachment",
     (rejected) => {
