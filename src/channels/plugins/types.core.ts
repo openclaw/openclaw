@@ -284,6 +284,10 @@ export type ChannelThreadingAdapter = {
   threadAddressing?: "address" | "message";
   acceptsThreadId?: boolean;
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
+  getThreadPreviewWarning?: (params: {
+    to: string;
+    threadId: string | number;
+  }) => string | undefined;
   matchesToolContextTarget?: (params: {
     target: string;
     toolContext: ChannelThreadingToolContext;

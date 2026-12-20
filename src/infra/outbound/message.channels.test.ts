@@ -297,6 +297,52 @@ describe("sendMessage replyToId threading", () => {
   });
 
   it.each(["send", "poll"] as const)(
+    "marks the unresolved Telegram username on a scoped %s preview",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const channel = "telegram";
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: channel, source: "test", origin: "bundled", plugin: telegramPlugin },
+        ]),
+      );
+      const cfg = {
+        channels: { telegram: { botToken: "123456:fixture", apiRoot: "http://127.0.0.1:1" } },
+      };
+      const scoped = "-100123:topic:77";
+      const alias = "@builds_forum";
+      const preview = (to: string, threadId = scoped) => {
+        const params = { cfg, channel, to, threadId, dryRun: true };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      const pending = { dryRun: true, warning: expect.stringContaining("numeric chat ID") };
+      await expect(preview(alias)).resolves.toMatchObject(pending);
+      await expect(preview("-100123")).resolves.not.toHaveProperty("warning");
+      await expect(preview(alias, "77")).resolves.not.toHaveProperty("warning");
+      await expect(preview("-100456")).rejects.toThrow(/scoped to the selected chat/);
+      const result = await runMessageAction({
+        cfg,
+        action,
+        params: {
+          channel,
+          target: alias,
+          threadId: scoped,
+          dryRun: true,
+          ...(action === "send"
+            ? { message: "hello" }
+            : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+        },
+      });
+      expect(result).toMatchObject({ kind: action, handledBy: "core", payload: pending });
+      expect(callGatewayMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
     "checks the resolved recipient on a standalone direct %s",
     async (action) => {
       const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));

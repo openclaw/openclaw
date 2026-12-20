@@ -888,6 +888,11 @@ export const telegramPlugin = createChatChannelPlugin({
     operations: telegramThreadOperations,
     discovery: { source: "known", scope: "parent" },
     threadAddressing: "address",
+    getThreadPreviewWarning: ({ to, threadId }) =>
+      parseTelegramOutboundThread(threadId).expectedThreadChatId &&
+      parseTelegramTarget(to).chatType === "unknown"
+        ? "Telegram has not verified that the username matches the topic's chat. Use the numeric chat ID to check it before sending."
+        : undefined,
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",

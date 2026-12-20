@@ -152,6 +152,12 @@ Closing and reopening require an explicit selection. OpenClaw skips parsers
 for `thread-create` and `topic-create` (parent chat) and for `thread-list` and
 `download-file` (no inheritance).
 
+Standalone send and poll calls omit a blank optional thread ID. In a
+delivery action, the channel parser sees the caller's explicit value first.
+Reject an invalid native parent here to prevent an unintended top-level
+post or inherited reply. If the parser returns `undefined`, OpenClaw discards
+blank input before inheritance. Returning a blank delivery ID is an error.
+
 Return the effective ID or `undefined`. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
 IDs for explicit controls. Telegram accepts positive, safe integer topic IDs.
@@ -167,6 +173,11 @@ recipient too. Core delivery reuses the selected ID for that recipient.
 If the outbound adapter rewrites a directory ID for delivery, implement
 `messaging.normalizeTarget` so both forms return the same nonempty address.
 A different recipient or thread stops the send before dispatch.
+For a check that requires a live lookup, return local guidance from
+`threading.getThreadPreviewWarning({ to, threadId })`. Send and poll previews
+include this text in `payload.warning` and the CLI output. Telegram warns when
+a username still needs to match a chat-qualified topic. Use the numeric
+chat ID to verify it offline.
 The Gateway validates the selected ID against its own resolved destination.
 If your parser requires a chat-qualified address such as `room:7`, set
 `scopedThreadId` on the callback to that address. The Gateway passes it

@@ -1890,22 +1890,36 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
-    it.each(["send", "poll"] as const)(
-      "checks the resolved recipient on the standalone %s RPC",
-      async (action) => {
+    it.each([
+      ["send", "room:77", "77"],
+      ["poll", "room:77", "77"],
+      ["send", "88", "88"],
+      ["poll", "88", "88"],
+    ] as const)(
+      "checks the resolved recipient on the standalone %s RPC with selected ID %s",
+      async (action, wireId, effectiveId) => {
         plugin.capabilities.threads = true;
         plugin.outbound!.sendPoll = mocks.sendPoll;
         plugin.threading = {
           resolveCurrentChannelId: ({ to }) => to,
           deliveryThreadIds: {
-            [action]:
-              ({ threadId }: Readonly<Record<string, unknown>>) =>
-              (to: string) => {
+            [action]: ({ threadId }: Readonly<Record<string, unknown>>) => {
+              if (threadId === "88") {
+                return (to: string) => {
+                  if (to !== "room") {
+                    throw new Error("Wrong thread recipient");
+                  }
+                  return 88;
+                };
+              }
+              const select = (to: string) => {
                 if (threadId !== to + ":77") {
                   throw new Error("Wrong thread recipient");
                 }
                 return 77;
-              },
+              };
+              return Object.assign(select, { scopedThreadId: String(threadId) });
+            },
           },
         };
         mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "room" });
@@ -1929,9 +1943,9 @@ describe("gateway send conversation ownership", () => {
         }
         expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
         expect(mocks.sendPoll).not.toHaveBeenCalled();
-        const { respond } = await call("room:77");
+        const { respond } = await call(wireId);
         expect(firstRespondCall(respond)[0]).toBe(true);
-        const expected = expect.objectContaining({ to: "room", threadId: "77" });
+        const expected = expect.objectContaining({ to: "room", threadId: effectiveId });
         if (action === "send") {
           expect(mocks.deliverOutboundPayloads).toHaveBeenCalledExactlyOnceWith(
             expected,
