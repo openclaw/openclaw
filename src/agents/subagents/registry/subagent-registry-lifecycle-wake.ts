@@ -109,7 +109,11 @@ export async function retireSubagentObligationsInContext(
   context: SubagentLifecycleWakeContext,
   entry: SubagentRunRecord,
   assertCurrent: () => void,
-  options: { requesterNotified?: boolean; detachRequester?: boolean } = {},
+  options: {
+    requesterNotified?: boolean;
+    detachRequester?: boolean;
+    retirePendingDelivery?: boolean;
+  } = {},
 ): Promise<boolean> {
   assertCurrent();
   retireSubagentControllerInputs(entry);
@@ -121,7 +125,7 @@ export async function retireSubagentObligationsInContext(
     !detach &&
     !entry.requesterSettleWake &&
     !pendingLateExecRunId(entry) &&
-    !(requesterNotified && hasPendingRequesterDelivery(entry))
+    !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
   ) {
     return false;
   }
@@ -141,7 +145,11 @@ export async function retireSubagentObligationsInContext(
       const next = { ...current };
       const cancelled = cancelLateExecCompletion(next, current);
       const newlyCancelled = cancelled && !isSubagentDeliveryClosed(current);
-      const pendingDelivery = requesterNotified && !wake && hasPendingRequesterDelivery(current);
+      const pendingDelivery =
+        options.retirePendingDelivery === true &&
+        requesterNotified &&
+        !wake &&
+        hasPendingRequesterDelivery(current);
       if (!wake && !detach && !pendingDelivery) {
         return {
           value: cancelled

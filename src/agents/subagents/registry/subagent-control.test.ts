@@ -19,17 +19,24 @@ import { applySessionEntryExactReplacements } from "../../../config/sessions/ses
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
+import * as lifecycleDiagnostics from "../../../sessions/session-controller.lifecycle-diagnostics.js";
 import * as controllerLifecycle from "../../../sessions/session-controller.lifecycle.js";
 import {
   consumeSessionEffectHandoff,
+  captureSessionTarget,
   isSessionMutationActive,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+} from "../../../sessions/session-controller.mailbox.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import { startControlProducer as startProducer } from "./subagent-control-native.test-support.js";
 import * as killSession from "./subagent-control-session.js";
 import {
@@ -49,6 +56,10 @@ import {
 } from "./subagent-control.stop-selection.test-support.js";
 import { registerSuccessorAdmissionControlTests } from "./subagent-control.successor-admission.test-support.js";
 import { SUBAGENT_KILL_TASK_ERROR } from "./subagent-control.types.js";
+import {
+  hasSubagentControllerInput,
+  subagentCompletionSourceId,
+} from "./subagent-controller-inputs.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
@@ -318,6 +329,77 @@ describe("killSubagentRunAdmin", () => {
     const result = await adminKill("agent:main:subagent:missing");
 
     expect(result).toEqual({ found: false, killed: false });
+  });
+
+  it.each([false, true])(
+    "preserves a pending cancellation notice unless suppression is requested (%s)",
+    async (suppressTaskDelivery) => {
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("pending-cancellation-notice", {
+        ...adminOwner,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_KILLED,
+        killReconciliation: { killedAt: endedAt },
+        suppressAnnounceReason: "killed",
+        outcome: { status: "error", error: "agent run aborted" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: null, capturedAt: endedAt },
+        delivery: { status: "pending" },
+      });
+      const notice = reserveSessionControllerSource(run.requesterSessionKey, {
+        sourceTurnId: subagentCompletionSourceId(run),
+        policy: { mode: "followup" },
+        target: captureSessionTarget({
+          storeScope: run.requesterStorePath ?? storePath,
+          physicalStorePath: run.requesterStorePath,
+          sessionKey: run.requesterSessionKey,
+          agentId: run.requesterAgentId ?? "main",
+          incarnation: "requester-notice",
+        }),
+      });
+      try {
+        expect(hasSubagentControllerInput(run)).toBe(true);
+        const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery });
+        expect(result).toMatchObject({ found: true, killed: false });
+        expect(notice.abortSignal.aborted).toBe(suppressTaskDelivery);
+      } finally {
+        retireSessionControllerInput(notice);
+        await notice.settlement.promise;
+      }
+    },
+  );
+
+  it("keeps pending delivery while a parent declines Stop", async () => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath } = await storedRun("declined-parent-stop", {
+      ...adminOwner,
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      execution: {
+        status: "terminal",
+        endedAt,
+        outcome: { status: "ok" },
+        suppressSessionEffects: true,
+      },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "retained result", capturedAt: endedAt },
+      delivery: { status: "pending" },
+    });
+    const beforeKill = vi.fn(() => {
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+      return false;
+    });
+    await killSessionSubagentRuns({
+      cfg: cfgWithSessionStore(storePath),
+      sessionKey: run.requesterSessionKey,
+      agentId: "main",
+      beforeKill,
+    });
+    expect(beforeKill).toHaveBeenCalledOnce();
+    expect(subagentRuns.get(run.runId)).toMatchObject({
+      delivery: { status: "pending" },
+      completion: { resultText: "retained result" },
+    });
+    expect(subagentRuns.get(run.runId)?.suppressCompletionDelivery).not.toBe(true);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {
@@ -669,7 +751,9 @@ describe("killSubagentRunAdmin", () => {
       expect(subagentRuns.get(run.runId)?.killIntent).toBeDefined();
       releaseCompletion.resolve();
       await withinTest(completion, ctx.signal);
-      expect(await withinTest(stop, ctx.signal)).toMatchObject({
+      const result = await withinTest(stop, ctx.signal);
+      expect(result).not.toHaveProperty("error");
+      expect(result).toMatchObject({
         found: true,
         killed: false,
         continuationRetired: true,
@@ -686,6 +770,75 @@ describe("killSubagentRunAdmin", () => {
       if (stop) {
         await Promise.allSettled([stop]);
       }
+    }
+  });
+
+  it("retires completion that wins while Stop loads its runtime", async (ctx) => {
+    const { run, storePath, childSessionKey } = await storedRun("runtime-load-completion", {
+      ...adminOwner,
+      expectsCompletionMessage: true,
+    });
+    const current = loadSessionEntry({ storePath, sessionKey: childSessionKey })!;
+    const { cancel } = startProducer(childSessionKey, current.sessionId, storePath);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const createRecorder = lifecycleDiagnostics.createLifecycleDiagnosticWaitRecorder;
+    using recorder = vi.spyOn(lifecycleDiagnostics, "createLifecycleDiagnosticWaitRecorder");
+    recorder.mockImplementation((phase) => {
+      const original = createRecorder(phase);
+      return {
+        ...original,
+        observeWait: async <T>(
+          name: Parameters<typeof original.observeWait>[0],
+          work: Promise<T>,
+        ) => {
+          const value = await original.observeWait(name, work);
+          if (name === "runtime-load") {
+            entered.resolve();
+            await release.promise;
+          }
+          return value;
+        },
+      };
+    });
+    const endedAt = Date.now() - 1;
+    const stop = adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+    const settled = Promise.allSettled([stop]);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(entered.promise, stop, "Stop did not load its runtime"),
+        ctx.signal,
+      );
+      await subagentRegistry.completeSubagentRunWithRecovery(
+        {
+          runId: run.runId,
+          expectedEntry: run,
+          endedAt,
+          outcome: { status: "ok" },
+          reason: SUBAGENT_ENDED_REASON_COMPLETE,
+          triggerCleanup: false,
+          suppressSessionEffects: true,
+          terminalReply: { disposition: "visible", text: "completed during runtime load" },
+        },
+        "runtime-load-completion",
+      );
+      release.resolve();
+      const result = await withinTest(stop, ctx.signal);
+      expect(result).not.toHaveProperty("error");
+      expect(result).toMatchObject({
+        found: true,
+        killed: false,
+        continuationRetired: true,
+        targetState: { state: "terminal", task: { status: "succeeded" } },
+      });
+      expect(subagentRuns.get(run.runId)).toMatchObject({
+        completion: { resultText: "completed during runtime load" },
+        delivery: { status: "not_required" },
+      });
+      expect(cancel).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await settled;
     }
   });
 

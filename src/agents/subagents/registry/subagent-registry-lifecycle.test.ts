@@ -1019,6 +1019,7 @@ describe("subagent registry lifecycle hardening", () => {
         expect(
           await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
             requesterNotified: true,
+            retirePendingDelivery: true,
           }),
         ).toBe(true);
         await vi.advanceTimersByTimeAsync(1_000);
@@ -1029,6 +1030,7 @@ describe("subagent registry lifecycle hardening", () => {
         expect(
           await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
             requesterNotified: true,
+            retirePendingDelivery: true,
           }),
         ).toBe(false);
       } finally {
