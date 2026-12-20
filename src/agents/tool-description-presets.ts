@@ -6,7 +6,7 @@ export const PROCESS_TOOL_DISPLAY_SUMMARY = "Inspect/control exec sessions.";
 export const CRON_TOOL_DISPLAY_SUMMARY =
   "Schedule reminders, watch for changes, send one-time alerts or run recurring automations. To create, first call plan with names:[all requested names], then add each job (position:1,2,… if several). No user-supplied IDs.";
 export const WATCH_LIFETIME_GUIDANCE =
-  'Filters select what matches. Decide separately whether to notify on a second match with the same filters. For every match, set "deleteAfterRun":false (default), even for a specific ID. Set "deleteAfterRun":true only when the user wants one alert and then no more.';
+  'For ongoing watches set "deleteAfterRun":false (default). Keep the watch active after reporting each match, even when filtered to one item. Set "deleteAfterRun":true only if the user wants to stop after the first match.';
 export function watchExample(deferredId: string): string {
   const call = (args: object) => JSON.stringify({ id: deferredId, args });
   const name = "Report available";

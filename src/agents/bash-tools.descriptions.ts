@@ -19,7 +19,7 @@ export function describeExecTool(params?: {
         ];
   const base = [
     params?.hasCronTool
-      ? "For change alerts use the automations tool with a read-only trigger. Never start a background monitor for a future alert. Use automations for saved reminders and recurring work."
+      ? "Use automations for future alerts, reminders and recurring work. Background output cannot notify the user."
       : undefined,
     ...continuation,
     "Omit host/node to use the session's configured host.",

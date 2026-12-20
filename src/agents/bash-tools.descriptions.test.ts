@@ -85,7 +85,7 @@ describe("tool descriptions", () => {
     );
     expect(processWithCron.description).toContain("completion without auto-wake");
     expect(processWithCron.description).toContain("write, send-keys, submit, paste, kill");
-    expect(execWithCron.description).toContain("use the automations tool with a read-only trigger");
+    expect(execWithCron.description).toContain("Use automations for future alerts");
     expect(processWithCron.description).toContain(
       "No polling as timer/reminder; scheduled follow-up uses automations.",
     );

@@ -76,7 +76,7 @@ export default definePluginEntry({
           name: "mcp_events",
           label: "MCP Events",
           description:
-            "Start here for notifications from a configured MCP server. List its events by serverName. Each schedule is a template. Fill schedule.options.arguments from inputSchema with every required value and all requested filters. Ask for missing values. Pass nextCursor as cursor for another page.",
+            "List events and schedule templates from a configured MCP server by serverName. Pass nextCursor as cursor for another page.",
           parameters: McpEventsParameters,
           execute: async (_id, input) => {
             context.assertInvocationCurrent();
@@ -99,7 +99,11 @@ export default definePluginEntry({
           },
         }),
       },
-      { names: ["mcp_events"] },
+      {
+        names: ["mcp_events"],
+        promptGuidance:
+          "To set up notifications from an MCP server, call mcp_events first. Use the matching catalog schedule as job.schedule in automations. Fill options.arguments from inputSchema with the required values and requested filters. Ask for missing values. Use an agentTurn payload without a trigger or polling interval. A subscription keeps receiving matching events, including repeats with the same ID.",
+      },
     );
     if (api.registrationMode !== "full") {
       return;
