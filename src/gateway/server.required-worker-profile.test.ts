@@ -842,6 +842,7 @@ test.each([
   "repaired",
   "released",
   "retargeted",
+  "conflicting",
 ] as const)(
   "required retry respects a failed placement with %s recorded environment",
   async (record) => {
@@ -886,9 +887,13 @@ test.each([
       throw reached;
     });
     const repair = record === "repaired" || record === "released";
-    const device = repair ? "new-node" : "original-node";
+    const device = repair || record === "conflicting" ? "new-node" : "original-node";
     const profileSnapshot = {
-      settings: { device, inference: repair || record === "retargeted" ? "worker" : "gateway" },
+      settings: {
+        device,
+        inference:
+          repair || record === "conflicting" || record === "retargeted" ? "worker" : "gateway",
+      },
     };
     const prepare = createRequiredWorkerSessionPreparation({
       getConfig: config.getRuntimeConfig,
@@ -900,7 +905,12 @@ test.each([
             : {
                 state: record === "released" ? "failed" : "destroyed",
                 leaseId: null,
-                nodeDeviceId: record === "released" ? null : device,
+                nodeDeviceId:
+                  record === "released"
+                    ? null
+                    : record === "conflicting"
+                      ? "original-node"
+                      : device,
                 profileId: record === "different" ? "original-profile" : "dedicated-native",
                 providerId: "device",
                 profileSnapshot,
@@ -940,9 +950,11 @@ test.each([
         if (record === "unallocated") {
           expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty("inheritedProfile");
         }
-      } else if (record === "retargeted") {
+      } else if (record === "retargeted" || record === "conflicting") {
         await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
-          "worker-local inference",
+          record === "conflicting"
+            ? "repair the recorded device identity"
+            : "Gateway inference on the original device",
         );
         expect(dispatch).not.toHaveBeenCalled();
         expect(placements.get(identity.sessionId)).toEqual(failed);

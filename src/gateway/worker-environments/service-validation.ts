@@ -63,12 +63,15 @@ export function resolveWorkerRetryProfile(
   const settings = profileSnapshot.settings;
   const recordedDevice =
     isRecord(settings) && typeof settings.device === "string" ? settings.device.trim() : undefined;
+  if (!recordedDevice || (nodeDeviceId !== null && nodeDeviceId !== recordedDevice)) {
+    throw new Error(
+      "This session's worker-local inference placement has a missing or inconsistent device binding. Ask an operator to repair the recorded device identity before retrying.",
+    );
+  }
   const configuredDevice = configured?.settings?.device;
   if (
     configured &&
     normalizeCapabilityProviderId(configured.provider) === providerId &&
-    recordedDevice &&
-    (nodeDeviceId === null || nodeDeviceId === recordedDevice) &&
     typeof configuredDevice === "string" &&
     configuredDevice.trim() === recordedDevice
   ) {
