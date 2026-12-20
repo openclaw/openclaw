@@ -69,6 +69,25 @@ function fixture(
   };
 }
 
+it("reports the producer verification stage without exposing command diagnostics", () => {
+  const f = fixture("producer-stage");
+  f.executable("gh", ['printf "must-not-be-printed\\n" >&2', "exit 1"]);
+  const result = f.run('node "$QUALIFIER" authenticate-producer', {
+    QUALIFIER: path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs"),
+    GITHUB_REPOSITORY: "openclaw/openclaw",
+    T_SOURCE: "a".repeat(40),
+    CUTOVER_HARNESS_SHA: "a".repeat(40),
+    CUTOVER_ARTIFACT_ID: "123",
+    CUTOVER_ARTIFACT_RUN_ID: "456",
+    GITHUB_OUTPUT: f.file("output"),
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("stage: artifact-metadata");
+  expect(result.stderr).not.toContain("must-not-be-printed");
+  expect(result.stdout).toBe("");
+  expect(existsSync(f.file("output"))).toBe(false);
+});
+
 it.each(["during", "after capture", "different run", "wrong seed"] as const)(
   "qualifies a completed read-only Gateway RPC only during the same capture: %s",
   (timing) => {

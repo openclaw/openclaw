@@ -485,9 +485,12 @@ export async function qualify({
   });
 }
 
+let producerVerificationStage = "load-validator";
+
 async function authenticateProducer(env) {
   const { validateArtifactMetadata, validateActionsArtifactProducerJob } =
     await import("../../../../lib/actions-artifact-archive.mjs");
+  producerVerificationStage = "arguments";
   const repo = env.GITHUB_REPOSITORY,
     source = env.T_SOURCE;
   const decimal = (value) =>
@@ -511,6 +514,7 @@ async function authenticateProducer(env) {
     JSON.parse(
       gh(["api", ...(pages ? ["--paginate", "--slurp"] : []), `repos/${repo}/actions/${endpoint}`]),
     );
+  producerVerificationStage = "artifact-metadata";
   const artifact = read(`artifacts/${artifactId}`);
   const artifactPrefix = `install-smoke-candidate-payload-${source}-${runId}-`;
   assert.equal(typeof artifact.name, "string");
@@ -518,7 +522,9 @@ async function authenticateProducer(env) {
   const attempt = artifact.name.slice(artifactPrefix.length);
   assert(decimal(attempt));
   const route = `runs/${runId}/attempts/${attempt}`;
+  producerVerificationStage = "producer-attempt";
   const run = read(route);
+  producerVerificationStage = "producer-identity";
   assert(run.id === runId && run.run_attempt === Number(attempt));
   assert(run.repository?.full_name === repo && run.head_repository?.full_name === repo);
   assert(
@@ -567,9 +573,12 @@ async function authenticateProducer(env) {
     producerJobName: jobName,
     producerStepName: stepName,
   };
+  producerVerificationStage = "artifact-binding";
   validateArtifactMetadata(artifact, expected);
+  producerVerificationStage = "producer-jobs";
   const pages = read(route + "/jobs?per_page=100", true);
   const inventory = { jobs: pages.flatMap((page) => page.jobs), total_count: pages[0].total_count };
+  producerVerificationStage = "producer-job-binding";
   validateActionsArtifactProducerJob({ expected, workflowJobs: inventory });
   const job = inventory.jobs.find((j) => j.name === jobName);
   assert(Number.isSafeInteger(job.id) && job.id > 0 && job.conclusion === "success");
@@ -581,7 +590,9 @@ async function authenticateProducer(env) {
     1,
   );
   const step = job.steps.find((s) => s.name === stepName);
+  producerVerificationStage = "producer-upload-log";
   const log = gh(["api", `repos/${repo}/actions/jobs/${job.id}/logs`]);
+  producerVerificationStage = "upload-receipt";
   const label = `Artifact ${artifact.name} has been successfully uploaded! Final size is `;
   const matches = log
     .split(/\r?\n/u)
@@ -605,6 +616,7 @@ async function authenticateProducer(env) {
     harnessSha: called.sha,
     artifactDigest: artifact.digest,
   };
+  producerVerificationStage = "write-binding";
   fs.appendFileSync(env.GITHUB_OUTPUT, `binding=${JSON.stringify(binding)}\n`);
 }
 
@@ -613,7 +625,8 @@ if (import.meta.main && process.argv[2] === "authenticate-producer") {
     await authenticateProducer(process.env);
   } catch {
     process.stderr.write(
-      "Install Smoke producer identity or upload receipt could not be verified.\n",
+      "Install Smoke producer identity or upload receipt could not be verified.\n" +
+        `Producer verification stage: ${producerVerificationStage}\n`,
     );
     process.exitCode = 1;
   }
