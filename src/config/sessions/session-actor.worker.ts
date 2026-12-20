@@ -441,15 +441,6 @@ export function createSessionActorWorker(
           ) {
             return runSqliteImmediateTransactionSync(opened.db, () => apply(opened));
           }
-          const admit: AgentWorkerOperationContext["admit"] = (
-            stage,
-            publication,
-            transferList,
-          ) => {
-            withoutSqliteDatabaseWriteScope(opened.db, () =>
-              context.admit(stage, publication, transferList),
-            );
-          };
           let phaseStarted = performance.now();
           const recordPhase = (label: string) => {
             const now = performance.now();
@@ -466,14 +457,29 @@ export function createSessionActorWorker(
           diagnosticContext.actorResident = before === resident;
           diagnosticContext.actorTranscriptEvents = before.transcript.identities.size;
           diagnosticContext.actorActiveEvents = before.transcript.active.size;
-          admit("transaction", {
-            kind: "session-actor-admission",
-            snapshot:
-              command.input.entryReference === writeToken &&
-              isDeepStrictEqual(target, preimageTarget)
-                ? true
-                : { target: preimageTarget, entry, writeToken },
-          });
+          const preimageSnapshot =
+            command.input.entryReference === writeToken && isDeepStrictEqual(target, preimageTarget)
+              ? true
+              : { target: preimageTarget, entry: structuredClone(entry), writeToken };
+          let preimagePending = true;
+          const admit: AgentWorkerOperationContext["admit"] = (
+            stage,
+            publication,
+            transferList,
+          ) => {
+            const facts =
+              preimagePending &&
+              isRecord(publication) &&
+              publication.kind === "session-actor-admission"
+                ? { ...publication, preimage: preimageSnapshot }
+                : publication;
+            withoutSqliteDatabaseWriteScope(opened.db, () =>
+              context.admit(stage, facts, transferList),
+            );
+            if (facts !== publication) {
+              preimagePending = false;
+            }
+          };
           if (
             command.input.expected !== undefined &&
             !isDeepStrictEqual(before.hot.version, command.input.expected)
@@ -501,7 +507,21 @@ export function createSessionActorWorker(
             },
             admit(stage, publication, transferList) {
               if (stage === "commit") {
-                commitFacts = publication;
+                commitFacts =
+                  isRecord(publication) &&
+                  publication.kind === "session-message" &&
+                  isRecord(commitFacts) &&
+                  Array.isArray(commitFacts.deferredChecks)
+                    ? {
+                        ...publication,
+                        deferredChecks: [
+                          ...commitFacts.deferredChecks,
+                          ...(Array.isArray(publication.deferredChecks)
+                            ? publication.deferredChecks
+                            : []),
+                        ],
+                      }
+                    : publication;
                 if (isRecord(publication) && publication.kind === "session-message") {
                   return;
                 }
@@ -573,6 +593,9 @@ export function createSessionActorWorker(
                 : value && "turn" in value
                   ? value.turn
                   : undefined;
+            if (turn && isRecord(commitFacts) && commitFacts.deferredChecks !== undefined) {
+              throw new Error("Session actor turn cannot carry deferred message checks");
+            }
             deferSessionActorOutcome({
               database: opened,
               outcome: projectSessionActorCommittedOutcome(

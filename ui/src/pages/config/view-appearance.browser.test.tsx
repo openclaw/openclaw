@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { normalizeThemePalette } from "../../app/theme-palette.ts";
 import { i18n } from "../../i18n/index.ts";
 
@@ -114,6 +115,56 @@ describe("config appearance preferences", () => {
       selection: null,
     };
   }
+
+  it("windows the small model picker by available, distinct models", async () => {
+    const models = Array.from({ length: 499 }, (_, index) => ({
+      id: `m${index}`,
+      name: `Model ${index}`,
+      provider: "example",
+    }));
+    const save = vi.fn(async () => true);
+    const { container, props } = renderAppearance({
+      sessionObserverModels: [
+        ...models,
+        { id: "example/m0", name: "Duplicate", provider: "example" },
+        { id: "offline", name: "Offline", provider: "example", available: false },
+      ],
+      sessionObserverUtilityModel: "example/saved",
+      setSessionObserverUtilityModel: save,
+    });
+    container.style.height = "100dvh";
+    container.style.overflow = "auto";
+    await updatePickers(container);
+    const row = settingsRow(container, "Small model");
+    row.scrollIntoView({ block: "center", behavior: "instant" });
+    const picker = await openPicker(required(row, "openclaw-select-picker", HTMLElement));
+    const options = () => picker.querySelectorAll<HTMLElement>('[role="option"]');
+    await expect.poll(() => options().length).toBe(502);
+    expect(options()[0]?.dataset.value).toBe("example/saved");
+
+    renderConfigInto(
+      {
+        ...props,
+        sessionObserverModels: [...models, { id: "last", name: "Last model", provider: "example" }],
+      },
+      container,
+    );
+    await expect.poll(() => options()[0]?.getAttribute("aria-setsize")).toBe("503");
+    expect(options().length).toBeLessThan(50);
+    expect(options()[0]?.dataset.value).toBe("example/saved");
+    expect(options()[1]?.textContent?.trim()).toBe("Auto (provider default)");
+    expect(options()[2]?.textContent?.trim()).toBe("Disabled");
+
+    const search = required(picker, ".picker-select__search", HTMLInputElement);
+    await userEvent.fill(search, "Last model");
+    await expect
+      .poll(
+        () => document.getElementById(search.getAttribute("aria-activedescendant")!)?.dataset.value,
+      )
+      .toBe("example/last");
+    await userEvent.keyboard("{Enter}");
+    expect(save).toHaveBeenCalledExactlyOnceWith({ kind: "model", model: "example/last" });
+  });
 
   it("lets config pages grow with their content instead of creating an inner viewport", async () => {
     const { container } = renderAppearance({

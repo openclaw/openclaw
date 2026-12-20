@@ -6,17 +6,32 @@ import {
   readNodeSecurityWarning,
 } from "../../../node-version.mjs";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
+import { hasOperatorAdminAccess } from "../app/operator-access.ts";
 import type { SidebarAttentionStoreSources } from "../app/sidebar-attention-store.ts";
 import { t } from "../i18n/index.ts";
 import { channelHealthAccounts, channelHealthIssue } from "../lib/channel-health.ts";
 import { formatResourceBytes } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { readSystemInfo, SYSTEM_INFO_POLL_INTERVAL_MS } from "../lib/system-info.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 const MINUTE = 60_000;
 const GIB = 1024 ** 3;
+
+export function canOpenGatewayHealthChat(snapshot: ApplicationGatewaySnapshot): boolean {
+  const auth = snapshot.hello?.auth;
+  if (!auth?.scopes) {
+    return false;
+  }
+  return (
+    hasOperatorAdminAccess(auth) &&
+    isGatewayAvailable(snapshot) &&
+    readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true }).allowed &&
+    canCallGatewayMethod(snapshot, "chat.send", "operator.sessions.write")
+  );
+}
 
 type ChannelIssue = NonNullable<ReturnType<typeof channelHealthIssue>>;
 type HealthBinding = {
@@ -262,11 +277,7 @@ export class SidebarGatewayHealth {
 
   items(): SidebarAttentionItem[] {
     const entries: SidebarAttentionItem[] = [];
-    const canAsk = canCallGatewayMethod(
-      this.sources.gateway.snapshot,
-      "openclaw.chat",
-      "operator.admin",
-    );
+    const canOpenChat = canOpenGatewayHealthChat(this.sources.gateway.snapshot);
     const add = (
       kind: SidebarAttentionItem["kind"],
       icon: SidebarAttentionItem["icon"],
@@ -286,7 +297,7 @@ export class SidebarGatewayHealth {
         dismissal: null,
         requiresAction: true,
         severity: kind === "nodeSecurity" ? "warning" : "error",
-        action: { kind: "gatewayHealth", facts: [fact], canAsk },
+        action: { kind: "gatewayHealth", facts: [fact], canOpenChat },
       });
     };
     if (this.#diskFree !== undefined) {

@@ -278,6 +278,10 @@ export function planCronJobMutation(
           enabledExplicit: options.enabledExplicit === true,
           nowMs: now,
         });
+        prepareDelivery?.(previousJob, nextJob);
+        if (options.clearFailureAlertAccount && nextJob.failureAlert) {
+          delete nextJob.failureAlert.accountId;
+        }
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
           job: nextJob,

@@ -321,12 +321,19 @@ export async function monitorWebChannel(
           reconnectAttempts: decision.reconnectAttempts,
         };
         if (decision.action === "stop") {
-          reconnectLogger.warn(
-            { ...logData, maxAttempts: reconnectPolicy.maxAttempts },
-            normalized
-              ? "web reconnect: setup status error; max attempts reached"
-              : "web reconnect: auth state stayed unstable; max attempts reached",
-          );
+          if (decision.healthState === "stopped") {
+            reconnectLogger.warn(
+              { ...logData, maxAttempts: reconnectPolicy.maxAttempts },
+              normalized
+                ? "web reconnect: setup status error; max attempts reached"
+                : "web reconnect: auth state stayed unstable; max attempts reached",
+            );
+          } else {
+            reconnectLogger.warn(
+              logData,
+              "web reconnect: non-retryable setup status; stopping monitor",
+            );
+          }
           if (!normalized) {
             runtime.error(
               `WhatsApp auth state is still stabilizing after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. Stopping web monitoring.`,

@@ -215,7 +215,7 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steerBlocked: "Waiting for the current step to finish",
+      steering: "Steering…",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },
