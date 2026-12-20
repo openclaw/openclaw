@@ -44,7 +44,12 @@ async function resolveConfiguredTuiLaunchTarget(
       ...auth,
     };
     if (gatewayResolution.kind !== "missing-configured-model") {
-      return { kind: "tui", local: false, ...target };
+      return {
+        kind: "tui",
+        local: false,
+        ...target,
+        ...(gatewayResolution.kind === "configured-unreachable" ? { unreachable: true } : {}),
+      };
     }
     return remote ? { kind: "remote-gateway-inference", target } : { kind: "onboarding" };
   }

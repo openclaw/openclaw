@@ -637,14 +637,12 @@ describe("renderModelSetup", () => {
       const onWizardCancel = vi.fn();
       const onClose = vi.fn();
       const onOpenChat = vi.fn();
-      const onOpenSetupAssistant = vi.fn();
       const container = mount(
         props({
           embedded: true,
           onClose,
           onWizardCancel,
           onOpenChat,
-          onOpenSetupAssistant,
           ...(mode === "wizard"
             ? {
                 wizard: {
@@ -681,8 +679,7 @@ describe("renderModelSetup", () => {
           expect(text(success)).not.toContain("Active model");
           expect(text(success)).not.toContain("Back to Models");
           done.click();
-          expect(onOpenSetupAssistant).toHaveBeenCalledOnce();
-          expect(onOpenChat).not.toHaveBeenCalled();
+          expect(onOpenChat).toHaveBeenCalledOnce();
         } else {
           expect(done.textContent).toContain("Back to Models");
           done.click();
@@ -691,6 +688,24 @@ describe("renderModelSetup", () => {
       }
     },
   );
+
+  it("keeps a utility-only setup on the page to choose a primary model", () => {
+    const onOpenChat = vi.fn();
+    const onSuccessClose = vi.fn();
+    const container = mount(
+      props({
+        page: { phase: "ready", result: { ...detected, configuredModel: undefined } },
+        onOpenChat,
+        onSuccessClose,
+        activation: { phase: "success", modelRef: "local/setup", modelTarget: "utility" },
+      }),
+    );
+    const done = container.querySelector<HTMLButtonElement>(".model-setup-success button.primary")!;
+    expect(done.textContent).toContain("Choose primary model");
+    done.click();
+    expect(onSuccessClose).toHaveBeenCalledOnce();
+    expect(onOpenChat).not.toHaveBeenCalled();
+  });
 
   it("keeps utility actions distinct from agent primary selection during rescans", () => {
     const utility = {

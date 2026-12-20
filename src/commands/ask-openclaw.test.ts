@@ -5,11 +5,14 @@ import { runAskOpenClaw } from "./ask-openclaw.js";
 
 const mocks = vi.hoisted(() => ({
   target: { kind: "onboarding" } as BareRootLaunchTarget,
+  config: {} as Record<string, unknown>,
   agentCliCommand: vi.fn(async () => undefined),
 }));
 
 // mock-isolation: config, secrets and inference are verified by their owners; this pins dispatch.
-vi.mock("../config/io.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
+vi.mock("../config/io.js", () => ({
+  captureRuntimeConfigAsyncReader: () => async () => mocks.config,
+}));
 // mock-isolation: no real secret resolution in a dispatch test.
 vi.mock("../setup-inference/standalone-secrets-runtime.js", () => ({
   activateStandaloneSetupSecrets: async () => undefined,
@@ -34,6 +37,30 @@ const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() } as unknown as Ru
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.config = { agents: { defaults: { model: "fixture/primary" } } };
+});
+
+it("refuses chat when only a setup utility model is configured", async () => {
+  mocks.target = { kind: "tui", local: true };
+  mocks.config = { agents: { defaults: { utilityModel: "fixture/utility" } } };
+  await runAskOpenClaw({ message: "status" }, runtime);
+  expect(mocks.agentCliCommand).not.toHaveBeenCalled();
+  expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("primary model"));
+});
+
+it("answers locally when the configured local Gateway is stopped", async () => {
+  mocks.target = {
+    kind: "tui",
+    local: false,
+    unreachable: true,
+    config: {},
+    gatewayUrl: "ws://127.0.0.1:18789",
+  };
+  await runAskOpenClaw({ message: "status" }, runtime);
+  expect(mocks.agentCliCommand).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ local: true }),
+    runtime,
+  );
 });
 
 it("answers through the local agent while onboarding is still pending", async () => {

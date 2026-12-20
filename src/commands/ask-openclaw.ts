@@ -16,7 +16,13 @@ export type AskOpenClawOptions = {
   onboarding?: "start" | "after-setup";
 };
 
-const ONBOARDING_MESSAGE = "I just set up OpenClaw. Help me finish setting it up.";
+function onboardingMessage(options: Pick<OnboardOptions, "workspace" | "agentName">): string {
+  return [
+    "I just set up OpenClaw. Help me finish setting it up.",
+    ...(options.workspace ? [`Use the workspace ${options.workspace}.`] : []),
+    ...(options.agentName ? [`Name my first agent ${options.agentName}.`] : []),
+  ].join(" ");
+}
 
 function fail(opts: AskOpenClawOptions, runtime: RuntimeEnv, message: string, extra = {}): void {
   if (opts.json) {
@@ -84,7 +90,17 @@ export async function runAskOpenClaw(
     return;
   }
   const { resolveAmbientOwnerAgentId } = await import("../agents/agent-scope-config.js");
-  const agentId = resolveAmbientOwnerAgentId(await captureRuntimeConfigAsyncReader()());
+  const { resolveAgentEffectiveModelPrimary } = await import("../agents/agent-scope.js");
+  const config = await captureRuntimeConfigAsyncReader()();
+  const agentId = resolveAmbientOwnerAgentId(config);
+  // A verified utility model handles setup tasks only; chats need the agent's primary model.
+  if (!resolveAgentEffectiveModelPrimary(config, agentId)) {
+    return fail(
+      opts,
+      runtime,
+      "OpenClaw needs a primary model for chats. Run `openclaw models set <provider/model>` or `openclaw onboard`.",
+    );
+  }
   const sessionKey = `agent:${agentId}:openclaw-${randomUUID()}`;
   const { launchTui, resolveBareRootLaunchTarget } =
     await import("../cli/run-main-launch-target.js");
@@ -104,7 +120,14 @@ export async function runAskOpenClaw(
   if (message) {
     const { agentCliCommand } = await import("./agent-via-gateway.js");
     await agentCliCommand(
-      { message, agent: agentId, sessionKey, json: opts.json, local: target.local || undefined },
+      {
+        message,
+        agent: agentId,
+        sessionKey,
+        json: opts.json,
+        // A stopped local Gateway must not block a one-shot request: answer in this process.
+        local: target.local || (target.unreachable && !target.configuredRemote) || undefined,
+      },
       runtime,
     );
     requestExitAfterOneShotOutput(runtime);
@@ -112,6 +135,6 @@ export async function runAskOpenClaw(
   }
   await launchTui(target, {
     session: sessionKey,
-    ...(opts.onboarding ? { message: ONBOARDING_MESSAGE } : {}),
+    ...(opts.onboarding ? { message: onboardingMessage(onboardingOptions) } : {}),
   });
 }

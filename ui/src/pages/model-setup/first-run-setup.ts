@@ -543,9 +543,15 @@ export class FirstRunSetup {
   }
 
   private completeNavigation(): void {
+    const utility = this.pending?.modelTarget === "utility";
     this.pending = null;
     clearFirstRunActivationReceipt();
     this.host.setRefreshWarning(null);
+    const page = this.host.pageState();
+    // A utility model runs setup tasks only; chat waits until a primary model is chosen here.
+    if (utility && !(page.phase === "ready" && page.result.configuredModel)) {
+      return;
+    }
     void this.openChat(this.owner(true));
   }
 

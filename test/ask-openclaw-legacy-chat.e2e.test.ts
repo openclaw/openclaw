@@ -125,7 +125,7 @@ it("forwards legacy openclaw.chat to an ordinary session using a protected provi
       expect(opening).toMatchObject({
         sessionId,
         action: "none",
-        reply: expect.stringContaining("Update this app"),
+        reply: expect.stringContaining("update this app"),
       });
       expect(requests).toEqual([]);
 
@@ -160,6 +160,21 @@ it("forwards legacy openclaw.chat to an ordinary session using a protected provi
       expect(afterRotation.map((request) => request.authorization)).toEqual(
         afterRotation.map(() => `Bearer ${rotatedKey}`),
       );
+
+      // Old clients reload the shared conversation after relaunch and clear it with reset.
+      const history = await client.request<{ turns: { role: string; text: string }[] }>(
+        "openclaw.chat.history",
+        {},
+      );
+      expect(history.turns.map(({ role, text }) => ({ role, text }))).toEqual(
+        expect.arrayContaining([
+          { role: "user", text: "Reply with OK again." },
+          { role: "assistant", text: "OK" },
+        ]),
+      );
+      await client.request("openclaw.chat", { sessionId: randomUUID(), reset: true });
+      const cleared = await client.request<{ turns: unknown[] }>("openclaw.chat.history", {});
+      expect(cleared.turns).toEqual([]);
 
       const configText = await fs.readFile(instance.configPath, "utf8");
       expect(JSON.parse(configText).models.providers.fixture.apiKey).toEqual(secretRef);

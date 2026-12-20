@@ -54,6 +54,10 @@ export function presentUpdateFailureTriage(
     t("updates.triage.question", { outcome: title, facts: facts.join("\n") }),
     2_400,
   );
+  // admit() succeeds once per failure, so a re-presented failure never opens a second session.
+  if (!admission.admit()) {
+    return;
+  }
   void askOpenClaw(context, question, admission.isCurrent).catch((error: unknown) => {
     showToast({ message: formatUiError(error), severity: "error" });
   });

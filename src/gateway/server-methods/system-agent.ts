@@ -19,6 +19,7 @@ import {
 } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { defaultRuntime } from "../../runtime.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { WizardSession } from "../../wizard/session.js";
 import { agentWaitHandler } from "./agent.js";
 import { openFirstRunWelcome, startFirstRunWelcome } from "./first-run-welcome.js";
@@ -41,19 +42,25 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 const PROVIDER_AUTH_SESSION_TIMEOUT_MS = 25 * 60 * 1000;
 const PROVIDER_PREPARE_SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000;
-const LEGACY_CHAT_WAIT_MS = 10 * 60 * 1000;
+// Shipped clients time out openclaw.chat after 190 s; answer before that so a retry does not resend.
+const LEGACY_CHAT_WAIT_MS = 170 * 1000;
 const LEGACY_CHAT_UPDATE_REPLY =
-  "Ask OpenClaw now runs as a normal chat. Update this app to continue setup here, or open Chats.";
+  "Ask OpenClaw now runs as a normal chat. Send a message here, or update this app to see it in Chats.";
+const LEGACY_CHAT_PENDING_REPLY =
+  "This reply is taking longer than expected. Open Chats in an updated app or the Control UI to see it.";
 
 type Frame = { ok: boolean; payload?: unknown; error?: Parameters<RespondFn>[2] };
 
 /** Calls a sibling handler and returns its first response. */
 async function callHandler(
-  handler: (options: GatewayRequestHandlerOptions) => Promise<void> | void,
+  handler: ((options: GatewayRequestHandlerOptions) => Promise<void> | void) | undefined,
   options: GatewayRequestHandlerOptions,
   method: string,
   params: Record<string, unknown>,
 ): Promise<Frame> {
+  if (!handler) {
+    return { ok: false, error: errorShape(ErrorCodes.UNAVAILABLE, `${method} unavailable`) };
+  }
   let frame: Frame | undefined;
   await handler({
     ...options,
@@ -69,23 +76,49 @@ async function callHandler(
 }
 
 /**
+ * Main kept one Ask OpenClaw conversation per Gateway (history took no sessionId), so old clients
+ * share one ordinary session on the ambient agent.
+ */
+function legacyChatSession(options: GatewayRequestHandlerOptions) {
+  const agentId = resolveAmbientOwnerAgentId(options.context.getRuntimeConfig());
+  return { agentId, sessionKey: `agent:${agentId}:openclaw-legacy` };
+}
+
+/**
  * Compatibility for clients shipped since 2026.7: one `openclaw.chat` request runs one turn on an
  * ordinary session and returns its reply in the old result shape.
  */
 async function forwardLegacyChat(options: GatewayRequestHandlerOptions): Promise<void> {
-  const { params, respond, context } = options;
+  const { params, respond } = options;
   // SAFETY: validateSystemAgentChatParams admitted these params before this handler runs.
-  const { sessionId, message } = params as { sessionId: string; message?: string };
+  const { sessionId, message, reset } = params as {
+    sessionId: string;
+    message?: string;
+    reset?: boolean;
+  };
+  const { agentId, sessionKey } = legacyChatSession(options);
+  if (reset) {
+    const { sessionMutationHandlers } = await import("./sessions-mutations.js");
+    const cleared = await callHandler(
+      sessionMutationHandlers["sessions.reset"],
+      options,
+      "sessions.reset",
+      { key: sessionKey },
+    );
+    if (!cleared.ok) {
+      respond(false, undefined, cleared.error);
+      return;
+    }
+  }
   if (!message?.trim()) {
     respond(true, { sessionId, reply: LEGACY_CHAT_UPDATE_REPLY, action: "none" });
     return;
   }
-  const agentId = resolveAmbientOwnerAgentId(context.getRuntimeConfig());
   const { agentRunHandler } = await import("./agent-run-handler.js");
   const started = await callHandler(agentRunHandler, options, "agent", {
     message,
     agentId,
-    sessionKey: `agent:${agentId}:openclaw-${sessionId}`,
+    sessionKey,
     createSessionIfMissing: true,
     idempotencyKey: randomUUID(),
   });
@@ -108,6 +141,10 @@ async function forwardLegacyChat(options: GatewayRequestHandlerOptions): Promise
     status?: string;
     error?: string;
   };
+  if (done.ok && result?.status === "timeout") {
+    respond(true, { sessionId, reply: LEGACY_CHAT_PENDING_REPLY, action: "none" });
+    return;
+  }
   if (!done.ok || result?.status !== "ok") {
     respond(
       false,
@@ -286,10 +323,40 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     validateSystemAgentChatParams,
     forwardLegacyChat,
   ),
-  // Ask OpenClaw history now lives in ordinary sessions; old clients see an empty tail.
   "openclaw.chat.history": defineValidatedGatewayHandler(
     "openclaw.chat.history",
     validateSystemAgentChatHistoryParams,
-    ({ respond }) => respond(true, { turns: [] }, undefined),
+    async (options) => {
+      const { chatHistoryHandlers } = await import("./chat-history-handler.js");
+      const history = await callHandler(
+        chatHistoryHandlers["chat.history"],
+        options,
+        "chat.history",
+        {
+          sessionKey: legacyChatSession(options).sessionKey,
+          limit: options.params.limit ?? 100,
+        },
+      );
+      if (!history.ok) {
+        options.respond(false, undefined, history.error);
+        return;
+      }
+      // SAFETY: chat.history answers with transcript messages; each field is checked below.
+      const messages = (history.payload as { messages?: unknown[] } | undefined)?.messages ?? [];
+      const turns = messages.flatMap((entry) => {
+        const { role, content, timestamp } = (entry ?? {}) as {
+          role?: unknown;
+          content?: unknown;
+          timestamp?: unknown;
+        };
+        const text = extractTextFromChatContent(content, {
+          normalizeText: (value) => value.trim(),
+        });
+        return (role === "user" || role === "assistant") && text
+          ? [{ role, text, at: typeof timestamp === "number" ? timestamp : 0 }]
+          : [];
+      });
+      options.respond(true, { turns }, undefined);
+    },
   ),
 };

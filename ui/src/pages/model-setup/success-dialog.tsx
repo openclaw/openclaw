@@ -25,6 +25,9 @@ export function ModelSetupSuccessDialog(
   const providerIconId = () =>
     providerId() && hasProviderBrandIcon(providerId()!) ? providerId() : null;
   const utility = () => props.activation.modelTarget === "utility";
+  // A utility model runs setup tasks only; without a primary model the user picks one on this page.
+  const choosePrimary = () =>
+    utility() && !(props.page.phase === "ready" && props.page.result.configuredModel);
   const title = () => t(utility() ? "modelSetup.utility.ready" : "modelSetup.success.title");
   const description = () =>
     props.activation.warning ??
@@ -32,9 +35,9 @@ export function ModelSetupSuccessDialog(
       modelRef: props.activation.modelRef,
     });
   const actionLabel = () =>
-    utility()
-      ? t("modelSetup.utility.openAssistant")
-      : props.embedded
+    choosePrimary()
+      ? t("modelSetup.utility.choosePrimaryAction")
+      : props.embedded && !utility()
         ? t("modelSetup.discovery.returnToModels")
         : props.firstRun
           ? t("modelSetup.success.continueSetup")
@@ -111,9 +114,7 @@ export function ModelSetupSuccessDialog(
               type="button"
               class="btn primary"
               autofocus
-              onClick={() =>
-                (utility() ? (props.onOpenSetupAssistant ?? props.onOpenChat) : props.onOpenChat)()
-              }
+              onClick={() => (choosePrimary() ? props.onSuccessClose() : props.onOpenChat())}
             >
               {props.embedded && !utility() ? undefined : <Icon name="messageSquare" />}{" "}
               {actionLabel()}
