@@ -124,3 +124,17 @@ describe("cron save-time tool caps", () => {
     check(["group:custom"]);
   });
 });
+
+it("checks changed caps without treating them as newly authored disabled triggers", () => {
+  const check = (toolsAllow: string[]) =>
+    assertTriggerSupport(
+      {
+        ...triggerJob,
+        trigger: { script: "await exec({})" },
+        payload: { ...triggerJob.payload, toolsAllow },
+      },
+      { cronConfig: { triggers: { enabled: false } }, validateAuthoredTrigger: false, lint: true },
+    );
+  check(["exec"]);
+  expect(() => check([])).toThrow("calls exec()");
+});
