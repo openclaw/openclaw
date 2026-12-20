@@ -1375,3 +1375,63 @@ it("redirects past an unrelated candidate to the exact literal sibling", async (
   expect(calls).toEqual(["lab/vision", "vision"]);
   expect(result).toMatchObject({ provider: "lab", model: "vision", attempts: [] });
 });
+
+it.each([
+  ["failed refresh", "allowed"],
+  ["expired grant", "allowed"],
+  ["expired grant", "veto"],
+  ["failed refresh", "no backup"],
+] as const)("respects fallback policy after pinned OAuth %s (%s)", async (failure, policy) => {
+  const { prepareAuthFixture } = await import("./runtime-plan/prepare-auth.test-support.js");
+  const provider = "oauth-primary";
+  const profileId = "oauth-primary:selected";
+  const credential = oauthCredential(provider);
+  const store: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      [profileId]:
+        failure === "failed refresh"
+          ? createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }))
+          : { ...credential, refreshExpiresAt: 1 },
+    },
+  };
+  const before = structuredClone(store);
+  const visits: string[] = [];
+  const outcome = runWithModelFallback({
+    ...configuredFallback(
+      `${provider}/selected`,
+      policy === "no backup" ? [] : ["backup/recovery"],
+    ),
+    agentDir: installAuthStore(store),
+    userLockedAuthProfileId: profileId,
+    canFallbackAfterError: () => policy !== "veto",
+    run: async (candidate, model) => {
+      visits.push(`${candidate}/${model}`);
+      if (candidate === provider) {
+        prepareAuthFixture({
+          provider,
+          modelId: model,
+          config: { plugins: { enabled: false } },
+          env: {},
+          authProfileStore: store,
+          requiredAuthProfileId: policy === "veto" ? profileId : undefined,
+          sessionAuthProfileId: policy === "veto" ? undefined : profileId,
+          sessionAuthProfileSource: "user",
+          harnessId: "openclaw",
+        });
+      }
+      return "backup answer";
+    },
+  });
+  const failureFields = { reason: "auth", code: "selected_auth_profile_unavailable" };
+  if (policy === "allowed") {
+    const result = await outcome;
+    expect(result.result).toBe("backup answer");
+    expect(result.attempts).toMatchObject([failureFields]);
+    expect(visits).toEqual([`${provider}/selected`, "backup/recovery"]);
+  } else {
+    await expect(outcome).rejects.toMatchObject({ ...failureFields, profileId });
+    expect(visits).toEqual([`${provider}/selected`]);
+  }
+  expect(store).toEqual(before);
+});

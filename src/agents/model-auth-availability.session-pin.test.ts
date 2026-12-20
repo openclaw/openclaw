@@ -114,7 +114,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
     });
   });
 
-  it.each(["expired-token", "missing", "drifted-provider", "unresolved-oauth"])(
+  it.each(["expired-token", "missing", "drifted-provider", "drifted-mode", "unresolved-oauth"])(
     "rejects an invalid %s pin before considering shared credentials",
     (state) => {
       const pin = `${provider}:selected`;
@@ -122,7 +122,15 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
       const config: OpenClawConfig = {
         auth: {
           profiles: {
-            [pin]: { provider, mode: state === "unresolved-oauth" ? "oauth" : "token" },
+            [pin]: {
+              provider,
+              mode:
+                state === "drifted-mode"
+                  ? "api_key"
+                  : state === "unresolved-oauth"
+                    ? "oauth"
+                    : "token",
+            },
           },
           order: { [provider]: [shared] },
         },
@@ -157,7 +165,7 @@ describe.each(["acme", "openai"])("%s session account readiness", (provider) => 
           sessionAuthProfileSource: "user",
         }),
       ).toThrow(
-        state === "missing"
+        state !== "drifted-provider" && state !== "drifted-mode"
           ? expect.objectContaining({
               code: "selected_auth_profile_unavailable",
               message: `Selected auth profile "${pin}" is unavailable.`,
