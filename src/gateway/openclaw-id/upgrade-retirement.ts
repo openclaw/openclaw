@@ -134,25 +134,22 @@ export async function quiescePredecessor(
     ...Object.keys(state.nodes),
     ...(record.token_bindings ?? []).map(({ peer_key }) => peer_key),
   ]);
-  if (peers.size) {
-    if (!effects) {
-      throw new Error("OpenClaw ID upgrade removal effects unavailable");
-    }
-    guard();
-    const connections = effects.captureConnections([...peers]);
-    if (connections.length) {
-      effects.closeConnections(connections);
-      if (!effects.cancelRuns) {
-        throw new Error("OpenClaw ID run cancellation unavailable");
-      }
-      await effects.cancelRuns(connections);
-    }
-  }
-  if (!scheduler?.stopOpenClawIdRuns) {
-    throw new Error("OpenClaw ID upgrade scheduler unavailable");
+  if (!effects?.stopPredecessorWork || !scheduler?.stopOpenClawIdRuns) {
+    throw new Error("OpenClaw ID upgrade work cancellation unavailable");
   }
   guard();
-  await scheduler.stopOpenClawIdRuns(lineage(state));
+  const connections = effects.captureConnections([...peers]);
+  if (connections.length) {
+    effects.closeConnections(connections);
+  }
+  const source = lineage(state);
+  guard();
+  await scheduler.stopOpenClawIdRuns(source);
+  guard();
+  const result = await effects.stopPredecessorWork(source);
+  if (result.status !== "stopped") {
+    throw new Error("OpenClaw ID predecessor work cancellation unconfirmed");
+  }
 }
 
 export async function retirePredecessor(

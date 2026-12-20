@@ -308,6 +308,50 @@ it("routes retained worker cancellation only to the exact physical conversation"
   expect(release).toHaveBeenCalledTimes(2);
 });
 
+it("holds an ID switch while a legacy worker retains processes without lineage", async () => {
+  const placement = {
+    state: "active",
+    executionMode: "worker-turn",
+    agentId: "main",
+    sessionKey: "agent:main:legacy",
+    sessionId: "legacy",
+    environmentId: "worker",
+    activeOwnerEpoch: 2,
+    generation: 3,
+  };
+  const observeProcesses = vi
+    .fn()
+    .mockResolvedValueOnce({ processes: [{ status: "running" }], truncated: false })
+    .mockResolvedValueOnce({ processes: [], truncated: false });
+  await invokeChatAbortHandler({
+    context: createChatAbortContext({
+      workerSessionPlacementService: {
+        listAsync: async () => [placement],
+        prepareRuntimeRefresh: async () => ({
+          placement,
+          assertCurrent: () => {},
+          release: () => {},
+        }),
+      },
+      workerEnvironmentService: { observeProcesses },
+    }),
+    request: { sessionKey: placement.sessionKey },
+    handler: async ({ context }) => {
+      const stop = () =>
+        stopWorkStartedBy(context, {
+          openclawIdLineage: { clawId: "old", rootPub: "root" },
+          stopReason: "access-removed",
+        });
+      expect(await stop()).toEqual({ status: "unconfirmed", workerIds: [placement.environmentId] });
+      expect(await stop()).toEqual({ status: "stopped" });
+    },
+  });
+  expect(observeProcesses.mock.calls.map(([call]) => call.operation)).toEqual([
+    { action: "list" },
+    { action: "list" },
+  ]);
+});
+
 it("reports truthful grant and ordinary access-loss Stop outcomes", async () => {
   const placement = {
     state: "active",

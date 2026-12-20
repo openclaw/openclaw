@@ -42,6 +42,7 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
+import { sameScheduleLineage, type RootLineage } from "./openclaw-id/schedule-lineage.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
@@ -61,7 +62,9 @@ type ScheduledWorkSelector = {
   reason: string;
 };
 
-type OperatorStopParams = OperatorStartedWorkSelector & {
+export type AccessLossSelector = OperatorStartedWorkSelector | { openclawIdLineage: RootLineage };
+
+type OperatorStopParams = AccessLossSelector & {
   session?: ChatRef & { sessionId: string };
   stopReason: AccessLossStopReason;
   lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
@@ -98,7 +101,12 @@ async function stopOperatorWork(
     identity: { sessionKey?: string; agentId?: string; sessionId?: string; storePath?: string },
     initiator?: AdmittedRunOperatorAuthority,
   ) =>
-    matchesOperatorStartedWork(params, initiator) &&
+    ("openclawIdLineage" in params
+      ? Boolean(
+          initiator?.openclawIdPrincipal?.authority &&
+          sameScheduleLineage(params.openclawIdLineage, initiator.openclawIdPrincipal.authority),
+        )
+      : matchesOperatorStartedWork(params, initiator)) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);

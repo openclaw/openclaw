@@ -127,7 +127,9 @@ async function start(
   const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
   const alerts = vi.fn();
   const close = vi.fn();
-  const cancel = vi.fn(async () => 1);
+  const stopWork = vi.fn(async (): Promise<{ status: "stopped" | "unconfirmed" }> => ({
+    status: "stopped",
+  }));
   const stopJobs = vi.fn(async () => {});
   const reconcileNodes = vi.fn(async () => {});
   const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
@@ -156,7 +158,7 @@ async function start(
       captureConnections: (keys) =>
         keys.includes(w1) && !close.mock.calls.length ? ["remote"] : [],
       closeConnections: close,
-      cancelRuns: cancel,
+      stopPredecessorWork: stopWork,
       reconcileNodePairings: reconcileNodes,
       revokeDeviceTokens: async (tokens) => [...tokens],
     }));
@@ -200,7 +202,7 @@ async function start(
     begin,
     run,
     close,
-    cancel,
+    stopWork,
     stopJobs,
     suspend,
     w1,
@@ -246,6 +248,7 @@ it("keeps v1 admission until switch and discards cancelled or interrupted prepar
 
 for (const scenario of [
   "success",
+  "unconfirmed",
   "relink",
   "reinvite",
   "omit",
@@ -266,7 +269,7 @@ for (const scenario of [
       begin,
       restart,
       close,
-      cancel,
+      stopWork,
       stopJobs,
       suspend,
       w1,
@@ -356,7 +359,7 @@ for (const scenario of [
           }
           if (
             !close.mock.calls.length ||
-            !cancel.mock.calls.length ||
+            !stopWork.mock.calls.length ||
             !stopJobs.mock.calls.length ||
             (await owner.isOwnerClient("tunnel", w1))
           ) {
@@ -465,6 +468,9 @@ for (const scenario of [
         }
         throw new Error("No registration lease in fixture");
       });
+      if (scenario === "unconfirmed") {
+        stopWork.mockResolvedValue({ status: "unconfirmed" });
+      }
       if (scenario === "retiring") {
         suspend.mockRejectedValueOnce(new Error("interrupted"));
       }
@@ -604,8 +610,14 @@ for (const scenario of [
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
         return;
       }
+      if (scenario === "unconfirmed") {
+        expect(posts).toHaveLength(0);
+        expect((await readStoredClaw())?.upgrade?.state).toBe("switching");
+        expect(await owner.isOwnerClient("tunnel", w1)).toBe(false);
+        return;
+      }
       expect(close).toHaveBeenCalledExactlyOnceWith(["remote"]);
-      expect(cancel).toHaveBeenCalledWith(["remote"]);
+      expect(stopWork).toHaveBeenCalled();
       expect(stopJobs).toHaveBeenCalled();
       expect(request).toBeDefined();
       expect(request).toEqual(persisted);

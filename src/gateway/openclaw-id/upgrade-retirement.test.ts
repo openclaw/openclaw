@@ -1,12 +1,18 @@
 import { expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { addSession, deleteSession, markExited } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { countOpenClawIdJobs } from "../../cron/service/openclaw-id-impact.js";
 import { planCronJobMutation } from "../../cron/store/job-mutations.js";
 import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../../cron/types.js";
+import { createExecRequestOwner } from "../../infra/exec-request-context.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { linkedClaw, nowSeconds } from "./openclaw-id.test-support.js";
+import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
 import type { OpenClawIdEffects } from "./service.js";
 import {
   formerPeople,
@@ -78,7 +84,7 @@ async function fixture() {
 function removalEffects() {
   return {
     captureConnections: vi.fn(() => ["remote"]),
-    cancelRuns: vi.fn(async () => 1),
+    stopPredecessorWork: vi.fn(async () => ({ status: "stopped" as const })),
     closeConnections: vi.fn(),
     revokeDeviceTokens: async <T>(tokens: readonly T[]) => [...tokens],
     removeNodePairings: vi.fn(async () => {}),
@@ -184,6 +190,60 @@ it("projects current grants and enrollments without carrying keys or counting a 
   expect(snapshot).toEqual(before);
 });
 
+it("stops disconnected predecessor services but not local work or another root for the same profile", async () => {
+  const { record, owner } = await fixture();
+  const root = record.authority!.anchor.root_pub;
+  const services = [root, undefined, "other-root"].map((rootPub, index) => {
+    const session = createProcessSessionFixture({
+      id: `upgrade-service-${index}`,
+      backgrounded: true,
+    });
+    const requester = createExecRequestOwner({
+      runId: session.id,
+      initiatingPersonalOperator: createTestOperatorAuthority({
+        profileId: "same-owner",
+        scopes: [],
+        openclawIdPrincipal: rootPub
+          ? {
+              kind: "owner",
+              peerKey: owner,
+              authority: { clawId: record.claw_id, rootPub, listedSeq: 1 },
+            }
+          : undefined,
+      }),
+    });
+    session.accessLossOwners = [requester];
+    session.independentService = true;
+    requester.signal.addEventListener("abort", () =>
+      markExited(session, null, "SIGTERM", "failed"),
+    );
+    addSession(session);
+    return { session, requester };
+  });
+  try {
+    const context = createContext();
+    const effects = createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: context.logGateway,
+    });
+    await quiescePredecessor(
+      record,
+      { getLoadedJobs: () => [], stopOpenClawIdRuns: async () => {} },
+      effects,
+      () => {},
+    );
+    expect(services.map(({ requester }) => requester.signal.aborted)).toEqual([true, false, false]);
+  } finally {
+    for (const { session } of services) {
+      if (!session.exited) {
+        markExited(session, 0, null, "completed");
+      }
+      deleteSession(session.id);
+    }
+  }
+});
+
 it("replays all predecessor effects after incomplete token revocation and fences the scheduler commit", async () => {
   const { record, owner } = await fixture();
   const before = structuredClone(record);
@@ -215,7 +275,10 @@ it("replays all predecessor effects after incomplete token revocation and fences
     ),
   ).rejects.toThrow(/revocation incomplete/);
   expect(effects.captureConnections).toHaveBeenCalledWith([owner, member, node, orphan]);
-  expect(effects.cancelRuns).toHaveBeenCalledWith(["remote"]);
+  expect(effects.stopPredecessorWork).toHaveBeenCalledWith({
+    clawId: record.claw_id,
+    rootPub: record.authority!.anchor.root_pub,
+  });
   expect(effects.closeConnections).toHaveBeenCalledWith(["remote"]);
   await expect(retirePredecessor(record, scheduler, effects, () => {}, "original")).rejects.toThrow(
     /scheduler changed/,

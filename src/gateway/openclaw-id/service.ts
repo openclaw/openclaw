@@ -33,6 +33,7 @@ import type { PublishOutcome } from "./publisher.js";
 import { createRebindPublication } from "./rebind-publication.js";
 import type { RegistrationLeaseState } from "./registration-lease.js";
 import { signOutTunnelPeer } from "./remote-signout.js";
+import type { RootLineage } from "./schedule-lineage.js";
 import { createServiceGatewayKey } from "./service-gateway-key.js";
 import { createServiceRebindOwner } from "./service-rebind-owner.js";
 import { appliedConfigKey, resolveSettings, sameSettings } from "./service-settings.js";
@@ -52,6 +53,7 @@ export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
+  stopPredecessorWork?: (lineage: RootLineage) => Promise<{ status: "stopped" | "unconfirmed" }>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],

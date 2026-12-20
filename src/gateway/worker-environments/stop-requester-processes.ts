@@ -1,17 +1,15 @@
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
-import type {
-  OperatorStartedWorkSelector,
-  SessionWriteStartFacts,
-} from "../../infra/exec-request-context.js";
+import type { SessionWriteStartFacts } from "../../infra/exec-request-context.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
+import type { AccessLossSelector } from "../chat-abort-stop-work.js";
 import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 
 export async function stopWorkerProcessesStartedBy(
   context: GatewayRequestContext,
-  selected: OperatorStartedWorkSelector & {
+  selected: AccessLossSelector & {
     session?: ChatRef & { sessionId: string };
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
   },
@@ -25,9 +23,6 @@ export async function stopWorkerProcessesStartedBy(
   ) {
     return { unconfirmed: Boolean(placements?.listAsync), workerIds: [] };
   }
-  const requester = selected.gatewayAccessGrant
-    ? { gatewayAccessGrant: selected.gatewayAccessGrant }
-    : { profileId: selected.profileId };
   const workerIds = new Set<string>();
   let unconfirmed = false;
   for (const candidate of await placements.listAsync()) {
@@ -75,6 +70,25 @@ export async function stopWorkerProcessesStartedBy(
           sessionId: owner.sessionId,
           placementGeneration: owner.generation,
         };
+        if ("openclawIdLineage" in selected) {
+          const retained = await environments.observeProcesses(
+            { ...binding, operation: { action: "list" } },
+            refresh.assertCurrent,
+          );
+          if (
+            !("processes" in retained) ||
+            retained.truncated ||
+            retained.processes.some((process) => process.status === "running")
+          ) {
+            throw new Error(
+              "Legacy worker processes lack OpenClaw ID lineage; stop them before upgrading.",
+            );
+          }
+          continue;
+        }
+        const requester = selected.gatewayAccessGrant
+          ? { gatewayAccessGrant: selected.gatewayAccessGrant }
+          : { profileId: selected.profileId };
         if (selected.lostWorkerWriteAccess) {
           const retained = await environments.observeProcesses(
             { ...binding, operation: { action: "list-requesters", requester } },
