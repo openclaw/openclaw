@@ -185,16 +185,13 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       this.stopClock();
       if (id && !this.completed) {
         try {
-          // A failed attachment still leaves a billable server interaction.
-          if (this.session && !this.failure) {
-            await this.session.cancel();
-          } else {
-            await this.interactions.cancel(
-              id,
-              { api_version: API_VERSION },
-              { timeout_ms: COMPLETE_MS },
-            );
-          }
+          // The socket may already be detached after a failed/expired acknowledgement.
+          // Cancel by interaction ID so cleanup also covers a failed upgrade.
+          await this.interactions.cancel(
+            id,
+            { api_version: API_VERSION },
+            { timeout_ms: COMPLETE_MS },
+          );
         } catch {
           this.failure ??= new DuplexError("Gemini Live Duplex could not confirm cancellation");
         }
@@ -347,6 +344,10 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   async close(): Promise<void> {
     if (!this.closing) {
       this.closing = true;
+      if (!this.running) {
+        this.req.onClose?.("completed");
+        return;
+      }
       if (this.connected && this.session) {
         this.stopClock();
         this.setDeadline(COMPLETE_MS, "Gemini Live Duplex did not acknowledge completion");

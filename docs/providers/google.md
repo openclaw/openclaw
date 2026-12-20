@@ -487,18 +487,13 @@ keeps Google's default.
 | `gemini-live-1`, `gemini-4-live`    | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. Both ignore `thinkingBudget`                                |
 | `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
 
-For continuous audio with **Gemini Live Duplex 1**, select Google in Settings →
-Talk and set `talk.realtime.model` to `gemini-live-duplex-1`. For Voice Call, set
-`plugins.entries.voice-call.config.realtime.providers.google.model` to the same
-value. Start the call and speak into the microphone. The Gateway streams audio
-in both directions, including silence during pauses. End the call to stop the
-interaction. To have the model greet first, include that request in the session
-instructions before the call starts.
-
-Duplex uses Google's Live Interactions API and defaults to the Fola voice.
-It supports function calls and `low`, `medium`, or `high` thinking. Typed
-turns, camera frames, and direct browser connections are unavailable on this
-audio relay. See [Google's Duplex guide](https://aistudio.google.com/docs/live-api/duplex).
+For **Gemini Live Duplex 1**, select Google in Settings → Talk, set
+`talk.realtime.model` to `gemini-live-duplex-1`, and select `gateway-relay`.
+For Voice Call, use the Google model path above. Start the call and speak.
+To hear a greeting first, request one in the session instructions.
+Duplex supports continuous audio and function calls. Typed turns and camera
+frames are unavailable. End the call to stop streaming.
+[Google's Duplex guide](https://aistudio.google.com/docs/live-api/duplex).
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
 directly to Google Live with a single-use token; frames do not pass through the
