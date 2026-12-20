@@ -102,6 +102,7 @@ pub struct QuickChatState {
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
+    refocus_after_dashboard: Arc<AtomicBool>,
     retry_identity: Arc<Mutex<Option<QuickChatRetryIdentity>>>,
     acknowledged_reply: Arc<Mutex<Option<ChatSendResult>>>,
     widget_state: QuickChatWidgetState,
@@ -120,6 +121,7 @@ impl QuickChatState {
             })),
             shortcuts_supported,
             hide_requested: Arc::new(AtomicBool::new(true)),
+            refocus_after_dashboard: Arc::new(AtomicBool::new(false)),
             retry_identity: Arc::new(Mutex::new(None)),
             acknowledged_reply: Arc::new(Mutex::new(None)),
             widget_state: QuickChatWidgetState::default(),
@@ -1316,10 +1318,25 @@ pub(crate) fn position_quickchat(app: &AppHandle, window: &Window) -> Result<(),
         .map_err(|error| format!("Could not position Quick Chat: {error}"))
 }
 
+pub fn handle_blur(window: &Window) {
+    let app = window.app_handle();
+    let refocus = app
+        .state::<QuickChatState>()
+        .refocus_after_dashboard
+        .swap(false, Ordering::SeqCst);
+    if cfg!(target_os = "linux") && window.is_focused().unwrap_or(false) {
+        return;
+    }
+    if refocus && window.set_focus().is_ok() {
+        return;
+    }
+    request_hide(app);
+}
+
 pub fn request_hide(app: &AppHandle) {
-    app.state::<QuickChatState>()
-        .hide_requested
-        .store(true, Ordering::SeqCst);
+    let state = app.state::<QuickChatState>();
+    state.refocus_after_dashboard.store(false, Ordering::SeqCst);
+    state.hide_requested.store(true, Ordering::SeqCst);
     let _ = app.emit_to(QUICKCHAT_LABEL, "quickchat:hide-requested", ());
 }
 
@@ -1627,12 +1644,30 @@ pub async fn quickchat_ready(
 }
 
 #[tauri::command]
-pub async fn quickchat_show_dashboard(webview: Webview, app: AppHandle) -> Result<(), String> {
+pub async fn quickchat_show_dashboard(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, QuickChatState>,
+    run_id: Option<String>,
+) -> Result<(), String> {
     require_quickchat_webview(&webview)?;
+    let keep_reply = cfg!(target_os = "linux")
+        && run_id.is_some()
+        && state
+            .acknowledged_reply
+            .lock()
+            .map_err(|_| "Quick Chat reply is unavailable.")?
+            .as_ref()
+            .is_some_and(|run| run.side_question && run.run_id() == run_id.as_deref());
     let handle = app.clone();
     let (reply, result) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = reply.send(crate::gateway_windows::show_primary(&handle));
+        let opened = crate::gateway_windows::show_primary(&handle);
+        handle
+            .state::<QuickChatState>()
+            .refocus_after_dashboard
+            .store(keep_reply && opened.is_ok(), Ordering::SeqCst);
+        let _ = reply.send(opened);
     })
     .map_err(|error| error.to_string())?;
     result

@@ -382,13 +382,20 @@ class QuickChatFixture(GatewayFixture):
             raise RuntimeError("The Quick Chat error banner overlaps the agent selector")
         self.record("the collapsed error banner leaves the agent selector clear")
 
+        dashboard = next(
+            parts[0] for line in self.chrome.command("wmctrl", "-lp").splitlines()
+            if len(parts := line.split(None, 4)) == 5 and parts[2] == str(app.pid)
+            and parts[0] != self.quickchat_window
+        )
+        self.chrome.command("xdotool", "windowminimize", dashboard)
+        self.chrome.until(lambda: "Iconic" in self.chrome.state(dashboard), "minimized dashboard")
         for count, command, text, is_error in (
             (6, "/btw What is 17 * 19?", "323", False),
             (7, "/side Explain this error.", "The side question could not be answered.", True),
         ):
             fill(command)
             self.hold_next_ack = True
-            click("Send message")
+            self.chrome.command("xdotool", "key", "--clearmodifiers", "ctrl+Return")
             send = self.wait_for_send(count)
             send["client"].send_json({
                 "type": "event", "event": "chat.side_result", "payload": {
@@ -403,6 +410,11 @@ class QuickChatFixture(GatewayFixture):
                 },
             })
             self.acknowledge(send)
+            self.chrome.until(lambda: "Iconic" not in self.chrome.state(dashboard), "restored dashboard")
+            self.chrome.until(
+                lambda: int(self.quickchat_window, 16) == int(self.chrome.command("xdotool", "getactivewindow")),
+                "Quick Chat keyboard focus after Ctrl+Enter",
+            )
             if is_error:
                 wait("", ("alert", "notification"), prefix=True, predicate=lambda node:
                      node.get_state_set().contains(Atspi.StateType.SHOWING))
@@ -412,7 +424,7 @@ class QuickChatFixture(GatewayFixture):
             fill("A new question")
             wait("Send message", ("button", "push button"), predicate=lambda node:
                  node.get_state_set().contains(Atspi.StateType.SENSITIVE))
-        self.record("side answers and errors survive a textless final before acknowledgement")
+        self.record("Ctrl+Enter keeps side answers and errors visible after opening the dashboard")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True
