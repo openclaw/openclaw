@@ -1146,6 +1146,30 @@ impl DocumentRegistration {
             let app = registration.app.clone();
             let label = registration.label.clone();
             let lifetime = registration.lifetime.clone();
+            #[cfg(target_os = "linux")]
+            let microphone = {
+                let app = app.clone();
+                let label = label.clone();
+                let lifetime = lifetime.clone();
+                crate::native_browser_platform::install_dashboard_microphone(&view, move |url| {
+                    app.state::<GatewayWindows>()
+                        .routing
+                        .lock()
+                        .is_ok_and(|state| {
+                            !state.closing
+                                && state
+                                    .windows
+                                    .get(&label)
+                                    .and_then(|route| route.document.as_ref())
+                                    .is_some_and(|doc| {
+                                        doc.lifetime == lifetime
+                                            && doc.phase == NavigationPhase::Active
+                                            && matches_route(url, &doc.url)
+                                    })
+                        })
+                })
+                .await
+            };
             let observer_app = app.clone();
             let observer_label = label.clone();
             let observer_lifetime = lifetime.clone();
@@ -1185,6 +1209,8 @@ impl DocumentRegistration {
                     else {
                         return Ok(());
                     };
+                    #[cfg(target_os = "linux")]
+                    let observed = observed.and(microphone);
                     if observed.is_err() {
                         None
                     } else {
@@ -2303,7 +2329,7 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
 }
 
-fn publish_profile_catalog(
+pub(crate) fn publish_profile_catalog(
     app: &AppHandle,
     source: &str,
     previous_id: Option<&str>,
@@ -2698,7 +2724,7 @@ fn close_window(app: &AppHandle, label: &str) {
     }
 }
 
-pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn show_primary(app: &AppHandle, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let available = {
         let state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2711,10 +2737,15 @@ pub(crate) fn show_primary(app: &AppHandle) -> Result<(), String> {
         crate::tray::open_dashboard(app);
         return Ok(());
     }
-    show_primary_route(app, None)
+    present_primary(app, None, focus)
 }
 
-pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+pub(crate) fn show_primary_route(app: &AppHandle, target: Option<Url>) -> Result<(), String> {
+    present_primary(app, target, true)
+}
+
+fn present_primary(app: &AppHandle, mut target: Option<Url>, focus: bool) -> Result<(), String> {
     let owner = app.state::<GatewayWindows>();
     let (primary, generation, existing) = {
         let mut state = owner.routing.lock().map_err(|_| STALE)?;
@@ -2779,7 +2810,29 @@ pub(crate) fn show_primary_route(app: &AppHandle, mut target: Option<Url>) -> Re
                 owner.navigate_document(&view, target)?;
             }
         }
-        present_window(&view.window(), "Primary Gateway")?;
+        let window = view.window();
+        if focus || !cfg!(target_os = "linux") {
+            present_window(&window, "Primary Gateway")?;
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                let dashboard = window.gtk_window().map_err(|error| error.to_string())?;
+                if window.is_minimized().map_err(|error| error.to_string())? {
+                    dashboard.hide();
+                    dashboard.deiconify();
+                }
+                if !dashboard.is_visible() {
+                    let focus_on_map = dashboard.gets_focus_on_map();
+                    dashboard.set_focus_on_map(false);
+                    dashboard.show();
+                    dashboard.set_focus_on_map(focus_on_map);
+                }
+                if let Some(surface) = dashboard.window() {
+                    surface.raise();
+                }
+            }
+        }
         owner.publish(app);
         Ok(())
     })();
@@ -3086,9 +3139,22 @@ pub(crate) async fn gateway_profile_request(
             return Err(STALE.into());
         }
         let owner = app.state::<GatewayWindows>();
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if action == "use-bundled-runtime" {
+            crate::tray::confirm_runtime_action(app);
+            return Ok((Value::Null, Vec::new()));
+        }
         if action == "list" {
-            let result =
-                json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?});
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            let bundled_runtime = {
+                let mut enabled = false;
+                app.state::<crate::DesktopState>()
+                    .with_tray(|tray| enabled = tray.runtime_action_enabled());
+                enabled
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+            let bundled_runtime = false;
+            let result = json!({"profiles":owner.profiles.list()?,"selectedId":owner.profiles.selected()?,"bundledRuntime":bundled_runtime});
             owner.publish(app);
             return Ok((result, Vec::new()));
         }

@@ -16,10 +16,7 @@ import {
   resolveGitHubToolIdentityStatus,
   resolveManagedGitHubProfileDir,
 } from "../../agents/github-tool-identity.js";
-import {
-  captureGatewayToolCallerAssertion,
-  getGatewayToolCallerIdentity,
-} from "../../agents/tools/gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -58,7 +55,6 @@ const handleGitHubRead: GatewayRequestHandler = async (options) => {
     return;
   }
   const caller = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
-  const assertCaller = caller && captureGatewayToolCallerAssertion();
   const assertToolAllowed = caller?.assertToolAllowed;
   const scope = getPluginRuntimeGatewayRequestScope();
   const registry = scope?.pluginRegistry;
@@ -68,8 +64,7 @@ const handleGitHubRead: GatewayRequestHandler = async (options) => {
     record &&
     capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
   if (
-    !caller ||
-    !assertCaller ||
+    !caller?.operationalRunInstance ||
     !assertToolAllowed ||
     client?.internal?.pluginRuntimeOwnerId !== "github" ||
     !pluginCurrent
@@ -86,12 +81,11 @@ const handleGitHubRead: GatewayRequestHandler = async (options) => {
   );
   const signal = AbortSignal.any(signals);
   const assertActive = () => {
-    assertCaller();
     assertToolAllowed(toolName);
     options.sessionMutationCommitGuard?.();
     signal.throwIfAborted();
-    if (!pluginCurrent() || options.hasCurrentClientAuthority?.() === false) {
-      throw new Error("GitHub read authority is no longer active.");
+    if (!pluginCurrent()) {
+      throw new Error("The GitHub plugin stopped. Start a new request to retry.");
     }
   };
   try {
@@ -169,8 +163,6 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
           scope: params.scope,
         });
         let nextConfig = resolved.cfg;
-        // Clients re-read status for every agent that inherits this identity as soon as
-        // this reply arrives; reply only after the Gateway runs on the written config.
         const application = createRuntimeConfigWriteApplication(
           captureGatewayRootWorkAdmissionContinuationScope()?.run,
         );
@@ -226,7 +218,6 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
         }
         const applied = application.claimed ? await application.result : "applied";
         if (applied !== "applied" && applied !== "applied-restart-required") {
-          // The identity is saved; new replies pick it up once the Gateway applies it.
           logWarn(
             `tools-github: saved GitHub identity was not applied immediately (${typeof applied === "string" ? applied : applied.status})`,
           );
@@ -243,7 +234,6 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
           }),
         );
       } catch (error) {
-        // Credential setup causes must be safe even in raw file logs.
         logWarn(
           `tools-github: GitHub identity setup failed: ${formatErrorMessage(error, { redact: redactToolPayloadText })}`,
         );

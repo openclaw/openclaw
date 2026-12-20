@@ -78,6 +78,27 @@ it("refuses unsafe content before anything is written", async () => {
   await expect(fs.stat(path.join(skillsRoot, "deploy"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("accepts eval prose while rejecting dynamic execution and literal credentials", () => {
+  const prose = "Self-eval (notes)\n\n## Calibration eval (decision confidence)";
+  const validate = (filePath: string, content: string) =>
+    validateSkillFileContent({ skillName: "deploy", filePath, content });
+
+  expect(validate("SKILL.md", skill("deploy", prose))).toStrictEqual({
+    description: "Deploy staging builds",
+  });
+  expect(validate("references/guide.md", prose)).toStrictEqual({});
+  expect(() =>
+    validate("SKILL.md", skill("deploy", prose + "\n\n```js\neval(payload)\n```")),
+  ).toThrow(refusal("unsafe_content", /dynamic-code-execution/));
+  expect(() => validate("scripts/helper.js", "foo-eval (payload)")).toThrow(
+    refusal("unsafe_content", /dynamic-code-execution/),
+  );
+  const token = `ghp_${"a".repeat(36)}`;
+  expect(() =>
+    validate("SKILL.md", skill("deploy", `${prose}\n\nCredential example: ${token}`)),
+  ).toThrow(refusal("unsafe_content", /literal-secret.*placeholder/));
+});
+
 it("parses frontmatter strictly for writes and leniently for reads", () => {
   expect(
     validateSkillFileContent({
@@ -229,14 +250,12 @@ it("commits nothing when the owning plugin is revoked during filesystem preparat
     record,
     registry: { ...createEmptyPluginRegistry(), plugins: [record] },
   });
-  // Redacted trace: phase names only, never paths or content.
   const trace: string[] = [];
   const realMkdir = fs.mkdir.bind(fs);
   let disposal: Promise<unknown> | undefined;
   const mkdir = vi.spyOn(fs, "mkdir").mockImplementation(async (target, options) => {
     const made = await realMkdir(target, options);
     if (String(target).endsWith(path.join("proof-skills", "deploy")) && !disposal) {
-      // Authority was captured when the call began; revoke it before the final write.
       trace.push("prepare:skill-dir");
       disposal = instance.dispose();
       await vi.waitFor(() => expect(instance.owner?.revoked).toBe(true));

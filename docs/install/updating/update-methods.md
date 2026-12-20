@@ -19,7 +19,14 @@ An update request alone does not authorize switching installation methods.
 
 Installer-driven switches verify the replacement before the working owner is retired. Source wrappers are published atomically; same-path npm shim transitions use an identity-checked backup that is restored on failure, so a failed candidate leaves the previous command runnable. Before retiring an old source wrapper, the updater rechecks its identity and contents and confirms that it still owns the update. The `openclaw update` command prints its final success result only after post-core convergence and requested restart health checks succeed.
 
-Candidate validation failures leave the old Gateway serving. After activation,
+An explicit `openclaw update --channel stable` or `--channel beta` on a Git install
+prepares a package release separately while the old Gateway serves. The existing
+launcher trials the package and keeps the Git release for rollback; the source
+checkout's code is not replaced. A switch with `--no-restart` leaves the release
+pending until the next Gateway start. Switching install type is CLI-only:
+a saved channel or Gateway `update.run` still selects a Git version on a Git install.
+
+For installer-driven switches and already-running older updaters, candidate validation failures leave the old Gateway serving. After activation,
 package recovery can restore the retained previous package only when the shared
 and affected pre-existing per-agent database schema versions are unchanged and
 configuration has not changed since the candidate’s activation Doctor pass. A database first created by the candidate is neutral only
@@ -72,13 +79,21 @@ the Gateway; use the [Git installer](/install/installer) when changing that
 installation's owner. Normal package-to-package updates keep using pnpm or Bun.
 
 Git updates build the complete runtime, including plugins and the Control UI,
-in a detached release worktree at the path it serves from. Dev updates preserve local
-commits by rebasing the candidate before its build. After validation, the updater
-publishes a release link.
+in a detached release worktree at the path it serves from. Dev updates rebase
+linear local commits before the build. If local `main` contains a merge that
+upstream does not, the updater merges local `main` into the candidate so edits
+made while resolving the original merge are preserved. If the upstream tip
+conflicts, the updater tries older candidates, up to ten commits including the
+tip. You do not need to configure a Git name or email for the update. The
+updater supplies missing identity fields only for the command that creates the
+candidate commit; it does not change your Git configuration. After validation,
+it publishes a release link.
 It does not move the source checkout's `HEAD` or replace its built runtime.
 The running Gateway keeps its release; the next start loads the selected one.
 Candidate installs and nested build commands use a private pnpm virtual store,
 so preparing an update cannot prune dependencies used by the serving Gateway.
+The target's `pnpm-workspace.yaml` pins pnpm's project virtual store, so a
+user-level `virtualStoreType: global` setting does not stop the candidate build.
 The candidate's temporary workspace settings are restored before checking for
 source changes; the source checkout's workspace settings are preserved.
 Candidate commands keep the qualified Node first among Node providers on `PATH`,
@@ -90,7 +105,9 @@ Before activating a package or Git update, the updater also checks discoverable
 managed Gateways that share the physical installation. An observed live sibling
 blocks the update before the selected Gateway is stopped; the updater checks again
 at publication. Stop the sibling through its own service manager or exact Startup entry,
-then retry. The updater does not stop or restart sibling services. Package
+then retry. Prepared-release updates apply the same check to the shared release slot
+before staging and again before arming the release trial, and `openclaw update --dry-run`
+reports the refusal it would make. The updater does not stop or restart sibling services. Package
 `--no-restart` still permits the selected service to keep running, but that
 exception does not cover another service or Startup entry using the same files.
 The Gateway's installation-change watcher can still restart it. If update Doctor
@@ -290,6 +307,39 @@ OPENCLAW_UPDATE_RESTART_CMD='' scripts/update-gateway.sh
 For a plain single-user source install, prefer `openclaw update --channel dev`
 instead — it manages the checkout, build, and gateway restart for you.
 
+### Git update fails at git-update-history
+
+Git installs on stable releases before **2026.12.1** can fail to update to dev
+when the Git object list exceeds 16 MiB. Look for `fetch-failed` with
+`outputLimitExceeded: true` at `git-update-history` ([#214174](https://github.com/openclaw/openclaw/issues/214174)).
+The Git-to-Git updater stopped using this step in **2026.12.1-beta.1**.
+
+Use this one-time recovery from a clean checkout at a release tag. Fetch the
+commit rather than pulling: a release tag need not be an ancestor of main.
+Check that `origin` is the official OpenClaw repository and `git status --short`
+is empty. Keep the same service account and profile, and stop any sibling
+Gateways sharing the checkout before rebuilding.
+
+```bash
+mkdir -p "$HOME/openclaw-backups" &&
+openclaw backup create --output "$HOME/openclaw-backups" --verify &&
+git fetch --no-tags origin refs/heads/main &&
+target=$(git rev-parse 'FETCH_HEAD^{commit}') &&
+openclaw gateway stop --force &&
+git switch --detach "$target" &&
+pnpm install --frozen-lockfile &&
+pnpm build &&
+openclaw doctor --fix --non-interactive &&
+openclaw gateway start &&
+openclaw gateway health &&
+openclaw update --channel dev &&
+openclaw gateway status --deep
+```
+
+Switching to the fetched commit leaves local branches alone. If a step fails,
+stop there and keep the [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup);
+switching Git back does not undo a database migration.
+
 ## Alternative: re-run the installer
 
 ```bash
@@ -340,7 +390,7 @@ Doctor. `openclaw update` skips only installs it verifies as owned by pacman or
 FreeBSD pkg. It does not detect bootc or rpm-ostree images, so update those through
 the image and do not run `openclaw update` on them. After the system replaces the
 package, run `openclaw doctor --fix`. Before staging the new package or image,
-[create a verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup).
+[create a verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
 
 An image-based system swaps the package and reboots, so the Gateway service starts
 with the new release already in place; there is no window to stop it and run Doctor
@@ -371,7 +421,7 @@ inspects unrelated state. If Doctor does not restart the unit, restart it with
 
 Rolling the image back (`bootc rollback`, `rpm-ostree rollback`) swaps the package but
 not migrated state. After a migration, restore a verified backup with its matching
-release; see [Downgrade](/install/updating/rollback-and-recovery#downgrade).
+release; see [Downgrade](/cli/update/repair-and-recovery#downgrade).
 
 A failed unit is silent on a host nobody watches. To be notified, add an
 operator-owned drop-in; `openclaw gateway install --force` never removes it:
@@ -403,7 +453,7 @@ swap with the running Gateway service. When a manual installation is required,
 for example to bypass an older installed updater once, use this procedure for an
 OpenClaw-managed Gateway service. Other pages link here instead of repeating it.
 
-1. Create a [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup).
+1. Create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
 2. Stop the Gateway. Package managers replace files in place, and a running
    Gateway can otherwise try to load core or plugin files mid-swap.
 3. Install the target with the package manager that owns the installation.
@@ -434,6 +484,16 @@ manager, installation prefix, profile, and state/config overrides throughout.
 In a non-interactive shell, such as a script, `openclaw gateway stop` requires
 `--force`. For a custom supervisor or foreground Gateway, stop and start it
 through its owner instead of the `openclaw gateway` service commands.
+
+When a refusal or recovery message sends you here so that a newer CLI can run
+`openclaw update repair`, run that repair while the Gateway is still stopped:
+right after `openclaw doctor --fix`, before refreshing and starting the service.
+Recovering an interrupted update handoff counts a Gateway and its workers
+started within that handoff's recovery grace as possible handoff work, so repair
+can refuse with `Handoff descendants remain alive or unverified` and their PIDs.
+If you already started the Gateway, run `openclaw gateway stop`, then
+`openclaw update repair`, then `openclaw gateway start`; repair does not restart
+a Gateway that you stopped. See [`update repair`](/cli/update/repair-and-recovery#update-repair).
 
 Check `openclaw update status` for unfinished plugin upgrades and their repair
 commands. Normal CLI commands and Gateway startup do not apply deferred plugin
@@ -502,6 +562,12 @@ on their maintenance tick. If the running and installed builds differ, the
 Gateway records the replacement, stops accepting new work, and gives active work
 its existing bounded shutdown window before handing over to its service manager.
 A foreground Gateway exits with instructions to run `openclaw gateway run` again.
+The Gateway does not record a replacement while the package's
+`.openclaw-lifecycle-pending` marker exists; postinstall removes it once the
+package manager has written the whole package. Until then, requests that need a
+file not yet written get the installation-changed error. A package installed with
+`--ignore-scripts` keeps the marker until the next `openclaw` command completes
+it; restart the Gateway afterward.
 Status and Doctor report the replacement while the Gateway drains. Afterward,
 `openclaw gateway status --deep`, `openclaw update status`, and Doctor show the
 recorded replacement as historical information until the next Gateway shutdown.
@@ -567,8 +633,9 @@ directory must be comma-free. See [Installer path requirements](/install/install
 
 OpenClaw-managed npm update and plugin-update commands also clear npm's
 `min-release-age` supply-chain quarantine (or the older `before` config key)
-for the child npm process. That policy exists for general protection, but an
-explicit OpenClaw update means "install the selected release now."
+for the child npm process. This includes the `npm pack` and `npm install` that
+prepare a channel update's release. That policy exists for general protection,
+but an explicit OpenClaw update means "install the selected release now."
 
 ```bash
 pnpm add -g --allow-build=openclaw openclaw@latest

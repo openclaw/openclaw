@@ -37,12 +37,13 @@ never the security boundary.
 
 ## Authentication
 
-| Class     | How                                                                   | Used by                                                   |
-| --------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
-| `user`    | `Authorization: Bearer <OpenClaw ID token>`                           | loader, apps                                              |
-| `device`  | `user` + `OpenClaw-Signature` by a device key D bound to that account | owner/member devices reading device mail, binding devices |
-| `gateway` | `OpenClaw-Signature` by the claw's registered K_gw. No bearer secret  | Gateway (control connection)                              |
-| `relay`   | static bearer token; relay source address allowlisted at the edge     | iroh-relay `access.http`                                  |
+| Class       | How                                                                   | Used by                                                   |
+| ----------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
+| `user`      | `Authorization: Bearer <OpenClaw ID token>`                           | loader, apps                                              |
+| `device`    | `user` + `OpenClaw-Signature` by a device key D bound to that account | owner/member devices reading device mail, binding devices |
+| `gateway`   | `OpenClaw-Signature` by the claw's registered K_gw. No bearer secret  | Gateway (control connection)                              |
+| `relay`     | static bearer token; relay source address allowlisted at the edge     | iroh-relay `access.http`                                  |
+| `statement` | none: the signed statement in the body is the credential              | unlinkClaw                                                |
 
 `OpenClaw-Signature: keyid=ed25519:<hex>,ts=<unix>,sig=<base64url>`, where sig = Ed25519 over
 `"openclaw/discovery-request/v1\0" || JCS({ body_sha256, method, path, ts })` (`path` includes
@@ -72,6 +73,7 @@ ready message.
 | receiveMail             | `GET /v1/claws/{claw_id}/mailbox?after=&wait=`        | gateway                                   | -> `{ messages, cursor }` (to `gateway`)                                                           |
 | receiveDeviceMail       | `GET /v1/claws/{claw_id}/mailbox/device?after=&wait=` | device                                    | -> `{ messages, cursor }` (to `owners` if an owner device, and to its own fp)                      |
 | ackMail / ackDeviceMail | `POST .../mailbox/ack`, `POST .../mailbox/device/ack` | gateway / device                          | `{ cursor }` -> 204                                                                                |
+| unlinkClaw              | `POST /v1/claws/{claw_id}/unlink`                     | statement (ClawUnlink)                    | `{ unlink }` -> `{ claw_id, hostname, unlinked_at }` (Unlinking)                                   |
 | irohAdmit               | `POST /iroh/admit`                                    | relay                                     | header `X-Iroh-Endpoint-Id` -> body `true` / `false`                                               |
 
 Types for every body are in `src/discovery/api.ts`; the endpoint table is
@@ -114,25 +116,53 @@ After an owner reset on the machine (enrollment.md), the Gateway publishes the n
 with `reset`: the root and binding it replaced and the RootReset signed by that binding's K_gw.
 The RootReset travels in the descriptor, not as a separate object, because a client pinned to
 the old root reads only the descriptor before it decides anything, and Discovery stores the
-descriptor as one row. The request is signed by the same K_gw (a reset keeps it).
+descriptor as one row. The draft requires a new K_gw. As for any Gateway key change,
+the new key signs the publish request and the accompanying snapshot. Discovery must
+verify the owning account's one-time code and spend it in the same write. The signed
+statement checks below do not authorize publication on their own.
 
 - **Accepting a new root.** When a republished descriptor's root differs from the stored one,
   Discovery accepts it only if `checkDescriptorRootReset(stored, next)` passes: `reset` names the
   stored root and the exact stored binding (`reset_mismatch`), and `verifyRootReset` passes with
   the stored binding as the current one: signed by the stored K_gw, same claw, binding_seq
   higher than the stored one, the new binding signed by `new_root_pub` with the same hostname,
-  K_srv and K_gw. A new root without `reset` is `root_mismatch`. Refusals are
-  `invalid_statement`.
+  the same K_srv and a different K_gw. A new root without `reset` is `root_mismatch`.
+  Invalid statements are `invalid_statement`; an invalid owner code is `code_invalid`.
 - **Same root.** A republished descriptor with the stored root is checked as before
   (`verifyBindingForPin` with the stored root as the pin); `reset` is ignored there but still
   checked by `checkDescriptorConsistency`.
 - **How long `reset` stays.** The Gateway includes `reset` with the binding the reset created and
   drops it on the next binding change. After the new root's first binding change, a browser
   that missed the reset sees `root_mismatch` and is set up again; this is accepted.
-- **Rows.** A reset leaves the claw id, hostname, K_srv, K_gw and owner account unchanged. The
-  stored snapshot is for the old binding_seq, so owner and member relay rows drop until the
-  Gateway publishes the snapshot for the new binding (it has no owner devices or members, so
-  this matches the claw).
+- **Rows.** A reset preserves the claw id, hostname, K_srv and owner account. The new
+  binding and its empty membership snapshot replace the old state together.
+
+### Unlinking
+
+`POST /v1/claws/{claw_id}/unlink` with `{ unlink: <ClawUnlink> }` ends a claw's link for good
+(enrollment.md, "Unlinking a claw"). It has no bearer and no request signature: the statement is
+the credential. Discovery accepts it only when `verifyClawUnlink(unlink, stored binding)`
+passes: signed by the stored binding's K_gw, the path's claw id, exactly the stored
+binding_seq. A refusal is `invalid_statement` and changes nothing. A replayed statement for an
+older binding is `rollback`; one signed by an older K_gw is `wrong_signer`.
+
+On success Discovery, in this order:
+
+1. retires the hostname for good (no account, including the owner's, can register it again;
+   `checkClawName` reports it unavailable) and keeps a tombstone `{ claw_id, hostname, unlink,
+   unlinked_at }`;
+2. deletes the claw, its descriptor and snapshot, its member mirror and its relay keys, so
+   relay admission refuses K_srv and every owner, member and node peer key at once;
+3. empties the claw's mailbox and closes its Gateway sockets.
+
+From then on every request that names the claw id (descriptor and snapshot reads and
+publications, mailbox reads and sends, registration, a repeated unlink) is refused with
+`unlinked` (410) carrying `unlink`, the stored ClawUnlink. The claw leaves every `listClaws`
+result. A Gateway that sent the unlink before (a pending unlink) treats `unlinked` as done.
+
+The v1 route accepts only the machine signature above. The [v2 account Unlink proposal](v2-proposal.md#account-unlink)
+requires separate account verification, explicit confirmation and proof from the external
+owner. It does not add another signer to this route.
 
 ### Claw addresses
 
@@ -275,6 +305,7 @@ match `code` only.
 | `stale_binding`      | 409  | descriptor binding_seq lower than stored                                    |
 | `stale_snapshot`     | 409  | snapshot not newer than stored by (seq, issued_at)                          |
 | `code_invalid`       | 410  | enrollment code unknown, used or expired                                    |
+| `unlinked`           | 410  | the claw id was unlinked by its owner; carries `unlink` (Unlinking)         |
 | `payload_too_large`  | 413  | mailbox payload over 64 KiB                                                 |
 | `rate_limited`       | 429  | per claw / account / address limit                                          |
 | `unavailable`        | 503  | temporary failure                                                           |
@@ -283,7 +314,7 @@ A descriptor publish refused with `stale_binding`, or with `conflict` for a diff
 the same binding_seq, carries `binding`: the ServerBinding Discovery publishes. Only a caller
 whose binding verified under the claw's root and who signs with its K_gw gets this far. The
 Gateway verifies it under the root: naming other keys, this machine is `binding_superseded`
-(restored from an older backup, or someone with the kit moved the claw); not verifying, it is
+(restored from an older backup, or superseded by a v1 re-bind); not verifying, it is
 an integrity error.
 
 ## Open questions
@@ -293,7 +324,7 @@ an integrity error.
 - Device mail for `owners`: Discovery decides "is an owner device" from the snapshot's
   `owner_peer_keys` (or `owner_devices` and their caps for a certificate reader) and its own
   device bindings; withholding it only delays enrollment.
-- Claw retirement (spike threat-model backlog 4) is not specified yet.
+- Claw retirement by the owner is unlinking (above). The v1 route still requires the machine signature.
 
 ## Accountless node authentication
 

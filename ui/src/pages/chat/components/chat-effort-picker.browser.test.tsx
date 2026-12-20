@@ -1,20 +1,19 @@
 import { createSignal } from "solid-js";
-import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import { installTitleTooltips } from "../../../components/tooltip-title.ts";
+import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
 import {
   resolveChatFastModeSelectState,
   type ChatFastModeSelectState,
 } from "../../../lib/chat/model-select-state.ts";
 import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { emulateOverlayMedia } from "../../../test-helpers/overlay-browser-media.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles/base.css";
 import "../../../styles/chat/composer.css";
 import "../../../styles/chat/composer-surface.css";
-import type { ChatAccessProgramControlProps } from "./chat-access-program-control.tsx";
 import { focusComposerFromChrome } from "./chat-composer-dom.ts";
 import { ChatEffortPicker } from "./chat-effort-picker.tsx";
 import { installChatComposerPickerDismissal } from "./chat-picker-overlay.ts";
@@ -69,7 +68,7 @@ afterEach(() => {
 });
 
 async function fixture(
-  levels: Array<string | { id: string; label: string }>,
+  levels: Array<string | { id: string; label: string; fallback?: boolean }>,
   value: string,
   inherited = false,
   fastMode?: ChatFastModeSelectState,
@@ -127,7 +126,6 @@ async function fixture(
       details.addEventListener("toggle", () => resolve(), { once: true });
     });
     details.open = true;
-    // The details toggle commits its native top-layer surface.
     await opened;
   }
   expect(host.querySelector("[data-anchored-overlay]")!.matches(":popover-open")).toBe(open);
@@ -135,7 +133,7 @@ async function fixture(
     .poll(
       () => host?.querySelector<HTMLInputElement>("input[type=range]")?.checkVisibility() ?? false,
     )
-    .toBe(open && levels.length > 1);
+    .toBe(open && next.thinking.options.length > 1);
   return {
     input: host.querySelector<HTMLInputElement>("input[type=range]")!,
     onThinkingSelect,
@@ -174,10 +172,8 @@ describe("effort selection", () => {
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => details.open).toBe(false);
     await userEvent.keyboard("{Enter}");
-    // A visible slider proves the reopen and waits out the lazy panel chunk before Tab.
     const range = () => host!.querySelector<HTMLInputElement>("input[type=range]");
     await expect.poll(() => range()?.checkVisibility()).toBe(true);
-    // macOS WebKit uses Option-Tab to traverse controls inside the open picker.
     await userEvent.keyboard(
       navigator.platform.includes("Mac") &&
         navigator.userAgent.includes("AppleWebKit") &&
@@ -190,6 +186,50 @@ describe("effort selection", () => {
     await expect.poll(() => details.open).toBe(false);
     await expect.poll(() => surface.matches(":popover-open")).toBe(false);
     await expect.poll(() => document.activeElement).toBe(trigger);
+  });
+
+  it("returns focus on trigger close only when the picker owns it", async () => {
+    await fixture(["low", "medium", "high"], "medium", true, undefined, false);
+    const composer = host!;
+    const details = composer.querySelector("details")!;
+    const trigger = summary();
+    const before = document.createElement("textarea");
+    const after = document.createElement("button");
+    after.textContent = "Next action";
+    composer.prepend(before);
+    composer.append(after);
+    const preserveFocus = (event: MouseEvent | PointerEvent) =>
+      focusComposerFromChrome(event, true, before);
+    const lifetime = new AbortController();
+    for (const event of ["pointerdown", "mousedown"] as const) {
+      composer.addEventListener(event, preserveFocus, { signal: lifetime.signal });
+    }
+    onTestFinished(() => lifetime.abort());
+    const toggle = () => page.elementLocator(trigger).click();
+    const tab =
+      navigator.platform.includes("Mac") &&
+      navigator.userAgent.includes("AppleWebKit") &&
+      !navigator.userAgent.includes("Chrome")
+        ? "{Alt>}{Tab}{/Alt}"
+        : "{Tab}";
+
+    before.focus();
+    await toggle();
+    await expect.poll(() => details.open).toBe(true);
+    await toggle();
+    await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(before);
+
+    await userEvent.keyboard(tab + "{Enter}");
+    const range = () => composer.querySelector<HTMLInputElement>("input[type=range]");
+    await expect.poll(() => range()?.checkVisibility()).toBe(true);
+    await userEvent.keyboard(tab);
+    await expect.poll(() => document.activeElement).toBe(range());
+    await toggle();
+    await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.keyboard(tab);
+    expect(document.activeElement).toBe(after);
   });
 
   it("keeps inherited speed selectable, accessible, and limited to entitled choices", async () => {
@@ -221,8 +261,11 @@ describe("effort selection", () => {
     await speedFixture(speedState("ultrafast", ["priority", "ultrafast"], false));
     expect(host!.querySelector(".chat-controls__speed-panel")).toBeNull();
     const standardOnly = await speedFixture(speedState("ultrafast", ["default"], false));
-    expect(host!.querySelector(".chat-controls__speed-panel")).toBeNull();
+    expect(speed("on")).toBeNull();
+    expect(speed("off").getAttribute("aria-checked")).toBe("false");
     expect(standardOnly.onFastModeSelect).not.toHaveBeenCalled();
+    speed("off").click();
+    expect(standardOnly.onFastModeSelect).toHaveBeenCalledWith("off", "effort-preview");
     expect(standardOnly.input.disabled).toBe(false);
     expect(host!.querySelector(".chat-controls__effort-zap")).toBeNull();
     await speedFixture(speedState(true, undefined, false, true));
@@ -238,6 +281,27 @@ describe("effort selection", () => {
     expect(speed("ultrafast").getAttribute("aria-checked")).toBe("true");
     expect(speed("off").getAttribute("tabindex")).toBe("0");
     expect(speed("ultrafast").getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("leaves a withdrawn speed unselected until the user chooses or access returns", async () => {
+    const blocked = speedState("ultrafast", ["default", "priority"]);
+    const { onFastModeSelect } = await speedFixture(blocked);
+    expect(speed("ultrafast")).toBeNull();
+    expect(speed("off").getAttribute("aria-checked")).toBe("false");
+    expect(speed("on").getAttribute("aria-checked")).toBe("false");
+    expect(summary().getAttribute("data-chat-fast-mode")).toBe("false");
+    expect(summary().title).not.toContain("Fast");
+    expect(speed("off").tabIndex).toBe(0);
+    expect(onFastModeSelect).not.toHaveBeenCalled();
+    speed("off").focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(onFastModeSelect).toHaveBeenCalledWith("on", "effort-preview");
+    const restored = await speedFixture(speedState("ultrafast", ["priority", "ultrafast"]));
+    expect(speed("ultrafast").getAttribute("aria-checked")).toBe("true");
+    expect(restored.onFastModeSelect).not.toHaveBeenCalled();
+    await speedFixture(blocked);
+    expect(speed("ultrafast")).toBeNull();
+    expect(speed("on").getAttribute("aria-checked")).toBe("false");
   });
 
   it("draws the composer lightning inside its own icon box", async () => {
@@ -262,19 +326,19 @@ describe("effort selection", () => {
   });
 
   it("previews effort without committing and restores the committed level on cancel or blur", async () => {
-    const { input, onThinkingSelect } = await fixture(["low", "max", "ultra"], "max", true);
+    const { input, onThinkingSelect } = await fixture(["low", "max", "xhigh"], "max", true);
     for (const resetEvent of ["pointercancel", "blur"]) {
       input.value = "1.72";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       flush();
       expect(input.value).toBe("1.72");
-      expect(input.getAttribute("aria-valuetext")).toBe("Ultra");
-      expect(summary().textContent?.trim()).toBe("Maximum");
+      expect(input.getAttribute("aria-valuetext")).toBe("Extra high");
+      expect(summary().textContent?.trim()).toBe("Max");
       expect(onThinkingSelect).not.toHaveBeenCalled();
       input.dispatchEvent(new Event(resetEvent));
       flush();
       expect(input.value).toBe("1");
-      expect(input.getAttribute("aria-valuetext")).toContain("Maximum");
+      expect(input.getAttribute("aria-valuetext")).toContain("Max");
     }
     input.value = "0.28";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -284,9 +348,9 @@ describe("effort selection", () => {
     flush();
     expect(input.value).toBe("0");
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "effort-preview");
-    expect(input.getAttribute("aria-valuetext")).toContain("Maximum");
+    expect(input.getAttribute("aria-valuetext")).toContain("Max");
 
-    const unanchored = await fixture(["low", "ultra"], "off");
+    const unanchored = await fixture(["low", "high"], "off");
     unanchored.input.dispatchEvent(new PointerEvent("pointerdown"));
     unanchored.input.value = "0.2";
     unanchored.input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -306,14 +370,16 @@ it("maps actual supported stops and handles a single available effort", async ()
     expect(input.value).toBe(String(index));
     expect(input.getAttribute("aria-valuetext")?.toLowerCase()).toBe(level);
   }
+  const option = (value: string) =>
+    host!.querySelector(`[data-chat-thinking-option="${value}"]`)?.getAttribute("aria-pressed");
   for (const minimum of ["low", "medium", "high"]) {
-    const { input } = await fixture([minimum, "ultra"], minimum);
-    expect(input.value).toBe("0");
-    expect(input.getAttribute("aria-valuetext")?.toLowerCase()).toBe(minimum);
+    await fixture([minimum, "ultra"], minimum);
+    expect(host!.querySelector("input[type=range]")).toBeNull();
+    expect([option(minimum), option("ultra")]).toEqual(["true", "false"]);
   }
-  const { input } = await fixture(["medium", "ultra"], "ultra");
-  expect(input.value).toBe("1");
-  expect(input.getAttribute("aria-valuetext")).toBe("Ultra");
+  await fixture(["medium", "ultra"], "ultra");
+  expect([option("medium"), option("ultra")]).toEqual(["false", "true"]);
+  expect(summary().textContent?.trim()).toBe("Ultra");
   await fixture(["medium"], "medium");
   expect(host!.querySelector("input[type=range]")).toBeNull();
   expect(
@@ -321,63 +387,85 @@ it("maps actual supported stops and handles a single available effort", async ()
   ).toBe("true");
 });
 
-it("plays Ultra feedback only when entering Ultra, including an uncommitted drag", async () => {
-  const { input, onThinkingSelect } = await fixture(["low", "high", "ultra"], "ultra");
-  const feedback = () => host!.querySelector(".chat-controls__reasoning-glow")!.getAnimations()[0];
-  expect(feedback()).toBeUndefined();
-  const preview = (value: string) => {
-    const currentInput = host!.querySelector<HTMLInputElement>("input[type=range]")!;
-    currentInput.value = value;
-    currentInput.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  preview("1");
-  expect(feedback()).toBeUndefined();
-  input.dispatchEvent(new PointerEvent("pointermove", { buttons: 1 }));
-  preview("2");
-  const first = feedback();
-  assert.isDefined(first);
-  expect(onThinkingSelect).not.toHaveBeenCalled();
-  preview("2");
-  expect(feedback()).toBe(first);
-  first.pause();
-  first.currentTime = 150;
-  preview("1");
-  expect(first.playState).toBe("idle");
-  const fading = feedback();
-  assert.isDefined(fading);
-  expect(fading).not.toBe(first);
-  preview("2");
-  expect(fading.playState).toBe("idle");
-  expect(feedback()).not.toBe(first);
-  input.dispatchEvent(new Event("pointercancel"));
-  expect(feedback()).toBeUndefined();
+it("shows only confirmed effort, Default for an unknown route, and Ultra apart", async () => {
+  const confirmed = ["medium", "high", "ultra"];
+  const unknown = [
+    ...["off", "minimal", "low", "medium", "high"].map((id) => ({ id, label: id, fallback: true })),
+    "ultra",
+  ];
+  const stops = () =>
+    host!.querySelector("input[type=range]")?.getAttribute("data-chat-thinking-values");
+  const option = (value: string) =>
+    host!.querySelector<HTMLButtonElement>(`[data-chat-thinking-option="${value}"]`);
+
+  const first = await fixture(confirmed, "high");
+  expect(stops()).toBe("medium,high");
+  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("false");
+
+  const fallback = await fixture(unknown, "high");
+  expect(stops()).toBeUndefined();
+  expect(summary().textContent?.trim()).toBe("High");
+  expect(option("default")?.getAttribute("aria-pressed")).toBe("false");
+  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("false");
+
+  const back = await fixture(confirmed, "high");
+  expect(stops()).toBe("medium,high");
+  expect(back.input.value).toBe("1");
+  for (const onThinkingSelect of [first.onThinkingSelect, fallback.onThinkingSelect]) {
+    expect(onThinkingSelect).not.toHaveBeenCalled();
+  }
+
+  const inherited = await fixture(unknown, "medium", true);
+  expect(summary().textContent?.trim()).toBe("Default");
+  expect(summary().getAttribute("aria-label")).toBe("Effort: Default");
+  expect(option("default")?.getAttribute("aria-pressed")).toBe("true");
+  option("ultra")!.click();
+  expect(inherited.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "effort-preview");
+
+  const ultra = await fixture(unknown, "ultra");
   expect(summary().textContent?.trim()).toBe("Ultra");
-  await fixture(["low", "medium", "high"], "medium");
-  preview("2");
-  expect(feedback()).toBeUndefined();
-  await emulateOverlayMedia({ reducedMotion: "reduce" });
-  onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
-  await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
-  // WebKit delivers changes to existing MediaQueryLists after the emulation response.
-  await expect
-    .poll(() => host!.querySelector(".chat-controls__effort-value")!.getAnimations().length)
-    .toBe(0);
-  await fixture(["low", "high", "ultra"], "high");
-  preview("2");
-  expect(feedback()).toBeUndefined();
-  expect(host!.querySelector(".chat-controls__effort-value")!.getAnimations()).toHaveLength(0);
+  option("ultra")!.click();
+  expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
+
+  const inheritedUltra = await fixture(confirmed, "ultra", true);
+  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("true");
+  option("ultra")!.click();
+  expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
+  const gauge = () =>
+    host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
+  expect(gauge()).toMatch(/^url\(/);
+
+  await fixture(["low", "high"], "ultra");
+  expect(option("ultra")).toBeNull();
+  expect(gauge()).toBe("var(--muted)");
 });
 
-it("keeps keyboard changes on real effort levels when pointer input is continuous", async () => {
-  const levels = ["low", "high", "ultra"];
+it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {
+  const levels = ["low", "high", "xhigh"];
   let committed = "high";
+  const { input: paintInput } = await fixture(levels, committed);
+  host!.dir = direction;
+  const fill = host!.querySelector<HTMLElement>(".chat-controls__reasoning-fill")!;
+  const bounds = paintInput.getBoundingClientRect();
+  paintInput.style.pointerEvents = "none";
+  fill.style.pointerEvents = "auto";
+  expect(
+    [0.25, 0.75].map((position) =>
+      fill.contains(
+        document.elementFromPoint(bounds.x + bounds.width * position, bounds.y + bounds.height / 2),
+      ),
+    ),
+  ).toEqual(direction === "rtl" ? [false, true] : [true, false]);
+  paintInput.style.pointerEvents = "";
+  fill.style.pointerEvents = "";
   for (const { key, expected } of [
-    { key: "ArrowRight", expected: "ultra" },
-    { key: "ArrowLeft", expected: "high" },
+    { key: direction === "rtl" ? "ArrowLeft" : "ArrowRight", expected: "xhigh" },
+    { key: direction === "rtl" ? "ArrowRight" : "ArrowLeft", expected: "high" },
     { key: "Home", expected: "low" },
-    { key: "End", expected: "ultra" },
+    { key: "End", expected: "xhigh" },
   ]) {
     const { input, onThinkingSelect } = await fixture(levels, committed);
+    host!.dir = direction;
     input.focus();
     await userEvent.keyboard(`{${key}}`);
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith(expected, "effort-preview");
@@ -386,90 +474,26 @@ it("keeps keyboard changes on real effort levels when pointer input is continuou
   }
 });
 
-it("restores the remembered permitted Daybreak choice and recovers an unavailable selection", async () => {
-  const onSelect = vi.fn();
-  const access = {
+it("keeps the Daybreak switch focused and blocks repeat activation while saving", async () => {
+  const saving = createDeferred();
+  const onSelect = vi.fn(() => saving.promise);
+  await fixture(["low", "high"], "low", false, undefined, true, {
+    daybreak: resolveDaybreakAccessProgram(["standard", "daybreak_blue"], "standard"),
     sessionKey: "effort-preview",
     disabled: false,
-    programs: ["standard", "daybreak_blue", "daybreak_red"] as const,
     onSelect,
-  };
-  const draw = (extra: Partial<ChatAccessProgramControlProps>) =>
-    fixture(["low", "high"], "low", false, undefined, true, { ...access, ...extra });
-  const toggle = () => host!.querySelector<HTMLInputElement>(".chat-controls__access-head input")!;
-  const option = (value: string) =>
-    host!.querySelector<HTMLButtonElement>(`[data-chat-access-option="${value}"]`)!;
-  await draw({ requested: "standard", previous: "daybreak_red" });
-  await userEvent.click(toggle());
-  expect(onSelect).toHaveBeenLastCalledWith("daybreak_red", "effort-preview");
-  await draw({ requested: "daybreak_red" });
-  expect(option("daybreak_red").getAttribute("aria-pressed")).toBe("true");
-  await userEvent.click(toggle());
-  expect(onSelect).toHaveBeenLastCalledWith("standard", "effort-preview", "daybreak_red");
-  await draw({ requested: "daybreak_red", programs: ["standard", "daybreak_blue"] });
-  expect(host!.textContent).toContain("Red (unavailable)");
-  await userEvent.click(option("daybreak_blue"));
-  expect(onSelect).toHaveBeenLastCalledWith("daybreak_blue", "effort-preview");
-  await draw({
-    requested: "standard",
-    previous: "daybreak_red",
-    programs: ["standard", "daybreak_blue"],
   });
-  await userEvent.click(toggle());
-  expect(onSelect).toHaveBeenLastCalledWith("daybreak_blue", "effort-preview");
-  await draw({ requested: "daybreak_red", programs: undefined });
-  expect(host!.textContent).not.toContain("unavailable");
-  expect(toggle().disabled).toBe(false);
-  await userEvent.click(toggle());
-  expect(onSelect).toHaveBeenLastCalledWith("standard", "effort-preview", "daybreak_red");
-  await draw({ requested: "daybreak_red", disabled: true });
-  expect(toggle().disabled).toBe(true);
-  expect(option("daybreak_blue").disabled).toBe(true);
+  const toggle = host!.querySelector<HTMLInputElement>(".chat-controls__access-head input")!;
+  try {
+    toggle.focus();
+    await userEvent.keyboard(" ");
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    expect(toggle.disabled).toBe(false);
+    await userEvent.keyboard(" ");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("daybreak_blue", "effort-preview");
+  } finally {
+    saving.resolve();
+  }
+  await expect.poll(() => toggle.getAttribute("aria-disabled")).toBeNull();
 });
-
-it.each([true, false])(
-  "keeps Access controls busy until selection settles with %s",
-  async (result) => {
-    const saving = createDeferred();
-    const draw = (requested: "standard" | "daybreak_blue" | "daybreak_red") =>
-      fixture(["low", "high"], "low", false, undefined, true, {
-        requested,
-        previous: "daybreak_red",
-        programs: ["standard", "daybreak_blue", "daybreak_red"],
-        sessionKey: "effort-preview",
-        disabled: false,
-        onSelect,
-      });
-    const onSelect = vi.fn(async () => {
-      await saving.promise;
-      return result;
-    });
-    await draw("daybreak_blue");
-    const toggle = host!.querySelector<HTMLInputElement>(".chat-controls__access-head input")!;
-    const red = host!.querySelector<HTMLButtonElement>('[data-chat-access-option="daybreak_red"]')!;
-    const blue = host!.querySelector<HTMLButtonElement>(
-      '[data-chat-access-option="daybreak_blue"]',
-    )!;
-    try {
-      await userEvent.click(red);
-      await draw("daybreak_red");
-      expect(red.getAttribute("aria-pressed")).toBe("true");
-      expect(document.activeElement).toBe(red);
-      expect(toggle.getAttribute("aria-disabled")).toBe("true");
-      expect(blue.getAttribute("aria-disabled")).toBe("true");
-      toggle.focus();
-      await userEvent.keyboard(" ");
-      blue.focus();
-      await userEvent.keyboard("{Enter}");
-      expect(onSelect).toHaveBeenCalledTimes(1);
-      expect(red.getAttribute("aria-pressed")).toBe("true");
-      saving.resolve();
-      await expect.poll(() => toggle.getAttribute("aria-disabled")).toBeNull();
-      await expect.poll(() => blue.getAttribute("aria-disabled")).toBeNull();
-      await userEvent.click(toggle);
-      expect(onSelect).toHaveBeenLastCalledWith("standard", "effort-preview", "daybreak_red");
-    } finally {
-      saving.resolve();
-    }
-  },
-);

@@ -12,6 +12,7 @@ it("retires settled SQLite owners and attributes retained custody without poison
   const run = withRunnerFixture("non-isolated-sqlite-lifecycle", async ({ root, args, env }) => {
     const files = sqliteLifecycleFixtureFiles();
     for (const [name, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
       await fs.writeFile(path.join(root, name), content);
     }
     await fs.writeFile(
@@ -50,6 +51,7 @@ export default defineConfig({
     });
     expect(result.code, result.stdout + result.stderr).toBe(1);
     const output = result.stdout + result.stderr;
+    expect(output).toMatch(/entered=before-test-close-join pendingResourceCloses=[1-9]/u);
     expect(output).toContain("Synthetic independent singleton cleanup refused");
     expect(output.match(/retained-lease-independent-reset: \d+/gu)).toEqual([
       "retained-lease-independent-reset: 1",
@@ -72,9 +74,10 @@ export default defineConfig({
       numTodoTests: 0,
     });
     expect(report.testResults.map((file) => path.basename(file.name)).toSorted()).toEqual(
-      Object.keys(files).toSorted(),
+      Object.keys(files)
+        .filter((name) => name.endsWith(".test.ts"))
+        .toSorted(),
     );
-    // The fixture tests assert close/skip ordering; this layer checks teardown attribution.
     const failed = report.testResults.filter((file) => file.status === "failed");
     expect(failed.map((file) => path.basename(file.name))).toEqual(["13-a-retained-lease.test.ts"]);
     for (const detail of [

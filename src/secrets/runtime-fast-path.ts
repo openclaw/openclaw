@@ -15,7 +15,6 @@ import { resolveLegacyInheritedAuthAgentDir } from "../agents/legacy-inherited-a
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { resolveUserPath } from "../utils.js";
 import { hasCredentialBearingObjectValue, hasSecretRefCandidate } from "./runtime-secret-scan.js";
 import type { SecretDefaults } from "./runtime-shared.js";
@@ -36,9 +35,6 @@ const RUNTIME_PATH_ENV_KEYS = [
   "OPENCLAW_AGENT_DIR",
 ] as const;
 
-/**
- * Merges caller env with process path env needed for config and agent-dir resolution.
- */
 export function mergeSecretsRuntimeEnv(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> | undefined,
 ): Record<string, string | undefined> {
@@ -47,7 +43,6 @@ export function mergeSecretsRuntimeEnv(
     if (merged[key] !== undefined) {
       continue;
     }
-    // Tests often pass narrow env objects; path resolution still needs host path variables.
     const processValue = process.env[key];
     if (processValue !== undefined) {
       merged[key] = processValue;
@@ -153,9 +148,6 @@ export function canUseSecretsRuntimeFastPath(params: {
   return !params.authStores.some((entry) => hasSecretRefCandidate(entry.store, defaults));
 }
 
-/**
- * Prepares a runtime snapshot without resolving refs when config and auth stores contain none.
- */
 export function prepareSecretsRuntimeFastPathSnapshot(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -166,8 +158,6 @@ export function prepareSecretsRuntimeFastPathSnapshot(params: {
 } | null {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   const authStoreCredentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
-  // Capture before store reads. A live mutation during preparation must advance past
-  // this watermark, or activation could overwrite it with the prepared candidate.
   const authStoreSnapshotsRevision = getRuntimeAuthProfileStoreSnapshotsRevision();
   const sourceConfig = cloneConfigWithResolutionFacts(params.config);
   const resolvedConfig = cloneConfigWithResolutionFacts(params.config);
@@ -183,7 +173,6 @@ export function prepareSecretsRuntimeFastPathSnapshot(params: {
   ) {
     return null;
   }
-  // Empty startup snapshots carry the admitted absence into later session-only creation.
   for (const pathname of databasePaths) {
     recordRuntimeAuthProfilePersistedStore(pathname, null);
   }
@@ -210,7 +199,6 @@ export function prepareSecretsRuntimeFastPathSnapshot(params: {
       env: runtimeEnv,
       explicitAgentDirs: null,
       includeAuthStoreRefs: true,
-      loadablePluginOrigins: new Map<string, PluginOrigin>(),
       ...(params.manifestRegistry ? { manifestRegistry: params.manifestRegistry } : {}),
     },
   };

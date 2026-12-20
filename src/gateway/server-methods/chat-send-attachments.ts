@@ -1,23 +1,26 @@
 import { performance } from "node:perf_hooks";
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
 import { retainsUserTurnTranscriptMedia } from "../../sessions/user-turn-transcript-media.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
-import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
+import { chatVideoUploadLimit, resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import {
   discardPreparedInboundMedia,
   MediaOffloadError,
   type OffloadedRef,
   logAttachmentFailure,
   parseMessageWithAttachments,
-  stripImageMediaMarkers,
+  stripAttachmentMarkers,
 } from "../chat-attachments.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveGatewayModelSupportsImages } from "../session-utils.js";
+import { recordingAdmissionError } from "./attachment-normalize.js";
 import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -25,8 +28,8 @@ import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Validate and durably offload attachments before input custody and ACK. */
 export async function prepareChatSendAttachments(params: {
+  client?: GatewayRequestHandlerOptions["client"];
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
   admission: AdmittedChatSend;
@@ -62,18 +65,28 @@ export async function prepareChatSendAttachments(params: {
     explicitOriginTargetsPlugin = explicitOriginTargets.plugin;
     const recoveredInput = readQueuedChatInputAdmission(clientRunId);
     if (recoveredInput) {
-      // Accepted media retains its managed sources; the normal prompt owner hydrates them.
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
+    const recordings = normalizedAttachments.flatMap((item, index) =>
+      item.type === "native-audio" ? [index] : [],
+    );
+    const hasRecording =
+      recordings.length > 0 || mediaPathOffloads.some((fact) => fact.nativeAudio);
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
+    if (recordingError) {
+      throw new Error(recordingError);
+    }
+    if (request.turnKind === "btw" && hasRecording) {
+      throw new Error(
+        "Side questions cannot send recordings. Send the recording in the main chat instead.",
+      );
+    }
     if (normalizedAttachments.length > 0) {
-      // Refuse before parsing or persistence; device folders cannot receive staged files.
-      if (
+      const deviceFolder = Boolean(
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
-          ?.deviceFolder
-      ) {
-        throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
-      }
+          ?.deviceFolder,
+      );
       const prepareAttachmentsStartedAtMs = performance.now();
       await measureDiagnosticsTimelineSpan(
         "gateway.chat_send.prepare_attachments",
@@ -86,37 +99,89 @@ export async function prepareChatSendAttachments(params: {
               loadGatewayModelCatalog: context.loadGatewayModelCatalog,
               loadGatewayModelCatalogSnapshot: context.loadGatewayModelCatalogSnapshot,
               agentId,
-              provider: resolvedSessionModel.provider,
-              model: resolvedSessionModel.model,
+              provider: resolvedSessionModel?.provider,
+              model: resolvedSessionModel?.model,
             });
             return imageSupport.value;
           };
           const parsed = await parseMessageWithAttachments(inboundMessage, normalizedAttachments, {
+            claimVideo: async (id) =>
+              (await import("../chat-video-upload.js")).claimChatVideo(
+                params.client,
+                request.p,
+                id,
+              ),
             maxBytes: resolveChatAttachmentMaxBytes(cfg),
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
             acceptNonImage: true,
+            ...(deviceFolder
+              ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
+              : {}),
             signal: activeRunAbort.controller.signal,
             assertCurrent: assertInputCurrent,
           });
-          // The parser owns MIME classification. An unresolved capability means no image was seen,
-          // so post-processing must not trigger catalog discovery for a non-image attachment.
           const parsedSupportsImages = imageSupport.value !== false;
-          parsedMessage = parsedSupportsImages
-            ? parsed.message
-            : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
+          offloadedRefs = parsed.offloadedRefs;
+          if (recordings.length) {
+            const unsupported = "Choose a model that accepts audio input to send this recording.";
+            if (
+              explicitOriginTargets.acp ||
+              explicitOriginTargetsPlugin ||
+              !resolvedSessionModel?.model
+            ) {
+              throw new Error(unsupported);
+            }
+            const snapshot = await context.loadGatewayModelCatalogSnapshot?.({ agentId });
+            const catalog =
+              snapshot?.entries ?? (await context.loadGatewayModelCatalog({ agentId }));
+            assertInputCurrent();
+            const model = findModelCatalogEntry(catalog, {
+              provider: resolvedSessionModel.provider,
+              modelId: resolvedSessionModel.model,
+            });
+            if (
+              model?.api !== "openai-responses" ||
+              (!model.input?.includes("audio") &&
+                !snapshot?.acceptedDiscoveryOrigins?.some(
+                  ({ provider }) => provider === model.provider,
+                ))
+            ) {
+              throw new Error(unsupported);
+            }
+            for (const index of recordings) {
+              const ref = offloadedRefs.find((entry) => entry.sourceIndex === index);
+              if (!ref || !isNativeAudioMime(ref.mimeType)) {
+                throw new Error("Recordings must be WAV or MP3 audio.");
+              }
+              ref.nativeAudio = true;
+            }
+          }
+          parsedMessage = stripAttachmentMarkers(
+            parsed.message,
+            offloadedRefs.filter(
+              (ref) =>
+                ref.nativeAudio || (!parsedSupportsImages && ref.mimeType.startsWith("image/")),
+            ),
+          );
+          if (normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
+            const bytes =
+              offloadedRefs.reduce((n, ref) => n + ref.sizeBytes, 0) +
+              parsed.images.reduce((n, image) => n + Buffer.byteLength(image.data, "base64"), 0);
+            if (bytes > chatVideoUploadLimit(cfg)) {
+              throw new Error("The attachments are too large to send together.");
+            }
+          }
           parsedImages = parsed.images;
           imageOrder = parsed.imageOrder;
-          offloadedRefs = parsed.offloadedRefs;
-          // The accepted input keeps durable originals. The turn's media preparation
-          // owns the final workspace, cancellation, and visible staging failures.
           mediaPathOffloads = offloadedRefs
-            .filter((ref) => !parsedSupportsImages || !ref.mimeType.startsWith("image/"))
+            .filter((ref) => !ref.mimeType.startsWith("image/"))
             .map((ref) => ({
               path: ref.path,
               url: ref.mediaRef,
               contentType: ref.mimeType,
               fileName: ref.label,
+              nativeAudio: ref.nativeAudio,
             }));
         },
         {
@@ -129,7 +194,6 @@ export async function prepareChatSendAttachments(params: {
         },
       );
       assertInputCurrent();
-      // Offloaded media still needs awaited cleanup when preparation was cancelled.
       activeRunAbort.controller.signal.throwIfAborted();
       prepareAttachmentsMs = roundedChatSendTimingMs(
         performance.now() - prepareAttachmentsStartedAtMs,
@@ -140,8 +204,6 @@ export async function prepareChatSendAttachments(params: {
       activeRunAbort.controller.signal.aborted &&
       (context.chatRunState.hasAbortMarker(clientRunId) ||
         Object.is(err, activeRunAbort.controller.signal.reason));
-    // Retire failed-run cancellation before cleanup yields, but retain work
-    // admission until deletion finishes so a late abort cannot replace the error.
     if (!aborted) {
       activeRunAbort.cleanup();
     }
@@ -184,13 +246,11 @@ export type PreparedChatSendAttachments = Extract<
   { ok: true }
 >["value"];
 
-/** Preparation owns cleanup until a transcript or pending input takes custody of its media. */
 export function bindChatSendPreparedMediaCustody(params: {
   admission: Pick<AdmittedChatSend, "setDiscardAbandonedPreparedMedia">;
   attachments: Pick<PreparedChatSendAttachments, "offloadedRefs">;
 }): (recorder: UserTurnTranscriptRecorder) => void {
   let recorder: UserTurnTranscriptRecorder | undefined;
-  // Dispatch owns persistence after the ACK disarms this cleanup.
   params.admission.setDiscardAbandonedPreparedMedia(() => {
     if (!recorder || !retainsUserTurnTranscriptMedia(recorder)) {
       void discardPreparedInboundMedia(params.attachments.offloadedRefs);

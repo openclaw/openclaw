@@ -56,7 +56,6 @@ function requireImageCapableModel(params: {
   if (params.model.input?.includes("image")) {
     return params.model;
   }
-  // Keep MiniMax's unknown-model signal so its dedicated VLM fallback remains reachable.
   if (isMinimaxVlmModel(params.resolvedProvider, params.resolvedModel)) {
     throw new Error(`Unknown model: ${params.resolvedProvider}/${params.resolvedModel}`);
   }
@@ -108,7 +107,6 @@ export async function resolveImageRuntime(
           loadRuntimePlugins: true,
           runtimePluginPurpose: "isolated-completion",
         },
-        // The request already chose a model; full inventory discovery must stay outside setup.
         {
           catalogMode: "static",
           abortSignal: params.signal,
@@ -126,7 +124,6 @@ export async function resolveImageRuntime(
           },
         },
       );
-  // The operation owns release before setup can leave asynchronous cleanup behind.
   const runPrepared = <T>(run: () => T): T =>
     preparedRuntimeLease.run(() =>
       withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, run),
@@ -146,8 +143,6 @@ export async function resolveImageRuntime(
     preparedModelRuntime: preparedRuntime,
     ...(preparedWorkspaceDir ? { workspaceDir: preparedWorkspaceDir } : {}),
   };
-  // Media request types carry this agent-owned handle opaquely to avoid importing the agent
-  // runtime graph into provider contracts. This is the sole boundary that consumes its stores.
   const preparedStores = preparedRuntime.createStores() as Required<
     Pick<NonNullable<Parameters<typeof resolveModelAsync>[4]>, "authStorage" | "modelRegistry">
   >;
@@ -169,7 +164,6 @@ export async function resolveImageRuntime(
       preparedParams.cfg,
       resolveOptions,
     );
-    // Setup may have closed during model lookup; do not start auth for a late result.
     params.signal?.throwIfAborted();
     let model = requireImageCapableModel({
       model: resolved.model,
@@ -178,8 +172,6 @@ export async function resolveImageRuntime(
       requestedProvider: params.provider,
       requestedModel: params.model,
     });
-    // A model can have several credential routes, such as the OpenAI Platform API and ChatGPT.
-    // Share credential selection without importing sessionless-completion admission policy.
     const prepared = await prepareModelWithCredentials({
       cfg: preparedParams.cfg,
       ...(preparedParams.agentId ? { agentId: preparedParams.agentId } : {}),
@@ -190,9 +182,7 @@ export async function resolveImageRuntime(
       profileId: preparedParams.profile,
       preferredProfile: preparedParams.preferredProfile,
       authStore: preparedParams.authStore,
-      // Account-scoped limits must come from the account the selected credential belongs to.
       credentialScopedModelMetadata: true,
-      // Bedrock's runtime client owns AWS credential-chain resolution.
       allowMissingApiKeyModes: ["aws-sdk"],
       allowBundledStaticCatalogFallback: true,
       skipAgentDiscovery: true,

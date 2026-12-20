@@ -1,72 +1,139 @@
 ---
-summary: "Knowledge scribes: conversations Knowledge starts for you that keep a store up to date, once or on a schedule"
+summary: "Knowledge scribes: sessions Knowledge starts for you that keep a store up to date, once or on a schedule"
 read_when:
-  - You want Knowledge to learn from your conversations or from Memory without asking each time
+  - You want Knowledge to learn from your chat history or from Memory without asking each time
   - You are turning on the scheduled consolidation of unlinked claims
   - You want Granola meetings ingested into Knowledge automatically
+  - You want Knowledge to learn from your Notion pages
   - You want Knowledge to learn from your Slack channels
-  - A scribe shows Failing or Conversation not found on the Scribes tab
+  - You want Knowledge to learn from your Gmail through Composio
+  - A scribe shows Failing or Session not found on the Scribes tab
   - A scribe shows New run instructions after you update OpenClaw
+  - A scheduled Learn from Slack run fails because the automation has no recorded creator origin
 title: "Knowledge scribes"
 sidebarTitle: "Scribes"
 ---
 
-A scribe is a conversation you own that Knowledge starts for you. It follows a
+A scribe is a session you own that Knowledge starts for you. It follows a
 skill that ships with Knowledge, once or on a schedule, and saves what it finds
 to the viewed agent's store. Part of the [Knowledge plugin](/plugins/knowledge)
 guide.
 
-Open **Knowledge** in the Control UI and select the **Scribes** tab. Scribes
-that are starting, on, disabled, failing, or whose conversation is not found are listed under
-**On**. The rest are under **Available**, including a once scribe that is done,
-which can be started again.
+Open **Knowledge** in the Control UI and select the **Scribes** tab.
+**Available** lists new scribes and completed one-time runs you can start again.
+All other scribes appear under **On**, including **Learn from Memory** imports
+marked **Importing**, **Waiting for a reply**, or **Stopped**.
+
+Before starting Learn from Memory, Learn from chat history, or Knowledge
+Consolidation, the page checks the viewed agent's tool policy. If a required
+tool is excluded, setup names the missing tools and starts nothing. Choose an
+agent with the required tools, or ask an administrator to review its tool
+policy. Private writable Knowledge access alone does not make those tools
+available.
+
+## Automatic weekly review
+
+When an administrator connects to the Control UI, Knowledge schedules
+**Knowledge Consolidation** for the default agent, on that administrator’s
+model account, Sundays at 3:45 a.m. in their time zone. The first run waits for
+the schedule; choose **Run now** to review sooner. Setup needs a writable store
+and the agent’s review tools. An existing consolidation schedule on another
+agent sharing the store is left in place, even when paused. A removed automation
+isn't recreated while the agent keeps the scribe session under its original
+title. If setup stopped before scheduling, choose **Turn on** next to
+**Knowledge Consolidation**. Other scribes start only when you choose them.
 
 ## The scribes
 
-| Scribe                   | Runs            | Options                                                                          | Skill                           |
-| ------------------------ | --------------- | -------------------------------------------------------------------------------- | ------------------------------- |
-| Knowledge Consolidation  | Ongoing         | Weekly or nightly                                                                | `knowledge-claim-consolidation` |
-| Learn from conversations | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
-| Learn from Granola       | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
-| Learn from Memory        | Once            | `MEMORY.md`, daily notes, and the Dreaming diary (`DREAMS.md`)                   | `knowledge-ingest`              |
-| Learn from Slack         | Once or ongoing | Starting 7 days, 30 days, or today; Slack user token; direct messages            | `knowledge-source-ingest`       |
+| Scribe                  | Runs            | Options                                                                          | Skill                           |
+| ----------------------- | --------------- | -------------------------------------------------------------------------------- | ------------------------------- |
+| Knowledge Consolidation | Ongoing         | Weekly or nightly                                                                | `knowledge-claim-consolidation` |
+| Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
+| Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
+| Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
+| Learn from Memory       | Once            | `MEMORY.md`, configured memory notes, and saved memories                         | `knowledge-ingest`              |
+| Learn from Notion       | Once or ongoing | Pages you edited, or pages you created; starting 7 days, 30 days, or today       | `knowledge-source-ingest`       |
+| Learn from Slack        | Once or ongoing | Starting 7 days, 30 days, or today; Slack user token; direct messages            | `knowledge-source-ingest`       |
 
 - **Knowledge Consolidation** files claims that
   [maintenance](/plugins/knowledge/maintenance) left unlinked, creates pages for
   subjects that deserve one, supersedes status snapshots by their outcome,
   records outcomes in page State, retires written Timelines, and reviews pages
-  so each reads as a current explanation. It runs on its own schedule: weekly
-  on Sundays at 3:45 AM in your time zone by default, or nightly at 3:45 AM,
-  after maintenance links what it can. A weekly run works toward retiring 15
-  written Timelines and reviewing 6 pages; a nightly run, 10 and 5. Each run is
-  an agent turn over every unlinked claim, so nightly uses more tokens.
-  Maintenance itself never starts it.
-- **Learn from conversations** saves the decisions, preferences, commitments,
-  and lessons in your conversations. Ongoing runs check for newly finished
-  conversations daily at 4:00 AM in your time zone. Conversations already
-  learned from are skipped. Defaults are active conversations from the last 30
-  days.
+  so each reads as a current explanation. It runs weekly on Sundays at 3:45 AM
+  in your time zone by default, or nightly at 3:45 AM. A weekly run works
+  toward retiring 15 written Timelines and reviewing 6 pages; a nightly run, 10
+  and 5. Nightly uses more tokens. Maintenance never starts it.
+- **Learn from chat history** saves the decisions, preferences, commitments,
+  and lessons from sessions of the agent running the scribe, even when session
+  tools allow cross-agent reads. Ongoing runs check for newly finished sessions
+  daily at 4:00 AM in your time zone and skip sessions already learned from. A
+  conversation that cannot be read completely stays pending and the run reports
+  **Needs attention** with the count; a later run retries it. Defaults are
+  active sessions from the last 30 days.
 - **Learn from Granola** turns each Granola meeting into a meeting page, updates
   the people, companies, and projects it discusses, and saves its decisions and
   commitments, through the [Granola plugin](#the-granola-plugin). Ongoing runs
   check for finished meetings on weekdays at 10 AM, 2 PM, and 6 PM in your time
   zone. Meetings already in Knowledge are skipped, and a meeting still being
-  recorded waits for a later run. It keeps a checkpoint page,
-  `Knowledge scribe checkpoint · Learn from Granola`, so an interrupted run
-  resumes. Defaults are your meetings (recorded by you or with you invited)
-  from the last 7 days.
-- **Learn from Memory** brings `memory-core` notes into Knowledge once. Memory
-  itself is not changed.
+  recorded waits for a later run. An interrupted run resumes from
+  [scribe progress](#scribe-progress). Defaults are your meetings (recorded by
+  you or with you invited) from the last 7 days.
+- **Learn from Mail** reads Gmail, read-only, through the
+  [Composio CLI](#composio-and-gmail), picks the threads worth remembering, and
+  saves their decisions, commitments in both directions, and news, updating the
+  people, companies, and projects involved. Ongoing runs check for new mail on
+  weekdays at 8 AM, 12 PM, and 4 PM in your time zone. A thread is read again
+  only when it gets new mail ([scribe progress](#scribe-progress)). Defaults
+  are the last 7 days, including threads you wrote in.
+- **Learn from Memory** brings `memory-core` notes into Knowledge once and
+  saves progress as each file finishes. Your original Memory files stay intact.
+  **Memory notes** includes notes under `memory/` and configured extra paths,
+  including notes saved by `/new` and `/reset`. Search can be off, and file
+  exclusions still apply. After a Gateway restart,
+  [restart recovery](/gateway/restart-recovery#automatic-resume)
+  continues eligible runs in the same session. Starting again with the same
+  files skips unchanged files it already finished; the reply reports what this
+  run processed. A daily note's filename dates the note, not its facts, unless
+  the text says so; relative expressions resolve against the note's date, not
+  the import date. Explicit event dates take precedence, and undated facts stay
+  undated. Occurrence dates can stay at year or month precision, a deadline
+  without a known day stays in the claim's words, and a file with an
+  unresolved proposed date stays pending for the next import. **This agent’s
+  saved memories and MEMORY.md** also works when the file is missing; if
+  prompted, install or update the
+  [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies the
+  original text into private Knowledge without sending it to the Scribe. The
+  saved time identifies the source, not the date of the event. **Start again**
+  keeps the previous selection; after a file-only import, select **Include this
+  agent’s saved memories** to copy them too. If a table has no agent
+  assignments, run `openclaw doctor --fix` and restart OpenClaw before
+  retrying.
+- **Learn from Notion** reads Notion pages, read-only, through the
+  [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
+  project state in them, updating the people, companies, and projects involved.
+  Ongoing runs check for new and edited pages daily at 6:00 AM in your time
+  zone. Pages already in Knowledge are read again only when they change
+  ([scribe progress](#scribe-progress)). Defaults are the pages you edited in
+  the last 7 days.
 - **Learn from Slack** reads Slack channels through the
   [Slack plugin](#the-slack-plugin) and saves the decisions, commitments, and
   project news discussed there, updating the people, companies, and projects
   involved. Ongoing runs check for new messages on weekdays at 9:30 AM,
   1:30 PM, and 5:30 PM in your time zone. Messages already in Knowledge are
-  skipped. It keeps a checkpoint page,
-  `Knowledge scribe checkpoint · Learn from Slack`, with the newest message
-  ingested in each channel, so a run continues where the last one stopped.
-  Defaults are every channel the Slack bot is a member of, from the last 7
+  skipped ([scribe progress](#scribe-progress)). Defaults are every channel the Slack bot is a member of, from the last 7
   days, without the user token or direct messages.
+
+### Scribe progress
+
+Learn from Slack, Mail, Granola and Notion, and Knowledge Consolidation, save
+their progress with `knowledge_scribe_checkpoint`: one small entry per channel,
+thread, meeting or reviewed page, kept in the private store per agent, not on
+vault pages. Entries don't count against page budgets, don't appear in Browse,
+and are backed up, restored and removed with the store. Slack and Mail thread
+entries are dropped 90 days after the thread's newest message.
+
+An older `Knowledge scribe checkpoint · <scribe>` note page is imported once
+by the first run; you can archive it afterwards.
 
 ### The Granola plugin
 
@@ -81,24 +148,177 @@ checks the plugin and shows one of:
 | Installed, not connected to your account | **Connect Granola…** |
 | Granola connected                        | None                 |
 
-Each control opens the plugin's page under **Plugins**, where you install it,
-turn it on, or sign in. **Set up…** stays disabled until Granola is connected.
-If the page cannot read the plugin's state (for example, without
-`operator.read`), it shows nothing and lets you start; a run without the plugin
-stops with `Scribe status: failed` and says the plugin is not connected.
+Each control opens the plugin's page under **Plugins**. **Set up…** stays
+disabled until Granola is connected. If the page cannot read the plugin's state
+(for example, without `operator.read`), it lets you start; a run without the
+plugin stops with `Scribe status: failed`.
 
-The scribe keeps the meeting's Granola ID (the UUID in its
-`notes.granola.ai/d/…` link) on the meeting page. It retains the meeting notes
-and the full transcript as originals; a meeting without a transcript is not
-ingested.
+The meeting page keeps the Granola ID (the UUID in its `notes.granola.ai/d/…`
+link). The meeting notes and the full transcript are retained as originals; a
+meeting without a transcript is not ingested.
+
+### Composio and Gmail
+
+Learn from Mail reads Gmail through the [Composio CLI](https://docs.composio.dev/docs/cli)
+on the Gateway host. Set it up there before starting the scribe:
+
+1. Install the Composio plugin (`openclaw plugins install @composio/composio`)
+   and turn it on. It adds `openclaw composio setup`, `status` and `doctor`.
+2. Install the CLI so `composio` is on the Gateway's `PATH`, then run
+   `composio login` and `composio link gmail`.
+
+The Scribes tab checks that the Composio plugin is installed and on:
+
+| Shown                                    | Control               |
+| ---------------------------------------- | --------------------- |
+| Needs the Composio plugin, not installed | **Install Composio…** |
+| Needs the Composio plugin, turned off    | **Turn on Composio…** |
+| Composio plugin on                       | None                  |
+
+Every run checks the CLI first and stops with `Scribe status: failed` if it is
+missing, signed out, or has no Gmail linked; the tab shows **Failing** with the
+reason. When several Gmail accounts are linked, give one the `default` alias in
+Composio.
+
+The scribe reads Gmail only with the skill's `gmail-read.mjs` script, which runs
+three read-only Composio tools: `GMAIL_GET_PROFILE`, `GMAIL_LIST_THREADS` and
+`GMAIL_FETCH_MESSAGE_BY_THREAD_ID`. It never sends, drafts, labels, archives, or
+deletes mail.
+
+Each run decides which threads to ingest in two steps:
+
+1. **Prefilter.** Listing leaves out Gmail's promotions, social, and forums
+   categories, chats, and drafts. Threads whose received mail is all mailing
+   lists (`List-Unsubscribe`, `List-Id` or bulk `Precedence`), automated
+   senders (such as `no-reply` addresses), calendar notices, or bulk categories
+   are skipped. A thread you wrote in is never skipped this way. Updates mail is
+   kept, since contracts and document requests arrive there.
+2. **Triage.** For each remaining thread, the scribe asks the agent's
+   [decision model](/concepts/decision-models) whether it holds something worth
+   remembering (a decision, a commitment or request in either direction, news
+   about people or projects you work with, an introduction) or is routine. The
+   request holds the subject, senders, and short excerpts of the newest
+   messages. Without a decision model, or when its answer is unavailable, the
+   scribe's own model decides.
+
+Each ingested thread is one source in Knowledge, keyed
+`gmail:<address>/<thread id>`, with retained snapshot manifests and the
+thread's Gmail link. Senders and recipients are matched to person pages by
+their `email:<address>` alias; addresses are never written in page prose.
+**Also threads you wrote in** (on by default) also lists threads with mail you
+sent, so your own requests and promises are read before anyone replies.
+
+### The Notion plugin
+
+Learn from Notion reads pages with the tools of the Notion plugin
+(`@openclaw/notion` from ClawHub), which signs in to Notion's hosted MCP server.
+**The connection belongs to the Gateway:** every agent on the Gateway reads
+Notion as the person who signed in, and "you" in the options below means that
+Notion account. The scribe saves only to the store of the agent it runs for.
+The Scribes tab checks the plugin and shows one of:
+
+| Shown                                    | Control             |
+| ---------------------------------------- | ------------------- |
+| Needs the Notion plugin, not installed   | **Install Notion…** |
+| Needs the Notion plugin, turned off      | **Turn on Notion…** |
+| Installed, not connected to your account | **Connect Notion…** |
+| Notion connected                         | None                |
+
+Each control opens the plugin's page under **Plugins**. **Set up…** stays
+disabled until Notion is connected. The tab checks only the Notion plugin's
+sign-in, not a connection you added by hand. If the page cannot read the
+plugin's state, it lets you start; a run without the plugin stops with
+`Scribe status: failed`.
+
+**Which account a scribe reads.** There is one Learn from Notion scribe per
+agent. Its prompt names the connection (the MCP server `notion`), and a run
+uses only that connection's tools, even when other Notion MCP servers are
+available to the agent.
+
+To read another connection, change the `Notion connection:` line in the
+**Prompt** before starting, or in the run message on the Automations page. The
+scribe keeps a separate checkpoint per connection. An ongoing scribe then shows
+`Run message edited by hand, so its settings can't be read` and offers
+**Reset…** instead of **Change…**; Reset restores the generated message for the
+default settings (the Notion plugin's connection and pages you edited). The
+start date does not change.
+
+**Adding another Notion connection.** Add a second MCP server for the same
+Notion server and sign in to it:
+
+```bash
+openclaw mcp add <name> --url https://mcp.notion.com/mcp --transport streamable-http --auth oauth --include 'notion-get-self,notion-get-tool-access,notion-search,notion-fetch'
+openclaw mcp login <name>
+```
+
+The tool filter keeps Notion's other tools (about 90) out of every agent's
+catalog. Use letters, digits, `-` and `_`, starting with a letter, at most 30
+characters, unique among your MCP server names in any letter case; OpenClaw
+cuts longer names and adds `-2` to a clash, and the scribe then no longer finds
+its tools. **Settings → MCP** can do the same (see
+[MCP](/tools/mcp#add-a-server-from-settings)). If a filter leaves out
+`notion-get-self`, `notion-search` or `notion-fetch`, a run stops and says the
+connection does not offer them. Without `notion-get-tool-access`, the run works
+out the plan from its search results.
+
+**One workspace, one scribe per store.** If two connections are signed in to the
+same workspace, the second scribe's first run stops and names the connection
+that already follows it.
+
+The scribe is told to only call `notion-get-self`, `notion-get-tool-access`,
+`notion-search`, and `notion-fetch`, and never to change anything in Notion.
+That is an instruction, not a tool restriction: a scribe's automation can use
+every tool the agent has.
+
+The start dialog offers:
+
+- **Pages you edited** (default): pages you edited since the start date. Needs a
+  Notion Business or Enterprise plan; on another plan a run stops with
+  `Scribe status: failed` and tells you to choose the other option.
+- **Pages you created**: works on every plan. Reads pages you created since the
+  start date and follows each for up to 90 days after you created it. It misses
+  pages someone else created that you only edited.
+- **Starting from**: the last 7 days (default), the last 30 days, or today.
+
+The scribe reads ordinary pages; database rows, databases, and Notion AI
+meeting notes are left out. Each page is one source keyed `notion:<page id>`,
+under the workspace source `notion:<workspace id>`. A page missing from a later
+listing is never treated as deleted. Signed file, cover, and icon links are
+removed before saving; the saved document keeps the page's stable Notion link.
+
+A page that fails three times is left until it changes again, and that run
+reports `needs attention`.
+
+When Notion keeps failing (repeated search errors or three unreadable pages in
+a row), the run stops with `Scribe status: failed`, says nothing was lost, and
+tells you to run it again later (**Run now**, or **Start again…** for a once
+scribe) and to check the connection's sign-in (**Plugins → Notion**, or
+`openclaw mcp login <name>`).
+
+A scribe stays with one workspace and one Notion user. If its connection is
+later signed in to another workspace or person, runs stop and say so. Sign the
+original account in again, or follow the new one:
+
+1. Turn the scribe off (**Remove automation…**) and wait until any active run
+   has stopped.
+2. Ask the agent to reset only that connection's progress with
+   `knowledge_scribe_checkpoint` (`scribe: "notion"`). `connectionKey` is the
+   lowercase hexadecimal SHA-256 of the exact UTF-8 connection name. Read
+   `page/<connectionKey>/` and `capped/<connectionKey>/`, following every
+   `next` cursor, remove their keys in batches of at most 100, then remove
+   `meta/<connectionKey>`.
+3. Start the scribe again.
+
+Other connections' progress and learned Knowledge remain intact; withdrawing a
+Knowledge page does not reset this checkpoint.
 
 ### The Slack plugin
 
 Learn from Slack reads with the bundled Slack channel plugin's `message`
-actions: `channel-list` to find channels and `read` for their messages and
-threads. It never posts, reacts, or changes anything in Slack, and needs no
-separate Slack token. The Scribes tab checks that the plugin is installed and
-on, and that its default Slack account is configured and running:
+actions (`channel-list` and `read`). It never posts, reacts, or changes
+anything in Slack, and needs no separate Slack token. The Scribes tab checks
+that the plugin is installed and on, and that its default Slack account is
+configured and running:
 
 | Shown                                 | Control            |
 | ------------------------------------- | ------------------ |
@@ -107,103 +327,60 @@ on, and that its default Slack account is configured and running:
 | Installed, no running Slack account   | **Connect Slack…** |
 | Slack connected                       | None               |
 
-**Connect Slack…** opens **Settings → Channels**, where you add or start the
-Slack account. **Set up…** stays disabled until the account is running.
+**Connect Slack…** opens **Settings → Channels**. **Set up…** stays disabled
+until the account is running.
 
 The start dialog offers:
 
 - **Starting from**: the last 7 days (default), the last 30 days, or today.
 - **Also channels your user token can access** (off by default): also reads
-  every channel the Slack account's user token can access, beyond the channels
-  the bot is a member of. The option is disabled when the account has no user
-  token. Without it, the scribe reads only channels the bot is in. An account
-  without a bot token (one that posts as the user) can only be read as the
-  user: the dialog says so and **Start** stays disabled until you turn this
-  option on. A run of such a scribe without the option stops with
-  `Scribe status: failed` and asks for it.
+  every channel the account's user token can access, beyond the channels the
+  bot is in. Disabled when the account has no user token. An account without a
+  bot token can only be read as the user: **Start** stays disabled until you
+  turn this on, and a run without it stops with `Scribe status: failed`.
 - **Direct messages and group DMs** (off by default): also reads the direct
   messages and group DMs the token can read.
 
-The scribe always names the token it reads with (the actions' `readAs`): the
-bot token for channels the bot is in, and the user token only for channels
-found through it when that option is on. A direct message is read with the
-token whose listing returned it. Archived channels are skipped. Each channel is
-one source in Knowledge, keyed `slack:<team>/<channel>`, with retained snapshot manifests, so later runs
-reconcile edited messages instead of saving them twice. Every snapshot
-is recorded as partial, because Slack reads can't prove that every thread reply
-was seen, so a message missing from a later read is never treated as deleted.
-
-Each run re-reads the last 3 days of a channel, so edits within that window
-are reconciled; older edits are not. Slack doesn't resurface an old thread when
-it gets a new reply, so the checkpoint keeps threads with a reply in the last 90
-days and the scribe re-reads them in turn. A reply to a thread quiet for longer
-than that is missed. A channel's checkpoint advances only after its ingestion
-is verified, and a newly joined channel is read on the next run.
+Archived channels are skipped. Each channel is one source keyed
+`slack:<team>/<channel>`; a message missing from a later read is never treated
+as deleted. Each run re-reads the last 3 days of a channel, so older edits are
+not reconciled. Threads with a reply in the last 90 days are re-read in turn; a
+reply to a thread quiet for longer is missed. A newly joined channel is read on
+the next run.
 
 ## Start a scribe
 
-Select **Set up…**, **Import…**, or **Turn on…**, choose options, and start.
-Starting needs a connection with write access (`operator.write`).
+Select **Set up…**, **Copy memories…**, or **Turn on…**, choose options, and
+start. Running a scribe once needs `operator.write`. An ongoing scribe is an
+automation, so starting or changing one needs `operator.admin`; without it, the
+dialog only offers **Once**.
 
-The dialog's **Prompt** area shows the full message the page sends. It is
-generated from your choices; expand it to read or edit it before starting. Once
-you edit it by hand, changing a choice no longer regenerates it (the dialog says
-which it is), and **Use generated prompt** discards your edits. Start sends the
-text shown.
+The dialog's **Prompt** area shows the text the scribe gets: the full message
+for a once run, or the run message of every scheduled run. Expand it to read or
+edit it. After a hand edit, changing a choice no longer regenerates it; **Use
+generated prompt** or switching between once and ongoing discards your edits.
 
-1. Knowledge creates a conversation titled `Scribe · <title>` for the viewed
-   agent, or reuses the scribe's existing conversation (restoring it if it was
-   archived).
-2. It sends that conversation the prompt: what the scribe does, its settings as
-   plain bullets, and numbered steps. No vault content is included.
-3. An ongoing scribe creates one automation for itself and reports `on`. The
-   Scribes tab then requests that automation’s first run; the setup turn never
-   runs it. If the page is closed when setup finishes, the first run is requested
-   the next time the Scribes tab loads. A request can wait for scheduler capacity.
-   The page shows **Run requested** until the scheduler reports it running.
-   A once scribe does its work and reports back. Nothing is scheduled.
+1. Knowledge creates a session titled `Scribe · <title>` for the viewed agent,
+   or reuses the scribe's session (restoring it if archived).
+2. A once scribe gets the prompt in that session, does its work, and reports
+   back. No vault content is included.
+3. For an ongoing scribe, the page creates an automation named
+   `Knowledge scribe · <title>` with your administrator access and requests its
+   first run. Because the automation is yours rather than one an agent created,
+   its scheduled runs can read channel plugins such as Slack.
 
-On a shared Gateway, visible scribes may belong to another person. Viewing a
-scribe does not transfer its ownership or private access. The conversation’s
-model settings apply to setup requests. A once scribe does its work in its
-conversation. Each run of an ongoing scribe starts in a fresh session of its conversation (the automation's
-`current` session target): it keeps the conversation's private access and
-workspace, but not earlier runs' history, so it reads the skills that ship with
-the installed Knowledge rather than copies from earlier runs. The conversation
-keeps the setup and repair turns; open a run from **Recent runs** to read what
-it did. Ongoing scribes also appear on the Automations page.
+On a shared Gateway, viewing a scribe does not transfer its ownership or
+private access. Each run of an ongoing scribe starts in a new session under the
+scribe's session: it keeps that session's private access, workspace and model
+settings, but not earlier runs' history. Open a run from **Recent runs** to read
+what it did. Ongoing scribes also appear on the Automations page.
 
-### Example prompt
+<a id="example-prompt" />
 
-Turning on **Knowledge Consolidation** with the weekly default sends:
+### Example run message
 
-````text
-Set up the Knowledge scribe "Knowledge Consolidation" in this conversation. Don't ask questions: nobody is watching this turn.
-
-This scribe keeps Knowledge consolidated: it files each claim that names no page on the right page (creating pages for subjects that deserve one), retires duplicates and replaced claims, retires written Timelines, and reviews a few pages each run, folding outcomes into page State. The knowledge-claim-consolidation skill does the work on each run.
-
-Settings:
-- Runs weekly, Sundays at 3:45 AM America/Los_Angeles (cron `45 3 * * 0`).
-- Each run: retire 15 written Timelines and review 6 pages.
-
-Steps:
-1. Call knowledge_status. Go on when the scope is private and writes are enabled; a never-written store reports "unprovisioned" and is created by your first Knowledge call. Otherwise stop: ...
-2. With the automations tool, list automations for this agent (pass `agentId` from Runtime), including disabled ones, and take those with declaration key `knowledge:scribe:claim-consolidation` whose recorded `owner.agentId` is this agent's ID from Runtime. Leave any with another or missing owner agent unchanged; never remove another agent's automation. ...
-3. Add the automation with the automations tool:
-   - name: Knowledge scribe · Knowledge Consolidation
-   - declaration key: `knowledge:scribe:claim-consolidation`
-   - schedule: the cron expression and time zone in the settings
-   - session target: `current`, so each run starts in a fresh session of this conversation
-   - payload: an agent turn whose message is the run message below, exactly as written inside the fence
-   - delivery: none; failure alert after 2 failed runs
-   ...
-4. Get the automation and check that its session target is `current` and its session key is this conversation's.
-5. Don't start a run from this turn: a run started here is skipped when the turn ends. The Scribes page starts the first run.
-6. Report the automation's ID and next run time. End your reply with one line: `Scribe status: on — <one sentence: the automation and its next run>`.
-
-If a step fails, stop and end with `Scribe status: failed — <why>` instead. ...
-
-Run message:
+Turning on **Knowledge Consolidation** with the weekly default creates an
+automation on cron `45 3 * * 0` in your time zone whose run message is:
 
 ```text
 Scheduled run of the Knowledge scribe "Knowledge Consolidation". Don't ask questions: nobody is watching this turn.
@@ -212,132 +389,155 @@ Settings:
 - Each run: retire 15 written Timelines and review 6 pages.
 
 Steps:
-1. Call knowledge_status. ...
+1. Call knowledge_status. Go on when the scope is private and writes are enabled; a never-written store reports "unprovisioned" and is created by your first Knowledge call. Otherwise stop: ...
 2. Follow every step of the "Scribe runs" section of the knowledge-claim-consolidation skill: link and retire unlinked claims, retire written Timelines, and review pages. Do each step even when no claim is left to link. ...
 3. End your reply with one line: `Scribe status: on — <one sentence with counts: claims examined, linked, superseded, withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged>`.
 ...
 ```
-````
 
-Each scheduled run receives the automation's run message. To change when it
-runs, use **Change…** next to **Schedule** in the scribe's detail. To change what later runs
-do, ask the scribe's conversation to change its run message. Editing the
-message on the Automations page drops the authority of your turn that its runs
-use.
+Use **Change…** next to **Schedule** to change when it runs. Learn from chat
+history and the source scribes (Granola, Mail, Notion, Slack) also have
+**Change…** next to **Settings** to change what they read. Edit the
+run message on the Automations page to change anything else.
 
 ## After updating OpenClaw
 
-A newer Knowledge can generate a different run message, and scribes set up
-before runs started in fresh sessions ran in their conversation's own session.
-When the Scribes tab loads with write access, it asks the conversation of each
-ongoing scribe that is behind to update its automation, in one turn that sends
-an `Update the Knowledge scribe` prompt. The turn re-declares the automation,
-as setup did, so the automation keeps the authority of your own turn. An edit
-made directly from the page would drop it. The update:
+A newer Knowledge can generate a different run message. Automations that an
+agent created run with that turn's account authority, which cannot read channel
+plugins such as Slack on a schedule.
 
-- Moves an automation that runs in its conversation's own session to the
-  `current` session target, so later runs start fresh.
-- Replaces a run message that an earlier Knowledge generated, unchanged, with
-  the new one for the same settings.
-- Keeps the schedule, and keeps a disabled automation disabled.
-- Keeps options saved on the automation that the prompt doesn't set, such as a
-  model or thinking override, an explicit tool list (kept exact), active hours,
-  pacing, idle-only, a trigger, delivery and the failure alert, by passing them
-  to the re-declaration.
-- Only touches this agent's automations; another agent's scribe with the same
-  declaration key is left alone.
+### Upgrade an earlier automation
 
-A saved run message that differs from what this version generates is never
-replaced on its own; the page can't tell who changed it. When it still carries
-wording the installed Knowledge has replaced, the scribe shows **New run
-instructions**, and its detail offers **Replace with new…**. The confirmation
-lists the lines that change, for the settings the saved message names, and
-replacing sends the same update turn with the new message. A differing message
-that carries no replaced wording shows nothing.
+A scribe on an automation an agent created shows **Upgrade available** and
+offers **Upgrade automation…**. Confirming replaces it with one you own in the
+same session, keeping the schedule, run message, on or off state and saved
+options. Runs then use the model account of the administrator who upgraded it,
+and **Recent runs** starts over. **Repair** on such a scribe upgrades it the
+same way and turns it on.
 
-After an update, **Replace with new…** or **Repair** sends its turn, the scribe
-shows **Updating…** and the tab refreshes when the automation changes. If it
-hasn't changed after 3 minutes, the tab says so and offers **Try again**, which
-sends the turn again as a new request; open the conversation to see what the
-turn did. The page asks for an update once per automation revision. A
-scribe that is running or whose conversation is not found is updated on a later
-load. Until the Scribes tab loads, a scribe keeps running its earlier message,
-which still works.
+### Updates the page makes on its own
+
+When an administrator opens the Scribes tab, each ongoing scribe on an
+administrator's automation is brought up to date in place: duplicate
+automations are reduced to one, later runs start in fresh sessions, and an
+unchanged run message from an earlier Knowledge is replaced with the new one.
+The schedule and disabled state are kept. A failed update is shown once per
+automation revision.
+
+A run message that differs from what this version generates is never replaced
+on its own. When it carries wording the installed Knowledge has replaced, the
+scribe shows **New run instructions** and offers **Replace with new…**, which
+lists the changed lines before saving.
+
+<a id="review-earlier-conversation-learning" />
+
+### Review earlier chat history imports
+
+If an earlier run learned from another agent's sessions, later runs ignore
+those checkpoint entries but do not remove the claims. Use the affected
+agent's `Knowledge scribe checkpoint · Learn from conversations` note and claim
+citations to find them, then withdraw or correct them. See
+[Corrections](/plugins/knowledge/corrections).
 
 ## States
 
-| State                  | Meaning                                                                                                                                        |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Available              | No scribe conversation, a conversation that never received its prompt, or an ongoing scribe that was turned off.                               |
-| Starting               | The conversation received its prompt but has not reported its status yet.                                                                      |
-| On                     | Its automation is enabled and the last run did not fail.                                                                                       |
-| Needs attention        | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                         |
-| Disabled               | Its automation is disabled.                                                                                                                    |
-| Failing                | The last run failed, the scheduler disabled it after repeated failures, a turn reported a failure, or the start turn stopped without a status. |
-| Done                   | A once scribe finished.                                                                                                                        |
-| Conversation not found | The automation exists but its conversation was archived or deleted. Repair restores an archived one or starts a new one.                       |
+Choose **Stop** on the **Learn from Memory** card (or in the **Waiting for a
+reply** notice) to cancel an import. With several imports active, **Stop**
+appears only when session history identifies the running one. **Stop** cancels
+only the import; if it was waiting behind a question, you see "Import stopped."
+and the question continues. To retry, choose
+**Start again…** with the same sources. If OpenClaw can't confirm the import
+stopped, open the session to check.
 
-The Scribes tab derives an ongoing scribe's state from its automation: whether
-it exists and targets the scribe's conversation, whether it is enabled, and its
-last run. Each scribe turn also ends its reply with a plain status line, such as
-`Scribe status: done — read 3 files, saved 12 items`. The states are `on`,
-`done`, `failed`, and `needs attention`. The tab uses that line where the
-automation cannot tell: whether a once scribe is Done or Failing, whether setup
-succeeded before the page starts the first run, and whether a run needs
-attention. It shows the sentence of the last run's line as its result; answers
-to setup, repair and update turns are not run results.
+| State             | Meaning                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                                      |
+| Starting          | A once scribe's session received its prompt but has not reported its status yet.                                                            |
+| On                | Its automation is enabled and the last run did not fail.                                                                                    |
+| Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                      |
+| Disabled          | Its automation is disabled.                                                                                                                 |
+| Stopped           | A running Memory import was canceled before it reported a result, and no other import is active. Choose **Start again…** to retry.          |
+| Failing           | A run failed, the scheduler disabled the automation after repeated failures, or a one-time run was interrupted before reporting its result. |
+| Done              | A once scribe finished.                                                                                                                     |
+| Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.                         |
 
-A scheduled Learn from Granola run works toward ingesting 4 meetings; a
-one-time run ingests every pending meeting. Each amount is a target: a run
-stops short only when nothing is left that something outside the run holds
-back.
+Each scribe turn ends its reply with a status line, such as
+`Scribe status: done — read 3 files, saved 12 items`, with state `on`, `done`,
+`failed`, or `needs attention`. The tab combines it with the automation's
+state. **Done** counts the records the scribe saved that are still visible in
+the selected store.
 
-A scheduled Learn from Slack run works toward ingesting 6 channels with new
-messages, oldest checkpoint first, so every channel gets its turn; a one-time
-run ingests every channel. Channels without new messages don't count.
+Per-run targets:
 
-A Learn from Granola run reports `needs attention` when it left meetings pending,
-ingested none, and nothing outside the run held them back. A meeting stays
-pending only while it is still being recorded, its transcript is not ready, or
-verification still fails after a fix attempt.
+| Scribe             | Scheduled run                                         | One-time run          |
+| ------------------ | ----------------------------------------------------- | --------------------- |
+| Learn from Granola | 4 meetings                                            | Every pending meeting |
+| Learn from Mail    | 10 threads, oldest change first; triages at most 80   | Every listed thread   |
+| Learn from Notion  | 8 pages, oldest edit first; fetches at most 40        | Every listed page     |
+| Learn from Slack   | 6 channels with new messages, oldest checkpoint first | Every channel         |
+
+A listing uses at most 40 Notion searches. In **Pages you edited** a longer
+listing continues on the next run. In **Pages you created** the scribe then
+follows only the pages it could list and names the date (`followedFrom`) in
+each run's result.
+
+A Learn from Granola run reports `needs attention` when it left meetings pending
+and ingested none. A meeting stays pending while it is still being recorded,
+its transcript is not ready, or verification still fails.
+
+A Learn from Notion run reports `needs attention` when a day held 50 or more
+results, when a page failed for the third time, or when the created listing
+needs more than 40 searches. A failed run appends such reasons to its status
+line as `; also: <reasons>`.
 
 ## Controls
 
-Open a scribe for its schedule, next and last run, model, failure alert, and
-recent runs. Learn from Granola and Learn from Slack also show their plugin's
-state as their source; for Slack, it also says whether the account has a bot token and a user token.
+Open a scribe for its schedule, settings, next and last run, model, failure
+alert, and recent runs. Source scribes also show their plugin's state; for
+Slack, whether the account has a bot token and a user token.
 
-| Control            | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Run now            | Requests a run of the automation. It can wait for scheduler capacity; acceptance is not a running-state report. If a run is already in progress, it does not start another.                                                                                                                                                                                                                                                                                                                                                                                  |
-| Disable / Enable   | Disables or enables scheduled runs. While an enabled automation is running, **Stop and disable** also requests cancellation. Enable schedules future runs; it does not resume a cancelled run. **Run now** remains an explicit override.                                                                                                                                                                                                                                                                                                                     |
-| Change…            | Next to **Schedule**: picks a schedule the start dialog offers, or a custom one (every day, weekdays or once a week, at one time), and a time zone. Saving asks the scribe's conversation to re-declare its automation with the new schedule, in the same kind of turn as an update, so runs keep the authority of your turn. It keeps the run message and other saved options, except that an unedited Knowledge Consolidation message takes the run amounts of the new schedule. The scribe shows **Updating…** until its automation has the new schedule. |
-| Remove automation… | Removes the automation and requests cancellation of any active run. The conversation is kept.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Open conversation  | Opens the scribe's conversation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Open run           | In **Recent runs**: opens a run of an ongoing scribe on the Automations page, which keeps its transcript.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Replace with new…  | For a scribe whose saved run message differs and carries replaced wording: lists the lines that change and asks the conversation to use the new message when you confirm.                                                                                                                                                                                                                                                                                                                                                                                    |
-| Repair             | Gets the automation running again. For an archived conversation it restores the conversation and turns the automation back on, without a model turn. For a deleted conversation, or a failing scribe, it asks the scribe's conversation (a new one when deleted) to recreate its automation there, keeping its schedule and run message (an unchanged earlier message becomes the new one), and turn it on.                                                                                                                                                  |
-| Start again…       | For a failing scribe without an automation: opens the start dialog and sends a new prompt in the same conversation.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Control            | Effect                                                                                                                                                                                                                                                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run now            | Requests a run. It can wait for scheduler capacity and does not start a second run while one is in progress.                                                                                                                                                                                                    |
+| Disable / Enable   | Disables or enables scheduled runs. **Stop and disable** also requests cancellation of a running run. Enable does not resume a cancelled run.                                                                                                                                                                   |
+| Change…            | Next to **Schedule**: picks an offered or custom schedule (every day, weekdays or once a week, at one time) and a time zone. Keeps the run message, except that an unedited Knowledge Consolidation message takes the run amounts of the new schedule. Not shown until an agent-created automation is upgraded. |
+| Change… (Settings) | For source scribes and Learn from chat history: changes what later runs read and regenerates the run message. Changing which Notion pages restarts the listing from the start date. After a hand edit, **Reset…** replaces the message with the default one, after listing the changed lines.                   |
+| Remove automation… | Removes the automation and requests cancellation of any active run. The session is kept.                                                                                                                                                                                                                        |
+| Open session       | Opens the scribe's session.                                                                                                                                                                                                                                                                                     |
+| Open run           | In **Recent runs**: opens a run on the Automations page.                                                                                                                                                                                                                                                        |
+| Replace with new…  | Lists the changed lines and saves the new run message when you confirm.                                                                                                                                                                                                                                         |
+| Repair             | Restores an archived session and turns the automation on, or declares the automation again as yours (in a new session if the old one was deleted), keeping its schedule, run message and options. For an agent-created automation it asks for the same confirmation as **Upgrade automation…**.                 |
+| Start again…       | Opens the start dialog for a stopped import or a failing scribe without an automation, in the same session.                                                                                                                                                                                                     |
 
-Controls need write access. Disable, enable, and removal are rejected if the
-automation changed since the page read it; the page shows the error, and
-reopening the scribe shows its current state.
+Controls that change an automation need a Gateway administrator. A write is
+rejected if the automation changed since the page read it; reopen the scribe to
+see its current state.
 
 ## Limits
 
-- The Scribes tab rereads scribe state about every 30 seconds while it is visible,
-  so a setup result or a finished run can take that long to appear.
-- Conversation counts and the `MEMORY.md` size come from Gateway reads. A count
-  the Gateway cannot provide is left out rather than estimated.
-- The tab reads status lines from the conversation's last 100 messages, and
-  for an ongoing scribe from the last 20 messages of its latest run's transcript. A start,
-  repair or update answered after that run began decides the state, but the
-  shown result stays the run's.
-- An ongoing scribe's conversation is the one its automation belongs to (the
-  `current` job's session key, or the session an earlier `session:<key>` job
-  targets), read by session key, so renaming it is safe. A scribe without an automation is found by
-  its `Scribe · <title>` name; renaming that conversation means the scribe starts a
-  new one next time.
+- The Scribes tab rereads scribe state about every 30 seconds while visible.
+- Conversation counts and the `MEMORY.md` size come from Gateway reads; a count
+  the Gateway cannot provide is left out.
+- The tab reads status lines from the session's last 100 messages, and for an
+  ongoing scribe from the last 20 messages of its latest run.
+- Renaming an ongoing scribe's session is safe. A scribe without an automation
+  is found by its `Scribe · <title>` name; renaming that session starts a new
+  one next time.
+- Notion's search returns at most 50 results without saying when it left some
+  out. The scribe narrows its date windows to a single day; pages beyond 50 in
+  one day (for example after a bulk edit or database import) are not read until
+  they change again.
+- **Pages you created** follows a page for up to 90 days, fewer when listing 90
+  days needs more than 40 searches. No setting changes this.
+- An edit that Notion's search shows more than a day late can be missed until
+  the page is edited again.
+- A very large Notion page can come back in part; text beyond 400,000 bytes is
+  cut, and the saved document says so.
+- After you withdraw or correct a claim from a Notion page, a later edit of the
+  page does not save it again unless the edit reworded it heavily. Withdrawn
+  relationships can come back after an edit.
+- One Learn from Notion scribe per agent, on the Notion plugin's account.
+- The start date is fixed when a source scribe first runs.
 
 ## Related
 

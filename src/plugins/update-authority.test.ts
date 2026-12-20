@@ -33,6 +33,14 @@ import {
 } from "./update-authority.test-support.js";
 import { updateNpmInstalledPlugins } from "./update-installed.js";
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: async () => {
+    throw new Error("offline");
+  },
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
   syncBuiltinESMExports();
@@ -278,12 +286,7 @@ describe("plugin update authority", () => {
         ]);
         expect(npm).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
-        expect(info.mock.calls).toEqual([
-          [
-            'Plugin "demo" has no beta ClawHub release for clawhub:demo@beta; using clawhub:demo instead. Core update can still complete.',
-          ],
-        ]);
-        const suffix = ` (warning: beta channel fallback ${dryRun ? "would use" : "used"} clawhub:demo because clawhub:demo@beta could not be used).`;
+        expect(info).not.toHaveBeenCalled();
         if (!fallbackOk) {
           expect(result.config).toBe(config);
           expect(result.changed).toBe(false);
@@ -291,7 +294,7 @@ describe("plugin update authority", () => {
             expect.objectContaining({
               status: "error",
               code: "artifact_unavailable",
-              message: `Failed to ${dryRun ? "check" : "update"} demo: default release unavailable (ClawHub clawhub:demo).${suffix}`,
+              message: `Failed to ${dryRun ? "check" : "update"} demo: default release unavailable (ClawHub clawhub:demo).`,
             }),
           ]);
           return;
@@ -309,7 +312,7 @@ describe("plugin update authority", () => {
           });
         }
         expect(result.outcomes[0]?.message).toBe(
-          `${dryRun ? "Would update" : "Updated"} demo: unknown -> 1.2.4.${suffix}`,
+          `${dryRun ? "Would update" : "Updated"} demo: unknown -> 1.2.4.`,
         );
       });
     },
@@ -502,7 +505,7 @@ describe("plugin update authority", () => {
         });
         const npmInstall = vi.spyOn(installer, "installPluginFromNpmSpec");
         for (const revoke of [true, false]) {
-          await withUpdater(state, true, async (fence) => {
+          await withUpdater(state, async (fence) => {
             const unlink = fs.unlink.bind(fs);
             const removal = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
               await unlink(file);

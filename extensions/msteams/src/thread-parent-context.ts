@@ -3,6 +3,7 @@ import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { fetchChannelMessage, stripHtmlFromTeamsMessage } from "./graph-thread.js";
 import type { GraphThreadMessage } from "./graph-thread.js";
+import type { MSTeamsGraphToken } from "./graph.js";
 import type { MSTeamsRequestDeadline } from "./request-timeout.js";
 
 const PARENT_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -15,7 +16,6 @@ type ParentCacheEntry = {
 
 const parentCache = new Map<string, ParentCacheEntry>();
 
-// Isolated thread sessions need their parent once, without repeating it on every reply.
 const INJECTED_MAX = 200;
 const injectedParents = new Map<string, string>();
 
@@ -26,13 +26,13 @@ function touchLru<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
 }
 
 export async function fetchParentMessageCached(
-  token: string,
+  token: MSTeamsGraphToken,
   groupId: string,
   channelId: string,
   parentId: string,
   deadline?: MSTeamsRequestDeadline,
 ): Promise<GraphThreadMessage | undefined> {
-  const key = JSON.stringify([sha256Hex(token), groupId, channelId, parentId]);
+  const key = JSON.stringify([sha256Hex(token.accessToken), groupId, channelId, parentId]);
   const cached = parentCache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
     parentCache.delete(key);

@@ -11,7 +11,7 @@ export const browserPreference = () => loadNewSessionPreference("ws://gateway.ex
 export const acceptedNameWarning = {
   severity: "error",
   message:
-    "Session accepted, but clearing the saved worktree name could not be confirmed. Check Name before starting another worktree.",
+    "OpenClaw couldn’t confirm it cleared the saved worktree name. Check Name before creating another worktree.",
 };
 
 export function resetWorktreeMocks() {

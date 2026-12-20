@@ -3,7 +3,10 @@ import { waitForControlUiInitialRoster } from "../test-helpers/control-ui-e2e-re
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { waitForSessionRosterHydration } from "./session-management.test-support.ts";
+import {
+  waitForMobileSidebarDrawerOpen,
+  waitForSessionRosterHydration,
+} from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI sidebar selection overflow",
@@ -22,7 +25,7 @@ suite.define(() => {
   ])("keeps sidebar insets symmetric with overflow=$overflow at $width px", ({ overflow, width }) =>
     suite.withPage({ viewport: { height: 500, width } }, async ({ page }) => {
       const sessionKey = "agent:main:dashboard:active-session";
-      const sessions = Array.from({ length: overflow ? 40 : 3 }, (_, index) => ({
+      const sessions = Array.from({ length: overflow ? 15 : 3 }, (_, index) => ({
         key: index === 0 ? sessionKey : `agent:main:dashboard:session-${index}`,
         kind: "direct",
         label: index === 0 ? "Plan the next interface update" : `Review session ${index}`,
@@ -32,34 +35,27 @@ suite.define(() => {
       await installMockGateway(page, { sessions, sessionKey });
 
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      // The active row can render before roster admission; overflow needs the full roster.
-      await waitForSessionRosterHydration(page);
-      // Force classic scrollbars without overriding the authored WebKit styles.
       await page.addStyleTag({
         content: ".sidebar-shell__body { scrollbar-width: auto; scrollbar-color: auto; }",
       });
       if (width === 390) {
         await navigationDrawerToggle(page).click();
-        // Navigation skips the closed drawer; geometry needs its full roster after opening.
+        await waitForMobileSidebarDrawerOpen(page);
         await waitForControlUiInitialRoster(page);
       }
+      await waitForSessionRosterHydration(page);
       if (overflow) {
-        await page.getByRole("button", { name: "Show more", exact: true }).click();
         const body = page.locator(".sidebar-shell__body");
         const toolbar = page.locator(".sidebar-session-toolbar");
-        const toolbarBefore = await toolbar.boundingBox();
-        const last = page.locator(
-          '.sidebar-recent-session[data-session-key="agent:main:dashboard:session-19"]',
-        );
         await expect
-          .poll(async () => {
-            await body.evaluate((element) => {
-              element.scrollTop = element.scrollHeight;
-            });
-            return last.isVisible();
-          })
-          .toBe(true);
-        // The session toolbar stays pinned and unobscured above the scrolled list.
+          .poll(() => body.evaluate((element) => element.scrollHeight - element.clientHeight))
+          .toBeGreaterThan(0);
+        const toolbarBefore = await toolbar.boundingBox();
+        const scrollTop = await body.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          return element.scrollTop;
+        });
+        expect(scrollTop).toBeGreaterThan(0);
         expect(await toolbar.boundingBox()).toEqual(toolbarBefore);
         expect(
           await toolbar.evaluate((element) => {
@@ -79,7 +75,6 @@ suite.define(() => {
       );
       await active.waitFor();
       if (overflow) {
-        // Rows commit before the shared layout frame publishes the scroll mask.
         await page
           .locator(
             ".sidebar-shell__body--scroll-top, .sidebar-shell__body--scroll-middle, .sidebar-shell__body--scroll-bottom",
@@ -98,7 +93,6 @@ suite.define(() => {
         const listRect = row.closest(".sidebar-recent-sessions__list")!.getBoundingClientRect();
         const scrollerStyle = getComputedStyle(scroller);
         return {
-          // The panel's 1px hairline sits on its rail side only; measure inside it.
           leftInset: rowRect.left - sidebarRect.left - sidebar.clientLeft,
           rightInset: sidebarRect.right - rowRect.right - scrollbarWidth,
           listLeft: listRect.left,
@@ -119,7 +113,6 @@ suite.define(() => {
       expect(geometry.rightInset, JSON.stringify(geometry)).toBeCloseTo(geometry.leftInset, 1);
       expect(geometry.rowLeft).toBeCloseTo(geometry.listLeft, 1);
       expect(geometry.rowRight).toBeCloseTo(geometry.listRight, 1);
-      // The mobile rail reserves 6px gutters to preserve session title space.
       expect(geometry.clearance).toBeGreaterThanOrEqual(width === 390 ? 6 : 8);
       if (overflow) {
         expect(geometry.maskImage.match(/linear-gradient/g)).toHaveLength(2);

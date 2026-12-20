@@ -9,7 +9,6 @@ import {
 import type { PreparedCliRunContext } from "./cli-runner/types.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 
-/** Runs watchdog notice checks inside the reliability suite's admitted process fixture. */
 export function registerCliWatchdogNoticeTests(fixture: {
   createContext: (params: {
     sessionKey: string;

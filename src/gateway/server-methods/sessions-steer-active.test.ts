@@ -1,9 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   MessageInjectionAcceptedUnconfirmedError,
@@ -223,13 +220,11 @@ it("joins concurrent duplicates and never retries an unconfirmed native acceptan
 }) => {
   await using f = await createFixture({ preserveContent: true });
   human(f);
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const calls = vi.fn();
   attach(f, async (_text, options) => {
     calls();
-    entered.resolve();
-    await withinTest(release.promise, signal);
+    await withinTest(gate.hold(), signal);
     options?.onQueueAccepted?.(true);
     throw new MessageInjectionAcceptedUnconfirmedError({
       cause: new Error("synthetic lost native response"),
@@ -237,14 +232,11 @@ it("joins concurrent duplicates and never retries an unconfirmed native acceptan
   });
   const first = send(f);
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, first, "Steer returned before native admission"),
-      signal,
-    );
+    await gate.waitForEntry(first, "Steer returned before native admission", signal);
     const retry = await send(f);
     expect(retry.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "in_flight" } });
   } finally {
-    release.resolve();
+    gate.release();
   }
   expect((await first).mock.calls[0]).toMatchObject({
     0: true,
@@ -256,10 +248,10 @@ it("joins concurrent duplicates and never retries an unconfirmed native acceptan
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 it.each(["replacement", "completed", "scope-revoked"])(
-  "does not deliver after %s during approval",
+  "retains the admitted permission but fences target %s during approval",
   async (change) => {
     await using f = await createFixture({ preserveContent: true });
-    human(f);
+    const profile = human(f);
     const original = vi.fn();
     const replacement = vi.fn();
     const op = attach(f, async () => {
@@ -281,10 +273,27 @@ it.each(["replacement", "completed", "scope-revoked"])(
       }
     });
     const response = await send(f);
-    expect(response.mock.calls[0]?.[1]).not.toMatchObject({ status: "accepted" });
-    expect(f.readTranscript()).toEqual(f.activeTranscript);
+    if (change === "scope-revoked") {
+      expect(response.mock.calls[0]?.[1]).toMatchObject({ status: "accepted" });
+      const transcript = f.readTranscript();
+      expect(transcript.slice(0, -1)).toEqual(f.activeTranscript);
+      expect(transcript.at(-1)).toMatchObject({
+        message: {
+          role: "user",
+          content: "/stop literal",
+          idempotencyKey: "active-steer-input:user",
+          __openclaw: { requesterOrigin: { operatorProfileId: profile.id } },
+        },
+      });
+      expect((await send(f, { idempotencyKey: "after-revocation" })).mock.calls[0]?.[0]).toBe(
+        false,
+      );
+    } else {
+      expect(response.mock.calls[0]?.[1]).not.toMatchObject({ status: "accepted" });
+      expect(f.readTranscript()).toEqual(f.activeTranscript);
+    }
     expect(f.beforeApprove).toHaveBeenCalled();
-    expect(original).not.toHaveBeenCalled();
+    expect(original).toHaveBeenCalledTimes(change === "scope-revoked" ? 1 : 0);
     expect(replacement).not.toHaveBeenCalled();
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   },
@@ -338,7 +347,7 @@ it("never replays retained active-only input during restart recovery", async () 
   if (!input) {
     throw new Error("Missing retained input");
   }
-  const retained = await captureSessionQueuedInputsForRestart(f.scope);
+  const retained = await captureSessionQueuedInputsForRestart(f.scope, [f.scope]);
   retained.preserve();
   input.finish("interrupted", "restart-unrecoverable");
   await input.settled?.();

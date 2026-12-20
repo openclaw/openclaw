@@ -28,10 +28,18 @@ const attachment = {
   content_type: "image/png",
 };
 
-function asReferencedMessage(referenceType: MessageReferenceType): Message {
+function asReferencedMessage(referenceType: MessageReferenceType, forwarded = false): Message {
   return asMessage({
     messageReference: { type: referenceType },
-    referencedMessage: asMessage({ attachments: [attachment] }),
+    referencedMessage: asMessage(
+      forwarded
+        ? {
+            attachments: [],
+            messageReference: { type: MessageReferenceType.Forward },
+            rawData: { message_snapshots: [{ message: { attachments: [attachment] } }] },
+          }
+        : { attachments: [attachment] },
+    ),
   });
 }
 
@@ -40,10 +48,10 @@ function mockDownload(filename: string) {
 }
 
 describe("resolveReferencedReplyMediaList", () => {
-  it("downloads referenced reply attachments", async () => {
+  it.each([false, true])("downloads reply attachments (forwarded=%s)", async (forwarded) => {
     mockDownload("reply-image.png");
     const result = await resolveReferencedReplyMediaList(
-      asReferencedMessage(MessageReferenceType.Default),
+      asReferencedMessage(MessageReferenceType.Default, forwarded),
       512,
     );
 

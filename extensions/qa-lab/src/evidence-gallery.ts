@@ -283,8 +283,6 @@ export async function resolveQaEvidenceProducerFile(params: {
   return realProducerFile;
 }
 
-// Resolve an artifact path against pre-resolved roots without re-reading the evidence file.
-// Returns null when the path is missing or escapes both roots; callers map that to an error.
 async function resolveArtifactFileWithinRoots(params: {
   artifactPath: string;
   evidenceDir: string;
@@ -340,8 +338,6 @@ async function projectQaEvidenceArtifacts(params: {
     return pending;
   };
   const published = await readSummary(publishedPath);
-  // An enclosing publisher may add its own presentation without changing child
-  // rows. Bind it to this exact canonical snapshot, never to a nearby filename.
   const publishedHere = isDeepStrictEqual(published?.evidence, params.summary);
   const { results } = await runTasksWithConcurrency({
     limit: ARTIFACT_VIEW_CONCURRENCY,
@@ -423,10 +419,6 @@ function classifyArtifact(kind: string, filePath: string): QaEvidenceArtifactVie
     return "text";
   }
 
-  // Kinds are free-form labels; use their hints only without a known file format.
-  // Callers sometimes pass a path-like kind, so match only its final segment:
-  // otherwise an unrelated directory name (".../qa-evidence-gallery-gif-XX/log")
-  // decides the media type and a text artifact loses its preview.
   const normalizedKind = (kind.toLowerCase().split(/[\\/]/).pop() ?? "").trim();
   if (normalizedKind.includes("screenshot") || normalizedKind.includes("gif")) {
     return "image";
@@ -453,8 +445,6 @@ async function readPreview(filePath: string, mediaKind: QaEvidenceArtifactView["
     const bytesRead = await readFileWindowFully(handle, buffer, 0);
     const decoder = new StringDecoder("utf8");
     let text = decoder.write(buffer.subarray(0, Math.min(bytesRead, TEXT_PREVIEW_BYTES)));
-    // The sentinel distinguishes a capped preview from real EOF. Only real EOF should
-    // flush an incomplete final sequence as a replacement character.
     if (bytesRead <= TEXT_PREVIEW_BYTES) {
       text += decoder.end();
     }
@@ -865,4 +855,3 @@ export async function buildQaEvidenceGalleryModel(params: {
     schemaVersion: summary.schemaVersion,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

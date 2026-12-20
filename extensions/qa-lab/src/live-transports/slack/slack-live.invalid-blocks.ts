@@ -7,7 +7,6 @@ import {
 
 function buildSlackInvalidBlocksTableRow(index: number) {
   const rowId = String(index).padStart(3, "0");
-  // Keep the fallback large enough to catch accidental truncation.
   return [`row-${rowId}`, `value-${rowId}-${"x".repeat(96)}`] as const;
 }
 

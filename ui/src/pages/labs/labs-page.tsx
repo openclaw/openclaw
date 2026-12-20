@@ -64,7 +64,6 @@ export function LabsPage() {
   const currentPending = () => presentation().expected();
   const savingFeatureId = () => {
     const expected = currentPending();
-    // The receipt publishes synchronous admission before the optimistic action starts.
     receipt();
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
@@ -91,7 +90,6 @@ export function LabsPage() {
     return (
       state.connected &&
       !state.configLoading &&
-      // A validation refusal leaves the accepted preference unchanged.
       (!state.lastError || state.configAutoSaveStatus === "rejected") &&
       state.configSnapshot?.valid !== false &&
       currentConfigObject(state) !== null &&
@@ -116,7 +114,6 @@ export function LabsPage() {
       view.setExpected(expected);
       view.setSaving(true);
     }
-    // The configuration owner finishes admitted writes even after this page retires.
     yield Promise.race([work, retired]);
   });
   function updateSetting(featureId: string, value: boolean | string, raw: Record<string, unknown>) {
@@ -149,7 +146,6 @@ export function LabsPage() {
         }
       }
     })();
-    // Publish the owner's synchronous changes before entering its presentation action.
     const completion = Promise.resolve().then(() =>
       presentSave(
         view,
@@ -164,7 +160,6 @@ export function LabsPage() {
       ),
     );
     setReceipt({ completion });
-    // SaveOutcome consumes this failure through the inline error boundary.
     void completion.catch(() => {});
   }
   function setFeatureEnabled(feature: LabFeature, enabled: boolean) {
@@ -208,6 +203,7 @@ export function LabsPage() {
       <>
         {props.feature.id === "decisionAssistance" && !decisionPreferenceKnown() ? (
           <SettingsRow
+            info
             title={props.feature.title()}
             description={
               <>
@@ -233,6 +229,23 @@ export function LabsPage() {
           />
         ) : (
           <SettingsToggleRow
+            setting={
+              props.feature.id === "decisionAssistance"
+                ? "agents.defaults.experimental.decisionAssistance"
+                : props.feature.id === "usageRankedToolIndex"
+                  ? "agents.defaults.experimental.usageRankedToolIndex"
+                  : props.feature.id === "composerPredictions"
+                    ? "gateway.controlUi.experimental.composerPredictions.enabled"
+                    : props.feature.id === "chatBubbles"
+                      ? "gateway.controlUi.experimental.chatBubbles"
+                      : props.feature.id === "audioRecordings"
+                        ? "gateway.controlUi.experimental.audioRecordings"
+                        : props.feature.id === "hostDesktop"
+                          ? "desktop.host.enabled"
+                          : props.feature.id === "openclawId"
+                            ? "gateway.openclawId.enabled"
+                            : "cloudWorkers.desktop"
+            }
             title={props.feature.title()}
             checked={checked()}
             disabled={
@@ -256,6 +269,7 @@ export function LabsPage() {
         )}
         {props.feature.id === "composerPredictions" ? (
           <SettingsSelectRow
+            setting="gateway.controlUi.experimental.composerPredictions.model"
             nested
             title={t("labsPage.composerPredictions.model")}
             description={t("labsPage.composerPredictions.modelDescription")}
@@ -289,27 +303,13 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
+          <SettingsSection>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
-            <For
-              each={config
-                .read()
-                .state.configSnapshot?.warnings?.filter(
-                  (warning) => warning.path === "gateway.openclawId.enabled",
-                )}
-            >
-              {(warning) => (
-                <SettingsRow
-                  role="status"
-                  title={t("labsPage.openclawId.title")}
-                  description={warning.message}
-                />
-              )}
-            </For>
             <Loading on={receipt()}>
               <Errored
                 fallback={(error) => (
                   <SettingsRow
+                    info
                     role="alert"
                     title={t("labsPage.saveErrorTitle")}
                     description={<ErrorDetails error={error()} />}

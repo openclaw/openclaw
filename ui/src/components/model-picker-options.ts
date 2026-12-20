@@ -4,6 +4,7 @@ import type { t } from "../i18n/index.ts";
 export type ModelPickerOption = {
   value: string;
   label: string;
+  labelSuffix?: string;
   provider?: string;
   description?: string;
   disabled?: boolean;

@@ -1,4 +1,3 @@
-// Synthetic Gateway entry for comparing frozen cron delivery owners in one source installation.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeSync } from "node:fs";
@@ -32,7 +31,6 @@ registerHooks({
       2,
       `CRON_OWNER_SOURCE ${JSON.stringify({ pid: process.pid, sha256: createHash("sha256").update(source).digest("hex") })}\n`,
     );
-    // Preserve the canonical URL so every relative dependency comes from the shared installation.
     return { format: "module", source: compiled, shortCircuit: true };
   },
 });

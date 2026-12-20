@@ -1,5 +1,5 @@
-// Cancels captured mailbox sources without releasing live source custody.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { ChatAbortDiagnosticReason } from "../../../agents/run-termination.js";
 import type { SessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
   clearSessionControllerMailbox,
@@ -10,6 +10,7 @@ import { getExistingFollowupQueue } from "./state.js";
 
 export function clearSessionQueues(
   keys: Array<string | undefined>,
+  cause: ChatAbortDiagnosticReason,
   target?: SessionTarget,
   capturedInputs?: readonly SessionControllerInput[],
   assertCurrent?: () => void,
@@ -31,6 +32,7 @@ export function clearSessionQueues(
       clearSessionControllerMailbox(
         queue,
         completeFollowupRunLifecycle,
+        cause,
         capturedInputs,
         assertCurrent,
       );

@@ -20,6 +20,7 @@ import {
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as agentDb from "../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -28,19 +29,31 @@ import {
   requestContext,
   sessionReadHandlers,
 } from "./server-methods/sessions-read-cache.test-support.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { readSessionGroupMembership } from "./session-group-membership.read.js";
 import { putSessionGroups } from "./session-groups.js";
+import {
+  retainSessionListForegroundWork,
+  yieldSessionListBackgroundWork,
+} from "./session-projection-work.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import * as rowLookup from "./session-row-projection-materialize.js";
 import { listRows, writeRow } from "./session-row-projection-read-fixtures.test-support.js";
+import { ready } from "./session-row-projection-record.js";
+import * as rowRefresh from "./session-row-projection-refresh.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
 import {
   createTestProjection,
   holdForeground,
+  waitForRead,
 } from "./session-row-projection.read-fixture.test-support.js";
-import { requestSessionRow } from "./session-row-projection.test-support.js";
+import {
+  requestSessionRow,
+  withSessionRowProjectionState,
+} from "./session-row-projection.test-support.js";
 import * as storeKeys from "./session-store-key.js";
+import type { listProjectedSessions } from "./session-utils-list.js";
 import * as rowInputs from "./session-utils-row.js";
 import type { SessionsListResult } from "./session-utils.types.js";
 
@@ -52,6 +65,18 @@ function withListState(run: () => Promise<void>, config: OpenClawConfig = cfg) {
   });
 }
 const keysOf = (result: SessionsListResult) => result.sessions.map(({ key }) => key);
+
+const waitForPage = (
+  page: ReturnType<typeof listProjectedSessions>,
+  prepared: { promise: Promise<void> },
+  signal: AbortSignal,
+) =>
+  waitForRead(
+    prepared.promise,
+    page,
+    signal,
+    "Archive page settled before its preparation barrier",
+  );
 
 describe("list preparation", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -162,6 +187,214 @@ describe("list preparation", () => {
     });
   });
 
+  it("returns a complete compact archive page larger than the exact-read queue", async () => {
+    await withListState(async () => {
+      const sessionKeys = Array.from(
+        { length: 8_193 },
+        (_, index) => `agent:main:archive-${index}`,
+      );
+      await sessions.applySessionEntryLifecycleMutation({
+        agentId: "main",
+        storePath: agentDb.openOpenClawAgentDatabase({ agentId: "main" }).path,
+        upserts: sessionKeys.map((sessionKey, index) => ({
+          sessionKey,
+          entry: { sessionId: `archive-${index}`, updatedAt: index + 1, archivedAt: 1 },
+        })),
+        skipMaintenance: true,
+      });
+      using _ = holdForeground();
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+      const respond = vi.fn();
+      await requestSessionRow(
+        sessionReadHandlers["sessions.list"]!,
+        context,
+        "sessions.list",
+        { limit: 10_000, offset: 0, archived: true, rowMode: "compact" },
+        respond,
+      );
+
+      expect(respond).toHaveBeenCalledOnce();
+      const [ok, result, error] = respond.mock.calls[0]!;
+      expect(error).toBeUndefined();
+      expect(ok).toBe(true);
+      expect(result).toMatchObject({
+        count: sessionKeys.length,
+        nextOffset: null,
+        sessions: sessionKeys.toReversed().map((key) => ({ key })),
+      });
+    });
+  });
+
+  it("bounds archived residency across pages and evicts the least recently read rows", ({
+    signal,
+    onTestFinished,
+  }) => {
+    const run = withSessionRowProjectionState(async (create, _, cleanup) => {
+      for (let index = 0; index < 128; index++) {
+        writeRow(`agent:main:archive-${index}`, {
+          sessionId: `archive-${index}`,
+          updatedAt: index + 1,
+          archivedAt: 1,
+        });
+      }
+      cleanup.defer(yieldSessionListBackgroundWork);
+      cleanup.defer(retainSessionListForegroundWork());
+      let afterExactPreparation: (() => Promise<void> | undefined) | undefined;
+      const createRefresh = rowRefresh.createSessionRowRefresh;
+      vi.spyOn(rowRefresh, "createSessionRowRefresh").mockImplementation((owner) => {
+        const refresh = createRefresh(owner);
+        return {
+          ...refresh,
+          prepareExactRows(...args) {
+            const pending = refresh.prepareExactRows(...args);
+            return pending
+              ? pending.then(() => afterExactPreparation?.())
+              : afterExactPreparation?.();
+          },
+        };
+      });
+      const projection = await create({ cfg, modelCatalog: [] });
+      const first = await listRows(projection, { archived: true, limit: 80 });
+      expect(first).toMatchObject({ count: 80, totalCount: 128, nextOffset: 80 });
+      const second = await listRows(projection, { archived: true, limit: 80, offset: 80 });
+      expect(second).toMatchObject({ count: 48, totalCount: 128, nextOffset: null });
+      expect(new Set([...first.sessions, ...second.sessions].map((row) => row.key)).size).toBe(128);
+      const query = { agentId: "main", key: "agent:main:archive-127" };
+      expect(projection.capture(query)?.materialized).toBeUndefined();
+      const snapshot = await withReadySessionRows(
+        projection,
+        () => [query],
+        () => projection.snapshot(query),
+      );
+      expect(snapshot.row?.sessionId).toBe("archive-127");
+      const pagePrepared = createDeferredCore();
+      const releasePage = createDeferredCore();
+      let wholePagePaused = false;
+      afterExactPreparation = () => {
+        if (!wholePagePaused && projection.selectEntries().filter(ready).length === 128) {
+          wholePagePaused = true;
+          pagePrepared.resolve();
+          return releasePage.promise;
+        }
+        return undefined;
+      };
+      const pendingPage = listRows(projection, {
+        archived: true,
+        limit: 128,
+        includeLastMessage: true,
+      });
+      let overlappingPage: ReturnType<typeof listProjectedSessions> | undefined;
+      const secondPrepared = createDeferredCore();
+      const releaseSecond = createDeferredCore();
+      try {
+        await waitForPage(pendingPage, pagePrepared, signal);
+        const setHas = vi.spyOn(Set.prototype, "has");
+        const mapHas = vi.spyOn(Map.prototype, "has");
+        let membershipChecks: number;
+        try {
+          projection.setArchivePageSize(100);
+          membershipChecks = setHas.mock.calls.length + mapHas.mock.calls.length;
+        } finally {
+          setHas.mockRestore();
+          mapHas.mockRestore();
+        }
+        expect(membershipChecks).toBeLessThanOrEqual(2);
+        await listRows(projection, { archived: true, limit: 1 });
+        expect(projection.selectEntries().filter(ready)).toHaveLength(128);
+        let secondPaused = false;
+        afterExactPreparation = () => {
+          if (!secondPaused) {
+            secondPaused = true;
+            secondPrepared.resolve();
+            return releaseSecond.promise;
+          }
+          return undefined;
+        };
+        overlappingPage = listRows(projection, { archived: true, limit: 110, offset: 18 });
+        await waitForPage(overlappingPage, secondPrepared, signal);
+        writeRow(query.key, { sessionId: "replacement", updatedAt: 128, archivedAt: 1 });
+        releasePage.resolve();
+        const { sessions: completedPage } = await pendingPage;
+        expect([completedPage.length, completedPage[0]?.sessionId]).toEqual([128, "replacement"]);
+        expect(projection.selectEntries().filter(ready)).toHaveLength(110);
+      } finally {
+        releasePage.resolve();
+        releaseSecond.resolve();
+        await Promise.allSettled([pendingPage, overlappingPage]);
+        afterExactPreparation = undefined;
+      }
+      expect((await overlappingPage)?.sessions).toHaveLength(110);
+      expect(projection.selectEntries().filter(ready)).toHaveLength(100);
+      const wholePage = await pendingPage;
+
+      sessionChanges.emit({ all: true, scope: "catalog" });
+      await projection.ensureMaterialized();
+      const barriers = [0, 1].map((index) => ({
+        keys: wholePage.sessions.slice(index * 64, (index + 1) * 64).map((row) => row.key),
+        paused: false,
+        prepared: createDeferredCore(),
+        resume: createDeferredCore(),
+      }));
+      afterExactPreparation = () => {
+        const readyKeys = new Set(
+          projection
+            .selectEntries()
+            .filter(ready)
+            .map((row) => row.key),
+        );
+        for (const barrier of barriers) {
+          if (!barrier.paused && barrier.keys.every((key) => readyKeys.has(key))) {
+            barrier.paused = true;
+            barrier.prepared.resolve();
+            return barrier.resume.promise;
+          }
+        }
+        return undefined;
+      };
+      const pages: Array<ReturnType<typeof listProjectedSessions>> = [];
+      const cancelledRead = new AsyncWorkScope();
+      try {
+        for (const [index, barrier] of barriers.entries()) {
+          const read = () =>
+            listRows(projection, { archived: true, limit: 64, offset: index * 64 });
+          const page = index === 0 ? cancelledRead.track(read) : read();
+          pages.push(page);
+          await waitForPage(page, barrier.prepared, signal);
+        }
+        for (const key of barriers[0]!.keys.toReversed()) {
+          projection.describe({ agentId: "main", key });
+        }
+        const aborted = expect(pages[0]).rejects.toMatchObject({ name: "AbortError" });
+        cancelledRead.beginClose();
+        barriers[0]!.resume.resolve();
+        await aborted;
+        const remainingKeys = new Set(
+          projection
+            .selectEntries()
+            .filter(ready)
+            .map((row) => row.key),
+        );
+        expect(remainingKeys).toEqual(
+          new Set([...barriers[0]!.keys.slice(0, 36), ...barriers[1]!.keys]),
+        );
+      } catch (error) {
+        projection.dispose();
+        throw error;
+      } finally {
+        for (const barrier of barriers) {
+          barrier.resume.resolve();
+        }
+        await Promise.allSettled(pages);
+        afterExactPreparation = undefined;
+      }
+      expect((await pages[1])?.sessions.map((row) => row.key)).toEqual(barriers[1]!.keys);
+      expect(projection.selectEntries().filter(ready)).toHaveLength(100);
+    });
+    onTestFinished(() => run);
+    return run;
+  });
+
   it("prepares the roster once and yields while enriching only overlapping selected pages", async () => {
     await withListState(async () => {
       const keys = Array.from({ length: 80 }, (_, index) => `agent:main:dashboard:page-${index}`);
@@ -185,7 +418,6 @@ describe("list preparation", () => {
       vi.spyOn(rowInputs, "readSessionRowInputs").mockImplementation((params) => {
         const result = readInputs(params);
         rendered.push(params.key);
-        // Charge the slice budget deterministically without sleeping or busy-waiting.
         elapsed += 20;
         checkpoint ??= nextTurn().then(() => rendered.length);
         return result;
@@ -224,8 +456,6 @@ describe("list preparation", () => {
         await projection.ensureMaterialized();
         expect(projection.materializedCount).toBe(10);
 
-        // Repeating the pages over unchanged rows renders, materializes and reads nothing,
-        // including after an unrelated subagent registry renewal.
         rendered.length = 0;
         publishSubagentRunChanges();
         const canonicalize = vi.spyOn(storeKeys, "resolveStoredSessionKeyForAgentStore");
@@ -239,6 +469,54 @@ describe("list preparation", () => {
       } finally {
         sql.restore();
       }
+    });
+  });
+
+  it("excludes a matching row that becomes private during page preparation", async () => {
+    await withListState(async () => {
+      const key = "agent:main:dashboard:retired-result";
+      const replacement = "agent:main:dashboard:visible-result";
+      const entry = {
+        sessionId: "retired-result",
+        label: "Search fixture",
+        updatedAt: 2,
+        visibility: "shared" as const,
+      };
+      writeRow(key, entry);
+      writeRow(replacement, { ...entry, sessionId: "visible-result", updatedAt: 1 });
+      let revoke = false;
+      const createRefresh = rowRefresh.createSessionRowRefresh;
+      using refreshOwner = vi.spyOn(rowRefresh, "createSessionRowRefresh");
+      refreshOwner.mockImplementation((owner) => {
+        const refresh = createRefresh(owner);
+        return {
+          ...refresh,
+          prepareExactRows(...args) {
+            const pending = refresh.prepareExactRows(...args);
+            if (!revoke || !args[0].some((query) => query.key === key)) {
+              return pending;
+            }
+            revoke = false;
+            return Promise.resolve(pending).then(async () => {
+              await nextTurn();
+              writeRow(key, { ...entry, visibility: "draft" });
+            });
+          },
+        };
+      });
+      using _ = holdForeground();
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      const client = {
+        connect: gatewayConnect(["operator.read"]),
+        authenticatedUserProfile: gatewayProfile("search-viewer"),
+      };
+      const read = () => listRows(projection, { search: "search fixture", limit: 1 }, { client });
+      expect(await read()).toMatchObject({ totalCount: 2, sessions: [{ key }] });
+      revoke = true;
+      expect(await read()).toMatchObject({
+        totalCount: 1,
+        sessions: [{ key: replacement }],
+      });
     });
   });
 
@@ -316,7 +594,6 @@ it("publishes group and participant facts without host membership SQL during col
     recordSessionParticipant(scope, { identity: { type: "agent", id: "main" }, promptedAt: 1 });
     const database = agentDb.openOpenClawAgentDatabase(scope);
     const prototype: StatementSync = Object.getPrototypeOf(database.db.prepare("SELECT 1"));
-    // Profile display admission has its own owner; keep this boundary on the cold session store.
     const profiles = await prepareUserProfileCatalog();
     const admissionReads = observeHostDataSql();
     let projection: SessionRowProjection | undefined;
@@ -344,7 +621,6 @@ it("publishes group and participant facts without host membership SQL during col
         }
         reads.expectNoMembershipSql();
       }
-      // Revocation is visible before full-row materialization or another awaited worker read.
       removeSessionMember(scope, "viewer");
       expect(projection.hasMembership(database.path, scope.sessionKey, "viewer")).toBe(false);
       {

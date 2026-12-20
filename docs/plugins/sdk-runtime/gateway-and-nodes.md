@@ -31,112 +31,110 @@ api.registerService({
 ```
 
 Import `OpenClawPluginServiceV2`, `OpenClawPluginServiceContextV2`, and
-`PluginServiceSchedulerV1` from `openclaw/plugin-sdk/plugin-entry` when naming
-these contracts. Existing `OpenClawPluginService` and
-`OpenClawPluginServiceContext` types remain source-compatible; their scheduler
-field is optional. The Gateway supplies a scheduler to both service versions.
+`PluginServiceSchedulerV1` from `openclaw/plugin-sdk/plugin-entry`.
+`OpenClawPluginService` and `OpenClawPluginServiceContext` still work; their
+scheduler field is optional.
 
-`schedule` accepts either an absolute `atMs` or a relative `delayMs`. Job IDs
-belong to one scope: scheduling the same ID replaces its pending dispatch,
-while other services and child scopes can use the same ID independently.
-`mode: "earliest"` retains the earlier pending deadline. `everyMs` schedules
-the next run after the callback settles and coalesces missed periods; callbacks
-must return their asynchronous work so retirement can join it. Errors are
-reported by the host scheduler. The returned handle's `cancel()` prevents
-future dispatch, and `stop()` also waits for that job's running callback.
+`schedule` accepts an absolute `atMs` or a relative `delayMs`:
 
-Use `scheduler.scope()` for a shorter connection or watcher lifetime. Its
-`beginClose()` closes admission, aborts its signal, and cancels pending work;
-`await stop()` also joins running work and all descendants. Closing a child
-does not stop its parent or siblings. Closing the service closes all its child
-scopes. Retained `schedule` and `scope` functions throw after closure. Do not
-await a scope's `stop()` from one of its own running callbacks.
+- Scheduling an existing ID in the same scope replaces its pending run. `mode: "earliest"` keeps the earlier pending deadline.
+- `everyMs` schedules the next run after the callback settles and skips missed periods. Jobs are not persisted.
+- Return the callback's async work so shutdown can wait for it.
+- The returned handle's `cancel()` stops future runs; `stop()` also waits for a running callback.
 
-The host first closes scheduling admission and signals cancellation, then invokes
-the service's stop hook. Retirement waits for both that hook and scheduled work.
-For managed plugins, service startup, scheduled callbacks, and cleanup use the
-instance's background readers, so a startup or reload caller ending does not retire them.
-Plugins retain ownership of reconnection policy, sockets, watchers, durable flush
-ordering, and delivery custody. Stop transports and flush pending delivery in the
-owner's required order, then join its child scope before closing resources used
-by that work. Pass the lifetime signal to operations that support cancellation,
-and finish admitted writes before returning. Scheduling creates no durable jobs
-and changes no stored config or state; an update requires no state migration.
+Use `scheduler.scope()` for a shorter lifetime, such as a connection or watcher.
+`beginClose()` aborts its signal and cancels pending work; `await stop()` also
+waits for running work and nested scopes. `schedule` and `scope` throw after
+closure. Do not await a scope's `stop()` from its own callback.
 
-Config-only service restarts share plugin replacement's five-second startup
-observation budget. Service startup and cleanup observation budgets measure elapsed
-time, so system-clock changes cannot shorten or extend them. If startup exceeds its
-budget, the host reports a service health
-failure and closes scheduling and managed capability admission. Raw startup
-remains owned until it settles, then the service's final stop runs exactly once.
-This does not forcibly terminate native plugin work: shutdown still waits for
-physical cleanup. After cleanup, reload the plugin to retry a timed-out service.
-This changes no stored config or state and requires no migration on update.
+On shutdown, the host stops scheduling, aborts the signal, calls the service's
+stop hook, and waits for both. The plugin still owns reconnection, sockets,
+watchers, and flushing pending writes: stop transports and flush first, then await
+the child scope's `stop()` before closing resources it uses.
 
-Channel Gateway adapters opt in with `apiVersion: 2`. Their `startAccount` and
-`stopAccount` callbacks receive `ChannelGatewayContextV2`, including the required
-account scheduler. Import that context and `ChannelGatewayAdapterV2` from
-`openclaw/plugin-sdk/channel-contract`. Existing version 1 adapters keep an
-optional scheduler field and continue to work unchanged. The host supplies the
-same capability to both versions and joins scheduled work before retiring an
-account. Bundled plugin timer migrations can adopt it independently.
+Service startup, including config-only restarts, has a five-second budget. Past
+it, the host reports a health failure and stops scheduling; reload the plugin to
+retry.
 
-`ChannelPlugin<Account, Probe, Audit>` and `createChatChannelPlugin` default to
-the version 1 Gateway adapter, preserving existing declarations and manual calls.
-Use `ChannelPlugin<Account, Probe, Audit, 2>` or the fourth `createChatChannelPlugin`
-type argument for a version 2 adapter. Inline `api.registerChannel` registrations
-infer the callback context from the adapter's `apiVersion`.
+**Channel adapters** opt in with `apiVersion: 2`. Their `startAccount` and
+`stopAccount` callbacks receive `ChannelGatewayContextV2` with a required account
+scheduler. Import that context and `ChannelGatewayAdapterV2` from
+`openclaw/plugin-sdk/channel-contract`. `ChannelPlugin<Account, Probe, Audit>` and
+`createChatChannelPlugin` default to version 1; use
+`ChannelPlugin<Account, Probe, Audit, 2>` or the fourth `createChatChannelPlugin`
+type argument for version 2.
 
-Published factories whose older parameter contracts did not accept a scheduler
-use `resolvePluginServiceScheduler` from `openclaw/plugin-sdk/runtime` in their
-version 1 adapter, then delegate to their version 2 implementation. The resolver
-accepts an explicit handle or borrows the currently bound service, account, or
-executable CLI lifetime. It rejects missing or closed owners and never creates a
-root scheduler. New factories require the handle explicitly.
+Published factories whose older signatures did not accept a scheduler can call
+`resolvePluginServiceScheduler` from `openclaw/plugin-sdk/runtime` in their
+version 1 adapter. It accepts an explicit handle or uses the current service,
+account, or CLI lifetime, and rejects when none is active.
 
-CLI callbacks retain the scheduling owner captured when their command is
-registered. Timed callbacks run in the same plugin instance without inheriting
-the initiating request or operator authority. A command that serves a runtime
-must remain pending until that runtime closes; returning from the action lets
-the executable retire and join its scheduler before releasing the plugin.
-
-One-shot diagnostics exporters borrow the existing CLI SDK host scheduler. When
-export is enabled without that host, startup reports a clear error; the agent
-command reports the diagnostic failure and continues. Exporter shutdown retires
-only its service scope, leaving the CLI scheduler available to other work.
+CLI callbacks use the scheduler of the plugin instance that registered the
+command, without the initiating request's authority. A command that serves a
+runtime must stay pending until that runtime closes.
 
 ## Gateway and node namespaces
 
+### Request authority
+
+A Gateway-authenticated HTTP route or registered operator RPC handler can call
+`getGatewayRequestAuthorityV1()` from `openclaw/plugin-sdk/gateway-request-authority`.
+It returns the request's scopes, an optional client IP, and the plugin ID of any
+access grant the caller's role requires. `personProfileId` identifies an
+authenticated individual; use `attributionProfileId` for display.
+
+- `authority.assertCurrent()` checks that the handler and caller are still current.
+- `authority.assertCurrent(pluginId)` checks an operation tied to a grant, including right before a synchronous commit. `await authority.revalidate(pluginId)` also waits for the transport's check. A mismatched or ended grant rejects.
+
+Credential rotation and policy edits apply from the next HTTP request. Outside a
+handler the getter returns `undefined`, and retained guards expire when the
+handler settles.
+
 ### Session control
 
-The session controller owns turn admission, queued input, and Stop. Gateway
-handler context does not expose writable `chatAbortControllers` or
-`chatQueuedTurns` maps. Reading either removed property fails with code
-`PLUGIN_CAPABILITY_REMOVED` and migration guidance.
+Gateway handler context does not expose `chatAbortControllers` or
+`chatQueuedTurns`; reading either fails with code `PLUGIN_CAPABILITY_REMOVED`.
 
-An authenticated plugin handler can compose existing Gateway methods through
+An authenticated plugin handler can call existing Gateway methods through
 `dispatchGatewayMethod` from `openclaw/plugin-sdk/gateway-method-runtime` when its manifest declares
-`contracts: { gatewayMethodDispatch: ["authenticated-request"] }`. The call
-retains the current client and its scopes; the declaration grants no additional
-authority. Use `chat.send` for input, `chat.abort` with `{ sessionKey, runId? }`
-for chat cancellation, `sessions.abort` with `{ key, runId?, clearQueued? }` for
-session cancellation, and `agent.wait` to await a run. There is no public
-controller mutation API.
+`contracts: { gatewayMethodDispatch: ["authenticated-request"] }`. The call keeps
+the current client and its scopes:
 
-For status displays, use `sessions.list` to observe aggregate activity. Bundled
-or trusted official plugins can also use `api.runtime.gateway.request(...)`,
-`readSessionFacts(...)`, and `subscribeSessionChanges(...)` as described below.
-These runtime capabilities retain their existing trust restriction. A projection
-or run ID is an observation, not permission to mutate or cancel work.
+| Method                                           | Use              |
+| ------------------------------------------------ | ---------------- |
+| `chat.send`                                      | Send input       |
+| `chat.abort` `{ sessionKey, runId? }`            | Cancel chat      |
+| `sessions.abort` `{ key, runId?, clearQueued? }` | Cancel a session |
+| `agent.wait`                                     | Await a run      |
+| `sessions.list`                                  | Status displays  |
 
-Consumers of `context.createAgentTurnFacade` receive a captured start owner
-through `onStartOwner`. Its observation uses optional nullable
-`startDeadlineAtMs`, replacing `expiresAtMs` without an alias. A finite value is
-the execution-start deadline; `null` means a live controller wait has no finite
-deadline, and an absent field means no deadline is available yet. An absent
-observation means that owner is no longer current. Once `executionStarted` is
-true, the start watch is complete. See the
+After `sessions.catalog.resolve` returns a destination, use
+`sendToResolvedSession({ target, message, idempotencyKey })` from the same subpath
+with the returned `{ sessionKey, sessionId }` as `target`. It returns `accepted`
+when the request started or is already in flight, `forbidden` when the caller
+lacks permission, and `unconfirmed` when the outcome is unknown. Retry an
+unconfirmed send with the same idempotency key.
+
+Consumers of `context.createAgentTurnFacade` receive a start owner through
+`onStartOwner`. Its optional nullable `startDeadlineAtMs` (which replaces
+`expiresAtMs`) is the execution-start deadline; `null` means no finite deadline,
+and absent means none is known yet. An absent observation means the owner is no
+longer current. Once `executionStarted` is true, stop watching. See the
 [migration details](/plugins/sdk-migration#agent-turn-start-observation).
+
+### Owning a child follow-up completion
+
+A trusted plugin that already durably owns its own child's follow-up notice can
+pass `{ completionOwner: "caller" }` to
+`api.runtime.gateway.request("tools.invoke", params, options)`, with
+`params.name: "sessions_send"`, the canonical requester `params.sessionKey`, and
+the canonical child `params.args.sessionKey`. Anything else throws before
+dispatch.
+
+The child session must be recorded as created by this plugin; otherwise native
+delivery is used, so check the returned delivery status. Keep the obligation
+across restarts and submit the notice through `system.enqueueSessionEvent` with a
+stable `idempotencyKey`. That receipt does not acknowledge the child's result.
 
 ### Session resource methods
 
@@ -149,132 +147,85 @@ api.registerGatewayMethod("my-plugin.session.open", handleOpen, {
 });
 ```
 
-This requires a current authenticated profile, an existing normalized top-level
-`sessionKey`, and, when supplied, its matching `agentId`. Broad writers retain
-the session's sharing rules. `allowOwnSessionScope` additionally admits
-`operator.sessions.write` only for the caller's own session. `requiredTool`
-checks the shared effective session tool policy and an admitted agent run's
-tool limits. Agent callers are bound to their own conversation. Currently,
-resource tool-policy admission does not support locked model selection.
+This requires an authenticated profile, an existing top-level `sessionKey`, and a
+matching `agentId` when supplied. Session sharing rules apply.
+`allowOwnSessionScope` also admits `operator.sessions.write` for the caller's own
+session only. `requiredTool` checks the session's tool policy and an agent run's
+tool limits; agent callers are limited to their own conversation, and sessions
+with locked model selection are not supported.
 
-The handler receives `sessionAccessAuthority`. Call `assertCurrent()` before
-and after awaited preparation and immediately before effects. The router closes
-this invocation handle when the handler finishes; it cannot be reused to adopt
-new resources afterward.
+The handler receives `sessionAccessAuthority`, which closes when the handler
+finishes:
 
-Use `retain()` during the handler to obtain an original-person access borrow
-with `signal`, `assertCurrent()` and `release()`, for example for an interactive
-viewer. Use `retainSession()` for a resource shared by independently authorized
-collaborators. That second borrow checks only the exact session incarnation and
-store generation; it does not authorize operations. Each operation still needs
-its own person/run admission. Normal row progress preserves both lifetimes;
-reset, deletion or physical-store replacement invalidates the session borrow.
-Release every borrow on failed startup, replacement and service cleanup.
+- `assertCurrent()`: call around awaited work and right before effects.
+- `retain()`: a longer-lived borrow tied to the original person, with `signal`, `assertCurrent()`, and `release()`, for example for an interactive viewer.
+- `retainSession()`: for a resource shared by separately authorized collaborators. It checks only that the session was not reset, deleted, or replaced, and authorizes nothing.
+- `sandboxRequired`: whether the session or role requires a sandbox. Provide a compliant backend or report that yours is unsupported.
 
-`sandboxRequired` describes the admitted session/role constraint. A consumer
-must provide a compliant backend or report that its backend is unsupported.
-This metadata does not turn a Gateway-hosted process into a sandbox.
+Release every borrow on failed startup, replacement, and service cleanup.
 
 For tool presentation, `readGatewayToolOperatorScopes()` from
-`openclaw/plugin-sdk/agent-harness-runtime` returns a copy of the current admitted
-operator's scopes after checking that authority. It returns `undefined` for
-system/local calls without an operator capture. It does not grant permissions;
-the selected Gateway method still authorizes the request.
+`openclaw/plugin-sdk/agent-harness-runtime` returns a copy of the current
+operator's scopes, or `undefined` for system and local calls. It grants nothing.
 
 ### Person access lifetimes
 
-`api.registerGatewayAccessPolicy({ authorize })` adds a plugin-owned access
-requirement to authenticated person admission. The callback receives the current
-configuration and the primary profile's ID, email aliases, optional verified
-`githubAccountIds`, and assigned role. Account IDs come from the existing identity
-owner; display logins and public email do not establish that binding.
-The Gateway resolves `requiredByRole` from the person's effective role and this
-plugin's ID; role-bound policies use that fact instead of inferring a binding
-from the default role's name.
-Return `undefined` when the policy does not govern that person. Otherwise return
+`api.registerGatewayAccessPolicy({ authorize })` adds a plugin-owned check to
+authenticated person access. The callback receives the current config and the
+primary profile's ID, email aliases, optional verified `githubAccountIds`, the
+assigned role, and `requiredByRole` (whether the person's effective role binds
+this plugin). Display logins and public email do not count as verified accounts.
+
+Return `undefined` when the policy does not apply, otherwise
 `{ assertCurrent, signal }`. For an explicit role binding, return `undefined` when
-the required grant is absent; otherwise deny access with an already-aborted signal.
-Throw only when evaluation is unavailable, not to report a policy denial.
+the required grant is absent, or deny with an already-aborted signal. Throw only
+when the policy cannot be evaluated.
 
 A named Gateway role can set `accessPolicyPlugin` to your plugin ID. That role
-requires a current authority from your registered policy, including when the
-plugin cannot load or its manifest is unavailable. Returning `undefined` does
-not satisfy an explicit role binding. Roles without the binding retain their
-existing policy behavior, and the Gateway owner remains independent.
+then requires a current authority from your policy, even when the plugin cannot
+load. Other roles, the Gateway owner, explicitly configured command owners, and
+shared-secret system authority are unaffected.
 
-The assertion must check the original access source immediately before an action.
-Abort its signal when that source expires or is revoked, including plugin service
-shutdown. An ended source must stay ended if a later grant is created. A renewal
-may extend an uninterrupted source. Keep the source in its existing lifecycle
-owner and initialize it before accepting person access.
+`assertCurrent` must check the access source right before an action. Abort the
+returned native `AbortSignal` when the source expires or is revoked, including on
+service shutdown. An ended source stays ended even if a new grant is created; a
+renewal may extend an uninterrupted one. Initialize the source before accepting
+person access.
 
-Return a native `AbortSignal`. Registration preserves native cancellation and
-cleanup while keeping the assertion and callable abort-reason values bound to
-the plugin instance. Plugin retirement also ends captured access.
+When the policy cannot be evaluated, the Gateway returns `UNAVAILABLE` with
+`details.code: "OPERATOR_ACCESS_UNAVAILABLE"` (HTTP 503). It is retryable before
+dispatch; after dispatch the action may have completed and is not retried
+automatically.
 
-The registration owner records a closed diagnostic `failureCause` when the grant
-or plugin lifetime ends. An internal assertion error, including a closed invocation
-scope or a temporarily quiesced plugin, refuses the operation without revoking the
-person or their admitted runs. The Gateway reevaluates the captured grant before
-treating an unclassified exception as a denial. An unavailable evaluation returns
-`UNAVAILABLE` with `details.code: "OPERATOR_ACCESS_UNAVAILABLE"`; before dispatch,
-it is retryable and does not authorize the failed operation. After dispatch starts,
-the response instead warns that execution may have completed and is not automatically
-retryable. HTTP authentication returns a retryable 503 for policy unavailability.
-Later HTTP revalidation failures return 503 with the uncertain-outcome warning;
-an already-started response is closed without framing partial data as complete.
-The log includes the redacted inner
-error name and message. Successful responses remain subject to current authority,
-and the next operation checks the policy again.
-
-The Gateway binds the returned authority to the original person and carries it
-through WebSocket and HTTP requests, and through commands admitted for a linked
-channel sender. Linked administrators must satisfy the same role-bound person
-policy, including after awaited command preparation. Revoking an admitted grant
-ends that command's authority; a replacement grant applies only to new admission.
-Explicitly configured command owners retain their independent authority.
-Ordinary transport disconnect is distinct
-from revocation. A policy must preserve independent staff access; it must not
-infer the requesting person's authority from a session's creator, display name,
-or sandbox state. Shared-secret system authority remains outside person policies.
+The authority applies to the person's WebSocket and HTTP requests and to commands
+from a linked channel sender, including linked administrators. Revoking a grant
+ends authority for commands already admitted. A transport disconnect is not a
+revocation. Do not infer a person's authority from a session's creator, display
+name, or sandbox state.
 
 ### Durable person access grants
 
 A policy that supports deferred shared publication returns a stable UUID as
-`grantId` on its access authority and implements
-`resume({ config, profile, requiredByRole, grantId })`. The Gateway records the plugin ID and this
-original grant reference with the accepted requester and scope ceiling; it does
-not persist the authority callback, signal, credentials, or email aliases.
+`grantId` on its authority and implements
+`resume({ config, profile, requiredByRole, grantId })`. The Gateway stores only
+the plugin ID and grant ID with the request.
 
-The Gateway also retains opaque lifetime IDs for the person's original email
-bindings. Moving an original alias to another profile ends that publication
-authority, even if the alias is later restored. Display edits and changes to
-aliases added after admission preserve the original binding. The plugin's grant
-UUID remains independently checked; these identity facts cannot replace it.
+`resume` must check that exact grant, even when the person's current role would
+be exempt. Return the current authority while it is active, and `undefined` only
+when it has definitely ended, is absent, or was replaced. Throw while the service
+is starting or state is unavailable, so the request stays pending. A renewal can
+keep the UUID only if it commits before the old grant expires; reinviting after
+expiry or revocation needs a new UUID. Moving one of the person's original email
+aliases to another profile ends the authority.
 
-`resume` must check that exact original grant, even when the person's current role
-would otherwise be exempt. Return its current authority while it remains active,
-and `undefined` only when the grant is definitively ended, absent, or replaced.
-Throw while the service is starting or its state is unavailable, so recovery
-retains the pending request instead of treating an unreadable grant as revoked.
-A renewal can retain the UUID only if it commits before the old grant expires;
-reinvitation after expiry or revocation must use a new UUID.
-
-After resuming a grant, recovery retains its authority and calls `assertCurrent`
-before effects instead of resuming it again. Other policies are still checked for
-new applicability on each assertion, including changes to plugin-owned state.
-
-Policies without durable grant support still govern live admission. Their
-unclassified authority cannot be converted into a restartable shared publication
-request. Shared publication currently supports one original governing grant;
-multiple dependencies cannot be inferred from that single reference. A newly
-applicable policy also requires fresh publication admission.
+Policies without `grantId` still control live access but cannot back a
+restartable shared publication request. Shared publication supports one governing
+grant.
 
 <AccordionGroup>
   <Accordion title="api.runtime.gateway">
-    Call another Gateway method in process while preserving the current plugin's trusted runtime
-    identity. This is intended for bundled or trusted official plugins that compose plugin-owned
-    Gateway capabilities without opening a loopback WebSocket connection.
+    Call another Gateway method in process as the current plugin, without a loopback WebSocket
+    connection. Available to bundled and trusted official plugins.
 
     ```typescript
     if (await api.runtime.gateway.isAvailable()) {
@@ -286,109 +237,98 @@ applicable policy also requires fresh publication admission.
     }
     ```
 
-    Requests default to `operator.write` scope. Trusted plugins can request a method-specific scope,
-    such as `operator.approvals` for `plugin.approval.request`, through the third argument; this does
-    not exceed an authenticated caller's scopes. Calls from arbitrary external plugins are rejected.
-    Failed methods throw a `GatewayClientRequestError`, preserving structured
-    `details`, retry metadata, and the Gateway error code for recovery flows. Use `isAvailable()`
-    before choosing this path from tools that can also run in standalone agent processes.
+    Requests default to `operator.write` scope. The third argument can request a method-specific
+    scope, such as `operator.approvals` for `plugin.approval.request`; it never exceeds an
+    authenticated caller's scopes. Failed methods throw a `GatewayClientRequestError` with structured
+    `details`, retry metadata, and the Gateway error code. Call `isAvailable()` first from tools that
+    can also run in standalone agent processes. Pass `signal` to cancel the request and handler work;
+    committed effects are not undone.
 
-    Pass `signal` in the request options to cancel the request and cooperating handler work,
-    for example the signal supplied to an agent tool's `execute` callback. It composes with
-    the current request/work lifetime; caller and plugin authority checks still apply.
-    Omitting it preserves the existing request behavior. Cancellation does not undo effects
-    that already committed.
+    **`openPluginPanel({ panelId, sessionKey, agentId })`** opens this plugin's
+    registered native session panel in the Control UI browser that requested the
+    current action or agent turn. User-installed plugins can also call it. It uses
+    the caller's `operator.write` authority. `{ ok: true }` confirms delivery of
+    the command, not that the panel loaded. Native UI must be enabled.
 
-    `await api.runtime.gateway.openPluginPanel({ panelId, sessionKey, agentId })`
-    opens this plugin's registered native session panel in the requesting
-    Control UI. Unlike arbitrary `request`, this narrow capability is also
-    available to user-installed plugins. The host binds the plugin ID, keeps
-    the caller's existing `operator.write` authority, and targets only the
-    browser that requested the current action or agent turn. It rejects after
-    plugin retirement, caller revocation, or requester disconnection; a session
-    key never selects someone else's browser. `{ ok: true }` confirms command
-    delivery, not completion of a plugin's asynchronous document load. Native
-    UI must be enabled and the plugin must register the named panel.
+    **`readSessionFacts({ sessionKeys })`** reads at most 40 sessions and returns
+    `{ sessions, warnings? }`: key, identity, agent, title, message preview (up to
+    400 characters, not secret-masked), run state (`active`, `idle`, or `failed`),
+    optional observer digest, pull requests, archive state, and last activity
+    time. `pullRequestsUnavailable` distinguishes unknown PR state from an empty
+    list. Caller authority and session visibility apply, and incognito sessions
+    are omitted. An omitted key does not prove absence; with
+    `confirmAbsence: true`, callers with unrestricted visibility receive
+    `confirmedAbsentSessionKeys`. Previews and PR snapshots can arrive later.
 
-    `await api.runtime.gateway.readSessionFacts({ sessionKeys })` reads at most
-    40 sessions and returns typed `{ sessions, warnings? }` data. Each session
-    includes its key, identity, agent, bounded title and message preview without secret masking,
-    run state (`active`, `idle`, or `failed`), optional observer digest
-    (health, headline, assessment, revision), pull-request numbers and states,
-    archive state, and last activity time. The message preview is capped at
-    400 characters. `pullRequestsUnavailable` distinguishes unknown PR state
-    from a confirmed empty list. This lifecycle-bound read reuses the Gateway's
-    session projection and context-bound PR snapshot owner, preserves current
-    caller authority and session visibility, and omits incognito sessions.
-    It returns prepared facts without waiting for Git or transcript enrichment;
-    previews can be absent while enrichment is pending. Missing PR snapshots
-    refresh in the background. Use `api.runtime.gateway.subscribeSessionChanges`
-    to reread the affected `sessionKey` when facts change, and call the returned
-    unsubscribe function when finished. Category-only changes carry
-    `factsInvalidated: "category"`; projections that do not use session categories
-    can ignore them. Unchanged facts need no age-based retry.
-    Retained handles reject after their owner closes; no new SDK barrel export
-    is needed.
+    **`subscribeSessionChanges`** tells you when to reread a `sessionKey`. Call
+    the returned unsubscribe function when finished. Changes with
+    `factsInvalidated: "category"` affect only session categories.
 
-    `await api.runtime.gateway.appendAgentMessage({ sessionKey, agentId?, text, mentions?, idempotencyKey })`
+    **`appendAgentMessage({ sessionKey, agentId?, text, mentions?, idempotencyKey })`**
     adds one agent-authored message to an existing session without running the
-    model. Bundled or trusted official plugins can call it only while handling
-    an authenticated person's Gateway request, and only for a session that
-    person may write, such as their own session. The text is normalized like
-    typed chat input. `mentions` select `@label` spans; each mentioned person
-    gets the usual Inbox entry and involvement, with the caller named as the
-    sender, under the same rules as a typed mention. A retry with the same
-    `idempotencyKey` returns the original message with `replayed: true`
-    instead of writing another.
+    model. Bundled or trusted official plugins can call it only while handling an
+    authenticated person's Gateway request, for a session that person can write.
+    `mentions` select `@label` spans; each mentioned person gets an Inbox entry
+    with the caller as sender. A retry with the same `idempotencyKey` returns the
+    original message with `replayed: true`.
 
-    `api.runtime.gateway.withSessionFacts(select, async (snapshot) => result)`
-    selects immutable facts through the same session-list filtering owner,
-    without pagination. Selection supports agent, archive, automation, activity,
-    and person filters, including the people facet. Unchanged session facts retain
-    object identity across reads; `revision` changes with the selected content or
-    its activity or retry deadline. Eligible human readers receive a stable opaque
-    `scope` for their query and current viewer, profile, access, and configuration
-    facts. Other callers receive `undefined`. The scope is not authority:
-    the host rechecks the caller after the callback settles, including awaited
-    plugin work. Consume reused results only inside this callback.
+    **`notifyPage`** mentions someone in a signed-in user's request and links the
+    Inbox **Open** action to your plugin's page. Bundled and user-installed
+    plugins can call it.
 
-    Selected rows include `isMain`. Failed acquisition batches retain authorized
-    roster fields with an `unavailable` reason; plugins can show their previous
-    facts for the same session identity. Missing or no-longer-visible sessions are
-    omitted; `missingSessionKeys` identifies selected roster entries whose current
-    facts were omitted, so consumers can retire their fallback facts. Selected PR
-    facts retry from 60 seconds up to 15 minutes, retain a
-    last-confirmed list with `pullRequestsStale: true`, and reset on lifecycle
-    replacement or a successful read. Session and PR text are not secret-masked.
-    `activityExpiresAt` and `retryAt` describe the next relevant deadlines; no polling timer is created. Remove these
-    selection-only fields when adapting facts to another public response contract.
+    ```typescript
+    await api.runtime.gateway.notifyPage({
+      sessionKey,
+      profileId,
+      page: { id: "report", params: { reportId } },
+      idempotencyKey: requestId,
+    });
+    ```
 
-    `await api.runtime.gateway.resolveGitHubAccount({ login, signal? })` resolves a
-    public GitHub login to `{ accountId, login }` using the Gateway's configured
-    GitHub API credential, with no anonymous retry. Bundled and trusted official
-    plugins use the existing `users.list` / `operator.read` permission; the caller,
-    plugin, and Gateway must stay active. Lookup failures return `{ error }` with
-    the existing GitHub `statusCode` (404 not found, 429 rate limited, 502 upstream
-    or network failure), a safe `message`, optional absolute `retryAtMs`, and
-    `credentialConfigured`. Cancellation and authority failures reject. The
-    optional capability is absent on older hosts; require an update rather than
-    implementing a private lookup. The transport owns timeout and identity validation.
+    The caller needs write access to the conversation; mention someone who can
+    already read it. If the message posts but the Inbox entry fails, `notifyPage`
+    rejects; retry with the same key, recipient, and page. Use your registered
+    Control UI page ID and short string parameters. Recipients can see the
+    parameters in the Inbox and URL, so pass references only and check access
+    when the page loads its content.
 
-    `await api.runtime.gateway.withUserProfileIdentity({ profileId, emails, githubAccountIds }, run)`
-    prepares the primary profile's original binding lifetimes for up to 500
-    selected email aliases under the existing `users.list` / `operator.read`
-    permission. Optional `githubAccountIds` binds up to 500 positive safe numeric
-    account IDs to that same primary profile. The callback receives a synchronous `assertCurrent()` function.
-    Compose it with the action's own authorization in the store's final commit
-    guard and immediately before dispatching an external mutation. It reads
-    current facts published by the profile owner without querying SQLite on the
-    calling thread. Moving an alias away and back, merging the selected profile,
-    an unsettled profile mutation, or closing the caller invalidates the check.
-    Selected account IDs must remain verified members of that profile.
-    Unselected email bindings can change independently. The preparation is
-    released when the callback settles, and retained assertions then reject.
-    This capability checks the selected identity; it does not grant permission
-    to perform the action or roll back a mutation already accepted externally.
+    **`withSessionFacts(select, async (snapshot) => result)`** selects session
+    facts with the session list's filters (agent, archive, automation, subagent,
+    activity, person), without pagination. Filters combine. Also available:
+
+    | Selector        | Matches                                                        |
+    | --------------- | -------------------------------------------------------------- |
+    | `sessionKeys`   | An exact selection; an empty array selects nothing             |
+    | `group`         | A sidebar group; empty string for ungrouped sessions           |
+    | `projectId`     | A linked project                                               |
+    | `titleContains` | Case-insensitive title text                                    |
+
+    Use the results only inside the callback. `revision` changes when content,
+    activity, or a retry deadline changes. Human readers receive an opaque
+    `scope` for their query and access; it is not authority. Rows include
+    `isMain`. Rows whose facts failed to load carry an `unavailable` reason, and
+    `missingSessionKeys` lists missing or hidden sessions so you can drop cached
+    facts. PR facts retry from 60 seconds up to 15 minutes and keep the last
+    confirmed list with `pullRequestsStale: true`. `activityExpiresAt` and
+    `retryAt` give the next deadlines. Text is not secret-masked. Remove these
+    selection-only fields before returning facts in another public response.
+
+    **`resolveGitHubAccount({ login, signal? })`** resolves a public GitHub login
+    to `{ accountId, login }` with the Gateway's configured GitHub API
+    credential, never anonymously. Bundled and trusted official plugins need
+    `users.list` / `operator.read` permission. Failures return `{ error }` with
+    GitHub `statusCode` (404 not found, 429 rate limited, 502 upstream or network
+    failure), a safe `message`, optional absolute `retryAtMs`, and
+    `credentialConfigured`. Older hosts lack this method.
+
+    **`withUserProfileIdentity({ profileId, emails, githubAccountIds }, run)`**
+    checks up to 500 email aliases and up to 500 positive numeric GitHub account
+    IDs against the profile, with `users.list` / `operator.read` permission. The
+    callback receives a synchronous `assertCurrent()`; call it with your own
+    authorization check in the final commit guard and right before an external
+    mutation. Moving a selected alias away and back, merging the profile, an
+    unsettled profile change, or a selected account ID leaving the profile
+    invalidates the check. This checks identity only and grants no permission.
 
   </Accordion>
   <Accordion title="api.runtime.nodes">
@@ -407,14 +347,20 @@ applicable policy also requires fresh publication admission.
     });
     ```
 
-    Pass the agent tool or request `AbortSignal` as `signal` when the caller can
-    be canceled. Gateway-loaded calls forward cancellation to the paired node;
-    node-host command handlers receive it as `context.signal` so they can stop
-    in-flight requests and release local resources. Existing calls that omit the
-    signal retain their previous behavior.
+    Cancellation through `signal` reaches the node-host command handler as
+    `context.signal`. `nodes.list(...)` includes each connected node's
+    `nodePluginTools` descriptors; a node can replace them with
+    `node.pluginTools.update`. In plugin CLI commands this runtime calls the
+    configured Gateway over RPC. Normal node pairing, command allowlists, plugin
+    node-invoke policies, and node-local handling still apply.
 
-    Gateway-loaded plugins can open a connection-scoped binary channel to a
-    registered node-host command with `nodes.openDuplex(...)`:
+    <Warning>
+    The optional `scopes` field requests Gateway operator scopes for the invocation, such as `operator.admin`. Only bundled and trusted official plugins can use it. Inside an authenticated Gateway request, `openDuplex` never exceeds the caller's scopes.
+    </Warning>
+
+    **Binary channels.** Trusted plugins running inside the Gateway can open a
+    connection-scoped binary channel with `nodes.openDuplex(...)`. Plugin CLI
+    runtimes reject it. It uses the same checks as `nodes.invoke`.
 
     ```typescript
     const controller = new AbortController();
@@ -440,40 +386,20 @@ applicable policy also requires fresh publication admission.
     }
     ```
 
-    `openDuplex` accepts the same node, command, parameters, timeout,
-    idempotency key, session key, caller signal, and requested scopes as
-    `nodes.invoke`, plus optional `maxMessageBytes` and
-    `maxOutstandingDeliveryBytes` limits. The per-message limit defaults to
-    100 MiB and can be reduced, but never increased beyond 100 MiB.
-    `maxOutstandingDeliveryBytes` bounds the combined size of complete messages
-    whose asynchronous listener callbacks have not settled; it defaults to
-    `maxMessageBytes`, cannot be smaller than that limit, and cannot exceed
-    100 MiB. A protocol that can follow a maximum-sized response with a bounded
-    asynchronous notification may request a larger outstanding-delivery budget
-    without raising its per-message ceiling. OpenClaw splits each binary message
-    into ordered 8 KiB payload fragments that fit the existing 16 KiB
-    transport-frame limit; callers always send and receive complete
-    `Uint8Array` messages. Concurrent sends preserve message boundaries.
+    `openDuplex` accepts the same inputs as `nodes.invoke`, plus:
 
-    Register the channel's single message listener immediately after
-    `openDuplex` resolves. Before a listener is registered, OpenClaw buffers at
-    most eight complete messages and 1 MiB total; exceeding either limit closes
-    the invocation. The unsubscribe callback removes that listener. Listeners
-    may return `Promise<void>`; a thrown error or rejected promise, caller
-    abort, `close()`, node disconnect, pairing change, plugin reload or
-    retirement, or Gateway shutdown closes the channel and cancels outstanding
-    node work. Successful node command completion and `channel.closed` wait
-    for asynchronous message listeners already in progress. `close()` is
-    safe to repeat, and retained channel methods reject after closure.
-    `channel.closed` resolves with the successful command result or rejects
-    with the node, authorization, transport, or cancellation error. Channels
-    cannot reconnect or survive a node disconnection.
+    | Option                        | Default           | Limit                                                                                                      |
+    | ----------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------- |
+    | `maxMessageBytes`             | 100 MiB           | Can be reduced, never above 100 MiB.                                                                       |
+    | `maxOutstandingDeliveryBytes` | `maxMessageBytes` | Total size of messages whose async listeners have not settled. At least `maxMessageBytes`, at most 100 MiB. |
 
-    The node plugin declares `duplex: true` and registers a message listener
-    through the optional framed command I/O capability. Use `duplex: "optional"`
-    when the same command also supports unary calls; it remains advertised on
-    nodes without duplex support. Select binary behavior from an explicit request
-    parameter, not from I/O presence alone:
+    - Register the single message listener right after `openDuplex` resolves. Until then, OpenClaw buffers at most eight messages and 1 MiB total; exceeding either closes the invocation.
+    - A listener error, caller abort, `close()`, node disconnect, pairing change, plugin reload, or Gateway shutdown closes the channel and cancels node work. Channels do not reconnect.
+    - `channel.closed` resolves with the command result or rejects with the node, authorization, transport, or cancellation error.
+
+    The node plugin declares `duplex: true`, or `duplex: "optional"` when the
+    command also supports unary calls. Choose binary behavior from an explicit
+    request parameter, not from the presence of I/O:
 
     ```typescript
     api.registerNodeHostCommand({
@@ -499,214 +425,96 @@ applicable policy also requires fresh publication admission.
     });
     ```
 
-    Register `frames.onMessage(...)` before sending: the node announces framed
-    readiness only after the listener exists, and `openDuplex` resolves only
-    after both command dispatch and framed readiness. This prevents input from
-    arriving before the plugin can consume it. The existing raw `emitChunk`
-    and `onInput` helpers remain available to terminal-style commands.
+    Register `frames.onMessage(...)` before sending; `openDuplex` resolves only
+    after the node's listener exists. Terminal-style commands can still use the
+    raw `emitChunk` and `onInput` helpers. Interactive commands using
+    `runNodePtyCommand` from `openclaw/plugin-sdk/node-host` can pass an
+    `assertCurrent` callback, checked right before spawning.
 
-    Interactive commands using `runNodePtyCommand` from `openclaw/plugin-sdk/node-host`
-    can pass an `assertCurrent` callback for prepared source authority. The PTY
-    owner rechecks it and the invocation's abort signal after asynchronous native
-    loading, immediately before spawning.
+    **Node-invoke policies.** Set `agentTool.defaultPlatforms` for non-dangerous
+    node-hosted agent tools that should be allowlisted by default; omit it when
+    operators must opt in with `gateway.nodes.commands.allow`. Dangerous commands
+    should register a policy with `api.registerNodeInvokePolicy(...)`. It runs in
+    the Gateway after allowlist checks and before forwarding, for every call path.
 
-    `openDuplex` is available only to a current, trusted in-process Gateway
-    plugin runtime. Plugin CLI runtimes reject it with an actionable error;
-    there is no remote polling or local fallback. Every invocation uses the
-    same pairing, declared-command allowlist, plugin policy, approval,
-    authorization, and connection-ownership checks as `nodes.invoke`.
+    - The policy receives the node's advertised `commands` and optional `caps`. Check them, then dispatch through the supplied `invokeNode` callback.
+    - Context can include `runId` and `toolCallId`. Neither grants permission. Never read the call ID from the idempotency key or tool arguments.
+    - `ctx.approvals.request(...)` returns the approval ID and decision, plus `reviewerId` when an authenticated person decided. After escaping, a `title` over 80 characters or a `description` over 512 is shortened in the middle with a `…[N chars hidden]…` marker.
+    - A policy for `mcp.tools.call.v1` can provide `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning `true` lets that tool run on the same node without the Gateway handler.
+    - `allow-always` is a single decision unless the policy declares `standingApproval: { kind: "placement", scope: "<capability>" }`. That allows later launches of a high-risk command on the same managed placement, node pairing, environment owner, workspace, and capability scope, for at most 30 days and never across a Gateway restart. Use a stable scope that contains no request content. Do not opt in when the target or arguments must match exactly.
 
-    `nodes.list(...)` includes each connected node's advertised
-    `nodePluginTools` descriptors when that node exposes plugin or MCP-backed
-    tools to the agent. Those descriptors are live connection state: the Gateway
-    drops them when the node disconnects, and a node can replace them with
-    `node.pluginTools.update` after local plugin/MCP inventory changes.
-
-    Inside the Gateway this runtime is in-process. In plugin CLI commands it calls the configured Gateway over RPC, so commands such as `openclaw googlemeet recover-tab` can inspect paired nodes from the terminal. Node commands still go through normal Gateway node pairing, command allowlists, plugin node-invoke policies, and node-local command handling.
-
-    When execution identity auditing is enabled for an admitted run, those
-    Gateway gates appear as enforced decision receipts. A successful node
-    result is attribution-only. A policy that returns without calling its
-    supplied `invokeNode` callback leaves the action unknown; returning a
-    successful plugin result does not prove that the node action occurred.
-
-    Plugins that expose node-hosted agent tools can set `agentTool.defaultPlatforms` for non-dangerous commands that should be allowlisted by default. Omit it when operators must opt in with `gateway.nodes.commands.allow`. Dangerous node-host commands should register a node-invoke policy with `api.registerNodeInvokePolicy(...)`; the policy runs in the Gateway after command allowlist checks and before the command is forwarded to the node, so direct `node.invoke` calls, node-hosted plugin tools, and higher-level plugin tools share the same enforcement path.
-
-    A node-invoke policy receives the selected node's advertised `commands` and
-    optional `caps`. Use those facts to require supported command behavior, then
-    dispatch through the supplied `invokeNode` callback, which revalidates the
-    current connection and pairing before forwarding the command.
-
-    A policy for `mcp.tools.call.v1` can provide
-    `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning
-    `true` admits that exact tool to same-node execution without calling the
-    Gateway handler. Other results, errors, and policies without this callback
-    retain Gateway dispatch.
-
-    `allow-always` remains one policy decision unless the node-invoke policy explicitly declares `standingApproval: { kind: "placement", scope: "<capability>" }`. That opt-in permits later launches only for a high-risk command on the same current managed placement, node pairing, environment owner, workspace, and semantic capability scope, for at most 30 days and never across Gateway restart. Use a stable, content-free scope for a capability whose approval deliberately covers later argument changes. Do not opt in when the approved target or other request arguments must remain exact.
-
-    A node command may declare `prepare(context)` for asynchronous native startup.
-    Node-host initialization awaits it before publishing the initial manifest or
-    connecting to the Gateway; plugin registration itself stays synchronous.
-    Shared preparation callbacks run once per node registry initialization, not
-    per invocation or reconnect. Optional providers should retain a known
-    unavailable state on expected preparation failure and let `isAvailable`
-    withhold their commands; throwing aborts node startup. Use `watchAvailability`
-    for later availability changes and `onDisconnect` for execution cleanup.
-    The cleanup callback returned by `watchAvailability` may return a promise.
-    Node shutdown awaits that callback and reports cleanup failures.
-
-    <Warning>
-    The optional `scopes` field requests Gateway operator scopes for the invocation. OpenClaw honors it only for bundled plugins and trusted official plugin installations; requests from other plugins do not elevate the call. When `openDuplex` runs inside an authenticated Gateway request, its effective scopes never exceed that authenticated caller's actual scopes, even if a trusted plugin requests stronger scopes. Without an authenticated incoming client, existing trusted-plugin scope behavior applies. Use requested scopes only when a trusted plugin must invoke a node command with a stricter Gateway scope, such as `operator.admin`.
-    </Warning>
+    **Node startup.** A node command may declare `prepare(context)` for async
+    native startup, awaited once before connecting to the Gateway. On an expected
+    failure, keep an unavailable state and let `isAvailable` hide the commands;
+    throwing aborts node startup. Use `watchAvailability` for later changes (its
+    cleanup callback may return a promise) and `onDisconnect` for cleanup.
 
   </Accordion>
 </AccordionGroup>
 
 ## Gateway service events
 
-Gateway-hosted services can use `ctx.invokeNode?.()` for their own registered
-node commands. This uses the service's identity, so a read-only document request
-can fetch a remote file without granting its caller `operator.write`.
-Authorize the public operation before using this capability. Node pairing,
-command grants, and plugin path policies still apply. The capability accepts no
-caller-selected scopes and stops accepting work when the service stops or its
-Gateway closes. Ordinary `api.runtime.nodes.invoke` keeps its caller's authority.
+Gateway-hosted services receive these optional context members. Non-Gateway
+hosts and older hosts omit them, so feature-detect each one.
 
-`ctx.openNodeDuplex?.()` opens the same framed binary transport for the service's
-own commands registered with `duplex: true` or `duplex: "optional"`. It uses the same node policy and
-service lifetime as `invokeNode`; callers cannot select an identity or scopes.
-An optional `assertCurrent` callback adds the current operation's liveness check
-before dispatch and each frame. Closing the service cancels open channels.
+| Member                                                             | Use                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.invokeNode?.()`                                               | Invoke the service's own registered node commands with the service's authority, so a read-only request need not hold `operator.write`. Authorize the public operation first. Node pairing, command grants, and path policies still apply. `api.runtime.nodes.invoke` keeps the caller's authority. |
+| `ctx.openNodeDuplex?.()`                                           | The same framed channel for the service's own `duplex` commands. An optional `assertCurrent` callback runs before dispatch and each frame.                                                                                                                                                         |
+| `ctx.getCron?.()`                                                  | Cron handle; see below.                                                                                                                                                                                                                                                                            |
+| `ctx.mcpEvents?.prepareSource(...)`                                | MCP-backed event sources; see below.                                                                                                                                                                                                                                                               |
+| `ctx.gatewayEvents?.onSessionsChanged(...)`                        | React after the Gateway broadcasts `sessions.changed`.                                                                                                                                                                                                                                             |
+| `ctx.serviceHealth?.reportFailure(error)` and `clearFailure()`     | Report later failure and recovery of background work.                                                                                                                                                                                                                                              |
+| `ctx.internalDiagnostics` (trusted official diagnostics exporters) | `getRuntimeIdentity?.()` returns `processInstanceId` and optional `buildId`. `onEvent(listener, filter?, options?)` delivers events, trust metadata, and a frozen private-data object; pass `{ includePrivateData: false }` to receive an empty one.                                               |
 
-Gateway-hosted services also receive `ctx.getCron?.()` for the scheduler operations
-already available to Gateway hooks: `list`, `add`, `update`, `remove`, and
-`removeStaleJobFamily`. Non-Gateway service hosts omit this getter.
+**Cron.** The handle has `list`, `add`, `update`, `remove`,
+`removeStaleJobFamily`, and:
 
-Cron operations that require an agent owner reject with error code
-`AGENT_SELECTION_REQUIRED` when no explicit or ambient owner resolves. The
-in-process service handle preserves the error object and its `code` property.
-Pass an explicit `agentId` or configure `agents.defaults.systemAgent.agentId`;
-optional background services can handle this code to defer creation until an
-owner is available. Match the code rather than the human-readable message.
+- `enqueueRun(id, mode)` for service-owned work through the normal cron queue. Use `"if-enabled"` to run immediately without overriding a disabled job.
+- `await cron.isEnabled()` returns whether automatic scheduling is enabled, including the `OPENCLAW_SKIP_CRON` override. Job CRUD still works when it is disabled.
+- `readEventSources()` returns `jobId`, `sourceIdentity`, `enabled`, and source `options` for the plugin's own Automation event sources.
+- `runEvent(id, input)` takes the event envelope and an ingress claim token, and returns `transferred` with a run receipt, `pending` when busy, paused, or stopped, or `invalidated` for a retired source. Do not mark a pending event complete.
 
-Current service handles also expose `enqueueRun(id, mode)` for service-owned
-work. It uses the normal cron admission queue with the service's live authority,
-independently of a completed agent tool caller. Use `"if-enabled"` to request an
-immediate run without overriding a disabled job. Retained handles still reject
-when the service stops or the scheduler is replaced, including while waiting for
-admission. This optional method is absent on older hosts; it has no caller-scoped
-fallback.
+Operations that need an agent owner reject with code `AGENT_SELECTION_REQUIRED`
+when none resolves. Pass an explicit `agentId` or configure
+`agents.defaults.systemAgent.agentId`. A handle is valid for one service lifetime
+and one scheduler; call `ctx.getCron()` again after a replacement.
 
-Current service handles also expose `readEventSources()` and `runEvent(id, input)`
-for plugin-owned Automation event sources. The source namespace is bound to the
-service's plugin ID; a plugin cannot select another source owner. Snapshots contain
-`jobId`, `sourceIdentity`, `enabled`, and the source `options`, not credentials or
-creator authority. `runEvent` takes the immutable event envelope and an existing
-ingress claim token. It returns `transferred` with a run receipt, `pending` when
-busy/paused/stopped, or `invalidated` for a retired source. The host rechecks the
-source generation during admission and atomically transfers the claim to the run.
-Do not mark a pending event complete or turn a busy result into an acknowledgment
-of execution. These optional capabilities have no direct-agent fallback.
+**MCP-backed sources.** `ctx.mcpEvents?.prepareSource({ jobId, sourceIdentity,
+serverName })` resolves the job creator and configured MCP account. The job must
+belong to the calling plugin and reference that server in `options.server`.
+External plugins can use it; callers cannot supply a principal or credentials.
 
-For MCP-backed sources, `ctx.mcpEvents?.prepareSource({ jobId, sourceIdentity,
-serverName })` resolves the persisted creator and configured MCP account. The job
-must belong to the calling plugin's event-source namespace and reference that
-server in `options.server`. This capability is available to external plugins as
-well as the bundled adapter; callers cannot supply a principal or credentials.
-Keep one prepared handle per webhook binding. It exposes opaque account/principal
-IDs, `revalidate()`, `assertCurrent()`, bounded profile requests,
+Keep one prepared handle per webhook binding. It exposes opaque account and
+principal IDs, `revalidate()`, `assertCurrent()`, bounded profile requests,
 `unsubscribe(signal)`, and `dispose()`. Await `revalidate()` before accepting a
-callback or dispatching a queued event, then pass its synchronous current-source
-assertion into authorized ingress and `runEvent`. Revalidation reads the canonical
-credential owner, including other-process changes, and refreshes benign
-policy/session changes without replacing the handle. Successful credential refresh
-preserves the authorization lifetime; logout, terminal authorization loss, and
-replacement do not. Requests acquire fresh resolver credentials under that same
-lifetime and pinned MCP endpoint. A changed resolved URL retires the binding rather
-than redirecting renewals or cleanup, even if the resolver reuses its grant ID.
-
-The first subscribe attempt captures one exact webhook identity and bounded cleanup
-authority, even if its remote outcome is unknown. Renewals must use that identity.
-`unsubscribe(signal)` closes subscribe admission, waits for its in-flight request,
-and cleans up only the captured identity. Cleanup survives benign revalidation and
-source removal, but cannot borrow a replacement credential lifetime or be restored
-from persisted binding facts after restart. Dispose the handle after cleanup
-settles; otherwise the finite remote lease must expire.
+callback or dispatching a queued event, then pass `assertCurrent` to ingress and
+`runEvent`. Logout, authorization loss, replacement, or a changed server URL
+retires the handle. The first subscribe fixes the webhook identity; renewals must
+use it. `unsubscribe(signal)` removes only that webhook and cannot be restored
+after a restart. Use [service scheduling](#service-scheduling) for renewal and
+backoff.
 
 Requester connection resolvers receive `requireLiveAuthority: true` for these
-consumers. Return an `authority` observation alongside `url` and `headers`, with
-a non-secret `authorizationId`, `assertCurrent()`, async `revalidate()`, and
-`dispose()`. The ID must survive refresh and restart but change after disconnect
-or replacement, even when the same requester reconnects. Assertions must belong
-to the credential owner, not a snapshot of resolved headers. Disposal releases
-the observation, not the account. Use error code `MCP_AUTHORIZATION_RETIRED` for
-known lifetime loss and `MCP_AUTHORIZATION_UNAVAILABLE` for a temporary inability
-to establish authority. Temporary failures retain pending work without admitting
-it. A retired binding must not reacquire a later authorization. Credential-only
-resolvers remain supported for ordinary tools but cannot authorize durable Events. Missing host support is an explicit
-capability gap, not permission to use operator or shared-credential fallbacks.
+consumers. Return an `authority` object with `url` and `headers`: a non-secret
+`authorizationId`, `assertCurrent()`, async `revalidate()`, and `dispose()`. The
+ID must survive refresh and restart but change after disconnect or replacement.
+Use error code `MCP_AUTHORIZATION_RETIRED` for permanent loss and
+`MCP_AUTHORIZATION_UNAVAILABLE` for a temporary failure, which keeps pending work
+waiting. Credential-only resolvers cannot authorize durable Events.
 
-Use [version 2 service scheduling](/plugins/sdk-runtime/gateway-and-nodes#service-scheduling)
-for subscription renewal and backoff. Keep deadlines reconstructible from the
-owning durable state; protocol maintenance must not create a second scheduler
-or invoke a model.
-
-Current Gateway service handles also provide `await cron.isEnabled()` to observe
-whether automatic scheduling is enabled, including the `OPENCLAW_SKIP_CRON`
-override. It returns only a boolean, not storage metadata or permission to mutate
-jobs. The method is optional in the public type for older host implementations;
-its absence means unknown, not enabled or disabled. Consumers that support older
-hosts can keep their previous reconciliation behavior when it is absent.
-Disabled scheduling does not disable job CRUD or required plugin cleanup.
-
-Service cleanup retains the owning plugin's cleanup context so `stop()` can
-release resources after ordinary call admission closes. Keep the resources and
-unsubscribe functions acquired by that startup attempt, and release those exact
-handles. Cleanup failures do not imply that native resources were terminated;
+**Start, stop, and reload.** Release in `stop()` exactly what each start acquired;
 see [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup).
+`stop()` runs at most once per start, and a cleanup failure is recorded, not
+retried. If a replacement fails, the Gateway may call `start()` again on the
+previous service, so recreate released resources and reset per-start flags. Full
+plugin replacement also runs `gateway_stop` and `gateway_start`; a service-only
+config reload does not.
 
-Use the service's `start()` and `stop()` methods to own recurring reconciliation.
-They run for service or plugin replacement as well as Gateway startup and shutdown;
-full plugin replacement also runs `gateway_stop` and `gateway_start` for affected
-plugins. A service-only config reload does not replay those hooks.
-Each returned scheduler handle belongs to one service lifetime and one scheduler
-instance. Calls, including queued writes, reject once service shutdown begins or
-that scheduler is replaced. Call `ctx.getCron()` again to obtain the replacement
-scheduler while the service remains active.
-
-A service can declare `reload: { configPrefixes: ["myConfig.service"] }` alongside
-its `id`, `start`, and `stop`. After a matching config change commits, the Gateway
-stops that service and calls `start(ctx)` again with the new `ctx.config`. Only
-loaded services declaring the matching prefix are replaced; overlapping owners
-all refresh. Existing equal or narrower restart or no-op policies still take precedence.
-Each start receives a new capability lease and health reporter. Stop must release
-resources before resolving; failed replacement cleanup or startup triggers
-Gateway recovery. A full plugin replacement subsumes these service restarts.
-The stop hook runs after that attempt's original start settles. A replacement
-deadline can end the caller's wait and revoke service capabilities while final
-cleanup remains owned.
-
-Trusted official diagnostics exporter services can also receive
-`ctx.internalDiagnostics.getRuntimeIdentity?.()`. It returns the hosting
-process's actual `processInstanceId` and optional loaded `buildId`, with no
-filesystem lookup or RPC. Capture it during service startup; a retained getter
-throws after the service lease is revoked. Hosts that do not provide this
-optional capability leave runtime identity unavailable. This diagnostic fact
-does not grant authority or identify a service-reload epoch.
-
-Their `ctx.internalDiagnostics.onEvent(listener, filter?, options?)` subscription
-delivers events, trust metadata, and a frozen private-data object. Exporters that
-only need events and metadata can pass `{ includePrivateData: false }` as the
-third registration argument to skip private payload copies and receive a frozen
-empty object instead. This preserves event filters, trusted-only delivery, and
-service lease cleanup. Private data remains enabled by default; older hosts
-ignore the optional argument and retain their existing copying behavior.
-
-Long-lived services registered with `api.registerService(...)` receive a process-local
-`ctx.gatewayEvents` facade when the process runs a Gateway broadcaster; in runtimes without one the
-field is absent, so feature-detect it and keep a fallback (for example a coarse poll). Use
-`onSessionsChanged(...)` to react after the Gateway broadcasts a `sessions.changed` notice:
+Declare `reload: { configPrefixes: ["myConfig.service"] }` to restart a service
+with the new `ctx.config` after a matching change. Equal or narrower restart or
+no-op policies take precedence. Failed cleanup or startup triggers Gateway
+recovery.
 
 ```typescript
 let unsubscribeSessionsChanged: (() => void) | undefined;
@@ -727,24 +535,13 @@ api.registerService({
 });
 ```
 
-The handler runs in the Gateway process and does not add a Gateway protocol subscription. Keep the
-returned unsubscribe function and call it during service cleanup. The payload is a lightweight
-change notice; await `api.runtime.agent.session.getSessionEntryAsync(...)` when the plugin needs
-the full current session entry. Handle asynchronous refresh failures in the plugin's event handler.
-The synchronous `getSessionEntry` compatibility method is deprecated through
-2026-12-31; see the [session reader migration](/plugins/sdk-migration/sqlite-async#session-reads-and-inbound-envelopes).
+The payload is a change notice; await `api.runtime.agent.session.getSessionEntryAsync(...)`
+for the full entry. The synchronous `getSessionEntry` is deprecated through 2026-12-31; see the
+[session reader migration](/plugins/sdk-migration/sqlite-async#session-reads-and-inbound-envelopes).
 
-OpenClaw calls a service's `stop()` at most once per startup attempt, including when a replacement
-times out before startup fails. Failed-start rollback and shutdown share the same cleanup result;
-a cleanup failure is recorded rather than retried within that attempt.
-
-If a replacement fails, the Gateway may call `start()` again on the previous service to restore
-it. Recreate resources released by `stop()` and reset per-start flags so tools and background
-work remain usable after rollback.
-
-Service startup failures from a returned or awaited promise are recorded automatically. A service
-that intentionally starts required work in the background must report later failure and recovery
-through its generation-bound health reporter:
+Startup failures from a returned promise are recorded automatically. Return the startup promise when
+the service is unusable until it settles. A service that starts required work in the background must
+report through its health reporter:
 
 ```typescript
 // startIndexWorker and stopIndexWorker are your plugin's own background-work
@@ -763,43 +560,26 @@ api.registerService({
 });
 ```
 
-The reporter is revoked when the service stops or its plugin registry generation is replaced, so a
-late callback from an old generation cannot overwrite current health. Prefer returning the startup
-promise when the service is not usable until that promise settles; use the reporter only for
-deliberately nonblocking work that owns its own stop path.
-
 ## Publication-reader device admission
 
 `openclaw/plugin-sdk/gateway-runtime` exports
 `prepareGatewayPublicationReaderV1(request)` for a registered publication reader.
 It returns the authenticated `deviceId` and an `assertCurrent()` guard, not a
-person profile or a reusable credential. Call the guard after awaited source
-reads and immediately before returning data. The guard checks the host's actual
-request authority; wire parameters and a caller-supplied callback cannot create
-this admission.
+person profile or reusable credential. Call the guard after awaited source reads
+and right before returning data.
 
-The host admits this connection only with a signed paired-device handshake and
-an existing operator token whose stored and requested scopes are both exactly
-`["operator.session-share.read"]`. Requesting that scope with a broader token is
-not sufficient. Omitting it from a restricted token does not enter ordinary
-operator admission. Existing device-token approval, rotation, and revocation
-remain the credential owners.
-
-These connections have no human profile or owner role. Their hello contains no
-session, health, presence, UI, or recovery data. Only registered methods with the
-exact scope and `profileAccess: "independent"` are callable. Ordinary reads,
-preferences, scope upgrades, and writes are denied. The host scope alone does not
-publish any session: the source plugin must separately authorize the exact
-device against its live publication grant, and enforce its group and canonical
-person selection before each disclosure. That source grant is not supplied by
-this host capability. It grants no human steering authority.
+The host admits the connection only with a signed paired-device handshake and an
+existing operator token whose stored and requested scopes are both exactly
+`["operator.session-share.read"]`. These connections can call only registered
+methods with that exact scope and `profileAccess: "independent"`. The scope alone
+publishes nothing: the source plugin must authorize the device against its own
+publication grant and apply its group and person selection before each disclosure.
 
 ### Existing named reader identity
 
 `loadGatewayReaderIdentityV1(identityKey)` from
 `openclaw/plugin-sdk/gateway-runtime` reads a preprovisioned signing identity from
-the host credential owner. Empty, whitespace-padded and `primary` keys are
-rejected. Missing identities throw; the helper never creates or enrolls a device.
-Pass the returned identity explicitly to `GatewayClient` with an explicit device
-token. The identity is signing material, not session authorization. Never expose
-its private key in logs or responses.
+host credential storage. Empty, whitespace-padded, and `primary` keys are
+rejected, and missing identities throw; it never creates a device. Pass the
+identity to `GatewayClient` with an explicit device token. It is signing
+material, not authorization; never expose its private key.

@@ -25,6 +25,7 @@ function buildGrant(
   return buildCliMcpGrantContext({
     run,
     config: {},
+    explicitToolsAllow: run.toolsAllow,
     requireExplicitMessageTarget: false,
     agentId: "main",
     modelProvider: "openai",
@@ -33,6 +34,31 @@ function buildGrant(
 }
 
 describe("buildCliMcpGrantContext", () => {
+  it("captures original tool overrides separately from the projected catalog", () => {
+    expect(buildGrant().localModelLeanPreserveToolNames).toEqual([]);
+    const allow = ["browser"];
+    const grant = buildGrant({ cliToolAvailability: undefined, toolsAllow: allow });
+    allow.push("pdf");
+    expect(grant.localModelLeanPreserveToolNames).toEqual(["browser"]);
+  });
+  it("snapshots host tool bindings into the grant", () => {
+    const toolBindings = { voice_call: { kind: "active-call", callId: "call-1" } };
+    const grant = buildGrant({ toolBindings });
+    toolBindings.voice_call.callId = "later-call";
+
+    expect(grant.toolBindings).toEqual({ voice_call: { kind: "active-call", callId: "call-1" } });
+    expect(buildGrant()).not.toHaveProperty("toolBindings");
+  });
+
+  it.each([
+    { run: { messageProvider: "voice" }, expected: "voice" },
+    { run: { messageProvider: "Discord-Voice" }, expected: "discord-voice" },
+    { run: { messageChannel: "discord", messageProvider: "voice" }, expected: "discord" },
+    { run: { messageProvider: "cli" }, expected: undefined },
+  ])("keeps the $expected tool-policy surface for $run", ({ run, expected }) => {
+    expect(buildGrant(run).messageProvider).toBe(expected);
+  });
+
   it("snapshots policy and logical model fields without copying private metadata", () => {
     const elevated = {
       enabled: false,
@@ -109,9 +135,20 @@ describe("buildCliMcpGrantContext", () => {
 
   it("leaves the grant shape untouched for ordinary runs", () => {
     const grant = buildGrant();
-    for (const field of ["delegationCapability", "bashElevated", "requesterModel"]) {
+    for (const field of [
+      "delegationCapability",
+      "bashElevated",
+      "requesterModel",
+      "nativeChannelId",
+    ]) {
       expect(grant).not.toHaveProperty(field);
     }
+    expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
+    expect(buildGrant()).not.toHaveProperty("progressCardVisibleInChat");
+    expect(
+      buildGrant({ messageProvider: "whatsapp", progressCardVisibleInChat: false })
+        .progressCardVisibleInChat,
+    ).toBe(false);
   });
 });

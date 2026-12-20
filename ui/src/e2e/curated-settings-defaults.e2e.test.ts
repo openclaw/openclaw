@@ -213,6 +213,7 @@ suite.define(() => {
       expect(await page.getByText("Defaults saved.", { exact: true }).count()).toBe(0);
 
       expect((await page.reload())?.status()).toBe(200);
+      await page.locator("[data-models-more-settings]").click();
       const reloadedThinkingRow = settingsRow(page, "Effort");
       const reloadedFastModeRow = settingsRow(page, "Speed");
       await expectDefaultInfo(reloadedThinkingRow, thinkingDefaultExplanation);

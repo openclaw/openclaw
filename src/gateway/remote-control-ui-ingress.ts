@@ -28,7 +28,7 @@ import { openclawIdSubjectRolePolicy } from "./openclaw-id/tunnel-principal.js";
 import { resolveGatewayOperatorAccessAuthority } from "./operator-access-policy.js";
 import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { isOperatorScope } from "./operator-scopes.js";
 import { resolveRemoteControlUiHttpRoute } from "./remote-control-ui-http-routing.js";
 import type { GatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
@@ -51,6 +51,7 @@ const requestHeaders = new Set([
   "accept-language",
   "accept-encoding",
   "authorization",
+  "x-openclaw-gateway-authorization",
   "content-type",
   "range",
   "if-range",
@@ -64,6 +65,8 @@ const requestHeaders = new Set([
   "service-worker",
 ]);
 const responseHeaders = new Set([
+  "x-openclaw-gateway-authorization-accepted",
+  "x-openclaw-gateway-authorization-rejected",
   "content-type",
   "content-length",
   "content-encoding",
@@ -141,7 +144,6 @@ function prepareRequestHeaders(input: GatewayControlUiIngressRequestV1["headers"
       }
     }
   }
-  // Host is presentation only. Provenance and exact Origin admission remain core-owned.
   headers.push(["host", new URL(origin).host]);
   return headers;
 }
@@ -180,7 +182,6 @@ function validatePrincipalOptions(options: GatewayIngressPrincipalOptionsV1) {
   return Object.freeze([...new Set(options.operatorScopeCeiling)]);
 }
 
-/** Only service admission supplies this factory; plugins never choose a listener or socket target. */
 export function createGatewayControlUiIngressFactory(params: {
   pluginId: string;
   signal: AbortSignal;
@@ -259,7 +260,7 @@ export function createGatewayControlUiIngressFactory(params: {
             ? error
             : new GatewayControlUiIngressError(
                 "forbidden",
-                "Remote ingress principal authority changed; reopen the binding under current authority.",
+                "Remote ingress principal binding changed. Reopen the binding and try again.",
               );
         invalidated.abort(denial);
         prepared.release();
@@ -335,6 +336,9 @@ export function createGatewayControlUiIngressFactory(params: {
             const display = projectUserProfileDisplay(row);
             return {
               bindingId,
+              pluginId,
+              audienceId: options.audienceId,
+              principal,
               ...(principal.kind === "delegated-person" ? { admission: principal.admission } : {}),
               ...(admission ? { openclawIdPrincipal: admission.principal } : {}),
               ...(recoverySource ? { recoverySource } : {}),
@@ -380,9 +384,6 @@ export function createGatewayControlUiIngressFactory(params: {
     const principalSignal = authority.signal;
     const resolvePrincipal = () => authority.resolve();
     const assertPrincipalCurrent = authority.assertCurrent;
-    const closeBinding = async () => {
-      authority.close();
-    };
     const requestPrincipal = async <T>(
       method: string,
       requestParams: Record<string, unknown>,
@@ -403,7 +404,6 @@ export function createGatewayControlUiIngressFactory(params: {
         : principalSignal;
       const assertRequestCurrent = () => {
         requestSignal.throwIfAborted();
-        principalSnapshot.assertCurrent();
         if (host.resolveGatewayContext?.() !== context) {
           throw new GatewayControlUiIngressError("closed", "Gateway request owner was replaced.");
         }
@@ -433,7 +433,7 @@ export function createGatewayControlUiIngressFactory(params: {
         preparedSessionProfile: principalSnapshot.preparedSessionProfile,
         internal,
       };
-      const captured = await captureGatewayOperatorRunAuthority({
+      const captured = await prepareGatewayOperatorRunAuthority({
         client,
         context,
         hasCurrentClientAuthority,
@@ -670,7 +670,7 @@ export function createGatewayControlUiIngressFactory(params: {
     const binding: GatewayIngressPrincipalBindingV1 = {
       request: requestPrincipal,
       openControlUi,
-      close: closeBinding,
+      close: async () => authority.close(),
     };
     try {
       host.admissionSignal.throwIfAborted();

@@ -1,10 +1,9 @@
-import { tmpdir } from "node:os";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-worker.js";
 import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
 
-// Core activation/finalization has six serial stages; plugins add per-install work.
 const FINALIZE_PROCESS_STEP_BUDGET_MULTIPLIER = 6;
 
 export async function resolveUpdateFinalizationTimeoutMs(
@@ -26,7 +25,7 @@ export async function resolveUpdateFinalizationTimeoutMs(
     await readUpdateStateDatabaseSizes([...files], {
       nodeRunner: options.nodeRunner ?? process.execPath,
       sourceEnv: env,
-      stagingRoot: tmpdir(),
+      stagingRoot: resolvePrivateSqliteSnapshotStagingRoot(env),
       timeoutMs: perStepTimeoutMs,
     }),
   );

@@ -2,6 +2,7 @@ import type {
   RealtimeVoiceBridge,
   RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice";
+import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { onTestFinished, vi } from "vitest";
 import type { CallManager } from "../manager.js";
 import { createVoiceCallBaseConfig } from "../test-fixtures.js";
@@ -78,21 +79,22 @@ export function makeHandler(params: {
   createBridge: RealtimeVoiceProviderPlugin["createBridge"];
   endCall?: CallManager["endCall"];
   idleHangupMs?: number;
+  interruptResponseOnInputAudio?: boolean;
   nativeConsult?: boolean;
+  capabilities?: Partial<InternalRealtimeVoiceProviderCapabilities>;
 }) {
   const config = {
     ...createRealtimeConfig(),
     ...(params.idleHangupMs ? { idleHangupMs: params.idleHangupMs } : {}),
   };
-  const provider = makeRealtimeProvider(params.createBridge, {
-    capabilities: {
-      transports: ["gateway-relay"],
-      inputAudioFormats: [{ encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 }],
-      outputAudioFormats: [{ encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 }],
-      supportsBargeIn: true,
-      ...(params.nativeConsult ? { handlesAgentConsult: true, supportsToolCalls: false } : {}),
-    },
-  });
+  const capabilities: InternalRealtimeVoiceProviderCapabilities = {
+    transports: ["gateway-relay"],
+    inputAudioFormats: [{ encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 }],
+    outputAudioFormats: [{ encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 }],
+    supportsBargeIn: true,
+    ...(params.nativeConsult ? { handlesAgentConsult: true, supportsToolCalls: false } : {}),
+  };
+  const provider = makeRealtimeProvider(params.createBridge, { capabilities });
   const processEvent = vi.fn(async () => ({ kind: "processed" }));
   const endCall = params.endCall ?? vi.fn(async () => ({ success: true }));
   const manager = {
@@ -106,8 +108,11 @@ export function makeHandler(params: {
     agentId: "main",
     instructions: config.instructions,
     provider,
-    providerConfig: { apiKey: "test-key" },
-    capabilities: provider.capabilities,
+    providerConfig: {
+      apiKey: "test-key",
+      interruptResponseOnInputAudio: params.interruptResponseOnInputAudio,
+    },
+    capabilities: { ...capabilities, ...params.capabilities },
   }));
   handler.setPublicUrl("https://public.example/voice/webhook");
   return { handler, manager, processEvent, endCall };

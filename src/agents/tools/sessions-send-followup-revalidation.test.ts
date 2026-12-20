@@ -1,12 +1,13 @@
 import { expect, it, vi } from "vitest";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
-import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { retainSessionEntryWorkerPublication } from "../../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
 import * as runs from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
@@ -16,6 +17,8 @@ import {
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
 import {
@@ -34,9 +37,10 @@ it.each([
   "revision",
   "policy",
   "revoked",
+  "child writer handoff",
   "unchanged while blocked",
   "revision while blocked",
-] as const)("readmits a retained requester completion after %s", async (change) => {
+] as const)("revalidates a retained requester completion after %s", async (change) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const cfg = { commands: { ownerAllowFrom: ["telegram:synthetic-owner"] } };
     setRuntimeConfigSnapshot(cfg);
@@ -58,21 +62,16 @@ it.each([
       profileName: "synthetic-requester-retry",
       scopes: ["operator.admin"],
     });
-    const source = await captureGatewayOperatorRunAuthority({ client, context });
-    expect(source).toBeDefined();
-    client.internal = { operatorRunAuthority: source!.authority };
-    const ownerCurrent = () =>
-      isConfiguredCommandOwner(getRuntimeConfig(), {
-        channel: "telegram",
-        senderId: "synthetic-owner",
-      });
+    const source = await prepareGatewayOperatorRunAuthority({ client, context });
+    if (!source) {
+      throw new Error("Requester completion requires admitted operator authority");
+    }
+    client.internal = { operatorRunAuthority: source.authority };
     const capability = createCronCreatorAuthorityCapability(
       "parent",
       { kind: "unknown" },
-      { source: "channel-owner", isCurrent: ownerCurrent },
+      { source: "channel-owner" },
       () => true,
-      undefined,
-      { senderId: "synthetic-owner", channel: "telegram", isCurrent: ownerCurrent },
     )!;
     const { operationalRunInstance } = createTestAdmittedRunContext("parent");
     const approvalAuthority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
@@ -97,7 +96,11 @@ it.each([
               sessionKey: requesterSessionKey,
               operationalRunInstance,
               approvalAuthority,
-              receiptAuthority: () => runs.validateAgentRunDelegatedAuthority(approvalAuthority),
+              receiptAuthority: () => {
+                if (!runs.validateAgentRunDelegatedAuthority(approvalAuthority)) {
+                  throw new Error("agent tool caller authority is no longer active");
+                }
+              },
             },
             () =>
               runWithCronCreatorAuthorityCapability(capability, () =>
@@ -119,8 +122,45 @@ it.each([
       if (change === "revision" || change === "revision while blocked") {
         await replaceSessionEntry(
           { agentId: "main", sessionKey: requesterSessionKey },
-          { ...requester, lifecycleRevision: "after" },
+          { ...requester, updatedAt: 2, label: "Progress after retaining completion" },
         );
+      } else if (change === "child writer handoff") {
+        const sharing = await prepareSessionMutationFacts({
+          cfg,
+          agentId: "main",
+          sessionKey: targetSessionKey,
+        });
+        using _ = { [Symbol.dispose]: sharing.release };
+        const child = sharing.readCurrent(cfg).target.entry!;
+        const database = openOpenClawAgentDatabase({ agentId: "main" });
+        const { identity } = readOpenClawAgentDatabaseIdentity(database);
+        if (typeof identity !== "string") {
+          throw new Error("Expected a file-backed child session");
+        }
+        const publication = retainSessionEntryWorkerPublication({
+          agentId: "main",
+          storePath: database.path,
+          databaseIdentity: identity,
+        });
+        try {
+          publication.begin(
+            [targetSessionKey],
+            [],
+            [],
+            [targetSessionKey],
+            undefined,
+            new Map([
+              [
+                targetSessionKey,
+                { ...child, activeWriterRunId: "child-followup", lifecycleRunId: "child-followup" },
+              ],
+            ]),
+          );
+          expect(() => sharing.readCurrent(cfg)).toThrow("Session access facts are unavailable");
+          expect(() => request!.custody.assertCurrent()).not.toThrow();
+        } finally {
+          publication.settle(undefined, false);
+        }
       } else if (change === "policy") {
         setRuntimeConfigSnapshot({
           ...cfg,
@@ -210,10 +250,6 @@ it.each([
           testing.setDepsForTest();
           vi.useRealTimers();
         }
-      } else if (change === "revoked") {
-        await expect(attempt()).rejects.toThrow(
-          "Requester followup authority is no longer current",
-        );
       } else {
         await expect(attempt()).resolves.toBe("accepted");
       }
@@ -222,7 +258,7 @@ it.each([
       request?.custody.release();
       runs.releaseAgentRunDelegatedAuthority(approvalAuthority);
       runs.clearAgentRunContext("parent");
-      source?.release();
+      source.release();
     }
   });
 });

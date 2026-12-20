@@ -604,9 +604,7 @@ describe("Reef delivered markers", () => {
     const stores = await openStores(reopen(), reefKeys(), {
       deliveredMaxEntries: 1,
     });
-    await stores.delivered.confirm("first"); // delivered namespace full
-    // Confirming into a full delivered namespace fails closed. No marker is
-    // retained, so the re-poll re-ingresses before retrying confirmation.
+    await stores.delivered.confirm("first");
     await expect(stores.delivered.confirm("second")).rejects.toMatchObject({
       code: "PLUGIN_STATE_LIMIT_EXCEEDED",
     });

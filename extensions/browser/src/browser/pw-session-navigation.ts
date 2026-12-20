@@ -23,16 +23,10 @@ import {
 } from "./pw-session-navigation-fence.js";
 import { pageCloseClosesConnection } from "./pw-session-page-target.js";
 
-/** Return true when an error is a browser navigation policy denial. */
 export function isPolicyDenyNavigationError(err: unknown): boolean {
   return err instanceof SsrFBlockedError || err instanceof InvalidBrowserNavigationUrlError;
 }
 
-// Mark a page (and its CDP target id when resolvable) as blocked so subsequent
-// OpenClaw operations short-circuit instead of re-running the SSRF check on a
-// page we have already proven is non-compliant. This is a pure bookkeeping
-// step; it does NOT close the tab. Read-only paths can call this safely on a
-// user-owned tab without losing the user's content.
 export async function quarantineBlockedNavigationTarget(opts: {
   cdpUrl: string;
   page: Page;
@@ -47,12 +41,6 @@ export async function quarantineBlockedNavigationTarget(opts: {
   }
 }
 
-// Quarantine and close a tab that OpenClaw itself navigated to a blocked URL.
-// Only callers that own the navigation lifecycle (gotoPageWithNavigationGuard
-// and the navigate-style entry points that wrap it) may invoke this — closing
-// a tab is a destructive action that must not happen on user-owned tabs from
-// read-only operations like snapshot/screenshot/interactions.
-/** Quarantine and close a tab that OpenClaw navigated to a blocked URL. */
 export async function closeBlockedNavigationTarget(opts: {
   cdpUrl: string;
   page: Page;
@@ -69,9 +57,6 @@ export async function closeBlockedNavigationTarget(opts: {
   }
 }
 
-// On policy denial: quarantines and rethrows (never closes).
-// Navigate-style callers catch the rethrow and close via closeBlockedNavigationTarget.
-/** Validate a completed page navigation and quarantine policy-denied targets. */
 export async function assertPageNavigationCompletedSafely(
   opts: {
     cdpUrl: string;
@@ -122,12 +107,10 @@ async function resumeRouteSafely(route: Route, method: "continue" | "fallback"):
 
 const sourcePreservedPolicyDenials = new WeakSet<object>();
 
-/** Return true when policy denial left the selected page on its source document. */
 export function wasBrowserNavigationSourcePreservedAfterPolicyDenial(err: unknown): boolean {
   return typeof err === "object" && err !== null && sourcePreservedPolicyDenials.has(err);
 }
 
-/** Run one selected-page action while guarding document requests. */
 export async function withPageNavigationRequestGuard<T>(
   opts: {
     action: (baselineUrl: string) => Promise<T>;
@@ -180,9 +163,7 @@ export async function withPageNavigationRequestGuard<T>(
   ) => {
     try {
       opts.onPolicyDenied?.(event);
-    } catch {
-      // Notification only exposes state already owned by this guard.
-    }
+    } catch {}
   };
   const updateSourcePreservation = (notify = true) => {
     if (typeof firstGuardError !== "object" || firstGuardError === null) {
@@ -228,15 +209,12 @@ export async function withPageNavigationRequestGuard<T>(
       deniedDocumentCount += 1;
       pendingDeniedDocumentCount += 1;
       try {
-        // CDP cancellation with the operation-owned preservation reason stops
-        // the navigation while Chromium keeps the selected source document.
         await route.preserve();
         pendingDeniedDocumentCount -= 1;
         updateSourcePreservation();
         return;
       } catch {
         pendingDeniedDocumentCount -= 1;
-        // Abort still stops the document load, but the source may no longer be usable.
       }
     }
     if (preserveDocument) {
@@ -255,9 +233,7 @@ export async function withPageNavigationRequestGuard<T>(
       });
       try {
         opts.onPolicyCheckStarted?.(policyCheck);
-      } catch {
-        // Observation cannot change the policy decision owned by this guard.
-      }
+      } catch {}
       try {
         await policyCheck;
       } catch (err) {
@@ -309,8 +285,6 @@ export async function withPageNavigationRequestGuard<T>(
     });
     const latestUrl = opts.page.url();
     if (latestUrl !== baselineUrl) {
-      // Document interception is already installed, so any later document request remains
-      // intercepted. Revalidate the one URL that could commit during preflight.
       await assertBrowserNavigationResultAllowed({
         url: latestUrl,
         ...navigationPolicy,
@@ -324,8 +298,6 @@ export async function withPageNavigationRequestGuard<T>(
     actionFailed = true;
     actionError = err;
     if (isPolicyDenyNavigationError(err)) {
-      // Preflight/postflight policy errors describe committed or otherwise
-      // unpreserved state. Notify before cleanup can stall on active routes.
       recordGuardError(err);
       notifyPolicyDeniedDetected();
       unpreservedDocumentCount += 1;
@@ -333,22 +305,15 @@ export async function withPageNavigationRequestGuard<T>(
     }
   }
 
-  // Drain callbacks before releasing the single document interception owner.
   while (inFlight.size > 0) {
     await Promise.allSettled(inFlight);
   }
-  // Successful committed responses may keep loading after ownership retires.
-  // Only failed/cancelled actions need page-wide cancellation; uncommitted
-  // redirect chains still drain under the fence before successful cleanup.
   const authorityCleanupError = await removeAuthorityFence?.({
     stopLoading: actionFailed || hasGuardError || opts.signal?.aborted,
   });
   const cleanupError = authorityCleanupError;
 
-  // Request-policy denial wins over locator/action/cleanup errors. Only successful
-  // preservation cancellations prove every denied document kept its source.
   if (hasGuardError) {
-    // Failed fulfillments and action-policy failures already mark the source unpreserved.
     updateSourcePreservation(false);
     throw toErrorObject(firstGuardError, "Non-Error thrown");
   }
@@ -361,7 +326,6 @@ export async function withPageNavigationRequestGuard<T>(
   return result as T;
 }
 
-/** Navigate a page while guarding requested URL and redirect chain. */
 export async function gotoPageWithNavigationGuard(
   opts: {
     cdpUrl: string;
@@ -426,7 +390,6 @@ export async function gotoPageWithNavigationGuard(
       },
       handler,
     );
-    // Synchronous authority must not yield between its final fence and navigation.
     const assertion = opts.assertPageCurrent?.();
     if (assertion) {
       await assertion;
@@ -450,8 +413,6 @@ export async function gotoPageWithNavigationGuard(
     }
     throw toErrorObject(blockedError, "Non-Error thrown");
   }
-  // A live-page cleanup failure is observable, but the original navigation
-  // error owns the result and must not lose its precedence.
   if (navigationFailed) {
     throw navigationError;
   }

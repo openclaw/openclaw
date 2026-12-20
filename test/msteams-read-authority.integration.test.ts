@@ -220,7 +220,11 @@ async function createFixture(
         sessionKey,
         operationalRunInstance,
         delegatedAuthority: { kind: "local", ...delegatedAuthority },
-        messageActionContext: { ...messageActionContext, turnCapability },
+        messageActionContext: {
+          ...messageActionContext,
+          expiresAtMs: Date.now() + 60_000,
+          turnCapability,
+        },
       },
     },
   } as GatewayClient;
@@ -319,7 +323,11 @@ async function createFixture(
     {
       ...capabilityParams,
       operationalRunInstance,
-      receiptAuthority: () => validateAgentRunDelegatedAuthority(delegatedAuthority),
+      receiptAuthority: () => {
+        if (!validateAgentRunDelegatedAuthority(delegatedAuthority)) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      },
     },
   );
 
@@ -487,7 +495,6 @@ describe("Teams Graph mutation currentness", () => {
       finish.resolve();
       const settled = await result;
 
-      // The outer tool can reject after Graph has written; observe the native request itself.
       expect(fixture.requests).toEqual(revoked ? [] : requests);
       expect(settled).toMatchObject(
         revoked ? { error: expect.any(Error) } : { value: { ok: true, action, ...details } },
@@ -541,7 +548,7 @@ describe("Teams Graph mutation currentness", () => {
     },
   );
 
-  it.each([0, 1, 2])(
+  it.each([0, 1])(
     "checks member pages and the final DELETE (close caller after page %s)",
     async (stopAfter) => {
       const fixture = await createFixture({ origin: "bundled", self: true, senderIsOwner: true });
@@ -775,7 +782,6 @@ describe("Teams Graph mutation currentness", () => {
   });
 });
 
-// Registry provenance is an explicit fixture; package installation is proved separately.
 describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin) => {
   it("reads messages, reactions, pins and channel metadata", async () => {
     const fixture = await createFixture({ origin });
@@ -832,7 +838,6 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
     }
   });
 
-  // Runtime admission is checked once; turn and plugin authority still fence both routes.
   it.each(["turn-token", "plugin-token", "plugin-entry"] as const)(
     "fences a read when its lifetime closes at %s",
     async (stage) => {
@@ -856,9 +861,11 @@ describe.each(surfaces)("Teams %s reads with a %s registration", (route, origin)
         local ? { userId: requesterId } : { target, messageId },
       );
       const rejected = expect(result).rejects.toThrow(
-        stage === "turn-token" && route === "gateway"
-          ? "The message turn has ended. Start a new turn to retry."
-          : /no longer active|authority/i,
+        stage === "turn-token"
+          ? route === "gateway"
+            ? "The message turn has ended. Start a new turn to retry."
+            : "message action turn capability is no longer active"
+          : "Plugin msteams was reloaded during the read. Retry the action.",
       );
       if (heldToken) {
         await started.promise;

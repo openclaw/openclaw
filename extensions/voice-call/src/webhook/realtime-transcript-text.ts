@@ -1,13 +1,5 @@
-import { readRealtimeVoiceConsultQuestion } from "openclaw/plugin-sdk/realtime-voice";
-import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import {
-  asOptionalRecord,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
-const CONSULT_TRANSCRIPT_SETTLE_MS = 350;
-const CONSULT_TRANSCRIPT_SETTLE_MAX_MS = 1_000;
 const MAX_PARTIAL_USER_TRANSCRIPT_CHARS = 1_200;
 
 export function limitPartialUserTranscript(text: string): string {
@@ -51,7 +43,6 @@ export function appendTranscriptText(base: string | undefined, fragment: string)
   }
   const overlap = findTextOverlap(currentLower, nextLower);
   if (overlap >= 6 || (overlap >= 3 && next.length <= 12)) {
-    // Lowercasing may expand code points; slice only at an original code point boundary.
     let originalOffset = 0;
     let foldedOffset = 0;
     for (const character of next) {
@@ -87,8 +78,6 @@ export function resolveFinalTranscriptText(params: {
   const compactFinal = compact(final);
   const compactRaw = compact(rawPartial);
   const compactPartial = compact(partial);
-  // A bounded partial buffer may only retain the end of a long complete final.
-  // In that case the provider's final is authoritative; appending would duplicate the suffix.
   if (compactFinal.startsWith(compactPartial) || compactFinal.endsWith(compactPartial)) {
     return final;
   }
@@ -99,98 +88,4 @@ export function resolveFinalTranscriptText(params: {
     return appendTranscriptText(partial, params.final);
   }
   return normalizeTranscriptText(`${rawPartial}${params.final}`);
-}
-
-type UserTranscript = { text: string; raw?: string; updatedAt?: number };
-export type TranscriptSnapshot = { buffer: UserTranscript | undefined; text: string | undefined };
-export type NativeConsultTranscript = () => TranscriptSnapshot;
-
-export type UserTranscriptState = {
-  partial?: UserTranscript;
-  recentFinal?: UserTranscript;
-  recentFinalTimer?: ReturnType<typeof setTimeout>;
-};
-
-export function captureNativeConsultTranscript(
-  state: UserTranscriptState,
-): NativeConsultTranscript {
-  // Keep the current utterance, including its remaining incremental ASR text.
-  const buffer = state.partial ?? state.recentFinal;
-  return () => ({ buffer, text: buffer?.text });
-}
-
-export function clearRecentFinalUserTranscript(state: UserTranscriptState): void {
-  clearTimeout(state.recentFinalTimer);
-  state.recentFinalTimer = undefined;
-  state.recentFinal = undefined;
-}
-
-export function consumeUserTranscript(
-  state: UserTranscriptState,
-  consumed: TranscriptSnapshot | undefined,
-): void {
-  const buffer = consumed?.buffer;
-  const text = consumed?.text?.trim();
-  if (
-    !buffer ||
-    !text ||
-    (buffer !== state.partial && buffer !== state.recentFinal) ||
-    !buffer.text.toLowerCase().startsWith(text.toLowerCase())
-  ) {
-    return;
-  }
-  const remaining = buffer.text.slice(text.length).trimStart();
-  if (remaining) {
-    buffer.text = remaining;
-    buffer.raw = remaining;
-  } else if (buffer === state.partial) {
-    state.partial = undefined;
-  } else {
-    clearRecentFinalUserTranscript(state);
-  }
-}
-
-export function withFallbackConsultQuestion(args: unknown, fallback: string | undefined): unknown {
-  const providerQuestion = readRealtimeVoiceConsultQuestion(args);
-  const question = fallback?.trim();
-  if (providerQuestion) {
-    if (
-      question &&
-      providerQuestion.length <= 40 &&
-      question.length >= providerQuestion.length + 8
-    ) {
-      const record = asOptionalRecord(args);
-      const context = normalizeOptionalString(record?.context);
-      const fallbackContext = `Realtime provider supplied a shorter consult question: ${providerQuestion}`;
-      return {
-        ...record,
-        question,
-        context: context ? `${context}\n\n${fallbackContext}` : fallbackContext,
-      };
-    }
-    return args;
-  }
-  if (!question) {
-    return args;
-  }
-  return { ...asOptionalRecord(args), question };
-}
-
-export async function waitForConsultTranscriptSettle(
-  owner: UserTranscriptState,
-  startedAt: number,
-): Promise<void> {
-  const deadline = startedAt + CONSULT_TRANSCRIPT_SETTLE_MAX_MS;
-  while (true) {
-    const updatedAt = owner.partial?.updatedAt;
-    if (!updatedAt) {
-      return;
-    }
-    const now = Date.now();
-    const quietFor = now - updatedAt;
-    if (quietFor >= CONSULT_TRANSCRIPT_SETTLE_MS || now >= deadline) {
-      return;
-    }
-    await sleep(Math.min(CONSULT_TRANSCRIPT_SETTLE_MS - quietFor, deadline - now));
-  }
 }

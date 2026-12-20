@@ -70,9 +70,7 @@ export class SkillBinsCache {
       const bins = Array.isArray(res?.bins) ? res.bins.map((bin) => String(bin)) : [];
       this.bins = await resolveSkillBinTrustEntries(bins, this.pathEnv);
       this.lastRefresh = Date.now();
-    } catch {
-      // Keep the previous inventory until the next refresh, including an empty first load.
-    }
+    } catch {}
   }
 }
 

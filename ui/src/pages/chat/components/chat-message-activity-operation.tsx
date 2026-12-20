@@ -17,8 +17,12 @@ import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
+import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
-import { resolveToolOperationLabel } from "./chat-tool-row-presentation.ts";
+import {
+  formatSessionLaunchLimit,
+  SESSION_LAUNCH_LIMIT_STYLE,
+} from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
@@ -65,11 +69,12 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
   );
 }
 
-/** A recorded outcome can survive without its raw call in the loaded history page. */
 export function PreparedActivityRow(props: {
   activity: AgentActivityItem;
   options: Pick<ActivityOperationProps["options"], "pluginToolIcons">;
 }) {
+  const operationCopy = createToolOperationCopy();
+  const isDeliveryReport = () => props.activity.kind === "subagent-delivery";
   const detail = () =>
     props.activity.error || props.activity.summary || props.activity.progressText;
   return (
@@ -78,9 +83,11 @@ export function PreparedActivityRow(props: {
         <span class="chat-tool-msg-summary__icon" aria-hidden="true">
           <ChatToolIcon
             name={
-              props.activity.commandBearing
-                ? "squareTerminal"
-                : resolveToolDisplayIcon(props.activity.name ?? "")
+              isDeliveryReport()
+                ? "bot"
+                : props.activity.commandBearing
+                  ? "squareTerminal"
+                  : resolveToolDisplayIcon(props.activity.name ?? "")
             }
             tool={{
               toolName: props.activity.name ?? "",
@@ -91,29 +98,43 @@ export function PreparedActivityRow(props: {
         </span>
         <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__title">
-            {props.activity.title || resolveToolDisplayIdentity(props.activity.name ?? "").label}
+            {isDeliveryReport()
+              ? t("chat.toolCards.subagentResult")
+              : (operationCopy.preparedAutomationLabel(props.activity.name, props.activity.title) ??
+                (props.activity.title ||
+                  resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
         </span>
-        <span
-          class={{
-            "chat-tool-failure": props.activity.status === "failed",
-            "chat-tool-skipped": props.activity.status === "skipped",
-            muted: props.activity.status !== "failed" && props.activity.status !== "skipped",
-          }}
-        >
-          {t(`chat.toolCards.${!props.activity.status ? "outcomeUnknown" : props.activity.status}`)}
-        </span>
+        <Show when={!isDeliveryReport() && props.activity.kind !== "helper-update"}>
+          <span
+            class={{
+              "chat-tool-failure": props.activity.status === "failed",
+              "chat-tool-skipped": props.activity.status === "skipped",
+              muted: props.activity.status !== "failed" && props.activity.status !== "skipped",
+            }}
+          >
+            {t(
+              `chat.toolCards.${!props.activity.status ? "outcomeUnknown" : props.activity.status}`,
+            )}
+          </span>
+        </Show>
       </div>
-      <Show when={detail()}>{(text) => <div class="chat-tool-msg-body">{text()}</div>}</Show>
+      <Show when={detail()}>
+        {(text) => (
+          <div class={isDeliveryReport() ? "chat-tool-card__block-content" : "chat-tool-msg-body"}>
+            {text()}
+          </div>
+        )}
+      </Show>
     </div>
   );
 }
 
-/** Adjacent historical events share a line; its first call retains disclosure ownership. */
 export function LifecycleOperations(props: {
   operations: ActivityOperationProps[];
   kind: "launch" | "stop";
 }) {
+  const operationCopy = createToolOperationCopy();
   const first = () => props.operations[0]!;
   const context = () => first().contexts.get(first().group.card)!;
   const disclosureId = () => `lifecycle:${context().disclosureId}`;
@@ -135,13 +156,18 @@ export function LifecycleOperations(props: {
             ? launch?.label
             : addressedSession(card, subagents?.subagentSessions, subagents?.recordedStopNames)
                 ?.name,
-        // A stop receipt names the stopped child's session, so its name opens it too.
         key:
           props.kind === "launch" ? launch?.childKey : readSubagentCancellation(card)?.sessionKey,
         open: (child?.session?.listed && subagents?.onOpenSubagent) || subagents?.onOpenSession,
       };
     });
   const firstOutcome = () => resolveToolCardOutcome(first().group.card, first().options.runActive);
+  const firstLaunch = createMemo(() =>
+    props.kind === "launch"
+      ? resolveSessionLaunchPresentation(first().group.card, firstOutcome())
+      : null,
+  );
+  const limitMessage = () => formatSessionLaunchLimit(firstLaunch());
   const running = () =>
     props.operations.some(
       (operation) =>
@@ -157,10 +183,7 @@ export function LifecycleOperations(props: {
       );
     }
     return props.kind === "launch"
-      ? t(
-          "chat.toolCards.launch.subagent." +
-            resolveSessionLaunchPresentation(card, firstOutcome())!.phase,
-        )
+      ? t("chat.toolCards.launch.subagent." + firstLaunch()!.phase)
       : t(
           "chat.toolCards." +
             (readSubagentCancellation(card)?.stopped ? "stoppedSubagent" : "stopSubagent"),
@@ -179,7 +202,7 @@ export function LifecycleOperations(props: {
     const card = first().group.card;
     const confirmed =
       props.kind === "launch"
-        ? resolveSessionLaunchPresentation(card, firstOutcome())?.phase === "succeeded"
+        ? firstLaunch()?.phase === "succeeded"
         : readSubagentCancellation(card)?.stopped;
     return confirmed
       ? t(
@@ -198,10 +221,11 @@ export function LifecycleOperations(props: {
     }
     return new Intl.ListFormat(getLocale(), { type: "conjunction" }).formatToParts(names);
   };
+  const plainLabel = () => limitMessage() ?? unnamedLabel();
   const label = () =>
-    unnamedLabel() ??
+    plainLabel() ??
     (props.operations.length === 1
-      ? resolveToolOperationLabel(
+      ? operationCopy.label(
           first().group.card,
           firstOutcome(),
           addressedSession(
@@ -235,12 +259,19 @@ export function LifecycleOperations(props: {
         </Show>
         <span class="chat-tool-disclosure__content">
           <Show
-            when={!unnamedLabel()}
-            fallback={<span class="chat-tool-row__title">{unnamedLabel()}</span>}
+            when={!plainLabel()}
+            fallback={
+              <span
+                class={firstLaunch()?.capacity ? undefined : "chat-tool-row__title"}
+                style={firstLaunch()?.capacity ? SESSION_LAUNCH_LIMIT_STYLE : undefined}
+              >
+                {plainLabel()}
+              </span>
+            }
           >
-            <span class="chat-tool-row__title">
+            <>
               <span class="chat-tool-row__verb">{verb()}</span>{" "}
-              <span class="chat-tool-row__subagent-name">
+              <span class="chat-tool-row__title chat-tool-row__subagent-name">
                 <For each={parts()} keyed={(part) => part.type + part.value}>
                   {(part) => (
                     <Show when={part().type === "element"} fallback={part().value}>
@@ -256,15 +287,18 @@ export function LifecycleOperations(props: {
                             entries()[Number(part().value)]?.open
                           }
                           fallback={
-                            <SubagentName
-                              name={entries()[Number(part().value)]?.name ?? ""}
-                              sessionKey={entries()[Number(part().value)]?.key}
-                            />
+                            <span class="chat-tool-msg-summary__label">
+                              <SubagentName
+                                name={entries()[Number(part().value)]?.name ?? ""}
+                                sessionKey={entries()[Number(part().value)]?.key}
+                              />
+                            </span>
                           }
                         >
                           <button
                             type="button"
                             class="chat-tool-row__subagent-link"
+                            title={entries()[Number(part().value)]?.name}
                             onClick={() => {
                               const entry = entries()[Number(part().value)]!;
                               entry.open?.(entry.key!);
@@ -281,7 +315,7 @@ export function LifecycleOperations(props: {
                   )}
                 </For>
               </span>
-            </span>
+            </>
           </Show>
         </span>
         <Show when={operationRunInterrupted(first()) && firstOutcome() === "unrecorded"}>

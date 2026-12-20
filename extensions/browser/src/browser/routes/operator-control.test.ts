@@ -29,7 +29,6 @@ function createDispatcher(cdpUrl: string, aliasCdpUrl?: string) {
   return createBrowserRouteDispatcher(createContext(cdpUrl, aliasCdpUrl));
 }
 
-/** A Control UI connection as `browser.request` presents it to the routes. */
 function operatorConnection(connId: string) {
   const connection = new AbortController();
   return {
@@ -40,10 +39,8 @@ function operatorConnection(connId: string) {
 
 describe("browser operator control", () => {
   it("refuses other input while an operator holds control and resumes when they disconnect", async () => {
-    // Refusal happens before any browser work, so an unreachable browser is enough here.
     const dispatcher = createDispatcher("http://127.0.0.1:9");
     const operator = operatorConnection("control-ui");
-    // An unknown action kind fails validation right after admission, without browser work.
     const admittedInput = { kind: "not-an-action" };
     const notAdmitted = { status: 409, body: { error: PAUSED } };
 
@@ -102,7 +99,6 @@ describe("browser operator control", () => {
     await dispatcher.dispatch({ method: "POST", path: "/control", requester: operator.requester });
 
     await vi.advanceTimersByTimeAsync(4 * 60_000);
-    // Input the panel marks as deliberate restarts the idle window.
     await dispatcher.dispatch({
       method: "POST",
       path: "/act",
@@ -112,7 +108,6 @@ describe("browser operator control", () => {
     });
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     await expect(status()).resolves.toMatchObject({ controlled: true });
-    // Automatic panel requests (page-metrics reads, viewport fits) are not someone using the page.
     for (const kind of ["evaluate", "resize"]) {
       await dispatcher.dispatch({
         method: "POST",
@@ -150,7 +145,6 @@ describe("browser operator control", () => {
     });
     expect(viaAlias).toEqual({ status: 409, body: { error: PAUSED } });
 
-    // A profile on a different browser is not held.
     const other = createDispatcher("http://127.0.0.1:9", "http://127.0.0.1:10");
     await other.dispatch({
       method: "POST",
@@ -171,7 +165,6 @@ describe("browser operator control", () => {
     const dispatcher = createDispatcher("http://127.0.0.1:9");
     const taken = await dispatcher.dispatch({ method: "POST", path: "/control" });
     expect(taken.status).toBe(400);
-    // A node-routed panel request reaches the routes without a Control UI connection.
     await expect(dispatcher.dispatch({ method: "GET", path: "/control" })).resolves.toMatchObject({
       body: { available: false, controlled: false },
     });

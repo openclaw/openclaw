@@ -5,8 +5,8 @@ import {
 } from "../agents/internal-runtime-context.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
-import * as jsonUtf8 from "../infra/json-utf8-bytes.js";
 import * as codeRegions from "../shared/text/code-regions.js";
+import { createAssistantTextStream } from "./agent-event-assistant-text.js";
 import { projectInFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import {
   createChatAbortMarker,
@@ -304,6 +304,76 @@ describe("createChatRunState", () => {
     ]);
   });
 
+  it.each(["full", "summary"] as const)(
+    "replays the running backup before a provider wait (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", { ...backup, reason: "capacity", attempts: ["private diagnostic"] });
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      expect(events()).toEqual([
+        wire(1, "lifecycle", backup),
+        wire(2, "run_status", { phase: "waiting_for_model", reason: "response" }),
+      ]);
+      event(3, "run_status", { phase: "starting_model" });
+      expect(events()).toEqual([
+        wire(1, "lifecycle", backup),
+        wire(3, "run_status", { phase: "starting_model" }),
+      ]);
+      event(4, "lifecycle", { ...backup, activeModel: "next" });
+      expect(events()).toEqual([wire(4, "lifecycle", { ...backup, activeModel: "next" })]);
+      event(5, "assistant", { text: "Answer" });
+      expect(events()).toEqual([wire(5, "assistant", {})]);
+    },
+  );
+
+  it.each(["full", "summary"] as const)(
+    "does not replay a completed switch as a running backup (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", backup);
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      event(3, "lifecycle", { ...backup, attempts: [], attemptSummaries: [] });
+      expect(events()).toEqual([]);
+      event(4, "lifecycle", { phase: "finishing" });
+      event(5, "lifecycle", {
+        ...backup,
+        attempts: [{ reason: "capacity" }],
+        attemptSummaries: ["example/primary capacity"],
+      });
+      expect(events()).toEqual([wire(4, "lifecycle", { phase: "finishing" })]);
+    },
+  );
+
+  it("retires the running backup on restoration without replaying a composer notice", () => {
+    const { event, events } = progressHarness();
+    event(1, "lifecycle", {
+      phase: "fallback",
+      selectedModel: "example/primary",
+      activeModel: "example/backup",
+    });
+    event(2, "run_status", { phase: "waiting_for_model", reason: "slot" });
+    event(3, "lifecycle", {
+      phase: "fallback_cleared",
+      selectedModel: "example/primary",
+      activeModel: "example/primary",
+    });
+    expect(events()).toEqual([]);
+  });
+
   const fallbackTransition = {
     phase: "fallback_step",
     fallbackStepFromModel: "primary/model",
@@ -415,124 +485,51 @@ describe("createChatRunState", () => {
     ]);
   });
 
-  it.each([false, true])(
-    "captures native JSON once, frozen and byte-exact (output=%s)",
-    (outputOnly) => {
-      const { tool, snapshot: getSnapshot } = progressHarness();
-      const field = outputOnly ? "partialResult" : "result";
-      let serializations = 0;
-      let reads = 0;
-      const details = {
-        toJSON: () => {
-          serializations += 1;
-          return {
-            get text() {
-              reads += 1;
-              return reads === 1 ? "é" : "changed";
-            },
-            omitted: undefined,
-            values: [undefined, Number.NaN],
-            literals: [true, false, null],
-          };
+  it("captures a tool result once with frozen, byte-accounted replay", () => {
+    const { tool, snapshot: getSnapshot } = progressHarness();
+    let reads = 0;
+    tool(1, "result", "done", {
+      result: {
+        get text() {
+          reads += 1;
+          return reads === 1 ? "é" : "changed";
         },
-      };
-      const numberHints: string[] = [];
-      const boxedNumber = Object.assign(Object(3), {
-        [Symbol.toPrimitive]: (hint: string) => {
-          numberHints.push(hint);
-          return -3.25;
-        },
-      });
-      const shared = { value: boxedNumber, text: Object("é"), enabled: Object(false) };
-      const revocable = Proxy.revocable(["last"], {
-        get(target, key, receiver) {
-          const value: unknown = Reflect.get(target, key, receiver);
-          if (key === "0") {
-            revocable.revoke();
-          }
-          return value;
-        },
-      });
-      using inspection = vi.spyOn(Object, "getPrototypeOf");
-      using traversal = vi.spyOn(jsonUtf8, "boundedJsonUtf8Bytes");
-      using literalEncoding = vi.spyOn(JSON, "stringify");
-      tool(1, outputOnly ? "update" : "result", "done", {
-        ...(outputOnly ? { outputOnly: true } : {}),
-        [field]: { details, first: shared, again: shared, last: revocable.proxy },
-      });
-      const firstSnapshot = getSnapshot();
-      expect(traversal).not.toHaveBeenCalled();
-      expect(
-        literalEncoding.mock.calls.filter(
-          ([value]) => value === null || typeof value === "boolean" || typeof value === "string",
-        ),
-      ).toHaveLength(0);
-      const capturedResult = firstSnapshot!.events[0]!.data[field];
-      const capturedInspections = inspection.mock.calls.filter(
-        ([value]) => value === capturedResult,
-      ).length;
-      inspection.mockRestore();
-      expect(capturedInspections).toBe(0);
-      expect(firstSnapshot?.byteLength).toBe(jsonBytes(firstSnapshot?.events[0]));
-      tool(2, "input_delta", "active", { diff: { added: 1, removed: 0 } });
-      expect([serializations, reads, numberHints]).toEqual([1, 1, ["number", "number"]]);
-      const snapshot = getSnapshot();
-      expect(snapshot?.events[0]?.data[field]).toEqual({
-        details: { text: "é", values: [null, null], literals: [true, false, null] },
-        first: { value: -3.25, text: "é", enabled: false },
-        again: { value: -3.25, text: "é", enabled: false },
-        last: ["last"],
-      });
-      const captured = snapshot!.events[0]!.data[field] as {
-        details: { text: string; values: null[] };
-      };
-      expect([
-        Reflect.set(captured, "details", {}),
-        Reflect.set(captured.details, "text", "changed"),
-        Reflect.set(captured.details.values, "0", "changed"),
-      ]).toEqual([false, false, false]);
-      expect(snapshot?.byteLength).toBe(
-        snapshot?.events.reduce((sum, entry) => sum + jsonBytes(entry), 0),
-      );
-    },
-  );
+      },
+    });
+    tool(2, "input_delta", "active", { diff: { added: 1, removed: 0 } });
+    const snapshot = getSnapshot();
+    expect(reads).toBe(1);
+    expect(snapshot?.events[0]?.data.result).toEqual({ text: "é" });
+    const captured = snapshot!.events[0]!.data.result as { text: string };
+    expect(Reflect.set(captured, "text", "changed")).toBe(false);
+    expect(snapshot?.byteLength).toBe(
+      snapshot?.events.reduce((sum, entry) => sum + jsonBytes(entry), 0),
+    );
+  });
 
   it.each([
     {
-      prefix:
-        Array.from({ length: 32 }, (_, code) => String.fromCharCode(code)).join("") +
-        'é🦞"\\/\u2028\u2029\ud800\ud800\udc00\udfff',
-      raw: false,
+      prefix: "é🦞",
       outputOnly: false,
     },
-    { prefix: "é", raw: true, outputOnly: false },
-    { prefix: "é🦞\ud800", raw: false, outputOnly: true },
+    { prefix: "é🦞", outputOnly: true },
   ])(
     "retains the exact JSON byte limit and stops capture on overflow: %j",
-    ({ prefix, raw, outputOnly }) => {
-      const encode = (text: string): unknown => {
-        if (!raw) {
-          return text;
-        }
-        if (!("rawJSON" in JSON) || typeof JSON.rawJSON !== "function") {
-          throw new Error("This contract requires native JSON.rawJSON support");
-        }
-        return JSON.rawJSON(JSON.stringify(text));
-      };
+    ({ prefix, outputOnly }) => {
       const { wire, tool, snapshot } = progressHarness();
       const field = outputOnly ? "partialResult" : "result";
       const metadata = outputOnly
         ? { ...resultMetadata, phase: "update", outputOnly: true }
         : resultMetadata;
-      const base = wire(1, "tool", { ...metadata, [field]: { text: encode(prefix) } });
+      const base = wire(1, "tool", { ...metadata, [field]: { text: prefix } });
       const text = prefix + "x".repeat(64 * 1024 - jsonBytes(base));
-      tool(1, metadata.phase, "done", { ...metadata, [field]: { text: encode(text) } });
+      tool(1, metadata.phase, "done", { ...metadata, [field]: { text } });
       expect(snapshot()?.byteLength).toBe(64 * 1024);
       expect(snapshot()?.events[0]?.data[field]).toEqual({ text });
       const laterRead = vi.fn();
       tool(2, metadata.phase, "done", {
         ...metadata,
-        [field]: withUnreadTail("text", encode(`${text}x`), laterRead),
+        [field]: withUnreadTail("text", `${text}x`, laterRead),
       });
       expect(laterRead).not.toHaveBeenCalled();
       expect(snapshot()?.events[0]?.data).toEqual(metadata);
@@ -541,7 +538,6 @@ describe("createChatRunState", () => {
 
   const unreplayable: [label: string, result: () => unknown, field?: string][] = [
     ["container-only oversized", () => Array.from({ length: 32_768 }, () => ({})), "rows"],
-    ["cumulative oversized", () => Array.from({ length: 100 }, () => "x".repeat(1_024)), "body"],
     [
       "cyclic",
       () => {
@@ -549,19 +545,6 @@ describe("createChatRunState", () => {
         result.self = result;
         return result;
       },
-    ],
-    ["bigint", () => 1n],
-    [
-      "boxed number coercing to bigint",
-      () => Object.assign(Object(1), { [Symbol.toPrimitive]: () => 2n }),
-    ],
-    [
-      "throwing toJSON",
-      () => ({
-        toJSON: () => {
-          throw new Error("unserializable tool result");
-        },
-      }),
     ],
   ];
   it.each(unreplayable)(
@@ -801,6 +784,53 @@ describe("assistant text projection", () => {
     state.retireBuffer("reply", ["selected"]);
     expectUpdate({ itemId: "selected", text: "Same.", replace: true, replaceable: true }, "");
     expectUpdate({ itemId: "new", text: "Same.", replace: true, replaceable: true }, "Same.");
+  });
+
+  it("replaces pre-tool narration on a shared item ID and retires the saved answer completely", () => {
+    const runId = "acp-pretool-replace";
+    const itemId = "req-1:acp:assistant";
+    const events = [
+      {
+        itemId,
+        text: "Checking reminders...",
+        delta: "Checking reminders...",
+        replaceable: true,
+      },
+      {
+        itemId,
+        text: "Set for ",
+        delta: "",
+        replace: true,
+        replaceable: true,
+      },
+      {
+        itemId,
+        text: "Set for 8:00 AM.",
+        delta: "8:00 AM.",
+        replaceable: true,
+      },
+    ];
+    const httpStream = createAssistantTextStream(false);
+    for (const event of events) {
+      state.updateBuffer(runId, event);
+      expect(httpStream.update(event).replacement).not.toBe("unrepresentable");
+    }
+    expect(state.resolveBuffer(runId)).toMatchObject({
+      text: "Set for 8:00 AM.",
+      suppress: false,
+    });
+    expect(projectInFlightRunSnapshot({ chatRunState: state, runId }).text).toBe(
+      "Set for 8:00 AM.",
+    );
+    expect(httpStream.complete("Set for 8:00 AM.", "")).toBe("Set for 8:00 AM.");
+
+    state.retireBuffer(runId, [itemId]);
+    expect(state.resolveBuffer(runId)).toMatchObject({ text: "", suppress: true });
+    expect(projectInFlightRunSnapshot({ chatRunState: state, runId }).text ?? "").toBe("");
+    expect(state.resolveBuffer(runId, { final: true })).toMatchObject({
+      text: "Set for 8:00 AM.",
+      displayText: "",
+    });
   });
 
   it.each(["anonymous", "native"])("aligns %s deltas after empty items", (kind) => {

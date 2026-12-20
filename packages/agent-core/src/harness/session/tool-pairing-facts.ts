@@ -17,7 +17,6 @@ export type ToolPairingFrameFact = {
   failed: boolean;
 };
 
-/** The identity is opaque: array adapters use message identity, readers use row identity. */
 export function selectResetKeptMessageFacts<
   T extends {
     role: AgentMessage["role"];
@@ -41,7 +40,6 @@ export function selectResetKeptMessageFacts<
   );
 }
 
-/** Tracks repeated provider ids by occurrence instead of collapsing them into a set. */
 export function createToolCallOccurrenceQueue<T>(): {
   add: (id: string, occurrence: T) => void;
   claim: (id: string) => T | undefined;
@@ -99,7 +97,6 @@ export function resolveLegacyToolResultId(
   return resultName && callName && resultName !== callName ? id : call.id;
 }
 
-/** Payload-free occurrence ownership, shared by replay repair and compaction cuts. */
 export function classifyToolPairingFacts(
   messages: readonly (ToolPairingMessageFact | undefined)[],
   options?: { preserveUnframedToolResults?: boolean },
@@ -161,7 +158,6 @@ export function classifyToolPairingFacts(
       }
     }
   }
-  // A displaced result crosses a frame only when one unresolved occurrence can own it.
   let unresolvedById: Map<string, OccurrenceFact[]> | undefined;
   for (const frame of frames) {
     for (const occurrence of frame.occurrences) {

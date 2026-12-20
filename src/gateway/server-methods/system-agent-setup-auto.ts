@@ -19,7 +19,7 @@ import {
   redactSetupInferenceError,
   type SetupInferenceCandidate,
 } from "../../system-agent/setup-inference-core.js";
-import { detectSetupInference } from "../../system-agent/setup-inference-detect.js";
+import { scanSetupInference } from "../../system-agent/setup-inference-detect.js";
 import { rankSetupInferenceCandidates } from "../../system-agent/setup-inference-ranking.js";
 import {
   captureSetupInferenceFileUndo,
@@ -53,30 +53,24 @@ function present(candidate: SetupInferenceCandidate) {
   };
 }
 
-/** Accepted setup belongs to the Gateway; disconnecting a joining caller does not cancel it. */
 export function runGatewayAutomaticSetup(
   context: GatewayRequestContext,
-  assertAuthority: () => void,
 ): Promise<SystemAgentSetupAutoResult> {
-  assertAuthority();
   const previous = runs.get(context.wizardSessions);
   if (previous) {
     return previous;
   }
-  const run = runExclusiveSystemAgentSetupActivation(() => autoSetup(assertAuthority));
+  const run = runExclusiveSystemAgentSetupActivation(autoSetup);
   runs.set(context.wizardSessions, run);
   void run.finally(() => runs.delete(context.wizardSessions)).catch(() => {});
   return run;
 }
 
-async function autoSetup(assertAuthority: () => void): Promise<SystemAgentSetupAutoResult> {
+async function autoSetup(): Promise<SystemAgentSetupAutoResult> {
   const runtime = createSystemAgentGatewayRuntime();
   const signal = getAsyncWorkSignal();
-  const assertCurrent = () => {
-    signal?.throwIfAborted();
-    assertAuthority();
-  };
-  const detection = await runSystemAgentGatewayTask(() => detectSetupInference());
+  const assertCurrent = () => signal?.throwIfAborted();
+  const { detection, automaticLimit } = await runSystemAgentGatewayTask(() => scanSetupInference());
   let ranked = rankSetupInferenceCandidates(detection.candidates);
   const attempts: SystemAgentSetupAutoResult["attempts"] = [];
   const failed = new Set<string>();
@@ -143,6 +137,9 @@ async function autoSetup(assertAuthority: () => void): Promise<SystemAgentSetupA
     }
     throw new Error("The configured model changed during automatic setup. Retry setup.");
   }
+  if (automaticLimit === 0) {
+    return result("unavailable");
+  }
   const codexWasEnabled = resolvePluginMetadataSnapshot({
     config: initialSnapshot.config,
     workspaceDir: detection.workspace,
@@ -205,21 +202,21 @@ async function autoSetup(assertAuthority: () => void): Promise<SystemAgentSetupA
       (activation.status === "unavailable" ||
         activation.error.includes("Cannot inspect Codex processes."))
     ) {
-      // Terminal runs carry inspection failures as text. Model rejections still
-      // follow the ordinary candidate ladder; runtime inspection must stay visible.
       codexFailed = true;
     }
     attempts.push({ kind: candidate.kind, label: candidate.label, error: activation.error });
     return false;
   };
-  // Reserve the fourth attempt for Codex after managed installation and re-detection.
-  for (const candidate of ranked.slice(0, 3)) {
+  for (const candidate of ranked.slice(0, Math.min(3, automaticLimit ?? 3))) {
     if (await activate(candidate)) {
       return result("activated", candidate);
     }
     if (codexFailed) {
       return result("unavailable");
     }
+  }
+  if (automaticLimit !== undefined) {
+    return result("unavailable");
   }
   try {
     let complete: (() => Promise<boolean>) | undefined;
@@ -299,11 +296,18 @@ async function autoSetup(assertAuthority: () => void): Promise<SystemAgentSetupA
         `Codex is prepared, but its setup audit could not be recorded: ${await redactSetupInferenceError(error)}`,
       );
     }
-    const refreshed = await runSystemAgentGatewayTask(() => detectSetupInference());
+    const { detection: refreshed, automaticLimit: refreshLimit } = await runSystemAgentGatewayTask(
+      () => scanSetupInference(),
+    );
     ranked = rankSetupInferenceCandidates(refreshed.candidates);
     authOptions = refreshed.authOptions;
     const codex = ranked.find((candidate) => candidate.kind === "codex-cli");
-    if (codex && attempts.length < 4 && (await activate(codex))) {
+    if (
+      codex &&
+      (refreshLimit === undefined || ranked.indexOf(codex) < refreshLimit) &&
+      attempts.length < 4 &&
+      (await activate(codex))
+    ) {
       return result("activated", codex);
     }
     if (!codex || codexNeedsSignIn) {

@@ -9,7 +9,7 @@ sidebarTitle: "CLI reference"
 ---
 
 This page covers step-by-step onboarding behavior, outputs, and internals.
-For a walkthrough, see [Onboarding (CLI)](/start/wizard). For the full CLI flag
+For a walkthrough, see [Onboarding](/start/onboarding#cli-onboarding). For the full CLI flag
 reference (every `--flag`, non-interactive examples, provider-specific
 commands), see [`openclaw onboard`](/cli/onboard).
 
@@ -20,18 +20,21 @@ Fresh local guided onboarding shows a one-line pointer to the
 **Custom setup**. Quick start records the security acknowledgment; Custom setup
 shows the full security note and asks for confirmation. Quick start reuses
 detected AI access, verifies it, offers to keep OpenClaw running in the
-background (default yes), saves config, and opens the web dashboard. It uses agent name
-`main` and full access, leaves telemetry consent unset, and skips route
+background (default yes), saves config, and opens the web dashboard. It uses
+full access, leaves telemetry consent unset, and skips route
 confirmation, memory import, and app recommendations. If you decline the
 background service, the Gateway runs in the foreground: **Ctrl+C** stops it
 without removing config, and `openclaw gateway install` enables background
 operation later.
 
-Custom setup keeps the full guided prompts. If Quick start finds no usable
+Custom setup keeps the full guided prompts and asks the same background-service
+question before installing the Gateway service. If Quick start finds no usable
 route, it continues with manual provider setup and the remaining guided steps,
-including Gateway service installation. The Quick start defaults for agent name
-(`main`), access mode (full access), and telemetry (consent unset) stay.
-See [Guided default](/start/wizard#guided-default).
+including Gateway service installation. The Quick start defaults for access mode
+(full access) and telemetry (consent unset) stay. Neither lane asks you to name
+a single agent: use `--agent-name <name>` if you want the first chat to use a
+name other than Molty.
+See [Guided default](/start/onboarding#guided-default).
 
 The classic wizard (`openclaw onboard --classic`) in local mode walks you through:
 
@@ -273,15 +276,10 @@ on a different release.
     **Anthropic setup-token** during onboarding, or manage it later with
     [`openclaw models auth`](/cli/models#auth-profiles).
   </Accordion>
-  <Accordion title="OpenAI Code subscription (OAuth)">
-    Browser flow; paste `code#state`.
-
-    On a fresh setup with no primary model, sets `agents.defaults.model` to
-    `openai/gpt-6-astra` through the Codex runtime.
-
-  </Accordion>
-  <Accordion title="OpenAI Code subscription (device pairing)">
-    Browser pairing flow with a short-lived device code.
+  <Accordion title="OpenAI Codex login">
+    Shows a short-lived device code to enter in any browser. If OpenAI has
+    device-code login turned off, falls back to the browser flow; paste
+    `code#state` when prompted.
 
     On a fresh setup with no primary model, sets `agents.defaults.model` to
     `openai/gpt-6-astra` through the Codex runtime.
@@ -300,13 +298,11 @@ on a different release.
 
   </Accordion>
   <Accordion title="xAI (Grok) OAuth">
-    Browser sign-in for eligible SuperGrok or X Premium accounts. This is the
-    recommended xAI path for most users. OpenClaw stores the resulting auth
-    profile for Grok models, Grok `web_search`, `x_search`, and `code_execution`.
-  </Accordion>
-  <Accordion title="xAI (Grok) device code">
-    Remote-friendly browser sign-in with a short code instead of a localhost
-    callback. Use this from SSH, Docker, or VPS hosts.
+    Device-code sign-in for eligible SuperGrok or X Premium accounts: enter a
+    short code in any browser, with no localhost callback, so it also works from
+    SSH, Docker, or VPS hosts. This is the recommended xAI path for most users.
+    OpenClaw stores the resulting auth profile for Grok models, Grok
+    `web_search`, `x_search`, and `code_execution`.
   </Accordion>
   <Accordion title="xAI (Grok) API key">
     Prompts for `XAI_API_KEY` and configures xAI as a model provider. Use this
@@ -567,6 +563,6 @@ support config hot reload apply without restarting the Gateway.
 
 ## Related docs
 
-- Onboarding hub: [Onboarding (CLI)](/start/wizard)
+- Onboarding hub: [Onboarding](/start/onboarding#cli-onboarding)
 - Automation and scripts: [CLI Automation](/start/wizard-cli-automation)
 - Command reference: [`openclaw onboard`](/cli/onboard)

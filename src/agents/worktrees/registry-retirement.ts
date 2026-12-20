@@ -1,3 +1,8 @@
+import {
+  OVERSIZED_WORKSPACE_FILE_ERROR_CODE,
+  WORKSPACE_INVENTORY_BYTE_LIMIT_CODE,
+} from "../../gateway/worker-environments/workspace-inventory-limits.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { GitCommandTimeoutError } from "../../infra/git-exec.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { WorktreeWorkerOperations } from "./dispatch.worker.js";
@@ -25,6 +30,30 @@ export function worktreeCleanupProtection(
     : undefined;
 }
 
+export function workspaceByteLimitDeferral(error: unknown) {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    // A failed claim release must still surface as a cleanup failure.
+    if (cause instanceof AggregateError) {
+      return undefined;
+    }
+    if (hasErrnoCode(cause, WORKSPACE_INVENTORY_BYTE_LIMIT_CODE)) {
+      return {
+        stage: "workspace-inventory-byte-limit" as const,
+        reason:
+          "The workspace exceeded the 4 GiB inventory limit. Files preserved. Reduce the workspace size, checkpoint it, then run openclaw worktrees gc --retry-deferred.",
+      };
+    }
+    if (hasErrnoCode(cause, OVERSIZED_WORKSPACE_FILE_ERROR_CODE)) {
+      return {
+        stage: "oversized-workspace-file" as const,
+        reason:
+          "A workspace file exceeds the 64 MiB limit. Files preserved. Move or reduce the file, checkpoint the workspace, then run openclaw worktrees gc --retry-deferred.",
+      };
+    }
+  }
+  return undefined;
+}
+
 export function removalDeferralReason(
   error: unknown,
 ): { reason: string; stage?: WorktreePreservationReason } | undefined {
@@ -43,7 +72,13 @@ export function removalDeferralReason(
   return undefined;
 }
 
-/** Keep a failed attempt with the registry revision that still owns its checkout. */
+function removalRetryKind(stage: string) {
+  // Git timeouts record the interrupted phase. A later timeout can happen further along.
+  return ["preparation", "snapshot", "checkoutRemoval", "finalization"].includes(stage)
+    ? "git-timeout"
+    : stage;
+}
+
 export async function deferFailedWorktreeRemoval(params: {
   env: NodeJS.ProcessEnv;
   id: string;
@@ -51,7 +86,7 @@ export async function deferFailedWorktreeRemoval(params: {
   reason: string;
   elapsedMs: number;
   now: number;
-  previousAttempts: number;
+  previousRetry: ManagedWorktreeRecord["gcRetry"];
   observed?: ManagedWorktreeRecord;
   claimToken?: string;
   assertCurrent: () => void;
@@ -63,8 +98,6 @@ export async function deferFailedWorktreeRemoval(params: {
     params.assertCurrent();
     assertClaim?.();
   };
-  // An admitted deletion can outlive cancellation and update its snapshot before
-  // failing. Capture the revision under retained custody before releasing the claim.
   const observed =
     params.observed ??
     (await readRegistryWorktreeForMutation({
@@ -75,9 +108,16 @@ export async function deferFailedWorktreeRemoval(params: {
   if (!observed || observed.removedAt !== undefined) {
     return undefined;
   }
-  const attempts = Math.min(params.previousAttempts + 1, Number.MAX_SAFE_INTEGER);
+  const { previousRetry } = params;
+  const previousAttempts =
+    previousRetry && removalRetryKind(previousRetry.stage) === removalRetryKind(params.stage)
+      ? previousRetry.attempts
+      : 0;
+  const attempts = Math.min(previousAttempts + 1, Number.MAX_SAFE_INTEGER);
   const terminal =
     params.stage === "nested-repository" ||
+    params.stage === "oversized-workspace-file" ||
+    params.stage === "workspace-inventory-byte-limit" ||
     (attempts >= 3 &&
       (params.stage === "repository-corrupt" || params.stage === "permission-denied"));
   const retry: WorktreeRemovalDeferral = {

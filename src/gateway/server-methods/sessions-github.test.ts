@@ -159,8 +159,16 @@ describe("sessions.github.publish", () => {
   afterEach(clearRuntimeConfigSnapshot);
 
   it("uses host-owned caller identity", async () => {
+    const assertToolAllowed = vi.fn();
+    mocks.caller.mockReturnValue({
+      agentId: "main",
+      sessionKey: callerSession,
+      operationalRunInstance: { runId: "run-1" },
+      assertToolAllowed,
+    });
     const respond = await invoke({ idempotencyKey: "tool-call-1", title: "Publish the fix" });
 
+    expect(assertToolAllowed).toHaveBeenCalledExactlyOnceWith("github_publish");
     expectPublication({ idempotencyKey: "tool-call-1", title: "Publish the fix" });
     expectReply(respond, acceptedPublication);
   });
@@ -317,7 +325,7 @@ describe("sessions.github.publish", () => {
     },
   );
 
-  it("rejects a publication whose session authorization changes while verification waits", async () => {
+  it("retains admitted publication permission while verification waits", async () => {
     const request = createDeferredCore<Awaited<ReturnType<typeof mocks.request>>>();
     const entered = createDeferredCore();
     mocks.request.mockImplementationOnce(() => {
@@ -347,10 +355,10 @@ describe("sessions.github.publish", () => {
     expect(requester.snapshot).toEqual(expectedSystemRequester.snapshot);
     expect(() => requester.assertCurrent()).not.toThrow();
     authorized = false;
-    expect(() => requester.assertCurrent()).toThrow(GitHubPublicationRequesterUnavailableError);
+    expect(() => requester.assertCurrent()).not.toThrow();
     request.resolve({ ...acceptedPublication, requestId: "publication-revoked" });
 
-    await expect(pending).rejects.toBe(changed);
+    expectReply(await pending, { ...acceptedPublication, requestId: "publication-revoked" });
     expectPublication({ idempotencyKey: "publication-revoked", requester });
   });
 });

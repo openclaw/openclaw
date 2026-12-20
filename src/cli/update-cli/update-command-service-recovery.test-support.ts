@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi, type Mock } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { stampConfigWriteMetadata } from "../../config/io.meta.js";
 import { resolveConfigPath } from "../../config/paths.js";
 import { withDaemonRuntimePinMigration } from "../../daemon/runtime-pin-state.js";
@@ -68,7 +68,6 @@ function createServingOwnerFixture() {
       expect(lease).toBeUndefined();
       env = { ...process.env };
       const platform = process.platform;
-      // Use the real host's self identity while native service transport is simulated.
       mockProcessPlatform(hostPlatform);
       try {
         coordinator = acquireGatewayStateOwner({
@@ -112,7 +111,6 @@ export async function createServiceActivationFixture() {
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-update-activation-")),
   );
   vi.spyOn(openClawTmp, "resolvePreferredOpenClawTmpDir").mockReturnValue(root);
-  // Native service transport is simulated; process ancestry and namespaces belong to the host.
   const inspectHostAncestry = processAncestry.inspectSelfAndAncestorPidsSync;
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockImplementation((...args) =>
     withHostPlatform(() => inspectHostAncestry(...args)),
@@ -122,13 +120,13 @@ export async function createServiceActivationFixture() {
     withHostPlatform(() => classifyOwnerNamespace(...args)),
   );
   const readProcessStartTime = processIdentity.getFileLockProcessStartTime;
-  // The service platform is simulated; only this live test process gets a fixed start identity.
   vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockImplementation((pid, ...args) =>
     pid === process.pid ? 1_700_000_000 : readProcessStartTime(pid, ...args),
   );
   vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: root });
   const keys = [
     "HOME",
+    "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
     "SUDO_USER",
@@ -154,7 +152,6 @@ export async function createServiceActivationFixture() {
   process.env.HOME = root;
   process.env.XDG_RUNTIME_DIR = path.join(root, ".runtime");
   process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${process.env.XDG_RUNTIME_DIR}/bus`;
-  // This fixture models an installed service even though its manager calls are simulated.
   const unitPath = path.join(root, ".config/systemd/user/openclaw-gateway.service");
   await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
   await fs.writeFile(unitPath, "[Service]\nExecStart=/fixture/openclaw gateway\n", { mode: 0o600 });
@@ -177,7 +174,6 @@ export async function createServiceActivationFixture() {
   const platform = process.platform;
   mockProcessPlatform(hostPlatform);
   try {
-    // Installed-service fixtures enter after migration, before publishing a live Gateway owner.
     await withDaemonRuntimePinMigration(process.env, () => undefined);
   } finally {
     mockProcessPlatform(platform);
@@ -211,13 +207,11 @@ export function serviceUpdateResult(
 export async function writeRecoveryConfig(configPath: string, version: string) {
   await writeFixtureJson(
     configPath,
-    // Native service transport uses a shared token; paired-device auth has socket-level proof.
     stampConfigWriteMetadata(
       { gateway: { port: 19001, auth: { mode: "token", token: "fixture-service-token" } } },
       version,
     ),
   );
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
 }
 

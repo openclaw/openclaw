@@ -3,11 +3,10 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import * as sandboxWorkspace from "../../agents/sandbox/context.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
@@ -60,7 +59,14 @@ async function createUpload(
 ) {
   await state.writeConfig(cfg);
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-  const setup = await prepareAndAdmitChatSend({ client: null, context, respond, params });
+  const setup = await prepareAndAdmitChatSend({
+    client: null,
+    context,
+    respond,
+    params,
+    req: { type: "req", id: "upload", method: "chat.send" },
+    isWebchatConnect: () => false,
+  });
   assert(setup, "chat admission failed");
   const { admission } = setup;
   let prepared: Awaited<ReturnType<typeof prepareChatSendAttachments>> | undefined;
@@ -257,17 +263,13 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
         abortSignal,
       });
     if (selection === "cancelled") {
-      const acquired = createDeferred();
-      const release = createDeferred();
+      const acquiredGate = createEnteredGate();
       const custody = workspaceStore.withLocalWorkspaceStore(
         { worktreeId: worktree.id },
-        async () => {
-          acquired.resolve();
-          await release.promise;
-        },
+        acquiredGate.wait,
       );
-      await acquired.promise;
-      const queued = createDeferred();
+      await acquiredGate.entered;
+      const queued = createTestCheckpoint();
       const withStore = workspaceStore.withLocalWorkspaceStore;
       const spy = vi
         .spyOn(workspaceStore, "withLocalWorkspaceStore")
@@ -277,19 +279,11 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
           return pendingStore;
         });
       const controller = new AbortController();
-      const reason = createAgentRunDirectAbortError();
+      const reason = createAgentRunDirectAbortError("rpc");
       const pending = stage(controller.signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            queued.promise,
-            pending,
-            "staging bypassed reconciliation custody",
-          ),
-          testSignal,
-        );
+        await queued.waitBefore(pending, "staging bypassed reconciliation custody", testSignal);
         controller.abort(reason);
-        // Cancellation must settle while another owner still retains the lease.
         await withinTest(
           expect(pending).rejects.toSatisfy(
             (error: unknown) =>
@@ -299,7 +293,7 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
         );
         expect(ctx.media![0]!.path).toBe(result.value.offloadedRefs[0]!.path);
       } finally {
-        release.resolve();
+        acquiredGate.release();
         await Promise.allSettled([custody, pending]);
         spy.mockRestore();
       }
@@ -336,6 +330,57 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
       code: "ENOENT",
     });
   }
+});
+
+it("accepts device-folder images inline and refuses uploads that need a staged file", async ({
+  state,
+}) => {
+  const cfg = attachmentConfig(state);
+  const session = { cfg, entry: { deviceFolder: { deviceId: "device-1", path: "/srv/project" } } };
+  const png = createSolidPngBuffer(2, 2, { r: 0, g: 0, b: 255 });
+  const image = { fileName: "shot.png", mimeType: "image/png", content: png.toString("base64") };
+  const file = attachmentParams("device-folder", "notes.txt", "notes").attachments[0]!;
+  const abortCleanup = vi.fn();
+  const prepare = (id: string, uploads: (typeof image)[], input: ModelCatalogEntry["input"]) =>
+    prepareAttachmentFixture({
+      params: { ...attachmentParams(id, "shot.png", png), attachments: uploads },
+      session,
+      abortCleanup,
+      context: {
+        logGateway: createSubsystemLogger("test/device-folder"),
+        loadGatewayModelCatalog: async () => [
+          { id: "fixture", name: "Fixture", provider: "fixture", input },
+        ],
+      },
+    });
+
+  const untyped = { ...image, fileName: "shot", mimeType: "application/octet-stream" };
+  const accepted = await prepare("device-folder-image", [image, untyped], ["text", "image"]);
+  expect(accepted.respond).not.toHaveBeenCalled();
+  assert(accepted.result.ok, "device-folder image was refused");
+  expect(accepted.result.value.parsedImages).toHaveLength(2);
+  expect(accepted.result.value.mediaPathOffloads).toEqual([]);
+
+  const refusals: [string, (typeof image)[], ModelCatalogEntry["input"]][] = [
+    ["device-folder-file", [file], ["text", "image"]],
+    ["device-folder-mixed", [image, file], ["text", "image"]],
+    ["device-folder-text-only", [image], ["text"]],
+    [
+      "device-folder-named-image",
+      [{ ...file, fileName: "shot.png", mimeType: "application/octet-stream" }],
+      ["text", "image"],
+    ],
+  ];
+  for (const [id, uploads, input] of refusals) {
+    const refused = await prepare(id, uploads, input);
+    expect(refused.result.ok).toBe(false);
+    expect(refused.respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("accept only images") }),
+    );
+  }
+  expect(abortCleanup).toHaveBeenCalledTimes(4);
 });
 
 it.for([
@@ -398,9 +443,9 @@ it.for(["signal", "rpc"] as const)(
       respond,
     );
     const { admission, context } = upload;
-    const preparationEntered = createDeferred();
+    const preparationEntered = createTestCheckpoint();
     const parseRelease = createDeferred();
-    const cleanupEntered = createDeferred();
+    const cleanupEntered = createTestCheckpoint();
     const cleanupRelease = createDeferred();
     const parse = attachments.parseMessageWithAttachments;
     const parseSpy = vi
@@ -422,29 +467,21 @@ it.for(["signal", "rpc"] as const)(
       });
     const preparing = upload.prepare();
     try {
-      await awaitGateBeforeSettlement(
-        preparationEntered.promise,
-        preparing,
-        "offload did not reach the held boundary",
-      );
+      await preparationEntered.waitBefore(preparing, "offload did not reach the held boundary");
       assert(inboundPath, "the real attachment parser did not create an inbound file");
       if (interruption === "rpc") {
         expect(
           abortChatRunById(createChatAbortOps(context), {
+            diagnosticReason: "rpc",
             runId,
-            sessionKey: upload.session.sessionKey,
             stopReason: "rpc",
           }),
         ).toEqual({ aborted: true });
       } else {
-        admission.activeRunAbort.controller.abort(createAgentRunDirectAbortError());
+        admission.activeRunAbort.controller.abort(createAgentRunDirectAbortError("rpc"));
       }
       parseRelease.resolve();
-      await awaitGateBeforeSettlement(
-        cleanupEntered.promise,
-        preparing,
-        "cancellation bypassed media cleanup",
-      );
+      await cleanupEntered.waitBefore(preparing, "cancellation bypassed media cleanup");
       expect(upload.prepared).toBeUndefined();
       expect(admission.gatewayWorkAdmission.isActive()).toBe(true);
       expect(respond).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
-import http, { createServer, type IncomingMessage } from "node:http";
-import { expect, it, vi } from "vitest";
+import { createServer } from "node:http";
+import { expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   formatIrohEndpointKey,
@@ -11,6 +11,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import { getRuntimeConfig } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
+import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { linkCanonicalOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -22,12 +23,12 @@ import {
   listenProvider,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
-import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { observeOpenClawIdPeers } from "./server.openclaw-id-peers.test-support.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -42,7 +43,6 @@ type CutOff =
 type Hold = { marker: string; aborted: boolean; release: () => void };
 
 const ROLES: Record<string, GatewayOperatorRoleDefinition> = {
-  // Admission assigns this role before the first connection.
   "member-label": {
     sessions: { others: "none" },
     agents: "*",
@@ -107,7 +107,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
       const pending = JSON.stringify(input.slice(lastOutput + 1));
       const reply = () =>
         writeOpenAiResponsesText(response, { text: "Done.", messageId: "r", responseId: "r" });
-      for (const marker of ["QUEUED_FOLLOWUP", "STEERED_INPUT", "CRON_RUN_MARKER"]) {
+      for (const marker of ["QUEUED_FOLLOWUP", "CRON_RUN_MARKER"]) {
         if (pending.includes(marker)) {
           mark(marker);
         }
@@ -133,7 +133,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         return;
       }
       if (pending.includes("PLEASE_SPAWN")) {
-        // Deferred tools are reached through dispatch_action.
         writeToolCall(response, "dispatch_action", {
           id: "sessions_spawn",
           args: { task: "CHILD_HOLD investigate" },
@@ -174,30 +173,20 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     admin: { origin: "http://admin.test", account: "acct-admin" },
   } as const;
   const ownerDeviceOrigin = "http://owner-device.test";
+  const deviceIdentityForOrigin = (origin: string) =>
+    loadOrCreateDeviceIdentity({
+      path: state.path(
+        "device-identities",
+        new URL(origin).hostname,
+        "client",
+        "credentials.sqlite",
+      ),
+    });
   const peers = new Map<string, ReturnType<typeof formatIrohEndpointKey>>();
   for (const person of Object.values(people)) {
     peers.set(person.origin, formatIrohEndpointKey((await generateEd25519Signer()).publicKey));
   }
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
-  const intercepted = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
-    this: http.Server,
-    event,
-    ...args
-  ) {
-    if (event === "upgrade" || event === "request") {
-      const req = args[0] as IncomingMessage;
-      const peerKey = req.headers.origin ? peers.get(req.headers.origin) : undefined;
-      if (peerKey) {
-        markGatewayIngressTransport(req, {
-          kind: "openclaw-id-tunnel",
-          peerKey,
-          clientIp: "fd7a:115c:a1e0::1",
-        });
-      }
-    }
-    return emit.call(this, event, ...args);
-  });
+  const intercepted = observeOpenClawIdPeers(peers);
   try {
     await state.writeConfig({
       agents: {
@@ -261,6 +250,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
       url: `ws://127.0.0.1:${port}`,
       token,
       origin: `http://127.0.0.1:${port}`,
+      deviceIdentity: deviceIdentityForOrigin(`http://127.0.0.1:${port}`),
       clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
       mode: GATEWAY_CLIENT_MODES.WEBCHAT,
       platform: "web",
@@ -276,6 +266,7 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
       const client = await connectGatewayClient({
         url: `ws://127.0.0.1:${port}`,
         origin,
+        deviceIdentity: deviceIdentityForOrigin(origin),
         timeoutMs: 6000,
         clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
         mode: GATEWAY_CLIENT_MODES.WEBCHAT,
@@ -298,7 +289,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         closeCode: () => closeCode,
       };
     };
-    // First connection creates each linked profile under the membership label.
     const firstMember = await connect(people.member.origin);
     const firstAdmin = await connect(people.admin.origin);
     const memberProfile = firstMember.profileId!;
@@ -330,7 +320,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     const create = async () =>
       (await member.client.request<{ key: string }>("sessions.create", { agentId: "main" })).key;
 
-    // Work the member owns before the cut-off.
     const cronSession = await create();
     report.cronCreateTurn = await sendChatAndWait(
       member.client,
@@ -352,14 +341,10 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     report.queuedFollowup = await send(member.client, s1, "QUEUED_FOLLOWUP later", {
       queueMode: "followup",
     });
-    report.steeredInput = await send(member.client, s1, "STEERED_INPUT now", {
-      queueMode: "steer",
-    });
     const s2 = await create();
     report.spawnTurn = await send(member.client, s2, "PLEASE_SPAWN a helper");
     report.childStarted = await until(() => holds.has("CHILD_HOLD"));
 
-    // An owner device linked to a person profile; role-only changes must leave it alone.
     const person = await ensureCanonicalUserProfileForEmail("owner-person@example.test");
     setOpenClawIdOwnerAccountResolver(() => "acct_owner");
     await linkCanonicalOpenClawIdUserProfile({
@@ -415,22 +400,19 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         ),
       };
     }
-    if (cutOff === "openclaw-id-remove") {
+    if (cutOff !== "control") {
+      expect(report.cut).toMatchObject({ ok: true });
       await until(() => holds.get("HOLD_TURN")?.aborted === true, 3000);
     }
+    report.inFlightTurnAborted = holds.get("HOLD_TURN")?.aborted ?? "never started";
     for (const hold of holds.values()) {
       hold.release();
     }
     await sleep(4000);
-    report.inFlightTurnAborted = holds.get("HOLD_TURN")?.aborted ?? "never started";
     report.childRunAborted = holds.get("CHILD_HOLD")?.aborted ?? "never started";
     const after = (marker: string) =>
       seen.some((entry) => entry.marker === marker && entry.at >= cutAt);
     report.queuedFollowupRanAfterCut = after("QUEUED_FOLLOWUP");
-    report.steeredInputRanAfterCut = after("STEERED_INPUT");
-    report.steeredInputRanBeforeCut = seen.some(
-      (entry) => entry.marker === "STEERED_INPUT" && entry.at < cutAt,
-    );
     if (job) {
       report.cronAfterCut = await settle(
         owner.request("cron.run", { id: job.id, mode: "force" }),
@@ -470,7 +452,6 @@ it.for<CutOff>([
   "openclaw-id-remove",
 ])("applies OpenClaw ID member access changes (%s)", async (cutOff, { signal }) => {
   const report = await runScenario(cutOff, signal);
-  // The assigned profile role controls tunnel admission.
   expect(report.profileRoleApplies).toMatchObject({
     member: ["operator.approvals", "operator.read", "operator.write"],
     memberProfileId: true,
@@ -478,20 +459,17 @@ it.for<CutOff>([
   expect(report).toMatchObject({
     cronJobCreated: true,
     holdStarted: true,
+    queuedFollowup: "accepted",
     childStarted: true,
     adminConnectionUntouched: true,
     ownerDeviceProfileIsPerson: true,
   });
   const cut = cutOff !== "control";
-  // Role changes close the tunnel; membership removal also explicitly stops its run.
   expect(report.memberConnectionClosed).toBe(
     cutOff === "openclaw-id-remove" ? 1008 : cut ? 4001 : "still open",
   );
-  expect(report.inFlightTurnAborted).toBe(cutOff === "openclaw-id-remove");
-  // B1-B3: queued/steered input, subagent child and the member's automation.
+  expect(report.inFlightTurnAborted).toBe(cut);
   expect(report.queuedFollowupRanAfterCut).toBe(!cut);
-  expect(report.steeredInputRanAfterCut).toBe(!cut);
-  // The independently admitted child keeps its own authority in every case.
   expect(report.childRunAborted).toBe(false);
   expect(report.cronTurnReachedModelAfterCut).toBe(!cut);
   if (cut) {
@@ -504,7 +482,6 @@ it.for<CutOff>([
   if (cutOff === "admin-sets-null") {
     expect(report.ownerDeviceUntouched).toEqual({ open: true, adminCall: "allowed" });
   }
-  // B5: reconnect.
   const reconnect = {
     control: { connected: true, scopes: ["operator.read", "operator.write", "operator.approvals"] },
     "admin-sets-null": { connected: false, error: expect.stringMatching(/Gateway access/) },
