@@ -348,8 +348,10 @@ test("capable and legacy sockets produce identical session payloads and consumer
     }
   };
   await drain();
+  // Legacy encoding is the baseline here, so it requests the bodies capable exact observers get.
+  await request(capable.ws, "sessions.subscribe");
+  await request(legacy.ws, "sessions.subscribe", { includeMessageBodies: true });
   for (const { ws } of [capable, legacy]) {
-    await request(ws, "sessions.subscribe");
     await request(ws, "sessions.messages.subscribe", { key });
   }
   await request(roster.ws, "sessions.subscribe");
@@ -732,7 +734,7 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
   });
   const cpuStart = process.threadCpuUsage();
   const receipts = await pLimit(4).map(targets, async (target, i) => {
-    const commits: { id: string; at: number; hidden: boolean }[] = [];
+    const commits: { id: string; at: number; hidden: boolean; custom: boolean }[] = [];
     const runId = runIds[i]!;
     const ws = exact[i]!.ws;
     const emit = async (
@@ -745,7 +747,8 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
         touchSessionEntry: true,
         messages: [entry],
         onMessageCommitted: ({ messageId }) => {
-          commits.push({ id: messageId, at: performance.now(), hidden });
+          const custom = asOptionalRecord(entry.message)?.role === "custom";
+          commits.push({ id: messageId, at: performance.now(), hidden, custom });
           const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
           seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
           void seen.catch(() => undefined);
@@ -860,9 +863,15 @@ test("skips off-chat tool receipts on a 60-client roster and delivers every term
     expect(messageIds(captured[i]!, key)).toEqual(
       commits.filter(({ hidden }) => !hidden).map(({ id }) => id),
     );
-    for (const stream of captured.slice(exact.length, exact.length + legacy.length + 1)) {
-      expect(messageIds(stream, key)).toEqual(commits.map(({ id }) => id));
+    // Legacy roster sockets skip custom activity like optional-body sockets; body requesters get all.
+    for (const stream of captured.slice(exact.length, exact.length + legacy.length)) {
+      expect(messageIds(stream, key)).toEqual(
+        commits.filter(({ custom }) => !custom).map(({ id }) => id),
+      );
     }
+    expect(messageIds(captured[exact.length + legacy.length]!, key)).toEqual(
+      commits.map(({ id }) => id),
+    );
   }
   expect(rosterFrames.filter(({ event }) => event === "session.message")).toHaveLength(
     roster.length * keys.length * 2,
