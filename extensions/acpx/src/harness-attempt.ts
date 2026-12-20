@@ -106,6 +106,17 @@ type ActiveRunInjection = NonNullable<
 
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
+const NATIVE_EXEC_NAMES = new Set([
+  "bash",
+  "exec",
+  "exec_command",
+  "execute",
+  "run_command",
+  "run_shell_command",
+  "run_terminal_cmd",
+  "shell",
+  "shell_command",
+]);
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
 const ACP_FINAL_USAGE_TIMEOUT_MS = 1_000;
@@ -604,15 +615,17 @@ function createAcpToolObserver(toolNames: Iterable<string>, isAntigravity: () =>
     return merged;
   }
 
+  function isMcpEnvelope(args: Record<string, unknown>) {
+    return typeof args.ServerName === "string" && typeof args.ToolName === "string";
+  }
   function isLoopbackCall(
     call: { name?: string; kind?: string; loopbackTitle?: string },
     args: Record<string, unknown>,
   ): boolean {
     const { ServerName, ToolName, Arguments, command, cmd, program } = args;
-    const envelope = typeof ServerName === "string" && typeof ToolName === "string";
     const direct = call.name
       ? isLoopbackTitle(call.name)
-      : !envelope &&
+      : !isMcpEnvelope(args) &&
         call.loopbackTitle &&
         (!call.kind || call.kind === "execute") &&
         ![command, cmd, program].some(
@@ -693,8 +706,10 @@ function createAcpToolObserver(toolNames: Iterable<string>, isAntigravity: () =>
     if (isLoopbackCall(call, args)) {
       return undefined;
     }
+    const toolName = name ?? kind ?? "tool";
+    const nativeExec = NATIVE_EXEC_NAMES.has(toolName.toLowerCase()) && !isMcpEnvelope(args);
     return {
-      toolName: name ?? kind ?? "tool",
+      toolName: nativeExec ? "exec" : toolName,
       startArgs: args,
       startedAt,
       result: structuredClone(result),
