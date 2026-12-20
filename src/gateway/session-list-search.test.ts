@@ -758,14 +758,14 @@ test("exact stored model references match without preparing row text", () => {
 test("idle search uses live activity without reading historical run state", () => {
   const key = "agent:main:work";
   const { params, rowContext } = searchFixture(
-    [[key, { sessionId: "work", updatedAt: now, status: "running" }]],
+    [[key, { sessionId: "work", updatedAt: now, status: "failed" }]],
     { opts: { search: "idle" }, projectActiveRun: () => ({ active: false }) },
   );
   using readRun = vi.spyOn(rowContext.subagentRuns, "getSessionDisplayFacts");
   expect(searchKeys(params)).toEqual([key]);
   expect(readRun).not.toHaveBeenCalled();
 
-  params.opts = { search: "running" };
+  params.opts = { search: "failed" };
   expect(searchKeys(params)).toEqual([key]);
   expect(readRun).toHaveBeenCalledOnce();
 });
