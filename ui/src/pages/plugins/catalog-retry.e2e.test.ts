@@ -85,8 +85,9 @@ describeControlUiE2e("catalog install retry", () => {
         await writeFile(path + ".json", JSON.stringify(geometry));
       };
       await capture("rest");
+      const details = card.getByRole("button", { name: "Failure details" });
       if (touch) {
-        await card.getByRole("button", { name: "Failure details" }).tap();
+        await details.tap();
       } else {
         await button.hover();
       }
@@ -96,6 +97,10 @@ describeControlUiE2e("catalog install retry", () => {
       expect(await button.textContent()).toBe("Retry");
       await capture("hover");
       if (touch) {
+        await details.tap();
+        await popup.waitFor({ state: "hidden" });
+        await details.tap();
+        await popup.getByText(message, { exact: true }).waitFor();
         await search.tap();
         await popup.waitFor({ state: "hidden" });
       } else {

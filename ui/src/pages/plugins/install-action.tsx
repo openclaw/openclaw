@@ -115,6 +115,9 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
       <span
         class="plugin-install-action"
         onMouseEnter={() => {
+          if (rowRetry() && popover?.overlay.phase === "closing") {
+            return;
+          }
           hovering = true;
           popover?.show();
         }}
@@ -208,6 +211,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
             id={progressId}
             label={t("pluginsPage.installProgress.title")}
             anchor={button()}
+            positionAnchor={rowRetry() ? host : undefined}
             class="plugin-install-action__popup"
             placement="bottom-start"
             ref={(handle) => {
