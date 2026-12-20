@@ -1,7 +1,43 @@
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
-import type { ChatAttachment } from "../chat-attachments.js";
+import type { Static } from "typebox";
+import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
+import type { ChatAttachmentSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { MediaFact } from "../../media/media-facts.js";
+
+export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
+  origin?: MediaFact["origin"];
+};
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
+
+export const INCOMPLETE_RECORDING_MESSAGE =
+  "Remove the incomplete recording and record it again before sending.";
+
+export function recordingAdmissionError(
+  cfg: OpenClawConfig,
+  hasRecording: boolean,
+): string | undefined {
+  return hasRecording && cfg.gateway?.controlUi?.experimental?.audioRecordings !== true
+    ? "Enable Audio recordings in Settings → Labs before sending a recording."
+    : undefined;
+}
+
+export function normalizeAttachmentBase64(content: string): string {
+  const base64 = content.trim();
+  const header = /^data:[^;,]*(?:;[^,]*)?;base64,/i.exec(base64);
+  return header ? base64.slice(header[0].length) : base64;
+}
+
+export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {
+  return normalizedAttachments.some(
+    (item) =>
+      item.type === "native-audio" &&
+      (typeof item.content !== "string" ||
+        !normalizeAttachmentBase64(item.content) ||
+        item.videoUploadId !== undefined),
+  );
+}
 
 function normalizeAttachmentContent(content: unknown): string | undefined {
   if (typeof content === "string") {
@@ -50,6 +86,9 @@ export function normalizeRpcAttachmentsToChatAttachments(
           ...(height !== undefined ? { height } : {}),
         };
       })
-      .filter((a) => a.content !== undefined || a.videoUploadId !== undefined) ?? []
+      .filter(
+        (a) =>
+          a.type === "native-audio" || a.content !== undefined || a.videoUploadId !== undefined,
+      ) ?? []
   );
 }

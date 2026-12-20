@@ -140,6 +140,7 @@ export function projectUsageCreator(
 }
 
 type UsageSessionTarget = Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget" | "storeKey">;
+type StoredUsageSession = UsageSessionTarget & { key: string; entry: SessionEntry };
 type UsageSessionVisibility = (
   key: string,
   entry: SessionEntry,
@@ -166,44 +167,6 @@ export async function selectUsageSessions(params: {
     endMs,
     visibilityFilter,
   } = params;
-  await projection.prepareSelection({ metadataOnly: true });
-  if (visibilityFilter) {
-    await projection.prepareMembership();
-  }
-  const selection = prepareSessionRowSelection(
-    projection,
-    effectiveAgentId ? { agentId: effectiveAgentId } : {},
-    { metadataPrepared: true },
-  );
-  const store: Record<string, SessionEntry> = {};
-  const targetsBySessionKey = new Map<string, UsageSessionTarget>();
-  for (const [key, entry] of selection.entries("all")) {
-    store[key] = entry;
-    targetsBySessionKey.set(key, selection.getTarget(key)!);
-  }
-  for (const target of listMemorySessionStoreTargets()) {
-    if (effectiveAgentId && target.agentId !== effectiveAgentId) {
-      continue;
-    }
-    for (const { sessionKey, entry } of captureMemoryExactSessionReader(target)?.entries("list") ??
-      []) {
-      if (isIncognitoSessionKey(sessionKey) && entry.incognito === true) {
-        store[sessionKey] = entry;
-        targetsBySessionKey.set(sessionKey, { agentId: target.agentId, storeTarget: target });
-      }
-    }
-  }
-  const scopedStore = Object.fromEntries(
-    Object.entries(store).filter(
-      ([key, entry]) =>
-        (!effectiveAgentId || targetsBySessionKey.get(key)?.agentId === effectiveAgentId) &&
-        (!visibilityFilter || visibilityFilter(key, entry, targetsBySessionKey.get(key))),
-    ),
-  );
-  const { storeByIdentity: storeBySessionIdentity, familyOwners } = buildUsageSessionOwners(
-    scopedStore,
-    targetsBySessionKey,
-  );
   const discoveredSessions =
     !specificKey || groupingMode === "family"
       ? await discoverAllSessionsForUsage({
@@ -213,12 +176,107 @@ export async function selectUsageSessions(params: {
           endMs,
         })
       : [];
+  await projection.prepareSelection({ metadataOnly: true });
+  if (visibilityFilter) {
+    await projection.prepareMembership();
+  }
+  const memoryRows: StoredUsageSession[] = [];
+  for (const target of listMemorySessionStoreTargets()) {
+    if (effectiveAgentId && target.agentId !== effectiveAgentId) {
+      continue;
+    }
+    for (const { sessionKey, entry } of captureMemoryExactSessionReader(target)?.entries("list") ??
+      []) {
+      if (isIncognitoSessionKey(sessionKey) && entry.incognito === true) {
+        memoryRows.push({ key: sessionKey, entry, agentId: target.agentId, storeTarget: target });
+      }
+    }
+  }
+  const targetsBySessionKey = new Map<string, StoredUsageSession>();
+  const familyOwners = new Map<string, StoredUsageSession>();
+  const resolvedFamilyIds = new Set<string>();
+  function readCandidates(idsOrKeys: ReadonlySet<string>, includeHistory: boolean) {
+    const candidates = new Map<string, StoredUsageSession>();
+    if (!idsOrKeys.size) {
+      return candidates;
+    }
+    const selection = prepareSessionRowSelection(
+      projection,
+      effectiveAgentId ? { agentId: effectiveAgentId } : {},
+      { metadataPrepared: true, usageOwnerCandidates: { idsOrKeys, includeHistory } },
+    );
+    for (const [key, entry] of selection.entries("all")) {
+      candidates.set(key, { ...selection.getTarget(key)!, key, entry });
+    }
+    for (const row of memoryRows) {
+      if (
+        idsOrKeys.has(row.key) ||
+        idsOrKeys.has(row.entry.sessionId) ||
+        (includeHistory && row.entry.usageFamilySessionIds?.some((id) => idsOrKeys.has(id)))
+      ) {
+        candidates.set(row.key, row);
+      }
+    }
+    for (const [key, row] of candidates) {
+      targetsBySessionKey.set(key, row);
+      if (
+        (effectiveAgentId && row.agentId !== effectiveAgentId) ||
+        (visibilityFilter && !visibilityFilter(key, row.entry, row))
+      ) {
+        candidates.delete(key);
+      }
+    }
+    return candidates;
+  }
+  function readOwners(idsOrKeys: ReadonlySet<string>, includeHistory: boolean) {
+    const candidates = readCandidates(idsOrKeys, includeHistory);
+    if (includeHistory) {
+      const claimantIds = new Set<string>();
+      for (const { entry } of candidates.values()) {
+        if (
+          !idsOrKeys.has(entry.sessionId) &&
+          entry.usageFamilySessionIds?.some((id) => idsOrKeys.has(id))
+        ) {
+          claimantIds.add(entry.sessionId);
+        }
+      }
+      for (const [key, row] of readCandidates(claimantIds, false)) {
+        candidates.set(key, row);
+      }
+    }
+    const owners = buildUsageSessionOwners(candidates, includeHistory ? idsOrKeys : undefined);
+    if (includeHistory) {
+      for (const [identity, owner] of owners.familyOwners) {
+        familyOwners.set(identity, owner);
+      }
+      for (const id of idsOrKeys) {
+        resolvedFamilyIds.add(id);
+      }
+    }
+    return owners.storeByIdentity;
+  }
+
   const discoveredByIdentity = new Map(
     discoveredSessions.map((session) => [
       usageSessionIdentity(session.agentId, session.sessionId),
       session,
     ]),
   );
+  function readFamilyOwners(ids: Iterable<string>) {
+    const pending = new Set<string>();
+    for (const id of ids) {
+      if (!resolvedFamilyIds.has(id)) {
+        pending.add(id);
+      }
+    }
+    if (pending.size) {
+      readOwners(pending, true);
+    }
+  }
+  const historicalIds = (entry?: SessionEntry) =>
+    (entry?.usageFamilySessionIds ?? [])
+      .map(normalizeOptionalString)
+      .filter((id): id is string => Boolean(id));
   function withUsageGrouping(
     base: Omit<UsageSessionSelection, "instances">,
   ): UsageSessionSelection {
@@ -229,13 +287,11 @@ export async function selectUsageSessions(params: {
     if (groupingMode !== "family") {
       return { ...base, instances: [currentInstance] };
     }
-    const includedSessionIds = [
-      ...new Set(
-        [base.sessionId, ...(base.storeEntry?.usageFamilySessionIds ?? [])]
-          .map(normalizeOptionalString)
-          .filter((id): id is string => Boolean(id)),
-      ),
-    ].filter(
+    const currentId = normalizeOptionalString(base.sessionId);
+    const history = historicalIds(base.storeEntry);
+    const ids = [...new Set(currentId ? [currentId, ...history] : history)];
+    readFamilyOwners(ids.filter((id) => id !== base.sessionId));
+    const includedSessionIds = ids.filter(
       (id) =>
         id === base.sessionId ||
         familyOwners.get(usageSessionIdentity(base.agentId, id))?.entry.sessionId ===
@@ -271,23 +327,22 @@ export async function selectUsageSessions(params: {
       scopedParsed?.agentId ?? expectDefined(effectiveAgentId, "specific session owner");
     const keyRest = scopedParsed?.rest ?? specificKey;
 
-    const storeMatch = scopedStore[scopedSpecificKey]
-      ? { key: scopedSpecificKey, entry: scopedStore[scopedSpecificKey] }
-      : scopedStore[specificKey]
-        ? { key: specificKey, entry: scopedStore[specificKey] }
-        : null;
-    const storeByIdMatch =
-      storeBySessionIdentity.get(usageSessionIdentity(agentIdFromKey, keyRest)) ??
-      (keyRest !== specificKey
-        ? storeBySessionIdentity.get(usageSessionIdentity(agentIdFromKey, specificKey))
-        : undefined) ??
-      null;
-    const resolvedStoreKey = storeMatch?.key ?? storeByIdMatch?.key ?? scopedSpecificKey;
-    let storeEntry = storeMatch?.entry ?? storeByIdMatch?.entry;
+    const candidates = readCandidates(new Set([scopedSpecificKey, specificKey, keyRest]), false);
+    const storeMatch = candidates.get(scopedSpecificKey) ?? candidates.get(specificKey);
+    const byId = storeMatch ? undefined : buildUsageSessionOwners(candidates).storeByIdentity;
+    const owner =
+      storeMatch ??
+      byId?.get(usageSessionIdentity(agentIdFromKey, keyRest)) ??
+      byId?.get(usageSessionIdentity(agentIdFromKey, specificKey));
+    const resolvedStoreKey = owner?.key ?? scopedSpecificKey;
+    let storeEntry = owner?.entry;
     if (visibilityFilter && !storeEntry) {
       throw new UsageSessionInvalidRequestError(`Invalid session reference: ${specificKey}`);
     }
     const sessionId = storeEntry?.sessionId ?? keyRest;
+    if (groupingMode === "family") {
+      readFamilyOwners(historicalIds(storeEntry).filter((id) => id !== sessionId));
+    }
 
     let sessionFile: string;
     if (storeEntry && !storeEntry.incognito) {
@@ -346,6 +401,24 @@ export async function selectUsageSessions(params: {
       );
     }
   } else {
+    const keys = new Set(discoveredSessions.map(({ sessionId }) => sessionId));
+    if (!visibilityFilter) {
+      for (const { agentId, sessionId } of discoveredSessions) {
+        keys.add(`agent:${agentId}:${sessionId}`);
+      }
+    }
+    const storeBySessionIdentity = readOwners(keys, true);
+    if (groupingMode === "family") {
+      const history = new Set<string>();
+      for (const owner of new Set(familyOwners.values())) {
+        for (const id of historicalIds(owner.entry)) {
+          if (id !== owner.entry.sessionId) {
+            history.add(id);
+          }
+        }
+      }
+      readFamilyOwners(history);
+    }
     const selectedFamilies = new Set<string>();
     for (const discovered of discoveredSessions) {
       const identity = usageSessionIdentity(discovered.agentId, discovered.sessionId);

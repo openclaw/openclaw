@@ -1,12 +1,17 @@
 import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   buildBootstrapContextFiles,
+  buildBootstrapContextForFiles,
+  prepareBootstrapProfileBudget,
+  USER_BOOTSTRAP_MAX_CHARS,
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
 } from "./embedded-agent-helpers/bootstrap.js";
+import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { WorkspaceBootstrapFile } from "./workspace.js";
 import { DEFAULT_AGENTS_FILENAME } from "./workspace.js";
 
@@ -176,6 +181,31 @@ describe("buildBootstrapContextFiles", () => {
     expect(result).toHaveLength(1);
   });
 
+  it("shares the agent's file and total limits between missing markers and real files", () => {
+    const config = {
+      agents: {
+        defaults: { bootstrapMaxChars: 400 },
+        entries: { worker: { bootstrapMaxChars: 25, bootstrapTotalMaxChars: 90 } },
+      },
+    };
+    const files = [
+      makeFile({ path: "🦊".repeat(100), missing: true, content: undefined }),
+      makeFile({ name: "SOUL.md", path: "SOUL.md", content: "still here" }),
+    ];
+    const result = buildBootstrapContextForFiles(files, { config, agentId: "worker" });
+    expect(result.map((file) => file.content)).toEqual(["[MISSING] Expected at: …", "still here"]);
+    expect(buildBootstrapContextForFiles(files, { config })[0]?.content).toContain("🦊");
+  });
+
+  it("keeps missing USER.md within its own limit even with a larger file budget", () => {
+    const content = renderFile(
+      { name: "USER.md", path: "a".repeat(USER_BOOTSTRAP_MAX_CHARS), missing: true },
+      { maxChars: USER_BOOTSTRAP_MAX_CHARS * 2 },
+    );
+    expect(content).toHaveLength(USER_BOOTSTRAP_MAX_CHARS);
+    expect(content).toMatch(/…$/);
+  });
+
   it("keeps missing markers under small total budgets", () => {
     const result = buildBootstrapContextFiles([makeFile({ missing: true, content: undefined })], {
       totalMaxChars: 20,
@@ -217,6 +247,104 @@ describe("bootstrap limit resolvers", () => {
         resolveBootstrapMaxChars(cfg, agentId),
         resolveBootstrapTotalMaxChars(cfg, agentId),
       ]).toEqual(expected);
+    },
+  );
+});
+
+describe("profile workspace context", () => {
+  const rootPath = path.resolve("workspace");
+  const origin = { kind: "agent-workspace" as const, rootPath };
+  const defaults = resolveBuiltInModelProfile({
+    task: "chat",
+    runtime: "embedded",
+    modelSizeClass: "small",
+  }).workspaceContext?.defaults;
+  const rootFile = (name: WorkspaceBootstrapFile["name"], content: string) =>
+    makeFile({ name, path: path.join(rootPath, name), origin, content });
+  const full = [
+    rootFile("AGENTS.md", "a".repeat(7_500)),
+    rootFile("SOUL.md", "s".repeat(2_000)),
+    rootFile("IDENTITY.md", "i".repeat(1_024)),
+    rootFile("USER.md", "😀".repeat(2_000)),
+  ];
+
+  it("counts rendered characters, preserves the tail and bounds the combined total", () => {
+    const profileBudget = prepareBootstrapProfileBudget(defaults);
+    const files = buildBootstrapContextForFiles(full, { profileBudget });
+    const lengths = files.map((file) => file.content.length);
+    expect(lengths.slice(0, 3)).toEqual([7_500, 2_000, 1_024]);
+    expect(lengths[3]).toBeLessThanOrEqual(976);
+    expect(files[3]?.content).toContain("truncated");
+    expect(files[3]?.content.isWellFormed()).toBe(true);
+    expect(profileBudget?.limits.get(path.join(rootPath, "USER.md"))).toEqual({
+      maxChars: 2_000,
+      remainingChars: 976,
+    });
+    expect(
+      buildBootstrapContextForFiles(full, {
+        profileBudget: prepareBootstrapProfileBudget(defaults),
+      }),
+    ).toEqual(files);
+    expect(buildBootstrapContextForFiles(full, {})[3]?.content.length).toBe(4_000);
+  });
+
+  it("charges a missing workspace marker against both profile limits", () => {
+    const dir = path.join(rootPath, ...Array<string>(20).fill("x".repeat(100)));
+    const workspace = { ...origin, rootPath: dir };
+    const missingUser = { ...rootFile("USER.md", ""), missing: true };
+    for (const [prior, limit] of [
+      [[], 2_000],
+      [full.slice(0, 3), 976],
+    ] as const) {
+      const inputs = [...prior, missingUser, rootFile("MEMORY.md", "kept")].map(
+        ({ name, content, missing }) =>
+          makeFile({ name, content, missing, path: path.join(dir, name), origin: workspace }),
+      );
+      const files = buildBootstrapContextForFiles(inputs, {
+        profileBudget: prepareBootstrapProfileBudget(defaults),
+      });
+      const marker = files.at(-2)?.content;
+      expect(marker).toHaveLength(limit);
+      expect(marker).toMatch(/^\[MISSING\].*…$/);
+      expect(files.at(-1)?.content).toBe("kept");
+    }
+  });
+
+  it("charges only root agent workspace files after hooks and preserves unrelated files", () => {
+    const long = "z".repeat(9_000);
+    const user = "u".repeat(3_000);
+    const shared = rootFile("USER.md", user);
+    const files = [
+      rootFile("AGENTS.md", long),
+      { ...rootFile("AGENTS.md", long), path: path.join(rootPath, "nested", "AGENTS.md") },
+      { ...rootFile("AGENTS.md", long), origin: { kind: "execution-project" as const, rootPath } },
+      rootFile("MEMORY.md", long),
+      rootFile("BOOTSTRAP.md", long),
+      { ...shared, origin: { kind: "other" as const, rootPath } },
+      { ...shared, personalUser: true as const },
+    ];
+    const [managed, ...other] = buildBootstrapContextForFiles(files, {
+      profileBudget: prepareBootstrapProfileBudget(defaults),
+    });
+    expect(managed?.content.length).toBeLessThanOrEqual(7_500);
+    expect(managed?.content).toContain("truncated");
+    expect(other.map((file) => file.content)).toEqual([long, long, long, long, user, user]);
+  });
+
+  it.each(["bootstrapMaxChars", "bootstrapTotalMaxChars"] as const)(
+    "respects explicit %s at either scope",
+    (key) => {
+      const settings = { [key]: key === "bootstrapMaxChars" ? 20_000 : 60_000 };
+      for (const agents of [{ defaults: settings }, { entries: { main: settings } }]) {
+        const config = { agents };
+        const files = buildBootstrapContextForFiles(full, {
+          agentId: "main",
+          config,
+          profileBudget: prepareBootstrapProfileBudget(defaults),
+        });
+        expect(files).toEqual(buildBootstrapContextForFiles(full, { agentId: "main", config }));
+        expect(files[3]?.content.length).toBe(4_000);
+      }
     },
   );
 });

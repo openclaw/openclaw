@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectAssertionSafetyReport as assertionReport,
   collectCurrentAssertionSafetyCounts as currentCounts,
@@ -98,7 +98,9 @@ function readBaseline(root: string, baselinePath: string) {
   );
 }
 
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 

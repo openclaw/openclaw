@@ -233,7 +233,8 @@ it.for(schedulerRecoveryOutcomes)(
           "public restart",
           captureCronSchedulerWakeForTest(() => cron.start()),
         );
-        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(catchupAtMs);
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(dueAtMs);
+        expect(cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs).toBe(catchupAtMs);
         nowMs = catchupAtMs - 1;
         await atPhase("tick before catch-up", wake(state));
         await atPhase("early queue drain", runQueue.waitForCronRunQueue(state));

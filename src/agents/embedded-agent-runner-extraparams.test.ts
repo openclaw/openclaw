@@ -481,6 +481,44 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.parallel_tool_calls).toBe(expected);
   });
 
+  it("isolates request params for two declared sibling IDs", () => {
+    const baseUrl = "https://lab.invalid/v1";
+    const api = "openai-completions";
+    const models = ["vision", "lab/vision"].map((id) =>
+      makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: "lab",
+        api,
+        baseUrl,
+      }),
+    );
+    const cfg = {
+      models: { providers: { lab: { api, baseUrl, models } } },
+      agents: {
+        defaults: {
+          models: {
+            "lab/vision": { params: { parallel_tool_calls: true } },
+            "lab/lab/vision": { params: { parallel_tool_calls: false } },
+          },
+        },
+      },
+    };
+    const read = (config: Parameters<typeof runParallelToolCallsPayloadMutationCase>[0]["cfg"]) =>
+      models.map(
+        (model) =>
+          runParallelToolCallsPayloadMutationCase({ cfg: config, model }).parallel_tool_calls,
+      );
+    expect(read(cfg)).toEqual([true, false]);
+    expect(
+      read({
+        ...cfg,
+        agents: {
+          defaults: { models: { "lab/vision": cfg.agents.defaults.models["lab/vision"] } },
+        },
+      }),
+    ).toEqual([true, undefined]);
+  });
+
   function createGoogleCompletionsModel(): Model<"openai-completions"> {
     return {
       api: "openai-completions",
@@ -947,6 +985,41 @@ describe("applyExtraParamsToAgent", () => {
     });
   });
 
+  it.each([
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: undefined,
+      expected: "XHIGH",
+    },
+    { thinkingLevelMap: { minimal: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+    { thinkingLevelMap: { minimal: null, xhigh: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+  ] as const)(
+    "keeps Gemini thinkingLevelMap $thinkingLevelMap at $thinkingLevel as $expected",
+    ({ thinkingLevelMap, thinkingLevel, expected }) => {
+      const payload = runResponsesPayloadMutationCase({
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        model: {
+          api: "google-generative-ai",
+          provider: "google",
+          id: "gemini-4-hydrogen",
+          reasoning: true,
+          thinkingLevelMap,
+        } as Model<"google-generative-ai">,
+        payload: {
+          config: { thinkingConfig: { includeThoughts: true, thinkingLevel: "XHIGH" } },
+        },
+      });
+      expect(payload.config).toStrictEqual({
+        thinkingConfig: { includeThoughts: true, thinkingLevel: expected },
+      });
+    },
+  );
+
   it("preserves Gemma 4 thinking off instead of rewriting thinkingBudget=0 to MINIMAL", () => {
     const payload = runResponsesPayloadMutationCase({
       thinkingLevel: "off",
@@ -1350,6 +1423,36 @@ describe("applyExtraParamsToAgent", () => {
     });
     expect(payload.text).toEqual({ verbosity: "high" });
   });
+
+  it.each([
+    [{ text_verbosity: null }, []],
+    [{ textVerbosity: null }, []],
+    [{ text_verbosity: "noisy" }, ["ignoring invalid OpenAI text verbosity param: noisy"]],
+  ] as const)(
+    "preserves formatting and reports only invalid verbosity values for %o",
+    (params, warnings) => {
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      try {
+        const payload = runResponsesPayloadMutationCase({
+          cfg: buildModelConfig("openai/gpt-5.4", params),
+          model: buildResponsesWrapperModel({
+            provider: "openai",
+            id: "gpt-5.4",
+            baseUrl: "https://api.openai.com/v1",
+          }),
+          payload: { text: { format: { type: "text" } } },
+        });
+        expect(payload.text).toEqual({ format: { type: "text" } });
+        expect(
+          warn.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.includes("invalid OpenAI text verbosity")),
+        ).toEqual(warnings);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("lets null runtime override suppress inherited text verbosity injection", () => {
     const payload = runResponsesPayloadMutationCase({

@@ -15,6 +15,7 @@ import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setSteeringMessageIdentity } from "../../agents/sessions/steering-message-identity.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../../auto-reply/reply/queue/drain.js";
@@ -379,12 +380,8 @@ it("shows a steer accepted during a model request until the next model turn take
 it("rechecks the requesting writer after preparing a fallback retry", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(true, signal, true);
-    const preparing = createDeferred();
-    const release = createDeferred();
-    f.prepareRetry.mockImplementation(async () => {
-      preparing.resolve();
-      await release.promise;
-    });
+    const preparingGate = createEnteredGate();
+    f.prepareRetry.mockImplementation(preparingGate.wait);
     let current = true;
     const sending = sendSessionControllerSteerNow(f.input, () => {
       if (!current) {
@@ -392,9 +389,9 @@ it("rechecks the requesting writer after preparing a fallback retry", async ({ s
       }
     });
     const rejected = expect(sending).rejects.toThrow("Writer authority changed");
-    await withinTest(preparing.promise, signal);
+    await withinTest(preparingGate.entered, signal);
     current = false;
-    release.resolve();
+    preparingGate.release();
     await rejected;
     expect(f.interruption).not.toHaveBeenCalled();
     expect((await f.page()).items[0]).toMatchObject({ state: "queued", queued: true });
@@ -458,10 +455,11 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
   });
 });
 
-it("reconciles proven queued retry withdrawal after its admission ACK", async ({ signal }) => {
+it.for([false, true])("tracks a withdrawn steer (promoted=%s)", async (promoted, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(false, signal, true, true);
     f.input.steer = {
+      timing: promoted ? "after-tool" : undefined,
       retry: (target, assertCurrent) =>
         beginSessionControllerQueuedSteer({
           input: f.input,
@@ -475,8 +473,8 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
     f.steeringClosed.abort();
     expect(await withinTest(pending, signal)).toBe(false);
     const page = await f.page();
+    expect(page.items[0]?.queued).toBe(promoted ? undefined : true);
     expect(page.items[0]).toMatchObject({
-      queued: true,
       state: "queued",
       steerOutcome: { status: "queued", reason: "target_ended" },
     });

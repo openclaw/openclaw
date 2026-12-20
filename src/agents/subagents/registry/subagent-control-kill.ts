@@ -659,6 +659,7 @@ export async function killSubagentRunAdmin(
         tree,
         scope,
         exactRunSelection,
+        suppressTaskDelivery: params.suppressTaskDelivery,
         beforeSessionKill: control?.beforeSessionKill,
         requiredSessionId: control?.requiredSessionId,
         expectedGeneration: params.expectedGeneration,
@@ -687,6 +688,9 @@ export async function killSubagentRunAdmin(
       return {
         found: true as const,
         killed: stopResult.killed || cascade.killed > 0,
+        ...(stopResult.continuationRetired || cascade.continuationRetired
+          ? { continuationRetired: true as const }
+          : {}),
         runId: stopped.entry.runId,
         sessionKey: stopped.entry.childSessionKey,
         cascadeKilled: cascade.killed,

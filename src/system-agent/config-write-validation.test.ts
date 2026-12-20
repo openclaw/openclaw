@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import * as configRuntime from "../config/config.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import {
   setRuntimeConfigSnapshot,
@@ -25,7 +25,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   setRuntimeConfigSnapshotRefreshHandler(null);
   await closeOpenClawStateDatabaseAsync();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
 });

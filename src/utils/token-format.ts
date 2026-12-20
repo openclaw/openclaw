@@ -33,8 +33,8 @@ export function resolvePromptCacheStats(usage: {
     return null;
   }
   const rate = promptCacheHitRate({ input, cacheRead, cacheWrite, cacheUnmeasuredInput: gap });
-  if (rate === null && gap) {
+  if (rate === null) {
     return null;
   }
-  return { cacheRead, cacheWrite, hitRate: Math.round((rate ?? 0) * 100) };
+  return { cacheRead, cacheWrite, hitRate: Math.round(rate * 100) };
 }

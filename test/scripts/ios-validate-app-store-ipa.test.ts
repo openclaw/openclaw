@@ -128,7 +128,7 @@ async function writeUnsignedFixture(
 
 function runValidator(
   fixture: Awaited<ReturnType<typeof writeUnsignedFixture>>,
-  expected: { commit?: string; timestamp?: string } = {},
+  expected: { commit?: string } = {},
 ): { ok: boolean; stdout: string; stderr: string } {
   const result = spawnSync(
     BASH_BIN,
@@ -139,7 +139,7 @@ function runValidator(
       "--expected-commit",
       expected.commit ?? BUILD_COMMIT,
       "--expected-build-timestamp",
-      expected.timestamp ?? BUILD_TIMESTAMP,
+      BUILD_TIMESTAMP,
     ],
     {
       cwd: process.cwd(),

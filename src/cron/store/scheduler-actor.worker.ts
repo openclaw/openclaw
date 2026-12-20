@@ -17,10 +17,8 @@ import {
   needsCronTimerMaintenance,
   recomputeJobNextRunAtMs,
   resolveJobErrorBackoffUntilMs,
-  resolveJobLastRunStatus,
   resolveNextRunAtMsOrDisable,
 } from "../service/jobs-scheduling.js";
-import { pendingOneShotFollowUpAtMs } from "../service/one-shot-schedule.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import {
   cronTimerWakeAtMs,
@@ -384,8 +382,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          (job.state.restartRetryConsumed ||
-            pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined)
+          (job.state.restartRetryConsumed || job.schedule.kind === "at")
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",

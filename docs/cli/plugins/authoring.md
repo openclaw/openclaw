@@ -27,6 +27,8 @@ Tool scaffolds use
 `defineToolPlugin` and generate `package.json` scripts `plugin:build` and
 `plugin:validate` that build then call `openclaw plugins build`/`validate`.
 
+All three starters declare [`reload.turnHandover`](/plugins/sdk-runtime#reload-safe-plugins) so running turns can switch versions at the next model step. Remove it before adding in-memory state that later calls in the same turn need. Building an existing plugin does not opt it in.
+
 `plugins build` imports the built entry, reads its static tool metadata, writes
 `openclaw.plugin.json`, and keeps `package.json`'s `openclaw.extensions` aligned.
 `plugins validate` checks that the generated manifest, package metadata, and
@@ -90,11 +92,14 @@ before building the archive.
 | The system agent proposes `plugin_activate_artifact`       | A `.tgz` or `.tar.gz` from `openclaw plugins pack` with one compiled backend entry and bundled dependencies.                        | In direct chat, approve the exact archive and its capabilities. [Delegated requests](/gateway/permission-modes#delegated-setup-and-repair) follow session policy. |
 
 A SHA-256 digest identifies the exact bytes. Even with a matching digest,
-OpenClaw rejects an npm tarball that still declares runtime or optional
+agent activation rejects an archive that declares runtime or optional
 dependencies. Artifact review also rejects package scripts, `node_modules`,
 and peers other than `openclaw`.
 
-`plugins pack` validates the built project and packs its compiled backend and UI.
+`plugins pack` validates the built project and bundles its backend dependencies.
+The archive includes compiled code, UI, and declared skill directories with
+their supporting files. Packing excludes `.git` and `node_modules` and leaves
+out install scripts and runtime package dependencies.
 Run it from the plugin directory and choose an unused output path.
 
 ```bash
@@ -106,6 +111,12 @@ agent the `activation` object from that receipt. If you rebuild the plugin,
 submit the new receipt for review. OpenClaw retains the reviewed bytes for
 installation. After installation, check runtime and Control UI activation
 separately.
+
+Skills must be in a dedicated subdirectory. Packing refuses package-root skill
+declarations and skill resources that conflict with generated files. Move those
+skills or resources to their own directory, or use the regular package-install
+flow instead. Helpers using package import mappings must keep their `package.json`
+inside the declared skill directory; inherited mappings are not rewritten.
 
 The default filename is `<plugin-id>.tgz` in the project root, with `/` replaced
 by `__` for scoped ids (for example, `@author__tools.tgz`). Use `--out` to choose

@@ -1,14 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { expect, it } from "vitest";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
-import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -26,67 +24,54 @@ const suite = createControlUiE2eSuite({
   name: "Inline file citations and a standalone download through a real Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    const provider = await reserveTestPortListener({
-      offsets: [0],
-      createListener: () =>
-        createServer((request, response) => {
-          const respond = async () => {
-            const body = await readText(request);
-            if (request.method !== "POST" || request.url !== "/v1/responses") {
-              response.writeHead(404).end();
-              return;
-            }
-            const title = body.includes("Generate a concise session title");
-            writeOpenAiResponsesText(response, {
-              text: title ? "File citations" : reply,
-              messageId: title ? "citation-title-message" : "citation-message",
-              responseId: title ? "citation-title-response" : "citation-response",
-            });
-          };
-          void respond().catch((error: unknown) => {
-            response.destroy(error instanceof Error ? error : new Error(String(error)));
-          });
-        }),
-    });
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        async () => {
-          provider.listener.closeAllConnections();
-          await provider.releaseListener();
-        },
-        () => provider.claim.release(),
-      );
-    try {
-      instance = await createChatGatewayInstance({
-        name: "file-citations",
-        provider: "citation-fixture",
-        identity: "Citation fixture",
-        model: "echo",
-        apiKey: fixtureKey,
-        baseUrl: `http://127.0.0.1:${provider.claim.port}/v1`,
-        models: [{ id: "echo", name: "Echo" }],
-        defaults: { workspace: "${OPENCLAW_WORKSPACE_DIR}" },
+    const provider = await listenChatProvider((request, response) => {
+      const respond = async () => {
+        const body = await readText(request);
+        if (request.method !== "POST" || request.url !== "/v1/responses") {
+          response.writeHead(404).end();
+          return;
+        }
+        const title = body.includes("Generate a concise session title");
+        writeOpenAiResponsesText(response, {
+          text: title ? "File citations" : reply,
+          messageId: title ? "citation-title-message" : "citation-message",
+          responseId: title ? "citation-title-response" : "citation-response",
+        });
+      };
+      void respond().catch((error: unknown) => {
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
       });
-      const workspace = instance.state.path("citation-workspace");
-      instance.env.OPENCLAW_WORKSPACE_DIR = workspace;
-      await mkdir(workspace, { recursive: true });
-      const file = (name: string) => `file://${path.join(workspace, name)}`;
-      await writeFile(path.join(workspace, "stack.toml"), "[app]\nname = 'proof'\n");
-      await writeFile(path.join(workspace, "OPS.md"), "# Ops\n");
-      await writeFile(path.join(workspace, "export.csv"), "order,units\nA-1,40\n");
-      reply = [
-        `Added the entry to [stack.toml](${file("stack.toml")}) and checked [OPS.md](${file("OPS.md")}).`,
-        closing,
-        `[Download export.csv](${file("export.csv")})`,
-      ].join("\n\n");
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    });
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "file-citations",
+          provider: "citation-fixture",
+          identity: "Citation fixture",
+          model: "echo",
+          apiKey: fixtureKey,
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [{ id: "echo", name: "Echo" }],
+          defaults: { workspace: "${OPENCLAW_WORKSPACE_DIR}" },
+        }),
+      provider.cleanup,
+      async (gateway) => {
+        const workspace = gateway.state.path("citation-workspace");
+        gateway.env.OPENCLAW_WORKSPACE_DIR = workspace;
+        await mkdir(workspace, { recursive: true });
+        const file = (name: string) => `file://${path.join(workspace, name)}`;
+        await writeFile(path.join(workspace, "stack.toml"), "[app]\nname = 'proof'\n");
+        await writeFile(path.join(workspace, "OPS.md"), "# Ops\n");
+        await writeFile(path.join(workspace, "export.csv"), "order,units\nA-1,40\n");
+        reply = [
+          `Added the entry to [stack.toml](${file("stack.toml")}) and checked [OPS.md](${file("OPS.md")}).`,
+          closing,
+          `[Download export.csv](${file("export.csv")})`,
+        ].join("\n\n");
+      },
+    );
+    instance = server.instance;
+    return server;
   },
 });
 

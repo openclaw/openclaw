@@ -358,7 +358,7 @@ internal class WearRealtimeTalkController(
 
       "audio" -> {
         val encoded = obj["audioBase64"].asStringOrNull() ?: return
-        if (encoded.length > OUTPUT_QUEUE_BASE64_CHAR_CAPACITY) {
+        if (encoded.length > OUTPUT_AUDIO_BASE64_CHAR_CAPACITY) {
           fail(
             "Watch audio output exceeds the relay buffer",
             expectedOwner = owner,
@@ -373,6 +373,10 @@ internal class WearRealtimeTalkController(
             ?: return
         if (bytes.size % PCM_16_BYTES != 0) {
           fail("Invalid Watch audio frame", expectedOwner = owner, expectedSessionId = currentSessionId)
+          return
+        }
+        if (bytes.size > OUTPUT_AUDIO_BYTE_CAPACITY) {
+          failOutputLink(owner, currentSessionId)
           return
         }
         val queued =
@@ -597,6 +601,14 @@ internal class WearRealtimeTalkController(
     synchronized(outputQueueLock) {
       val queue = outputQueue ?: return@synchronized false
       val audioBytes = audio?.size ?: 0
+      if (audio == null) {
+        while (true) {
+          val dropped = queue.messages.tryReceive()
+          if (!dropped.isSuccess) break
+          val droppedBytes = dropped.getOrNull()?.size ?: 0
+          queue.retainedAudioBytes = (queue.retainedAudioBytes - droppedBytes).coerceAtLeast(0)
+        }
+      }
       if (audioBytes > OUTPUT_QUEUE_BYTE_CAPACITY - queue.retainedAudioBytes) {
         return@synchronized false
       }
@@ -865,9 +877,11 @@ internal class WearRealtimeTalkController(
     const val MAX_CANCELED_ATTEMPTS = 32
     const val MAX_STATUS_LENGTH = 160
     const val INPUT_QUEUE_CAPACITY = 64
-    const val OUTPUT_QUEUE_CAPACITY = 64
-    const val OUTPUT_QUEUE_BYTE_CAPACITY = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 128
-    const val OUTPUT_QUEUE_BASE64_CHAR_CAPACITY = (OUTPUT_QUEUE_BYTE_CAPACITY + 2) / 3 * 4
+    const val OUTPUT_QUEUE_BYTE_CAPACITY = 12 * 1024 * 1024
+    const val RELAY_FRAME_BYTES = WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ * PCM_16_BYTES * 20 / 1000
+    const val OUTPUT_QUEUE_CAPACITY = OUTPUT_QUEUE_BYTE_CAPACITY / RELAY_FRAME_BYTES * 2
+    const val OUTPUT_AUDIO_BYTE_CAPACITY = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 128
+    const val OUTPUT_AUDIO_BASE64_CHAR_CAPACITY = (OUTPUT_AUDIO_BYTE_CAPACITY + 2) / 3 * 4
     const val SESSION_CREATE_TIMEOUT_MILLIS = 15_000L
   }
 }

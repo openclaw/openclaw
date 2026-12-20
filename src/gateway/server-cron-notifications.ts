@@ -112,6 +112,7 @@ async function runGatewayCronFailureRepair(
       agentId,
       sessionKey: request.sessionKey,
       context,
+      purpose: "notice",
     });
     const receipt = enqueueSessionEventForHost(request.message, {
       agentId,
@@ -129,6 +130,7 @@ async function runGatewayCronFailureRepair(
       }
       throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
     }
+    request.onAccepted?.();
     const outcome = await withTimeout(
       receipt.settled,
       Math.max(1, deadlineAtMs - performance.now()),

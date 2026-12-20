@@ -64,7 +64,9 @@ function ProjectRowIcon(props: Parameters<typeof ProjectIcon>[0]) {
 }
 
 function DevicePathEntry(props: ProjectChipProps) {
-  const [path, setPath] = createSignal(() => props.params.place.deviceFolder?.path ?? "");
+  const selectedPath = createMemo(() => props.params.place.deviceFolder?.path ?? "");
+  // Reset the draft only when the selected folder changes, not on inventory refreshes.
+  const [path, setPath] = createSignal(selectedPath);
   const canUse = () =>
     isAbsolutePath(path().trim()) &&
     props.params.place.deviceFolderAvailable &&

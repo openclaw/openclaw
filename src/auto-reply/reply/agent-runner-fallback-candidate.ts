@@ -12,13 +12,21 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
+import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
+import {
+  buildFallbackNotice,
+  resolveFallbackNoticeAudience,
+  resolveFallbackTransition,
+} from "../fallback-state.js";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
@@ -43,7 +51,7 @@ import {
   resolveModelFallbackOptions,
   resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
-import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
+import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
@@ -296,12 +304,58 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           agentRuntime: candidateAgentRuntime,
           cliExecution: useCliExecution,
         });
+        const route = runOptions.modelRoutingProvenance;
+        const onBlockReply = turn.opts?.onBlockReply;
+        if (
+          onBlockReply &&
+          route.stage === "fallback" &&
+          !route.selectionChanged &&
+          runOptions.previousAttempts?.length &&
+          ((!useCliExecution && candidateAgentRuntime === "openclaw") ||
+            !getAgentRunContext(params.runId)?.transcriptContinuation) &&
+          !shouldPreserveUserFacingSessionStateForInputProvenance(queuedRun.inputProvenance)
+        ) {
+          const audience = resolveFallbackNoticeAudience(runtimeConfig, turn);
+          if (audience.visible) {
+            const notice = {
+              selectedProvider: fallbackOrigin?.provider ?? route.requestedProvider,
+              selectedModel: fallbackOrigin?.model ?? route.requestedModel,
+              activeProvider: provider,
+              activeModel: model,
+              attempts: runOptions.previousAttempts.map((attempt) => ({
+                ...attempt,
+                reason: attempt.reason ?? ("unknown" as const),
+              })),
+              cfg: runtimeConfig,
+              includeErrorDetails: audience.includeErrorDetails,
+            };
+            const transition = resolveFallbackTransition({
+              ...notice,
+              state: turn.getActiveSessionEntry(),
+            });
+            const text =
+              transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
+            if (text && text !== params.state.liveFallbackNotice) {
+              try {
+                const payload = markReplyPayloadForSourceSuppressionDelivery({
+                  text,
+                  isFallbackNotice: true,
+                });
+                const delivery = await deliverBlockReply(() => onBlockReply(payload));
+                if (delivery.outcome === "delivered" || hasBlockReplyDeliveryCustody(delivery)) {
+                  params.state.liveFallbackNotice = text;
+                }
+              } catch {
+                params.runAbortSignal?.throwIfAborted();
+              }
+            }
+          }
+        }
         const runStart = params.createAgentRunStartCallbacks();
         let announcedFallback = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
             runOptions.observeMeteredPhase?.(info.phase);
-            const route = runOptions.modelRoutingProvenance;
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
               model: route.requestedModel,

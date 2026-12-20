@@ -98,7 +98,13 @@ async function run(turnCount: number) {
           prepared: {
             sessionRuntime: {
               agentSession: { activeSession },
-              contextGuards: { observeRequestPressure: async () => 0, recordCacheTouch: noop },
+              contextGuards: {
+                observeRequestPressure: async () => ({
+                  estimatedPromptTokens: 0,
+                  source: "synthetic",
+                }),
+                recordCacheTouch: noop,
+              },
               isOpenAIResponsesApi: true,
               state: { systemPromptText: "Synthetic prompt" },
               transcriptPolicy: {},
