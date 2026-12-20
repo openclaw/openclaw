@@ -65,6 +65,8 @@ export function createSessionTranscriptHistoryPool(
   type Pool = ReturnType<typeof createPool>;
   let pool: Pool | undefined;
   const owned = () => (pool ??= createPool());
+  // Eviction may close one database in place only while no other retained read is in flight.
+  // Discovery and process-held history tasks settle their own handles, so they do not count.
   let activeDatabaseReads = 0;
   return {
     run: (...args: Parameters<Pool["run"]>) => owned().run(...args),
