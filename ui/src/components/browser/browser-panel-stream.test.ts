@@ -815,10 +815,95 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it("reveals a cached private sign-in tab after the manual tab refresh", async () => {
+    const tabs = createDeferred<unknown>();
+    const login = {
+      id: "manual-request",
+      tab: { target: "host", profile: "openclaw", targetId: "raw-tab-b" },
+    } as const;
+    let pending = false;
+    let manual = false;
+    const visibleTabs = {
+      running: true,
+      tabs: [
+        createBrowserPanelTestTab("tab-a", PAGE_URL, "Page"),
+        createBrowserPanelTestTab("tab-b", NEXT_URL, "Sign in"),
+      ],
+    };
+    const { controller, host, calls } = setup(async ({ path, body }) => {
+      if (path === "/control") {
+        return { ...status, login: manual ? login : null };
+      }
+      if (path === "/tabs") {
+        return manual
+          ? tabs.promise
+          : {
+              ...visibleTabs,
+              tabs: visibleTabs.tabs.map((tab) =>
+                pending && tab.tabId === "tab-b"
+                  ? { ...tab, url: "", urlUnavailableReason: "private" }
+                  : tab,
+              ),
+            };
+      }
+      if (path === "/screencast" && body?.targetId === "tab-b") {
+        return { ...minted, targetId: login.tab.targetId, url: NEXT_URL };
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await start(controller);
+    pending = true;
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_requested",
+      payload: host.sessionKey,
+    });
+    await flush();
+    expect(controller.activeTargetId).toBe("tab-a");
+    expect(controller.tabs[1]?.urlUnavailableReason).toBe("private");
+    expect(controller.login).toBeNull();
+
+    manual = true;
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_view_changed",
+      payload: host.sessionKey,
+    });
+    await flush();
+    tabs.resolve(visibleTabs);
+    await flush();
+    expect(controller.activeTargetId).toBe("tab-b");
+    expect(controller.unavailableTabText).toBeNull();
+    expect(controller.login?.id).toBe(login.id);
+    expect(controller.view).toBeNull();
+    const socket = sockets.at(-1)!;
+    await receive(
+      socket,
+      JSON.stringify({
+        type: "ready",
+        targetId: login.tab.targetId,
+        url: NEXT_URL,
+        title: "Sign in",
+      }),
+    );
+    await receive(socket, screencastFrame(NEXT_URL));
+    expect(controller.view?.url).toBe(NEXT_URL);
+    expect(controller.errorText).toBeNull();
+    await controller.finishLogin(false);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: "POST", body: { id: login.id } },
+    ]);
+    expect(controller.login).toBeNull();
+  });
+
   it("defers a sign-in from another profile until control is released", async () => {
     let releases = 0;
     const login = { ...signIn, tab: { ...otherRoute, targetId: "account" } };
     const { controller, host } = setup(async ({ path, method }) => {
+      if (path === "/tabs" && releases === 0) {
+        return { running: true, tabs: [] };
+      }
       if (path === "/control") {
         if (method === "DELETE") {
           releases++;

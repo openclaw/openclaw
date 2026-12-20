@@ -84,7 +84,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         areUiSessionKeysEquivalent(payload, host.sessionKey)
       ) {
         panel.setState("noticeText", null);
-        panel.checkLogin(true);
+        control.invalidateProbe();
         void panel.refreshAll();
       }
       if (event === "plugin.browser.login_ended" && typeof payload === "string") {
@@ -300,8 +300,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active || panel.login) {
-          control.probe(client, Boolean(panel.login));
+        if (active || panel.login || (host.sessionKey && !host.dashboardTarget)) {
+          control.probe(client, Boolean(panel.login || (active && panel.tabs.length === 0)));
         }
         panel.setState(
           "tabs",
