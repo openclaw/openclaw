@@ -14,6 +14,7 @@ import {
 } from "../app-route-paths.ts";
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
@@ -27,6 +28,7 @@ import {
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
 import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import type { PluginLanding } from "../plugins/control-ui-runtime.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type {
   ApplicationContext,
@@ -158,6 +160,69 @@ export function applicationRouteLocation(
     };
   }
   return location;
+}
+
+export function createPluginLanding(params: {
+  startup: RouteLocation;
+  basePath: string;
+  history: Pick<RouterHistory, "location" | "listen">;
+  initialRoutingLocation: RouteLocation;
+  setupDecision: Promise<void> | null;
+  resolveInitialLocation: () => Promise<RouteLocation>;
+  signal: AbortSignal;
+  replace: ApplicationContext["replace"];
+}) {
+  const { startup, basePath, history, signal, replace } = params;
+  if (
+    startup.search ||
+    startup.hash ||
+    (startup.pathname !== basePath && startup.pathname !== `${basePath}/`)
+  ) {
+    return undefined;
+  }
+  let eligible = true;
+  let active = false;
+  const cancel = () => {
+    eligible = false;
+    active = false;
+  };
+  const stop = history.listen(cancel);
+  listen(signal, "abort", stop, { once: true });
+  return {
+    cancel,
+    offer: async (page: PluginLanding) => {
+      await params.setupDecision;
+      if (!eligible) {
+        return;
+      }
+      const fallback = await params.resolveInitialLocation();
+      const current = history.location();
+      if (
+        !eligible ||
+        signal.aborted ||
+        page.signal.aborted ||
+        ![startup, params.initialRoutingLocation, fallback].some((location) =>
+          sameRouteLocation(current, location),
+        )
+      ) {
+        return;
+      }
+      eligible = false;
+      replace(page.route, { pathname: page.pathname, search: page.search });
+      active = true;
+      listen(
+        page.signal,
+        "abort",
+        () => {
+          const route = routeIdFromPath(fallback.pathname, basePath);
+          if (active && route && !signal.aborted) {
+            replace(route, fallback);
+          }
+        },
+        { once: true, signal },
+      );
+    },
+  };
 }
 
 export async function isResolvedDefaultLanding(
