@@ -28,7 +28,7 @@ vi.mock("../../flows/search-setup.js", () => ({ listSearchProviderOptions: mocks
 vi.mock("../../web-search/runtime.js", () => ({
   runWebSearch: mocks.search,
   isWebSearchProviderConfigured: mocks.configured,
-  listWebSearchProviders: mocks.available,
+  listWebSearchProvidersAsync: mocks.available,
   resolveWebSearchProviderId: mocks.selection,
 }));
 // mock-isolation: Provider status uses fixed metadata without loading the discovery registry.
@@ -129,7 +129,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   config = { tools: { web: { search: { provider: "example" } } } };
   mocks.options.mockReturnValue([provider()]);
-  mocks.available.mockReturnValue([provider()]);
+  mocks.available.mockResolvedValue([provider()]);
   mocks.configured.mockReturnValue(true);
   mocks.selection.mockReturnValue("example");
   mocks.metadata.mockReturnValue({ byPluginId: new Map([["example", { id: "example" }]]) });
@@ -198,7 +198,7 @@ it.each([
   const configured = source !== "missing";
   mocks.configured.mockReturnValue(configured);
   mocks.options.mockReturnValue([provider({ getConfiguredCredentialValue: () => value })]);
-  mocks.available.mockReturnValue(mocks.options());
+  mocks.available.mockResolvedValue(mocks.options());
   const result = await readStatus();
   expect(result).toMatchObject({
     providers: [{ configured, credentialSource: source, credential }],
@@ -218,7 +218,7 @@ it.each([false, true])("isolates key-free setup (installed=%s)", async (installe
   mocks.metadata.mockReturnValue({
     byPluginId: new Map(installed ? [["example", { id: "example" }]] : []),
   });
-  mocks.available.mockReturnValue([]);
+  mocks.available.mockResolvedValue([]);
   mocks.selection.mockReturnValue("");
   const result = await readStatus();
   expect(result).toMatchObject({
@@ -234,7 +234,7 @@ it("projects only the provider-owned configuration subtree", async () => {
     provider({ id: "free", configPath: null, credentialPath: "", requiresCredential: false }),
     provider({ id: "custom", configPath: ["customSearch"] }),
   ]);
-  mocks.available.mockReturnValue([]);
+  mocks.available.mockResolvedValue([]);
   const result = await readStatus();
   expect(result?.providers.find((entry) => entry.id === "free")?.configPath).toEqual([]);
   expect(result?.providers.find((entry) => entry.id === "custom")?.configPath).toEqual([

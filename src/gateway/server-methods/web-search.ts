@@ -42,7 +42,7 @@ import { parseConcreteConfigPathTokens } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import {
   isWebSearchProviderConfigured,
-  listWebSearchProviders,
+  listWebSearchProvidersAsync,
   resolveWebSearchProviderId,
   runWebSearch,
 } from "../../web-search/runtime.js";
@@ -115,7 +115,7 @@ async function prepareWebSearchStatus(
   const metadata = await resolveConfigWidePluginMetadataSnapshotAsync({ config });
   activateDiscovery();
   const sourceConfig = getRuntimeConfigSourceSnapshot() ?? config;
-  const available = listWebSearchProviders({ config });
+  const available = await listWebSearchProvidersAsync({ config });
   const availableIds = new Set(available.map((entry) => entry.id));
   const entries = new Map(
     [...listSearchProviderOptions(config), ...available].map((entry) => [entry.id, entry]),
