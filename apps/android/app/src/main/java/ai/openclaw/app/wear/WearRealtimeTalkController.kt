@@ -405,11 +405,12 @@ internal class WearRealtimeTalkController(
 
       "clear" -> {
         val turnCancelled = talkEvent?.get("type").asStringOrNull() == "turn.cancelled"
-        val inputReset = turnCancelled && (talkEvent?.get("payload") as? JsonObject)?.get("reason").asStringOrNull() == "session.continuity.reset"
+        val reason = if (turnCancelled) (talkEvent?.get("payload") as? JsonObject)?.get("reason") else obj["reason"]
+        val continuityReset = reason.asStringOrNull() == "session.continuity.reset"
         val queued =
           synchronized(lifecycleStateLock) {
             if (!isCurrent(owner, currentSessionId)) return
-            val preview = finishTurn(turnId.takeIf { turnCancelled }, inputReset)
+            val preview = finishTurn(turnId.takeIf { turnCancelled }, continuityReset)
             updateProgress(preview) { it.outputCleared(turnCancelled, turnId) }
             offerOutput(null)
           }
@@ -744,12 +745,12 @@ internal class WearRealtimeTalkController(
 
   private fun finishTurn(
     turnId: String?,
-    inputReset: Boolean = false,
+    continuityReset: Boolean = false,
   ): List<WearRealtimeTalkEntry> {
     val roles =
       transcripts
         .filter { (role, stream) ->
-          if (role == WearRealtimeTalkRole.USER) inputReset else turnId != null && stream.turnId == turnId
+          continuityReset || (role == WearRealtimeTalkRole.ASSISTANT && turnId != null && stream.turnId == turnId)
         }.keys
     if (roles.isEmpty()) return _snapshot.value.conversation
     roles.forEach(::finishTranscript)

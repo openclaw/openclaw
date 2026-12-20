@@ -118,6 +118,24 @@ class WearRealtimeTranscriptTest {
     }
 
   @Test
+  fun `only explicit continuity loss closes pending input after the response has ended`() =
+    withTranscript { controller, snapshot ->
+      controller.transcript("user", "Before", turnId = "ended")
+      val draft = snapshot().conversation.single()
+      controller.turnEvent("audioDone", "turn.ended", "ended")
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear"}""")
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"ready"}""")
+      assertEquals(draft, snapshot().conversation.single())
+
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear","reason":"session.continuity.reset"}""")
+      controller.transcript("user", "Fresh", turnId = "next")
+      val entries = snapshot().conversation
+      assertEquals(listOf("Before", "Fresh"), entries.map { it.text })
+      assertEquals(draft.copy(streaming = false), entries.first())
+      assertNotEquals(draft.id, entries.last().id)
+    }
+
+  @Test
   fun `relay deltas retain whitespace and separate roles until authoritative final text`() =
     withTranscript { controller, snapshot ->
       controller.transcript("assistant", "Hello")
