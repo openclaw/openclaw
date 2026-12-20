@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import * as optionalArtifacts from "../../channels/plugins/optional-public-artifact.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -93,6 +94,11 @@ it.each<RoutingCase>([
     { ...alternateRoute, to: "tg:19098680" },
   ],
   [
+    { threadId: 0, failureDestination: { channel: "telegram", to: "tg:19098680" } },
+    undefined,
+    { ...alternateRoute, to: "tg:19098680" },
+  ],
+  [
     { failureDestination },
     { to: "tg:19098680" },
     { ...failureDestination, to: "tg:19098680", threadId: 42, alternateRoute: false },
@@ -110,6 +116,29 @@ it.each<RoutingCase>([
       { delivery: { ...primaryDelivery, ...delivery }, failureAlert },
     ),
   ).toMatchObject(expected);
+});
+
+it("keeps recipient and account inheritance when the optional transport artifact cannot load", () => {
+  const lookup = vi
+    .spyOn(optionalArtifacts, "loadOptionalBundledChannelPublicArtifact")
+    .mockImplementationOnce(() => {
+      throw new Error("optional transport artifact failed to load");
+    });
+  try {
+    expect(
+      resolveFailureAlert(
+        { deps: {} },
+        { delivery: primaryDelivery, failureAlert: { to: "tg:19098680" } },
+      ),
+    ).toMatchObject({
+      ...failureDestination,
+      to: "tg:19098680",
+      threadId: 42,
+      alternateRoute: false,
+    });
+  } finally {
+    lookup.mockRestore();
+  }
 });
 
 it("persists the account for the effective failure alert channel", async () => {
@@ -343,13 +372,32 @@ it.each([
 
 it("routes required delivery failure outside the failed topic", async () => {
   const { send, apply, drain } = routingFixture({
-    delivery: { ...primaryDelivery, bestEffort: false, failureDestination },
+    delivery: {
+      ...primaryDelivery,
+      bestEffort: false,
+      failureDestination: { channel: failureDestination.channel, to: failureDestination.to },
+    },
   });
   apply({
     status: "ok",
     deliveryAttempted: true,
     delivered: false,
     deliveryError: "topic closed",
+    delivery: {
+      intended: {
+        channel: primaryDelivery.channel,
+        to: primaryDelivery.to,
+        accountId: primaryDelivery.accountId,
+        threadId: 42,
+      },
+      resolved: {
+        ok: true,
+        channel: primaryDelivery.channel,
+        to: "19098680:topic:42",
+        accountId: primaryDelivery.accountId,
+        threadId: 42,
+      },
+    },
     startedAt: 1_000,
     endedAt: 2_000,
   });
