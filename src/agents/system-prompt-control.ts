@@ -17,7 +17,7 @@ export function buildOpenClawControlSection({
   restartCommandsEnabled: boolean;
   setupIssue?: string;
 }): string[] {
-  if (!hasOpenClaw && !hasGateway && !setupIssue && !hasInteractiveChannel) {
+  if (!hasExec && !hasGateway && !setupIssue && !hasInteractiveChannel) {
     return [];
   }
   return [
