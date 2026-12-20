@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  emptySqliteCounts,
+  observeParentSqlite,
+} from "../../../test/helpers/sqlite-parent-observer.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import * as admissionTurn from "../../infra/sqlite-database-admission-turn.js";
@@ -310,6 +314,8 @@ describe("conversation registry", () => {
     const { identity, route, sessionKey: key } = importedForumThread();
     await updateSessionLastRouteInScope(sessionScope(key), route);
     await closeOpenClawAgentDatabasesAsync(tempDir);
+    const observer = observeParentSqlite();
+    observe(observer.restore);
     const rows = await list({
       channel: "telegram",
       threadAddresses: { accountId: "work", threadIds: ["82"], targets: ["-1008:topic:82"] },
@@ -317,7 +323,13 @@ describe("conversation registry", () => {
     expect(rows).toMatchObject([{ conversationRef: identity.conversationRef, threadId: "82" }]);
     expect(rows[0]).not.toHaveProperty("sessionKey");
     expect(rows[0]).not.toHaveProperty("observedFromSession");
+    const matches = await list({
+      channel: "telegram",
+      conversationRefs: rows.map((row) => row.conversationRef),
+    });
+    expect(matches).toMatchObject([{ conversationRef: identity.conversationRef, sessionKey: key }]);
     expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+    expect(observer.counts).toEqual(emptySqliteCounts());
   });
 
   it("keeps an imported forum title when only the parent is named across a database restart", async () => {

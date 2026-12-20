@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { jsonFirstStringValue } from "../../infra/database-engine/json-values.js";
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
@@ -25,7 +26,6 @@ import {
   type ConversationAssociationRow,
   type ConversationPublication,
 } from "./session-accessor.sqlite-conversation-publication.js";
-import { conversationThreadMetadata } from "./session-accessor.sqlite-conversation-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntry } from "./types.js";
@@ -279,8 +279,8 @@ export function upsertConversationIdentities(
             // an imported title. Keep the label and its source together.
             const incoming = eb.ref("excluded.metadata_json");
             const previous = eb.ref("conversations.metadata_json");
-            const previousOwner = conversationThreadMetadata(eb, previous, "threadOwnerId");
-            const owner = conversationThreadMetadata(eb, incoming, "threadOwnerId");
+            const previousOwner = jsonFirstStringValue(database.db, previous, ["threadOwnerId"]);
+            const owner = jsonFirstStringValue(database.db, incoming, ["threadOwnerId"]);
             const keepImport = eb.and([
               generated.length
                 ? eb.or([
@@ -291,11 +291,11 @@ export function upsertConversationIdentities(
               eb.or([
                 eb("excluded.metadata_json", "is", null),
                 eb.and([
-                  eb(conversationThreadMetadata(eb, incoming, "threadSource"), "is", null),
+                  eb(jsonFirstStringValue(database.db, incoming, ["threadSource"]), "is", null),
                   eb(owner, "=", previousOwner),
                 ]),
               ]),
-              eb(conversationThreadMetadata(eb, previous, "threadSource"), "=", "imported"),
+              eb(jsonFirstStringValue(database.db, previous, ["threadSource"]), "=", "imported"),
             ]);
             return {
               channel: eb.ref("excluded.channel"),

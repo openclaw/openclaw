@@ -1,5 +1,6 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import type { Expression, ExpressionBuilder, InferResult } from "kysely";
+import type { InferResult } from "kysely";
+import { jsonFirstStringValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -16,18 +17,6 @@ import {
 import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
 import { parseStoredConversationRouteContext } from "./conversation-route-context.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
-
-export function conversationThreadMetadata<DB, TB extends keyof DB>(
-  eb: ExpressionBuilder<DB, TB>,
-  metadata: Expression<string | null>,
-  field: "threadSource" | "threadOwnerId",
-) {
-  return eb
-    .case()
-    .when(eb.fn<number>("json_valid", [metadata]), "=", 1)
-    .then(eb.fn<string | null>("json_extract", [metadata, eb.val(`$.${field}`)]))
-    .end();
-}
 
 export function selectConversationRowsFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -57,8 +46,12 @@ export function selectConversationRowsFromDatabase(
       "c.updated_at as conversation_updated_at",
     ])
     .select((eb) => [
-      conversationThreadMetadata(eb, eb.ref("c.metadata_json"), "threadSource").as("thread_source"),
-      conversationThreadMetadata(eb, eb.ref("c.metadata_json"), "threadOwnerId").as("thread_owner"),
+      jsonFirstStringValue(database.db, eb.ref("c.metadata_json"), ["threadSource"]).as(
+        "thread_source",
+      ),
+      jsonFirstStringValue(database.db, eb.ref("c.metadata_json"), ["threadOwnerId"]).as(
+        "thread_owner",
+      ),
     ]);
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
@@ -88,7 +81,9 @@ export function selectConversationRowsFromDatabase(
   };
   const threads = options.threadAddresses;
   if (threads) {
-    const selection = catalog
+    // The same thread number can appear under many parents. Match the channel's
+    // aliases against catalogue addresses before joining any session windows.
+    catalog = catalog
       .where("c.account_id", "=", threads.accountId)
       .where((eb) =>
         eb.or([
@@ -97,81 +92,81 @@ export function selectConversationRowsFromDatabase(
           eb("c.peer_id", "in", sqliteStringSet(threads.targets)),
         ]),
       );
-    // The same thread number can appear under many parents. Match the channel's
-    // aliases against catalogue addresses before joining any session windows.
-    return executeSqliteQuerySync(database.db, selection).rows.flatMap((row) => address(row) ?? []);
   }
-  let query = catalog
-    .leftJoin("session_conversations as sc", "sc.conversation_id", "c.conversation_id")
-    .leftJoin("session_windows as s", "s.session_id", "sc.session_id")
-    .leftJoin("session_nodes as sn", "sn.session_key", "s.session_key")
-    .select([
-      "sc.role",
-      "sc.route_context_json",
-      "sc.first_seen_at",
-      "sc.last_seen_at",
-      "s.session_id as associated_session_id",
-      "sn.current_session_id as current_session_id",
-      "sn.entry_json as current_entry_json",
-      "sn.session_key as current_session_key",
-    ]);
-  if (options.deliveryAddress) {
-    query = query
-      .where("c.account_id", "=", options.deliveryAddress.accountId)
-      .where("c.delivery_target", "in", options.deliveryAddress.targets)
-      .where("s.chat_type", "is not", null);
-    query = options.deliveryAddress.threadId
-      ? query.where("c.thread_id", "=", options.deliveryAddress.threadId)
-      : query.where("c.thread_id", "is", null);
-  }
-  if (options.conversationRef !== undefined) {
-    query = query.where(
-      "c.conversation_id",
-      "=",
-      normalizeStoredConversationRef(options.conversationRef),
-    );
-  }
-  if (options.conversationRefs !== undefined) {
-    query = query.where(
-      "c.conversation_id",
-      "in",
-      sqliteStringSet(options.conversationRefs.map(normalizeStoredConversationRef)),
-    );
-  }
-  if (options.currentSession) {
-    query = query
-      .where("sn.session_key", "=", options.currentSession.sessionKey)
-      .where("s.session_id", "=", options.currentSession.sessionId);
-  }
-  if (options.primarySession) {
-    query = query
-      .where("s.session_id", "=", options.primarySession.sessionId)
-      .where("s.session_key", "=", options.primarySession.sessionKey)
-      .where("sn.current_session_id", "=", options.primarySession.sessionId)
-      .where("sn.entry_valid", "=", 1)
-      .whereRef("s.primary_conversation_id", "=", "c.conversation_id")
-      .where("sc.role", "=", "primary");
-  }
-  if (options.currentBindingOnly) {
-    query = query
-      .whereRef("s.session_id", "=", "sn.current_session_id")
-      .where("sn.entry_valid", "=", 1)
-      .where((eb) =>
-        eb.or([
-          eb("sc.role", "=", "participant"),
-          eb.and([
-            eb("sc.role", "=", "primary"),
-            eb("s.primary_conversation_id", "=", eb.ref("c.conversation_id")),
-          ]),
-        ]),
+  const selection = catalog.$if(!threads, (source) => {
+    let query = source
+      .leftJoin("session_conversations as sc", "sc.conversation_id", "c.conversation_id")
+      .leftJoin("session_windows as s", "s.session_id", "sc.session_id")
+      .leftJoin("session_nodes as sn", "sn.session_key", "s.session_key")
+      .select([
+        "sc.role",
+        "sc.route_context_json",
+        "sc.first_seen_at",
+        "sc.last_seen_at",
+        "s.session_id as associated_session_id",
+        "sn.current_session_id as current_session_id",
+        "sn.entry_json as current_entry_json",
+        "sn.session_key as current_session_key",
+      ]);
+    if (options.deliveryAddress) {
+      query = query
+        .where("c.account_id", "=", options.deliveryAddress.accountId)
+        .where("c.delivery_target", "in", options.deliveryAddress.targets)
+        .where("s.chat_type", "is not", null);
+      query = options.deliveryAddress.threadId
+        ? query.where("c.thread_id", "=", options.deliveryAddress.threadId)
+        : query.where("c.thread_id", "is", null);
+    }
+    if (options.conversationRef !== undefined) {
+      query = query.where(
+        "c.conversation_id",
+        "=",
+        normalizeStoredConversationRef(options.conversationRef),
       );
-  }
-  const rows = executeSqliteQuerySync(
-    database.db,
-    query
+    }
+    if (options.conversationRefs !== undefined) {
+      query = query.where(
+        "c.conversation_id",
+        "in",
+        sqliteStringSet(options.conversationRefs.map(normalizeStoredConversationRef)),
+      );
+    }
+    if (options.currentSession) {
+      query = query
+        .where("sn.session_key", "=", options.currentSession.sessionKey)
+        .where("s.session_id", "=", options.currentSession.sessionId);
+    }
+    if (options.primarySession) {
+      query = query
+        .where("s.session_id", "=", options.primarySession.sessionId)
+        .where("s.session_key", "=", options.primarySession.sessionKey)
+        .where("sn.current_session_id", "=", options.primarySession.sessionId)
+        .where("sn.entry_valid", "=", 1)
+        .whereRef("s.primary_conversation_id", "=", "c.conversation_id")
+        .where("sc.role", "=", "primary");
+    }
+    if (options.currentBindingOnly) {
+      query = query
+        .whereRef("s.session_id", "=", "sn.current_session_id")
+        .where("sn.entry_valid", "=", 1)
+        .where((eb) =>
+          eb.or([
+            eb("sc.role", "=", "participant"),
+            eb.and([
+              eb("sc.role", "=", "primary"),
+              eb("s.primary_conversation_id", "=", eb.ref("c.conversation_id")),
+            ]),
+          ]),
+        );
+    }
+    return query
       .orderBy((eb) => eb.fn.coalesce("sc.last_seen_at", "c.updated_at"), "desc")
-      .orderBy("sn.updated_at", "desc"),
-  ).rows;
+      .orderBy("sn.updated_at", "desc");
+  });
+  const rows = executeSqliteQuerySync(database.db, selection).rows;
+  if (threads) {
+    return rows.flatMap((row) => address(row) ?? []);
+  }
   const mapConversationRow = (row: (typeof rows)[number]): MappedConversationRow | null => {
     const record = address(row);
     if (!record) {
@@ -188,8 +183,8 @@ export function selectConversationRowsFromDatabase(
     const associationIsCurrent =
       hasCurrentBinding && row.associated_session_id === row.current_session_id;
     const routeContext = parseStoredConversationRouteContext(
-      row.route_context_json,
-      row.last_seen_at,
+      row.route_context_json ?? null,
+      row.last_seen_at ?? null,
     );
     return {
       associationIsCurrent,

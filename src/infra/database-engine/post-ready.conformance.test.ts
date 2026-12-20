@@ -680,6 +680,42 @@ conformance("post-ready plugin registry", (fixture) => {
 });
 
 conformance("conversation batches", () => {
+  it("preserves an imported thread on an address refresh before hydrating its route", async () => {
+    const scope = { agentId: "main", env: process.env };
+    const threadChannel = "thread-addresses";
+    const threadOwnerId = "demo-owner";
+    const address = buildConversationIdentity({
+      channel: threadChannel,
+      accountId: "default",
+      kind: "direct",
+      peerId: "chat",
+      deliveryTarget: `${threadChannel}:chat/77`,
+      threadId: "77",
+      metadata: { threadOwnerId },
+    });
+    assert(address);
+    await registerAddresses(
+      scope,
+      [{ ...address, label: "Shipping", metadata: { threadOwnerId, threadSource: "imported" } }],
+      100,
+    );
+    await registerAddresses(scope, [address], 200);
+    const selected = await listConversations(scope, {
+      channel: threadChannel,
+      threadAddresses: { accountId: "default", threadIds: ["77"], targets: [] },
+    });
+    expect(selected).toMatchObject([
+      {
+        conversationRef: address.conversationRef,
+        label: "Shipping",
+        threadOwnerId,
+        firstSeenAt: 100,
+        lastSeenAt: 200,
+      },
+    ]);
+    expect(await readConversation(scope, address.conversationRef)).toEqual(selected[0]);
+  });
+
   it("registers distinct addresses with each duplicate's final postimage", async () => {
     const addresses = ["first", "second"].map((id) => {
       const identity = buildConversationIdentity({
