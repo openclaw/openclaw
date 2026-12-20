@@ -3,6 +3,50 @@ import { en } from "./en.ts";
 
 const enOpenClawIdDialogs = {
   openclawId: {
+    remoteChanges: "What changes",
+    remoteKeep:
+      "Your address stays the same. Everyone will need to reconnect. Old kits and invitations will stop working. Local access stays on.",
+    remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
+    remoteSign: "Sign in on this computer to confirm your account.",
+    remoteUnsupported:
+      "This browser can’t make a recovery kit. Open this page in Chrome 160 or later on this computer.",
+    remoteAddress: "Your address",
+    remoteCheck: "Check name",
+    remoteKit: "Save your recovery kit",
+    remoteSafe: "Keep this file private. You’ll need it if you lose access to your devices.",
+    remoteSaved: "I saved it",
+    remoteConfirm: "Confirm your address",
+    remoteCompare:
+      "Check the address and compare this code with the end of the downloaded file name.",
+    remoteMatch: "The address and code match",
+    remoteSwitch: "Switch remote access",
+    remoteFinish: "Finish setup",
+    remotePreparing: "Preparing remote access…",
+    remoteConfirmed: "Address confirmed. Starting the switch…",
+    remoteSwitching: "Switching remote access…",
+    remoteRetiring: "Disconnecting old devices…",
+    remoteDone: "Remote access is ready",
+    remoteRetry: "The upgrade didn't finish; your claw is still on the old protocol. Try again.",
+    remoteAgain: "Start again",
+    remoteError: "Setup couldn’t finish. Check your connection and sign in again.",
+    remoteUnknown: "Couldn’t check progress. Refresh to check again.",
+    remoteDeviceHelp: "Open this address on each device, sign in, then approve it here.",
+    remoteInvite: "Invite again",
+    remotePair: "Pair again",
+    remoteRole: "This role isn’t available. Review roles in Access.",
+    remoteInviteError: "Couldn’t create the invitation. Check Access before trying again.",
+    remoteShare: "Send this private link to the member.",
+    remoteRun: "Run this command on the node.",
+    remoteExpired: "Expired invitations: {count}",
+    remoteDismiss: "Dismiss list",
+    remoteLater: "Later",
+    remoteFailed: "Remote access needs attention",
+    remoteNotReady:
+      "Your address is saved, but remote access isn’t ready yet. Refresh to check again.",
+    remoteDismissError: "Couldn’t dismiss this list. Try again or close it for later.",
+    remotePending: "Your kit is saved. Sign in again to finish setting up this address.",
+    remotePaused: "Automations to pause",
+
     enrollmentEmpty:
       "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
     enrollmentScope: "Owner access",

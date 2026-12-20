@@ -49,9 +49,14 @@ no new key is created on its own: restore the original files under
 ## Upgrade remote access
 
 `openclaw id status` shows the active protocol, the protocol the Gateway offers and
-any upgrade in progress. When v2 is available, use **Upgrade remote access** in the
-local Control UI to keep your address. **Do not unlink**: unlinking a v1 claw retires
-its name permanently.
+any upgrade in progress. On the Gateway computer, open the Control UI in Chrome 160
+or later and allow the sign-in popup. When v2 is available, choose **Upgrade remote
+access** in the sidebar or account menu. **Do not unlink**: unlinking a v1 claw
+retires its name permanently.
+
+For a new claw, choose **Set up remote access** and check the address you want.
+If setup stops after you confirm, reopen the local Control UI and sign in again
+when prompted. Keep the kit you already saved.
 
 Choose which former members to invite back. Sign in with the owner account, save
 the new recovery kit and compare the codes before confirming the switch. Until the
