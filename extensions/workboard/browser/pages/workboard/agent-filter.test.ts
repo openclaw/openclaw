@@ -21,6 +21,7 @@ describe("workboard agent options", () => {
         { id: "main", name: "Morgan" },
         { id: "editor", name: "Riley" },
         { id: "reviewer", identity: { name: "Riley" } },
+        { id: "producer", name: "Riley (editor)" },
       ],
     };
     const options = buildAssignableAgentPickerOptions(roster, "reviewer");
@@ -29,6 +30,7 @@ describe("workboard agent options", () => {
       ["main", "Morgan"],
       ["editor", "Riley (editor)"],
       ["reviewer", "Riley (reviewer)"],
+      ["producer", "Riley (editor) (producer)"],
     ]);
   });
 

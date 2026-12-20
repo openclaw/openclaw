@@ -1,3 +1,4 @@
+/// <reference lib="es2024.collection" />
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -154,7 +155,6 @@ export function buildAssignableAgentPickerOptions(
       agentsById.set(id, agent);
     }
   }
-  const labelCounts = new Map<string, number>();
   const options = [
     {
       id: "",
@@ -181,25 +181,30 @@ export function buildAssignableAgentPickerOptions(
   ].map((option) => {
     const effectiveId = option.id || defaultAgentId;
     const agent = agentsById.get(effectiveId);
-    const label = agentDisplayName(
-      agent,
-      option.id ? option.label : defaultAgentId || option.label,
-    );
-    if (option.id) {
-      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-    }
     return {
       value: option.id,
-      label,
+      label: agentDisplayName(agent, option.id ? option.label : defaultAgentId || option.label),
       badge: !option.id && defaultAgentId ? t("workboard.defaultAgentBadge") : undefined,
       agent: effectiveId ? (agent ?? { id: effectiveId }) : undefined,
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
-  for (const option of options) {
-    const id = option.value || defaultAgentId;
-    if (id && option.label !== id && (labelCounts.get(option.label) ?? 0) > 1) {
-      option.label = `${option.label} (${id})`;
+  const byName = Map.groupBy(options, (option) => option.label);
+  const ambiguous = new Set<string>();
+  for (const [name, choices] of byName) {
+    if (choices.filter((choice) => choice.value).length > 1) {
+      ambiguous.add(name);
+    }
+  }
+  for (const name of ambiguous) {
+    for (const choice of byName.get(name) ?? []) {
+      const id = choice.value || defaultAgentId;
+      if (id && name !== id) {
+        choice.label = `${name} (${id})`;
+        if (byName.has(choice.label)) {
+          ambiguous.add(choice.label);
+        }
+      }
     }
   }
   return options;
