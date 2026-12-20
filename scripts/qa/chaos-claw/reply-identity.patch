@@ -1,5 +1,5 @@
 diff --git a/src/gateway/server.chat-command-context.test.ts b/src/gateway/server.chat-command-context.test.ts
-index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f655816296eeca 100644
+index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..18c8e0c433232379c051c61f065fbcc74b7c2142 100644
 --- a/src/gateway/server.chat-command-context.test.ts
 +++ b/src/gateway/server.chat-command-context.test.ts
 @@ -1,0 +2,5 @@ import assert from "node:assert/strict";
@@ -34,7 +34,7 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +let replyPort: number;
 @@ -26,0 +48 @@ installConnectedControlUiServerSuite((started) => {
 +  replyPort = started.port;
-@@ -108,0 +131,476 @@ test.each([
+@@ -108,0 +131,565 @@ test.each([
 +
 +test(
 +  "recovers two byte-identical command replies by committed ID after a clean reconnect",
@@ -114,6 +114,19 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +      calibrated: false,
 +      winner: "none",
 +    };
++    type LoneRow = { role?: "user" | "assistant" | "other"; userKeyMatched?: boolean; assistantKeyMatched?: boolean };
++    type DrainCensus = {
++      rowCount: number; prefixMatched: boolean; uniqueIdsMatched: boolean; loneNewRow?: LoneRow;
++      keyedUserPresent?: boolean; keyedAssistantPresent?: boolean;
++    };
++    type IncompleteDetails = {
++      loneNewRow?: LoneRow; wireIdentityHeadingMatched?: boolean; wireWebchatChannelMatched?: boolean;
++      dispatchCommandRunMatched?: boolean; physicalBindingUnchanged?: boolean; postDrain?: DrainCensus;
++    };
++    const details: IncompleteDetails = {};
++    let observeDispatch: ((command: unknown, key: unknown, run: unknown) => void) | undefined;
++    let describeFailure: (() => Promise<void>) | undefined;
++    let censusAfterDrain: (() => DrainCensus) | undefined;
 +    const owned: WebSocket[] = [];
 +    const closed = new Set<WebSocket>();
 +    const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
@@ -167,6 +180,7 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +      const dispatch = await loadRealChatDispatch();
 +      dispatchInboundMessageMock.mockImplementation((params: unknown) => {
 +        const input = params as Parameters<typeof dispatch>[0];
++        observeDispatch?.(input.ctx?.CommandBody, input.ctx?.SessionKey, input.replyOptions?.runId);
 +        return dispatch({ ...input, cfg: withFullRuntimeReplyConfig(input.cfg) });
 +      });
 +      const first = await open();
@@ -189,8 +203,10 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +        runA: hash(runs.A),
 +        runB: hash(runs.B),
 +      });
-+      const census = () =>
-+        inspectTranscriptEventsSync({ ...scope, storePath: entry.storePath }).events.flatMap(
++      const census = (noteWindowKey?: (key: string | null) => void) => {
++        const snapshot = inspectTranscriptEventsSync({ ...scope, storePath: entry.storePath });
++        noteWindowKey?.(snapshot.snapshot.sessionKey);
++        return snapshot.events.flatMap(
 +          (event) => {
 +            const m = readTranscriptEventMessage(event);
 +            return m
@@ -206,12 +222,23 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +              : [];
 +          },
 +        );
++      };
 +      assert(census().length === 0, "nonempty initial session");
 +      const oracle: Array<{ user: string; answer: string; text: string }> = [];
 +      let prefix: string[] = [];
 +      for (const label of aliases) {
 +        report.stage = `control-${label}`;
 +        const runId = runs[label];
++        let sawDispatch: boolean | undefined = false;
++        if (publishedTo) {
++          observeDispatch = (command, key, run) => {
++            if (command === "/whoami" && key === sessionKey && run === runId) { sawDispatch = true; }
++            else if (sawDispatch !== true &&
++              !(typeof command === "string" && command !== "/whoami") &&
++              !(typeof key === "string" && key !== sessionKey) &&
++              !(typeof run === "string" && run !== runId)) { sawDispatch = undefined; }
++          };
++        }
 +        const finalPromise = onceMessage(
 +          first.socket,
 +          (e) =>
@@ -250,8 +277,9 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +        // This single read is diagnostic even when a wire witness is missing;
 +        // no row found here can replace an ACK or a final.
 +        let rows: ReturnType<typeof census> | undefined;
++        let windowKey: string | null | undefined;
 +        try {
-+          rows = census();
++          rows = census((key) => { windowKey = key; });
 +        } catch {
 +          requireWitness("sqlite_census", false);
 +        }
@@ -290,6 +318,61 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +              requireWitness("final_bytes", m.finalBytesMatched);
 +            }
 +          }
++        }
++        observeDispatch = undefined;
++        if (publishedTo) {
++          // Keep this control's pre-send prefix, not the later prefix used by B.
++          const prior = prefix;
++          const summarize = (sample: ReturnType<typeof census>): DrainCensus => {
++            const prefixMatched = prior.every((fingerprint, i) => sample[i]?.fingerprint === fingerprint);
++            const uniqueIdsMatched = new Set(sample.map((r) => r.id)).size === sample.length;
++            const out: DrainCensus = { rowCount: Math.min(255, sample.length), prefixMatched, uniqueIdsMatched };
++            if (sample.length < prior.length || !prefixMatched || !uniqueIdsMatched) { return out; }
++            const suffix = sample.slice(prior.length);
++            // Do not treat an unreadable role/key as a measured negative.
++            const hasKeyed = (role: string, key: string) => {
++              if (suffix.some((r) => r.role === role && r.key === key)) { return true; }
++              if (suffix.some((r) => !(typeof r.role === "string" && r.role !== role) &&
++                !(typeof r.key === "string" && r.key !== key) &&
++                (typeof r.role !== "string" || typeof r.key !== "string"))) { return undefined; }
++              return false;
++            };
++            const userPresent = hasKeyed("user", `${runId}:user`), assistantPresent = hasKeyed("assistant", runId);
++            if (userPresent !== undefined) { out.keyedUserPresent = userPresent; }
++            if (assistantPresent !== undefined) { out.keyedAssistantPresent = assistantPresent; }
++            if (suffix.length === 1) {
++              const { role, key } = suffix[0]!;
++              const lone: LoneRow = {};
++              if (typeof role === "string" && role.length > 0) {
++                lone.role = role === "user" || role === "assistant" ? role : "other";
++              }
++              if (typeof key === "string") {
++                lone.userKeyMatched = key === `${runId}:user`;
++                lone.assistantKeyMatched = key === runId;
++              }
++              out.loneNewRow = lone;
++            }
++            return out;
++          };
++          describeFailure = async () => {
++            const lone = rows && summarize(rows).loneNewRow;
++            if (lone) { details.loneNewRow = lone; }
++            if (typeof text === "string") {
++              const lines = text.split(/\r?\n/u);
++              details.wireIdentityHeadingMatched = lines[0] === "🧭 Identity";
++              details.wireWebchatChannelMatched = lines.includes("Channel: webchat");
++            }
++            if (sawDispatch !== undefined) { details.dispatchCommandRunMatched = sawDispatch; }
++            censusAfterDrain = () => summarize(census());
++            if (!signal.aborted) {
++              const current = await loadGatewaySessionEntryReadOnlyAsync(sessionKey);
++              if (windowKey && current.agentId && current.canonicalKey && current.storePath && current.entry?.sessionId) {
++                details.physicalBindingUnchanged = windowKey === scope.sessionKey && current.agentId === scope.agentId &&
++                  current.canonicalKey === scope.sessionKey && current.storePath === entry.storePath &&
++                  current.entry.sessionId === scope.sessionId;
++              }
++            }
++          };
 +        }
 +        if (diagnostic.firstMissing !== null) {
 +          report.stage = diagnostic.firstMissing;
@@ -465,6 +548,9 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +      report.stage = "observed";
 +    } catch {
 +      report.disposition = "inconclusive";
++      if (publishedTo && !report.calibrated && report.controlDiagnostics.some((d) => d.firstMissing !== null)) {
++        try { await describeFailure?.(); } catch { /* Missing diagnostic fields are unknown. */ }
++      }
 +    } finally {
 +      for (const socket of owned.filter((s) => !closed.has(s))) {
 +        try {
@@ -496,9 +582,12 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..880e88e4fd3d083b525b0b36e4f65581
 +        const missing = report.controlDiagnostics.find((d) => d.firstMissing !== null);
 +        // Retain the missing witness before the case's final assertion. This
 +        // short record is not a recovery result, even if cleanup was clean.
++        if (missing && !report.calibrated && report.drained && !signal.aborted && censusAfterDrain) {
++          try { details.postDrain = censusAfterDrain(); } catch { /* No second attempt and no credit. */ }
++        }
 +        const outputRecord = missing && !report.calibrated ? {
-+          version: report.version, kind: "incomplete_control" as const, disposition: "inconclusive" as const,
-+          verified: false, replayEligible: false, diagnostic: missing,
++          version: 3, kind: "incomplete_control" as const, disposition: "inconclusive" as const,
++          verified: false, replayEligible: false, diagnostic: { ...missing, ...details },
 +          cleanup: {
 +            allOwnedClosedNormally: owned.length > 0 && closed.size === owned.length,
 +            drained: report.drained,
