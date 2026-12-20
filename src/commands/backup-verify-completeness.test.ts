@@ -442,7 +442,7 @@ describe("standalone backup database completeness", () => {
     await expect(verifyBackupArchive(archivePath)).rejects.toThrow(error);
   });
 
-  it.each([null, 7, "relative.sqlite", "/shared/../state.sqlite", "/shared\0.sqlite"])(
+  it.each([null, 7, "", "   ", "relative.sqlite", "/shared/../state.sqlite", "/shared\0.sqlite"])(
     "rejects malformed captured shared source identity %j",
     async (sourcePath) => {
       const { archivePath } = await writeSmallArchive([], undefined, sourcePath);
