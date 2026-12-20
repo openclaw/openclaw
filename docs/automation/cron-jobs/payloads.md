@@ -220,6 +220,8 @@ The script may return an object with these optional fields:
 | `state`     | JSON state, max 16 KB, saved only after a successful run with confirmed required delivery. The next run receives it as frozen `trigger.state`. A script payload cannot be combined with a condition trigger on the same job. |
 | `nextCheck` | A duration such as `"15m"`, valid only for jobs with pacing enabled.                                                                                                                                                         |
 
+After a restart, accepted `wake` follow-ups for recurring jobs resume without rerunning the script if the job, conversation, destination, and requester access still match.
+
 Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing are run errors: they enter history, backoff, and failure alerts without saving state.
 
 ## Authoring recurring jobs
