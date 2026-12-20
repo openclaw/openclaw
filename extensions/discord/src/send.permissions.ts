@@ -7,13 +7,13 @@ import type {
   APITextChannel,
   APIThreadChannel,
 } from "discord-api-types/v10";
-import { ChannelType, PermissionFlagsBits } from "discord-api-types/v10";
+import { ChannelType, PermissionFlagsBits, RESTJSONErrorCodes } from "discord-api-types/v10";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordRest } from "./client.js";
 import { getGuild, getGuildMember } from "./internal/api.guild.js";
 import { getChannel, getThreadMember } from "./internal/api.messages.js";
 import { getCurrentUser } from "./internal/api.users.js";
-import type { RequestClient } from "./internal/rest.js";
+import { DiscordError, type RequestClient } from "./internal/rest.js";
 import type { DiscordPermissionsSummary, DiscordReactOpts } from "./send.types.js";
 
 const PERMISSION_ENTRIES = Object.entries(PermissionFlagsBits).filter(
@@ -83,8 +83,9 @@ function resolveMemberChannelPermissionBits(params: {
   guildId: string;
   userId: string;
   guild: Pick<APIGuild, "id" | "roles">;
-  member: Pick<APIGuildMember, "roles">;
+  member: Pick<APIGuildMember, "roles" | "communication_disabled_until">;
   channel: APIChannel;
+  requireOverwrites?: boolean;
 }) {
   let permissions = resolveMemberGuildPermissionBits({
     guildId: params.guildId,
@@ -96,8 +97,15 @@ function resolveMemberChannelPermissionBits(params: {
     return ALL_PERMISSIONS;
   }
 
-  const overwrites =
-    "permission_overwrites" in params.channel ? (params.channel.permission_overwrites ?? []) : [];
+  const provided =
+    "permission_overwrites" in params.channel ? params.channel.permission_overwrites : undefined;
+  if (
+    params.requireOverwrites &&
+    (!Array.isArray(provided) || provided.some(({ id, allow, deny }) => !id || !allow || !deny))
+  ) {
+    throw new Error("Discord omitted private thread parent permissions.");
+  }
+  const overwrites = provided ?? [];
   for (const overwrite of overwrites) {
     if (overwrite.id === params.guildId) {
       permissions = removePermissionBits(permissions, overwrite.deny);
@@ -120,7 +128,10 @@ function resolveMemberChannelPermissionBits(params: {
     }
   }
 
-  return permissions;
+  const until = params.member.communication_disabled_until;
+  return !until || Date.parse(until) <= Date.now()
+    ? permissions
+    : permissions & (PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory);
 }
 
 async function resolveChannelPermissionSubject(rest: RequestClient, channel: APIChannel) {
@@ -132,6 +143,27 @@ async function resolveChannelPermissionSubject(rest: RequestClient, channel: API
   return channel;
 }
 
+const MISSING_MEMBER = Symbol("missingMember");
+
+function missingMember(error: unknown): typeof MISSING_MEMBER {
+  if (
+    error instanceof DiscordError &&
+    error.status === 404 &&
+    error.discordCode === RESTJSONErrorCodes.UnknownMember
+  ) {
+    return MISSING_MEMBER;
+  }
+  throw error;
+}
+
+async function readGuildMembership(rest: RequestClient, guildId: string, userId: string) {
+  const [guild, member] = await Promise.all([
+    getGuild(rest, guildId),
+    getGuildMember(rest, guildId, userId).catch(missingMember),
+  ]);
+  return member === MISSING_MEMBER ? null : { guild, member };
+}
+
 export async function fetchMemberGuildPermissionsDiscord(
   guildId: string,
   userId: string,
@@ -139,10 +171,11 @@ export async function fetchMemberGuildPermissionsDiscord(
 ): Promise<bigint | null> {
   const rest = resolveDiscordRest(opts);
   try {
-    const [guild, member] = await Promise.all([
-      getGuild(rest, guildId),
-      getGuildMember(rest, guildId, userId),
-    ]);
+    const membership = await readGuildMembership(rest, guildId, userId);
+    if (!membership) {
+      return null;
+    }
+    const { guild, member } = membership;
     if (guild.owner_id === userId) {
       return ALL_PERMISSIONS;
     }
@@ -170,10 +203,11 @@ async function checkMemberChannelPermissions(
     if (!("guild_id" in permissionChannel) || permissionChannel.guild_id !== guildId) {
       return false;
     }
-    const [guild, member] = await Promise.all([
-      getGuild(rest, guildId),
-      getGuildMember(rest, guildId, userId),
-    ]);
+    const membership = await readGuildMembership(rest, guildId, userId);
+    if (!membership) {
+      return false;
+    }
+    const { guild, member } = membership;
     if (guild.owner_id === userId) {
       return true;
     }
@@ -195,20 +229,24 @@ async function checkMemberChannelPermissions(
 
 async function canViewChannel(
   permissions: bigint,
-  channel: APIChannel,
+  channel: Pick<APIChannel, "id" | "type">,
   rest: RequestClient,
   userId: string,
+  verifyMembership = false,
 ): Promise<boolean> {
   if (!hasPermissionBit(permissions, PermissionFlagsBits.ViewChannel)) {
     return false;
   }
-  if (channel.type === ChannelType.PrivateThread) {
-    if (!hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)) {
-      try {
-        await getThreadMember(rest, channel.id, userId);
-      } catch {
-        return false;
-      }
+  if (
+    channel.type === ChannelType.PrivateThread &&
+    !hasPermissionBit(permissions, PermissionFlagsBits.ManageThreads)
+  ) {
+    const member = await getThreadMember(rest, channel.id, userId).catch(missingMember);
+    if (member === MISSING_MEMBER) {
+      return false;
+    }
+    if (verifyMembership && (member.id !== channel.id || member.user_id !== userId)) {
+      throw new Error("Discord returned inconsistent private thread membership.");
     }
   }
   return true;
@@ -227,6 +265,76 @@ export async function canViewDiscordGuildChannel(
     opts,
     (permissions, channel, rest) => canViewChannel(permissions, channel, rest, userId),
   );
+}
+
+export function createDiscordPrivateThreadVisibility(
+  guildId: string,
+  userId: string,
+  opts: DiscordReactOpts & { parent?: APIChannel },
+) {
+  const byParent = new Map<string, bigint>();
+  let membership: Awaited<ReturnType<typeof readGuildMembership>> | undefined;
+  let rest: RequestClient | undefined;
+  return async (channelId: string, parentId: string): Promise<boolean> => {
+    try {
+      opts.callerSignal?.throwIfAborted();
+      opts.signal?.throwIfAborted();
+      if (membership === null) {
+        return false;
+      }
+      rest ??= resolveDiscordRest(opts);
+      let permissions = byParent.get(parentId);
+      if (permissions === undefined) {
+        const parent = opts.parent ?? (await getChannel(rest, parentId));
+        if (
+          parent.id !== parentId ||
+          parent.type !== ChannelType.GuildText ||
+          parent.guild_id !== guildId
+        ) {
+          throw new Error("Discord returned inconsistent private thread parent metadata.");
+        }
+        membership ??= await readGuildMembership(rest, guildId, userId);
+        if (!membership) {
+          return false;
+        }
+        const { guild, member } = membership;
+        if (
+          guild.id !== guildId ||
+          member.user?.id !== userId ||
+          !Array.isArray(guild.roles) ||
+          !Array.isArray(member.roles)
+        ) {
+          throw new Error("Discord returned inconsistent guild membership.");
+        }
+        permissions =
+          guild.owner_id === userId
+            ? ALL_PERMISSIONS
+            : resolveMemberChannelPermissionBits({
+                guildId,
+                userId,
+                guild,
+                member,
+                channel: parent,
+                requireOverwrites: true,
+              });
+        byParent.set(parentId, permissions);
+      }
+      return await canViewChannel(
+        permissions,
+        { id: channelId, type: ChannelType.PrivateThread },
+        rest,
+        userId,
+        true,
+      );
+    } catch (error) {
+      opts.callerSignal?.throwIfAborted();
+      opts.signal?.throwIfAborted();
+      throw new Error(
+        "Discord could not verify thread visibility. Check the bot's access and retry this listing.",
+        { cause: error },
+      );
+    }
+  };
 }
 
 export async function fetchThreadForkPermissionsDiscord(
@@ -258,7 +366,7 @@ export async function fetchThreadForkPermissionsDiscord(
         });
   const requesterCanRead =
     hasPermissionBit(requesterPermissions, PermissionFlagsBits.ReadMessageHistory) &&
-    (await canViewChannel(requesterPermissions, source, rest, userId));
+    (await canViewChannel(requesterPermissions, source, rest, userId).catch(() => false));
   opts.signal?.throwIfAborted();
   return {
     requesterCanRead,

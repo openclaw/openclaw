@@ -1,4 +1,4 @@
-import { ChannelType } from "discord-api-types/v10";
+import { type APIChannel, ChannelType } from "discord-api-types/v10";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { ActionGate } from "openclaw/plugin-sdk/channel-actions";
 import { readStringParam, withNormalizedTimestamp } from "openclaw/plugin-sdk/channel-actions";
@@ -25,7 +25,7 @@ import { resolveDiscordTargetChannelId } from "../send.shared.js";
 import type { DiscordReactOpts } from "../send.types.js";
 import { parseDiscordTarget, resolveDiscordChannelId } from "../target-parsing.js";
 import {
-  filterDiscordActiveThreadList,
+  projectDiscordThreadPage,
   readDiscordChannelStringField,
   readDiscordChannelType,
   type DiscordReadAncestor,
@@ -47,6 +47,7 @@ export type DiscordMessagingActionOptions = {
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   readContext?: {
     requesterAccountId?: string | null;
+    requesterSenderId?: string | null;
     currentChannelProvider?: string | null;
     currentChannelId?: string | null;
     currentChatType?: NonNullable<ChannelMessageActionContext["toolContext"]>["currentChatType"];
@@ -68,17 +69,15 @@ export type DiscordMessagingActionContext = {
     guildId?: string;
     channelId: string;
     requireGuildMetadata?: boolean;
-  }) => Promise<void>;
+  }) => Promise<DiscordReadTargetContext>;
   assertGuildReadTargetAllowed: (params: {
     guildId: string;
     channelTargetRequiredMessage?: string;
     filteredResults?: boolean;
   }) => Promise<void>;
-  filterActiveThreadList: (params: {
-    guildId: string;
-    channelId: string;
-    value: unknown;
-  }) => Promise<{ threads: unknown[]; members: unknown[] }>;
+  projectThreadPage: (
+    params: Omit<Parameters<typeof projectDiscordThreadPage>[0], "isAllowed" | "canViewPrivate">,
+  ) => ReturnType<typeof projectDiscordThreadPage>;
   filterGuildChannelList: <T>(params: { guildId: string; channels: T[] }) => Promise<T[]>;
   resolveReactionChannelId: () => Promise<string>;
   withOpts: (extra?: Record<string, unknown>) => { cfg: OpenClawConfig; accountId?: string };
@@ -373,7 +372,7 @@ export function createDiscordMessagingActionContext(params: {
       ancestryComplete: false,
       ancestors: [],
     };
-    let channelInfo: unknown;
+    let channelInfo: APIChannel;
     try {
       channelInfo = await discordMessagingActionRuntime.fetchChannelInfoDiscord(
         channelId,
@@ -382,7 +381,7 @@ export function createDiscordMessagingActionContext(params: {
     } catch {
       return fallback;
     }
-    return buildDiscordReadTarget({
+    const target = await buildDiscordReadTarget({
       channelId,
       channelInfo,
       guildId: readDiscordChannelStringField(channelInfo, "guild_id", "guildId"),
@@ -395,6 +394,8 @@ export function createDiscordMessagingActionContext(params: {
         }
       },
     });
+    target.channel = channelInfo;
+    return target;
   };
   const isExpandedReadTargetEnabled = (
     guildInfo: DiscordGuildEntryResolved | null,
@@ -453,7 +454,9 @@ export function createDiscordMessagingActionContext(params: {
         requireGuildMetadata &&
         (!guildId || !target.metadataKnown || target.guildId !== guildId)
       ) {
-        throw new Error("Discord active thread parent metadata is unavailable.");
+        throw new Error(
+          "Discord thread parent metadata is unavailable. Check the guild and parent channel IDs.",
+        );
       }
       const currentConversation = isCurrentReadTarget(targetChannelId);
       if (guildId && target.metadataKnown && target.guildId !== guildId) {
@@ -475,7 +478,7 @@ export function createDiscordMessagingActionContext(params: {
         (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
         (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
       ) {
-        return;
+        return target;
       }
       const allowed = targetGuildId
         ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
@@ -483,6 +486,7 @@ export function createDiscordMessagingActionContext(params: {
       if (!allowed) {
         throw new Error("Discord read target channel is not allowed.");
       }
+      return target;
     },
     assertGuildReadTargetAllowed: async ({
       guildId,
@@ -517,17 +521,28 @@ export function createDiscordMessagingActionContext(params: {
         );
       }
     },
-    filterActiveThreadList: async ({ guildId, channelId, value }) => {
-      const parent = await resolveReadTargetContext(channelId);
-      if (!parent.metadataKnown || parent.guildId !== guildId) {
-        throw new Error("Discord active thread parent metadata is unavailable.");
-      }
-      const guildInfo = await resolveReadGuildEntry(guildId);
-      return filterDiscordActiveThreadList({
-        value,
-        guildId,
-        channelId,
-        parent,
+    projectThreadPage: async (page) => {
+      const guildInfo = page.parent ? await resolveReadGuildEntry(page.guildId) : null;
+      const sender =
+        currentReadContext?.currentChannelProvider?.trim().toLowerCase() === "discord" &&
+        currentReadContext.requesterAccountId &&
+        normalizeAccountId(currentReadContext.requesterAccountId) ===
+          normalizeAccountId(resolvedReactionAccountId)
+          ? currentReadContext.requesterSenderId?.trim()
+          : undefined;
+      return projectDiscordThreadPage({
+        ...page,
+        limit: directOperator
+          ? (page.limit ?? (page.before ? 100 : undefined))
+          : Math.min(page.limit ?? 100, 100),
+        canViewPrivate:
+          !directOperator && sender
+            ? discordMessagingActionRuntime.createDiscordPrivateThreadVisibility(
+                page.guildId,
+                sender,
+                page.parent ? { ...withOpts(), parent: page.parent.channel } : withOpts(),
+              )
+            : async () => directOperator,
         isAllowed: (target) =>
           (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
           (isCurrentReadTarget(target.channelId) &&

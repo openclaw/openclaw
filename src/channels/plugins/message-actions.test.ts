@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
@@ -543,6 +544,114 @@ it("keeps cross-channel schema account-neutral", async () => {
   const properties = await schemaProperties({ channel: "slack", accountId: "slack-workspace" });
   expect(properties).toHaveProperty("components");
   expect(properties).not.toHaveProperty("emoji");
+});
+
+it("combines only visible help for the same plain string field within one plugin", async () => {
+  const cursor = Type.Optional(Type.String({ description: "Read cursor." }));
+  const other = Type.Optional(Type.String({ description: "List cursor." }));
+  const filter = Type.String({ description: "Stable filter.", pattern: "^abc" });
+  const outside = Type.String({ description: "Separate plugin." });
+  const schema: ChannelMessageToolSchemaContribution[] = [
+    { actions: ["read"], properties: { cursor, filter } },
+    { actions: ["send"], properties: { cursor: outside } },
+    { actions: ["thread-list"], properties: { cursor: other, filter: other } },
+  ];
+  activate(
+    discoveryPlugin("demo", () => ({
+      actions: ["read", "thread-list", "send"],
+      schema,
+    })),
+    discoveryPlugin("other", () => ({
+      actions: ["read"],
+      schema: { actions: ["read"], visibility: "all-configured", properties: { cursor: outside } },
+    })),
+  );
+  const fields = await schemaProperties({
+    channel: "demo",
+    advertisedActions: ["read", "thread-list"],
+  });
+  expect(fields.cursor).toMatchObject({ type: "string", description: "Read cursor. List cursor." });
+  expect(Type.IsOptional(fields.cursor)).toBe(true);
+  expect(fields.filter).toMatchObject({
+    type: "string",
+    description: "Stable filter.",
+    pattern: "^abc",
+  });
+  expect(cursor).toHaveProperty("description", "Read cursor.");
+  expect(
+    (await schemaProperties({ channel: "demo", advertisedActions: ["thread-list"] })).cursor,
+  ).toEqual(other);
+});
+
+it.each([false, true])(
+  "keeps visible field hints with one action owner (hint first=%s)",
+  async (hintFirst) => {
+    const field = (description: string) => Type.Optional(Type.String({ description }));
+    const hint = discoveryPlugin("hints", () => ({
+      actions: ["read"],
+      schema: {
+        actions: [],
+        properties: { cursor: field("Page token."), filter: field("Filter.") },
+      },
+    }));
+    const scoped = (id: string, description: string) =>
+      discoveryPlugin(id, () => ({
+        actions: ["read"],
+        schema: {
+          actions: ["read"],
+          visibility: "all-configured",
+          properties: { cursor: field(description), filter: Type.String({ pattern: "^abc" }) },
+        },
+      }));
+    const first = scoped("first", "First cursor.");
+    const channels = hintFirst ? [hint, first] : [first, hint];
+    const fields = await schemaProperties({
+      channels: [...channels, scoped("last", "Other cursor.")],
+      channel: "hints",
+      advertisedActions: ["read"],
+    });
+    expect(fields.cursor).toHaveProperty(
+      "description",
+      hintFirst ? "Page token. First cursor." : "First cursor. Page token.",
+    );
+    expect(Type.IsOptional(fields.cursor)).toBe(true);
+    expect(fields.filter).toMatchObject(
+      hintFirst ? { description: "Filter." } : { pattern: "^abc" },
+    );
+  },
+);
+
+it("preserves custom string validation when action help overlaps", async () => {
+  const cursor = Type.Optional(
+    Type.Refine(Type.String({ description: "Read cursor." }), (value) => value.startsWith("msg-")),
+  );
+  const plain = Type.Optional(Type.String({ description: "List cursor." }));
+  const encoded = Type.Optional(
+    Type.Decode(Type.String({ description: "Encoded cursor." }), (value) => value.length),
+  );
+  const custom = Type.Optional(Type.Unsafe({ type: "string", description: "Custom cursor." }));
+  activateDiscovery({
+    actions: ["read", "thread-list"],
+    schema: [
+      { actions: ["read"], properties: { cursor, encoded, custom, after: plain } },
+      {
+        actions: ["thread-list"],
+        properties: { cursor: plain, encoded: plain, custom: plain, after: cursor },
+      },
+    ],
+  });
+  const fields = await schemaProperties({
+    channel: "demo",
+    advertisedActions: ["read", "thread-list"],
+  });
+  expect(fields.cursor).toBe(cursor);
+  expect(fields.encoded).toBe(encoded);
+  expect(fields.custom).toBe(custom);
+  expect(fields.after).toBe(plain);
+  const schema = Type.Object(fields);
+  expect(Value.Check(schema, {})).toBe(true);
+  expect(Value.Check(schema, { cursor: "msg-42" })).toBe(true);
+  expect(Value.Check(schema, { cursor: "other" })).toBe(false);
 });
 
 it("makes required and serialized properties optional", async () => {

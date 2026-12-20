@@ -1,8 +1,10 @@
+import { type APIChannel, ChannelType } from "discord-api-types/v10";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isDiscordThreadChannelType } from "../channel-type.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 
 export type DiscordReadTargetContext = {
+  channel?: APIChannel;
   channelId: string;
   metadataKnown: boolean;
   ancestryComplete: boolean;
@@ -50,62 +52,110 @@ export function readDiscordChannelType(value: unknown): number | undefined {
   return typeof type === "number" ? type : undefined;
 }
 
-export function filterDiscordActiveThreadList(params: {
+const INCOMPLETE_THREAD_PAGE = "Discord returned an incomplete thread page. Retry this listing.";
+
+export function isDiscordThreadId(value: string): boolean {
+  return /^\d{1,20}$/.test(value) && BigInt(value) <= 18_446_744_073_709_551_615n;
+}
+
+export async function projectDiscordThreadPage(params: {
   value: unknown;
   guildId: string;
-  channelId: string;
-  parent: DiscordReadTargetContext;
+  archived: boolean;
+  before?: string;
+  limit?: number;
+  parent?: DiscordReadTargetContext;
   isAllowed: (target: DiscordReadTargetContext) => boolean;
-}): { threads: unknown[]; members: unknown[] } {
+  canViewPrivate: (threadId: string, parentId: string) => Promise<boolean>;
+}) {
   const response = asOptionalRecord(params.value);
-  if (!Array.isArray(response?.threads) || !Array.isArray(response.members)) {
-    throw new Error("Unexpected Discord response for active thread list.");
+  if (
+    !Array.isArray(response?.threads) ||
+    !Array.isArray(response.members) ||
+    (params.archived && typeof response.has_more !== "boolean")
+  ) {
+    throw new Error(INCOMPLETE_THREAD_PAGE);
   }
-  const { guildId, channelId, parent } = params;
-  const parentAncestor: DiscordReadAncestor = {
-    channelId,
-    channelSlug: parent.channelSlug,
-    ...(parent.channelName ? { channelName: parent.channelName } : {}),
-  };
+  const { guildId, parent, archived } = params;
   const threads: unknown[] = [];
   const threadIds = new Set<string>();
+  const before = !archived && params.before ? BigInt(params.before) : undefined;
+  let more = archived && response.has_more === true;
+  let lastId: string | undefined;
   for (const thread of response.threads) {
     const id = readDiscordChannelStringField(thread, "id");
     const parentId = readDiscordChannelStringField(thread, "parent_id");
     const threadGuildId = readDiscordChannelStringField(thread, "guild_id");
     const channelType = readDiscordChannelType(thread);
     if (
+      (threadGuildId && threadGuildId !== guildId) ||
+      (parent && parentId && parentId !== parent.channelId) ||
+      (archived && channelType === ChannelType.PrivateThread)
+    ) {
+      continue;
+    }
+    if (
       !id ||
-      parentId !== channelId ||
-      threadGuildId !== guildId ||
-      !isDiscordThreadChannelType(channelType)
+      !isDiscordThreadId(id) ||
+      !parentId ||
+      !isDiscordThreadChannelType(channelType) ||
+      (!archived && !threadGuildId)
+    ) {
+      throw new Error(INCOMPLETE_THREAD_PAGE);
+    }
+    if (
+      (!archived && more) ||
+      threadIds.has(id) ||
+      (before !== undefined && BigInt(id) >= before)
     ) {
       continue;
     }
     const channelName = readDiscordChannelStringField(thread, "name");
-    const target: DiscordReadTargetContext = {
-      channelId: id,
-      channelSlug: channelName ? normalizeDiscordSlug(channelName) : id,
-      guildId,
-      metadataKnown: true,
-      ancestryComplete: parent.ancestryComplete,
-      ancestors: [parentAncestor, ...parent.ancestors],
-      channelType,
-      scope: "thread",
-      parentId: channelId,
-      parentSlug: parent.channelSlug,
-      ...(channelName ? { channelName } : {}),
-      ...(parent.channelName ? { parentName: parent.channelName } : {}),
-    };
-    if (!params.isAllowed(target)) {
+    if (
+      parent &&
+      !params.isAllowed({
+        channelId: id,
+        channelSlug: channelName ? normalizeDiscordSlug(channelName) : id,
+        guildId,
+        metadataKnown: true,
+        ancestryComplete: parent.ancestryComplete,
+        ancestors: [parent, ...parent.ancestors],
+        channelType,
+        scope: "thread",
+        parentId,
+        parentSlug: parent.channelSlug,
+        channelName,
+        parentName: parent.channelName,
+      })
+    ) {
+      continue;
+    }
+    if (channelType === ChannelType.PrivateThread && !(await params.canViewPrivate(id, parentId))) {
+      continue;
+    }
+    if (!archived && threads.length === params.limit) {
+      more = true;
       continue;
     }
     threads.push(thread);
     threadIds.add(id);
+    lastId = id;
   }
   const members = response.members.filter((member) => {
     const id = readDiscordChannelStringField(member, "id");
     return id !== undefined && threadIds.has(id);
   });
-  return { threads, members };
+  const cursor = archived
+    ? readDiscordChannelStringField(
+        asOptionalRecord(response.threads.at(-1))?.thread_metadata,
+        "archive_timestamp",
+      )
+    : lastId;
+  return {
+    threads: { threads, members, ...(archived ? { has_more: more } : {}) },
+    hasMore: more,
+    complete: !more,
+    returnedCount: threads.length,
+    ...(more && cursor ? { nextBefore: cursor } : {}),
+  };
 }

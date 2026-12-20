@@ -2,6 +2,10 @@ import { createServer } from "node:http";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discordPlugin } from "../extensions/discord/api.js";
+import {
+  resolveMessageToolDiscovery,
+  resolveMessageToolDiscoveryAsync,
+} from "../src/agents/tools/message-tool-discovery.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
 import {
   dispatchChannelMessageAction,
@@ -30,7 +34,9 @@ const allowedThreadId = "100000000000000020";
 const siblingThreadId = "100000000000000021";
 const unknownThreadId = "100000000000000022";
 const deniedThreadId = "100000000000000023";
-const missingGuildThreadId = "100000000000000024";
+const foreignThreadId = "100000000000000024";
+const untaggedSiblingThreadId = "100000000000000025";
+const nextThreadId = "100000000000000019";
 const role = { id: guildId, name: "@everyone", permissions: "1024" };
 const member = { user: { id: userId, username: "member" }, roles: [guildId] };
 const channels = [current, sibling].map((id) => ({
@@ -57,14 +63,9 @@ const allowedThread = thread(allowedThreadId, current, "Allowed thread");
 const activeThreads = [
   allowedThread,
   thread(siblingThreadId, sibling, "Sibling thread"),
-  { id: unknownThreadId, name: "Unknown parent" },
+  { id: untaggedSiblingThreadId, parent_id: sibling, type: guildPublicThreadType },
   thread(deniedThreadId, current, "Disabled child thread"),
-  {
-    id: missingGuildThreadId,
-    type: guildPublicThreadType,
-    parent_id: current,
-    name: "Missing guild metadata",
-  },
+  { id: foreignThreadId, guild_id: sibling, type: guildPublicThreadType },
 ];
 
 function metadataRead(
@@ -332,6 +333,26 @@ describe("registered Discord metadata reads", () => {
     },
   );
 
+  it.each([{ guild_id: guildId }, { parent_id: current }, {}])(
+    "rejects an active page with unresolved parent scope %o",
+    async (scope) => {
+      allowCurrentThreads();
+      const unresolved = { id: unknownThreadId, type: guildPublicThreadType, ...scope };
+      fixture.route(activeThreadsPath, {
+        threads: [unresolved, allowedThread, thread(nextThreadId, current, "Next")],
+        members: [],
+      });
+
+      await expect(
+        dispatch("thread-list", { guildId, channelId: current, limit: 1 }),
+      ).rejects.toThrow("Discord returned an incomplete thread page. Retry this listing.");
+      expect(fixture.requests.filter(({ path }) => path === activeThreadsPath)).toEqual([
+        getRequest(activeThreadsPath),
+      ]);
+      expect(fixture.requests).not.toContainEqual(getRequest(`/channels/${unknownThreadId}`));
+    },
+  );
+
   it("rejects active inventory under a non-allowlisted parent before fetching it", async () => {
     allowCurrentThreads();
     await expect(dispatch("thread-list", { guildId, channelId: sibling })).rejects.toThrow(
@@ -357,10 +378,14 @@ describe("registered Discord metadata reads", () => {
 
       await expect(dispatch("thread-list", { guildId, channelId: current })).rejects.toThrow(
         metadata === "malformed"
-          ? "Unexpected Discord response for active thread list."
-          : "Discord active thread parent metadata is unavailable.",
+          ? "Discord returned an incomplete thread page. Retry this listing."
+          : "Discord thread parent metadata is unavailable. Check the guild and parent channel IDs.",
       );
-      if (metadata !== "malformed") {
+      if (metadata === "malformed") {
+        expect(fixture.requests.filter(({ path }) => path === activeThreadsPath)).toEqual([
+          getRequest(activeThreadsPath),
+        ]);
+      } else {
         expectNoActiveInventory();
       }
     },
@@ -433,6 +458,139 @@ describe("registered Discord metadata reads", () => {
           toolContext: fixture.dmContext.toolContext,
         }),
       ).toBe(true);
+    },
+  );
+
+  it.each(["matrix", "discord", undefined])(
+    "preserves each visible cursor guide with Matrix and Discord bound (current=%s)",
+    async (currentChannelProvider) => {
+      const { matrixPlugin } = await import("../extensions/matrix/api.js");
+      const catalogChannels = [matrixPlugin, discordPlugin].map(({ id, actions }) => ({
+        id,
+        actions,
+        reconcilesUnknownSend: false,
+      }));
+      for (const discover of [resolveMessageToolDiscovery, resolveMessageToolDiscoveryAsync]) {
+        const { actions, schema } = await discover({
+          cfg: {
+            channels: {
+              discord: fixture.discord,
+              matrix: {
+                enabled: true,
+                homeserver: "https://matrix.example.org",
+                userId: "@bot:example.org",
+                accessToken: "synthetic-provider-fixture",
+              },
+            },
+            bindings: catalogChannels.map(({ id }) => ({
+              agentId: "main",
+              match: { channel: id },
+            })),
+          },
+          agentId: "main",
+          currentChannelProvider,
+          isScheduledRun: currentChannelProvider === undefined,
+          preparedMessageToolCatalog: {
+            version: 1,
+            channels: catalogChannels,
+            getChannel: (id) => catalogChannels.find((c) => c.id === id),
+          },
+        });
+        expect(actions).toEqual(expect.arrayContaining(["read", "thread-list"]));
+        expect(schema).toHaveProperty(
+          "properties.before.description",
+          expect.stringMatching(/Discord read.*Discord thread-list.*nextBefore/),
+        );
+        const matrix = expect.stringContaining("nextBatch/prevBatch");
+        for (const key of ["before", "after"]) {
+          const path = "properties." + key + ".description";
+          if (currentChannelProvider === "discord") {
+            expect(schema).not.toHaveProperty(path, matrix);
+          } else {
+            expect(schema).toHaveProperty(path, matrix);
+          }
+        }
+        expect(schema).not.toHaveProperty(
+          "properties.after.description",
+          expect.stringContaining("Discord"),
+        );
+      }
+      expect(fixture.requests).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "scopes archive help when channel-list and thread-list share a tool (threads=%s)",
+    (threads) => {
+      const allow = threads ? ["channel-list", "thread-list"] : ["channel-list"];
+      fixture.cfg.tools = { message: { actions: { allow } } };
+      const { parameters } = createMessageTool({
+        config: fixture.cfg,
+        agentAccountId: "default",
+        currentChannelProvider: "discord",
+        currentChannelId: current,
+      });
+      expect(parameters).toHaveProperty("properties.includeArchived.type", "boolean");
+      const help = "properties.includeArchived.description";
+      if (threads) {
+        expect(parameters).toHaveProperty(
+          help,
+          expect.stringMatching(/^For Discord thread-list, .*public archives/),
+        );
+      } else {
+        expect(parameters).not.toHaveProperty(help);
+      }
+      expect(fixture.requests).toEqual([]);
+    },
+  );
+
+  it.each([
+    { messages: true, threads: true, allow: undefined },
+    { messages: true, threads: false, allow: undefined },
+    { messages: false, threads: true, allow: undefined },
+    { messages: true, threads: false, allow: ["read"] },
+    { messages: false, threads: true, allow: ["thread-list"] },
+    { messages: true, threads: true, allow: ["read", "thread-list"] },
+  ])(
+    "keeps Discord cursors specific to enabled actions (messages=$messages, threads=$threads, allow=$allow)",
+    ({ messages, threads, allow }) => {
+      fixture.discord.actions = allow ? { messages: true, threads: true } : { messages, threads };
+      if (allow) {
+        fixture.cfg.tools = { message: { actions: { allow } } };
+      }
+      const { parameters } = createMessageTool({
+        config: fixture.cfg,
+        agentAccountId: "default",
+        currentChannelProvider: "discord",
+        currentChannelId: current,
+      });
+      expect(
+        Value.Check(parameters, {
+          action: "read",
+          channel: "discord",
+          target: current,
+          before: "123",
+        }),
+      ).toBe(messages);
+      expect(Value.Check(parameters, { action: "thread-list", channel: "discord", guildId })).toBe(
+        threads,
+      );
+      expect(parameters).toHaveProperty("properties.before.type", "string");
+      const help = "properties.before.description";
+      if (threads) {
+        expect(parameters).toHaveProperty(
+          help,
+          expect.stringMatching(/Discord thread-list.*nextBefore.*thread ID.*timestamp/),
+        );
+      } else {
+        expect(parameters).not.toHaveProperty(help, expect.stringContaining("nextBefore"));
+      }
+      if (messages) {
+        expect(parameters).toHaveProperty(help, expect.stringMatching(/Discord read.*message ID/));
+      } else {
+        expect(parameters).not.toHaveProperty(help, expect.stringContaining("Discord read"));
+      }
+      expect(fixture.requests).toEqual([]);
     },
   );
 

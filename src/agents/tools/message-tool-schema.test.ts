@@ -11,6 +11,22 @@ const options = {
 };
 
 describe("message schema variants", () => {
+  it.each([
+    { actions: ["read"] },
+    { actions: ["thread-list"] },
+    { actions: ["read", "thread-list"] },
+  ])("keeps the shared result limit for $actions", ({ actions }) => {
+    const schema = buildMessageToolSchemaFromActions(actions, options);
+    expect(schema.properties).toHaveProperty(
+      "limit",
+      expect.objectContaining({
+        type: "integer",
+        minimum: 1,
+        description: "Maximum number of results to return.",
+      }),
+    );
+  });
+
   it.each(["thread-list", "thread-reply"])(
     "keeps create options and moderation fields out of %s",
     (action) => {
@@ -26,6 +42,8 @@ describe("message schema variants", () => {
         expect(schema.properties).not.toHaveProperty(field);
       }
       expect(schema.properties).toHaveProperty(action === "thread-list" ? "limit" : "messageId");
+      expect(schema.properties).not.toHaveProperty("includeArchived");
+      expect(schema.properties).not.toHaveProperty("around");
     },
   );
 

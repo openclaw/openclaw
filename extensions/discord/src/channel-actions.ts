@@ -97,6 +97,15 @@ const channelLayoutActions: readonly ChannelMessageActionName[] = [
 const moderationActions: readonly ChannelMessageActionName[] = ["timeout", "kick", "ban"];
 
 const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[] = [
+  actionFields(["read"], { before: optionalStringSchema("For Discord read, use a message ID.") }),
+  actionFields(["thread-list"], {
+    includeArchived: optionalBooleanSchema(
+      "For Discord thread-list, list public archives in a parent channel. Omit for active threads.",
+    ),
+    before: optionalStringSchema(
+      "For Discord thread-list, pass nextBefore from the previous page (thread ID for active threads or timestamp for public archives).",
+    ),
+  }),
   actionFields(["thread-create"], {
     autoArchiveMin: optionalPositiveIntegerSchema({
       description: "Discord inactivity period in minutes. Choose 60, 1440, 4320 or 10080.",
