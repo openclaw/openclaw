@@ -15,7 +15,11 @@ import {
   normalizeWhatsAppAllowFromEntries,
   normalizeWhatsAppAllowFromEntry,
 } from "./normalize-target.js";
-import { promptWhatsAppDmAccess } from "./setup-dm-access.js";
+import {
+  isWildcardSender,
+  promptWhatsAppDmAccess,
+  type WhatsAppDmAccess,
+} from "./setup-dm-access.js";
 
 const t = createSetupTranslator();
 
@@ -181,17 +185,7 @@ export async function finalizeWhatsAppSetup(params: {
     }
   }
 
-  function saveAccess(
-    access: Pick<WhatsAppAccountConfig, "selfChatMode" | "dmPolicy" | "allowFrom">,
-  ) {
-    const patch =
-      accountKey !== undefined && !isDefault
-        ? { ...access, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
-        : access;
-    return mergeWhatsAppConfig(cfg, accountKey, patch);
-  }
-
-  async function promptWhatsAppLinkedPhone(): Promise<OpenClawConfig> {
+  async function promptWhatsAppLinkedPhone(): Promise<WhatsAppDmAccess> {
     const phone = await prompter.select({
       message: t("wizard.whatsapp.linkedPhonePrompt"),
       options: [
@@ -208,32 +202,34 @@ export async function finalizeWhatsAppSetup(params: {
       ],
       initialValue: account.selfChatMode === false ? "separate" : "personal",
     });
-    const allowFrom = account.allowFrom?.filter((entry) => entry !== "*");
     if (phone === "separate") {
-      const keepsPolicy =
-        account.dmPolicy !== undefined &&
-        (account.dmPolicy !== "allowlist" || Boolean(account.allowFrom?.length));
-      return saveAccess({
+      const dmPolicy = account.dmPolicy ?? "pairing";
+      return {
         selfChatMode: false,
-        dmPolicy: keepsPolicy ? account.dmPolicy : "pairing",
-      });
+        dmPolicy: dmPolicy === "allowlist" && !account.allowFrom?.length ? "pairing" : dmPolicy,
+      };
     }
-    if (!allowFrom?.length && hasInheritedSenders()) {
-      checkDefaultAccess({ dmPolicy: "allowlist", changesSenders: true });
-      return saveAccess(await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true }));
-    }
-    return saveAccess({
+    const allowFrom = account.allowFrom?.filter((entry) => !isWildcardSender(entry));
+    return {
       selfChatMode: true,
       dmPolicy: "allowlist",
       allowFrom: allowFrom?.length ? allowFrom : undefined,
-    });
-  }
-  if (params.options?.deferDeviceLinkToClient && !forceAllowFrom) {
-    return { cfg: await promptWhatsAppLinkedPhone() };
+    };
   }
 
-  const access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom });
-  if ("allowFrom" in access && access.allowFrom === undefined) {
+  let access =
+    params.options?.deferDeviceLinkToClient && !forceAllowFrom
+      ? await promptWhatsAppLinkedPhone()
+      : await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom });
+  if (access.selfChatMode) {
+    const needsOwner = !access.allowFrom?.length && hasInheritedSenders();
+    if (needsOwner || account.allowFrom?.some(isWildcardSender)) {
+      checkDefaultAccess({ dmPolicy: access.dmPolicy, changesSenders: true });
+    }
+    if (needsOwner) {
+      access = await promptWhatsAppDmAccess({ ...accessPrompt, forceAllowFrom: true });
+    }
+  } else if ("allowFrom" in access && access.allowFrom === undefined) {
     checkDefaultAccess({
       dmPolicy: access.dmPolicy,
       changesSenders: Boolean(account.allowFrom?.length),
@@ -242,5 +238,9 @@ export async function finalizeWhatsAppSetup(params: {
       access.allowFrom = [];
     }
   }
-  return { cfg: saveAccess(access) };
+  const patch =
+    accountKey !== undefined && !isDefault
+      ? { ...access, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
+      : access;
+  return { cfg: mergeWhatsAppConfig(cfg, accountKey, patch) };
 }

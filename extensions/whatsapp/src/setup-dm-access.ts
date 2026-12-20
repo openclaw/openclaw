@@ -14,7 +14,7 @@ import {
 
 const t = createSetupTranslator();
 
-type WhatsAppDmAccess = {
+export type WhatsAppDmAccess = {
   selfChatMode: boolean;
   dmPolicy: DmPolicy;
   allowFrom?: string[];
@@ -24,9 +24,12 @@ function trimPromptText(value: string | null | undefined): string {
   return value?.trim() ?? "";
 }
 
+export function isWildcardSender(entry: string): boolean {
+  return entry.trim() === "*";
+}
+
 function normalizeOwnerNumber(value: string): string | null {
-  const number = normalizeWhatsAppAllowFromEntry(value);
-  return number === "*" ? null : number;
+  return isWildcardSender(value) ? null : normalizeWhatsAppAllowFromEntry(value);
 }
 
 function parseWhatsAppAllowFromEntries(raw: string) {
@@ -54,7 +57,7 @@ export async function promptWhatsAppDmAccess(params: {
     messageLines: string[],
   ): Promise<WhatsAppDmAccess> {
     await prompter.note(t("wizard.whatsapp.ownerNumberNote"), t("wizard.whatsapp.numberTitle"));
-    const numbers = existingAllowFrom.filter((item) => item !== "*");
+    const numbers = existingAllowFrom.filter((entry) => !isWildcardSender(entry));
     const entry = await prompter.text({
       message: t("wizard.whatsapp.personalNumberPrompt"),
       placeholder: "+15555550123",
