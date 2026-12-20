@@ -176,11 +176,27 @@ export function createSqliteReadOnlyWorkerPool(
         (candidate) =>
           candidate.launch && isSameSqliteReadOnlyWorkerLaunch(candidate.launch, launch),
       );
-      let slot = compatible.find((candidate) => candidate.queued === 0);
-      if (!slot && compatible.length > 0 && isMemoryPressureHigh()) {
-        slot = compatible.reduce((best, candidate) =>
-          candidate.queued < best.queued ? candidate : best,
-        );
+      // A slot whose idle retirement is closing keeps its session with no queue and no idle
+      // timer. Reuse a live reader first so the close is not awaited and undone by a respawn.
+      const live = compatible.filter(
+        (candidate) =>
+          candidate.session &&
+          !candidate.session.isRetired() &&
+          (candidate.queued > 0 || candidate.idleSince !== undefined),
+      );
+      const leastQueued = (slots: typeof compatible) =>
+        slots.reduce((best, candidate) => (candidate.queued < best.queued ? candidate : best));
+      let slot = live.find((candidate) => candidate.queued === 0);
+      const pressure = !slot && compatible.length > 0 && isMemoryPressureHigh();
+      // Under pressure, share a reserved reader (live or a pending replacement) before claiming
+      // another closing slot, so reclaimed memory is not undone by parallel restarts.
+      const reserved = compatible.filter((candidate) => candidate.queued > 0);
+      if (!slot && pressure && reserved.length > 0) {
+        slot = leastQueued(reserved);
+      }
+      slot ??= compatible.find((candidate) => candidate.queued === 0);
+      if (!slot && pressure) {
+        slot = leastQueued(compatible);
       }
       if (!slot) {
         const batch = pressureBatchFor(launch);
