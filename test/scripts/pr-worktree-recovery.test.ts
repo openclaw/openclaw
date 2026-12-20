@@ -998,6 +998,8 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     "scripts/dependency-hook.mjs",
     "scripts/generate-control-ui-validators.mts",
     ".pr-dependency-check",
+    ".PR-BIN",
+    "ui/node_modules",
     "package.json",
     "packages/café/package.json",
     "pnpm-lock.yaml",

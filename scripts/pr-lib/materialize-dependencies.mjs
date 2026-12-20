@@ -22,39 +22,46 @@ import { isDeepStrictEqual } from "node:util";
 // This projection grants no cache reuse: the caller still owns audit/runtime checks.
 export function projectDependencyInputs(rows, audit) {
   const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
-  const files = new Set(audit.files);
-  const directories = audit.directories.map((path) => `${path}/`);
-  const validators = (audit.validatorDirectories ?? []).map((path) => `${path}/`);
-  const codeInputs = [...audit.files, ...directories, ...validators];
-  const generated = (audit.generated ?? []).map((path) => `${path}/`);
+  const directory = (path) => `${path.toLowerCase()}/`;
+  const files = new Set(audit.files.map((path) => path.toLowerCase()));
+  const directories = audit.directories.map(directory);
+  const validators = (audit.validatorDirectories ?? []).map(directory);
+  const codeInputs = [...files, ...directories, ...validators];
+  const generated = (audit.generated ?? []).map(directory);
   for (const prefix of generated) {
     for (const slash of prefix.matchAll(/\//gu)) {
       files.add(prefix.slice(0, slash.index));
     }
   }
   const inputs = rows.filter((row, index) => {
-    const name = names[index];
+    const path = names[index];
+    const name = path.toLowerCase();
     return (
       files.has(name) ||
       name === "pnpm-lock.yaml" ||
       name.startsWith("patches/") ||
+      /(?:^|\/)node_modules(?:\/|$)/.test(name) ||
       /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
       generated.some((prefix) => name.startsWith(prefix)) ||
       (directories.some((prefix) => name.startsWith(prefix)) &&
         /\.(?:ts|mts|mjs|js|json)$/.test(name) &&
-        !/\.(?:test|spec)\./.test(name)) ||
+        !/\.(?:test|spec)\./.test(path)) ||
       (validators.some((prefix) => name.startsWith(prefix)) &&
         /\.[cm]?[jt]s$/.test(name) &&
-        !/\.test\.[^./]+$/.test(name))
+        !/\.test\.[^./]+$/.test(path))
     );
   });
   const present = (path) => {
     const prefix = `${path}/`;
     return names.some((name) => name === path || name.startsWith(prefix));
   };
-  return { inputs, presence: audit.presence.map(present), hasDist: present("dist") };
+  return {
+    inputs,
+    presence: audit.presence.map(present),
+    hasDist: names.some((name) => /^dist(?:\/|$)/iu.test(name)),
+  };
 }
 
 async function materializeDependencies() {

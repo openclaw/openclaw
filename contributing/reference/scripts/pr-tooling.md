@@ -157,7 +157,9 @@ formatter settings, and TypeScript configurations. Git-hook setup checks whether
 the hooks directory exists. The export must start without generated outputs,
 stamps, the lifecycle marker, or the temporary Git launcher and dependency
 validation directories (`.pr-bin` and `.pr-dependency-check`). A tracked file or
-link at any of those paths or their parents also invalidates the audit.
+link at any of those paths or their parents also invalidates the audit. This
+includes `node_modules` at any workspace depth. The selector checks for path
+collisions on case-insensitive volumes and hashes the original Git entries.
 The full export still undergoes the same Git blob, mode, symlink, and inventory
 verification before installation; sharing changes only dependency identity.
 

@@ -74,7 +74,6 @@
     ".pr-dependency-check",
     "apps/android/app/build/generated/openclaw-protocol",
     "apps/shared/OpenClawKit/.build/protocol",
-    "node_modules",
     "packages/gateway-protocol/src/compiled",
     "ui/src/lib/protocol-validators.generated"
   ],

@@ -64,6 +64,7 @@ it("includes the source install hooks and protocol generators in frozen PR input
     "ui/tsconfig.json",
     "packages/gateway-protocol/src/schema.spec.ts",
     "packages/gateway-protocol/src/schema.test.fixture.ts",
+    "packages/gateway-protocol/src/schema.TEST.ts",
     "packages/normalization-core/src/format.cts",
     "packages/normalization-core/src/format.cjs",
     ".artifacts/kysely/inputs.sha256",
@@ -71,9 +72,15 @@ it("includes the source install hooks and protocol generators in frozen PR input
     ".artifacts",
     `${PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH}/unexpected.txt`,
     ".pr-bin/extra.txt",
+    ".PR-BIN",
     ".pr-dependency-check",
     ".pr-dependency-check/extra.txt",
+    ".PR-DEPENDENCY-CHECK",
+    ".Pr-Dependency-Check/extra.txt",
     "node_modules/.pnpm/lock.yaml",
+    "ui/node_modules",
+    "ui/NODE_MODULES",
+    "extensions/plugin/node_modules/extra.txt",
     ...Object.values(nativeProtocolOutputDirectories).map(
       (dir) => `${dir}/.cache/native-protocol.sha256`,
     ),
@@ -86,14 +93,17 @@ it("includes the source install hooks and protocol generators in frozen PR input
     [
       ...rows,
       "100644 blob fixture\t.pr-dependency-check-sibling",
+      "100644 blob fixture\tui/node_modules-extra",
       "100644 blob fixture\tpackages/gateway-protocol/src/schema.test.ts",
       "100644 blob fixture\tsrc/gateway/methods/native.spec.ts",
     ],
     dependencyInputs,
   );
   expect(inputs).toEqual(rows);
-  const dist = projectDependencyInputs(["120000 blob fixture\tdist"], dependencyInputs);
-  expect(dist.hasDist).toBe(true);
+  for (const path of ["dist", "DIST", "Dist/link"]) {
+    const dist = projectDependencyInputs([`120000 blob fixture\t${path}`], dependencyInputs);
+    expect(dist.hasDist).toBe(true);
+  }
 });
 
 it("retains wrapper runtime dependencies and Darwin inputs inside excluded namespaces", () => {
