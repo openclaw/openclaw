@@ -299,12 +299,20 @@ describe("messageCommand", () => {
     },
   );
 
-  it("keeps the WhatsApp link step in the pending notice for an unlinked account", async () => {
+  it.each([
+    [
+      "No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default.",
+      "Delivery is pending: No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default. Do not resend it.",
+    ],
+    [
+      "Delivery queue publication could not be confirmed",
+      "Delivery is pending: Delivery queue publication could not be confirmed. Do not resend it.",
+    ],
+  ])("keeps the Gateway reason in the pending notice: %s", async (reason, notice) => {
     runMessageActionMock.mockRejectedValueOnce(
       new GatewayClientRequestError({
         code: ErrorCodes.UNAVAILABLE,
-        message:
-          "No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default.",
+        message: reason,
         details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
       }),
     );
@@ -313,11 +321,7 @@ describe("messageCommand", () => {
       makeDeps(),
       runtime,
     );
-    expect(vi.mocked(runtime.log).mock.calls).toEqual([
-      [
-        "Delivery is pending: No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default. Do not resend it.",
-      ],
-    ]);
+    expect(vi.mocked(runtime.log).mock.calls).toEqual([[notice]]);
   });
 
   it("preserves a confirmed partial receipt from the selected Gateway", async () => {
