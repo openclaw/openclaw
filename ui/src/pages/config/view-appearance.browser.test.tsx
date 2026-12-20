@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page } from "vitest/browser";
 import { normalizeThemePalette } from "../../app/theme-palette.ts";
 import { i18n } from "../../i18n/index.ts";
 
@@ -62,6 +63,7 @@ import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
 import "../../styles.css";
+import "../../styles/config.css";
 import {
   renderAppearance,
   renderConfigInto,
@@ -165,6 +167,26 @@ describe("config appearance preferences", () => {
         .querySelector<HTMLElement>(".settings-accent-swatch--custom")
         ?.style.getPropertyValue("--settings-accent-swatch-ink"),
     ).toBe("#000000");
+  });
+
+  it("keeps the replace and clear verbs visible for long imported themes on phones", async () => {
+    const { innerWidth, innerHeight } = window;
+    onTestFinished(() => page.viewport(innerWidth, innerHeight));
+    await page.viewport(390, 844);
+    const name = "Design System – High Contrast for Windows and macOS (Dark)";
+    const { container } = renderAppearance({
+      hasCustomTheme: true,
+      customThemeLabel: name,
+      customThemeImportUrl: "light-green",
+    });
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    await document.fonts.ready;
+    for (const verb of ["Replace", "Clear"]) {
+      const button = findButtonByText(container, `${verb} ${name}`);
+      expect(button.getBoundingClientRect().right, verb).toBeLessThanOrEqual(window.innerWidth);
+      expect(button.scrollWidth, verb).toBeLessThanOrEqual(button.clientWidth + 1);
+    }
   });
 
   it("gates empty theme imports and exposes replace and clear actions", () => {

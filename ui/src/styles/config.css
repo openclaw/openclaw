@@ -666,17 +666,16 @@
   min-width: 0;
 }
 
-.settings-theme-import__field .btn {
+.settings-theme-import__field .btn,
+.settings-theme-import__meta .btn {
   flex: none;
+  gap: 0;
+  white-space: pre;
 }
 
 .settings-theme-import__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.settings-theme-import__meta .btn {
-  flex: none;
 }
 
 .settings-theme-import__message {

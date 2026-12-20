@@ -83,6 +83,17 @@ const ACCENT_PRESETS = [
   },
 ] as const;
 
+function ThemeActionLabel(props: { label: string; name: string }) {
+  const parts = createMemo(() => props.label.split("{name}"));
+  return (
+    <>
+      {parts()[0]}
+      <span class="text-ellipsis">{props.name}</span>
+      {parts()[1]}
+    </>
+  );
+}
+
 function ThemeCardVisual(props: {
   id: ThemeName;
   activeTheme: ThemeName;
@@ -445,13 +456,16 @@ export function AppearanceSection(props: ConfigProps) {
                     }
                     onClick={importTheme}
                   >
-                    {importing()
-                      ? t("common.importing")
-                      : props.hasCustomTheme
-                        ? t("configView.appearance.replace", {
-                            name: importedName(),
-                          })
-                        : t("configView.appearance.importTheme")}
+                    {importing() ? (
+                      t("common.importing")
+                    ) : props.hasCustomTheme ? (
+                      <ThemeActionLabel
+                        label={t("configView.appearance.replace")}
+                        name={importedName()}
+                      />
+                    ) : (
+                      t("configView.appearance.importTheme")
+                    )}
                   </button>
                 </div>
                 {props.hasCustomTheme ? (
@@ -461,9 +475,10 @@ export function AppearanceSection(props: ConfigProps) {
                       {props.customThemeSourceUrl ?? "tweakcn"}
                     </span>
                     <button class="btn btn--sm danger" onClick={() => props.onClearCustomTheme()}>
-                      {t("configView.appearance.clear", {
-                        name: importedName(),
-                      })}
+                      <ThemeActionLabel
+                        label={t("configView.appearance.clear")}
+                        name={importedName()}
+                      />
                     </button>
                   </div>
                 ) : undefined}
