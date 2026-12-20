@@ -2,8 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, test, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import {
   loadSessionEntry,
@@ -192,8 +192,7 @@ test.each(["current", "revoked"] as const)(
       scopes: ["operator.admin"],
     });
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const materialize = sessionArchive.materializeSessionStateDeletePlans;
     let blocked = false;
     const archiveGate = vi
@@ -202,8 +201,7 @@ test.each(["current", "revoked"] as const)(
         const result = await materialize(...args);
         if (!blocked) {
           blocked = true;
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         }
         return result;
       });
@@ -219,7 +217,7 @@ test.each(["current", "revoked"] as const)(
     );
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         observed.then((outcome) => {
           throw new Error(
             `cron.remove finished before archive materialization: ${JSON.stringify(outcome)}`,
@@ -233,7 +231,7 @@ test.each(["current", "revoked"] as const)(
       if (authority === "revoked") {
         await setCanonicalUserProfileRole(client.authenticatedUserProfile!.profileId, "reader");
       }
-      release.resolve();
+      gate.release();
       const outcome = await observed;
       const handlerSettlements = await Promise.allSettled(executions);
       const archives = (await fs.readdir(dir)).filter((name) => name.includes(".deleted."));
@@ -283,7 +281,7 @@ test.each(["current", "revoked"] as const)(
       }
     } finally {
       vi.useRealTimers();
-      release.resolve();
+      gate.release();
       await observed;
       await Promise.allSettled(executions);
       archiveGate.mockRestore();

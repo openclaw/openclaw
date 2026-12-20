@@ -55,6 +55,7 @@ import type { ContinueInTerminalDialogState } from "./chat-pane-session-menu-con
 import type { PendingSessionPanelToggle } from "./chat-pane-session-panel-toggle.ts";
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { SessionParticipationTracker } from "./chat-pane-state.ts";
+import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -65,21 +66,14 @@ import type {
   ChatTypingActorView,
   ChatTypingOverflow,
 } from "./chat-typing-presence.ts";
-import {
-  discardComposerRecording,
-  getChatComposerState,
-} from "./components/chat-composer-state.ts";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
 import type { ChatSessionSharingState } from "./components/chat-session-sharing-shared.tsx";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { ComposerActivityLayout } from "./components/chat-transcript-layout-owner.ts";
 import type { SessionDiscussionPanelConfig } from "./components/session-discussion-panel.tsx";
-import {
-  canAutoFollowChat,
-  handleChatScrollTakeover,
-  hasPendingManualChatScroll,
-} from "./scroll.ts";
+import { canAutoFollowChat, handleChatScrollTakeover } from "./scroll.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
@@ -288,6 +282,8 @@ export abstract class ChatPaneStateOwner {
     const phase = getChatHistoryLoadState(this.state).phase;
     return phase === "committed" || phase === "failed";
   }
+  private readonly reconnectRun = () =>
+    this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
   protected readonly synchronizeForegroundTranscript = () => {
     this.context?.connectionBootstrap.setForegroundPane(
       this,
@@ -300,6 +296,7 @@ export abstract class ChatPaneStateOwner {
             sessionKey: resolveChatSnapshotKey(this.state, { sessionKey: this.state.sessionKey }),
             client: this.state.client,
             ready: this.transcriptReady || getAcceptedChatHistorySession(this.state) !== undefined,
+            replyRunId: this.reconnectRun,
           }
         : null,
     );
@@ -379,6 +376,7 @@ export abstract class ChatPaneStateOwner {
       this,
       () => {
         this.syncQueuedEditRetention();
+        this.context?.connectionBootstrap.reconcileReply(this);
         const activity = this.runActivity;
         if (
           activity?.client === this.publishedRunActivity?.client &&
@@ -395,7 +393,6 @@ export abstract class ChatPaneStateOwner {
         getTranscriptState(this.presentationId).transcriptRenderContext.onAsyncQuestionDiscard?.(
           item,
         ),
-      () => discardComposerRecording(this.presentationId),
     );
   }
 
@@ -427,8 +424,6 @@ export abstract class ChatPaneStateOwner {
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),
-    hasPendingScrollCommand: () =>
-      this.state !== undefined && hasPendingManualChatScroll(this.state),
     onReaderScroll: (towardEnd) => this.state && handleChatScrollTakeover(this.state, towardEnd),
     onRequestEnd: () => this.state?.scrollToBottom({ smooth: true }),
     onNativeScroll: (event) => this.handleTranscriptScroll(event),

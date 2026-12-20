@@ -18,6 +18,7 @@ const RUN_FIELDS = [
   "providerPolicyNotice",
   "compactionStatus",
   "fallbackStatus",
+  "chatContextHandoff",
   "observerDigest",
   "chatRunStatus",
   "chatSessionApprovalQueue",

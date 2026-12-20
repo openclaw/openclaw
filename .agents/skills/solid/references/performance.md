@@ -4,7 +4,7 @@ Delete unnecessary work before batching or caching; follow the [performance work
 
 ## Startup bundle
 
-`pnpm ui:check-performance` reports normalized gzip and Brotli measurements separately from served sizes.
+`scripts/check-control-ui-performance.mts` and `config/control-ui-startup-budget-baseline.json` own startup measurement and enforcement: the committed gzip baseline plus growth and build-variance allowances, and one startup CSS request. Gzip and Brotli budgets normalize generated asset hashes; separate served sizes in the report retain the actual transfer bytes. The baseline itself may not exceed the script's `startupJsGzipBytes` cap. Preserve the lazy graph and compare every changed boot surface against its merge base. A surface already above its cap may not grow beyond the 64-byte build-variance allowance. Lower the startup baseline with the official `--update-baseline --reason` command after a verified reduction, using the measured head value rather than a lower target; raising budgets needs owner approval.
 
 - Keep code out of the startup graph until a startup surface actually needs it. Defer behind the route or interaction that uses it: automation readiness loads on the first read of its hook, and System busyness renders only when opened. A route using a feature does not mean it needs that feature for first paint: Cron's transcript runtime now loads only when a run transcript opens.
 - The Solid shell now owns startup rendering. Its imports must not eagerly register lazy page custom elements or load route-only libraries, even if every importer uses Solid. An eager Zod import previously added about 36 KB gzip.
@@ -61,7 +61,7 @@ These are results for the cited workloads, not universal speedups.
 
 - **Session switch:** retain prepared transcript rows within the existing bounded pane cache; invalidate only consumers of changed facts.
 - **Filtered typing:** avoid re-sorting unchanged inventories on each keystroke. Narrowing the row source kept the existing request coalescer and reduced desktop Cron typing task median from 265.5 to 179.2 ms.
-- **Boot and CSS:** keep component/content renderers and locale namespaces behind their owning lazy boundaries. Measure local and remote profiles before judging transport changes.
+- **Boot and CSS:** keep component/content renderers and locale namespaces behind their owning lazy boundaries. Consolidating sheets already fetched together cut Chat from eight to three CSS requests. At 100 ms latency, readiness medians improved 36–58%; zero-latency results stayed within the acceptance band. Measure local and remote profiles before judging transport changes; ratchet budgets to the measured head, never below it.
 - **Memory:** callbacks, fallback providers, and unstarted bootstrap work outlived their owners. Fix the retaining owner. Dependency-owned select/pending-computation retention needed exact-version patches and prepared upstream reports; preparing a report does not publish it upstream.
 
 ### WebKit

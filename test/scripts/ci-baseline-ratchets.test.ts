@@ -30,7 +30,7 @@ it("keeps large database checks apart while two slots drain all checks", async (
       releaseDatabase();
     }
     running -= 1;
-    return args?.[0] === "check:lint-disables" ? 17 : 0;
+    return args?.[0] === "check:env-var-count" ? 17 : 0;
   });
 
   expect(await main(["--base", "exact-base", "--no-merge-base"])).toBe(1);
@@ -39,10 +39,13 @@ it("keeps large database checks apart while two slots drain all checks", async (
   expect(running).toBe(0);
   expect(run.mock.calls.map(([command]) => command.args)).toEqual([
     ["check:database-worker-ratchet", "--base", "exact-base", "--no-merge-base"],
+    ["check:env-var-count", "--base", "exact-base", "--no-merge-base"],
+    ["check:updater-size", "--base", "exact-base", "--no-merge-base"],
     ["check:lint-disables"],
     ["check:assertion-safety", "--base", "exact-base", "--no-merge-base"],
     ["check:session-identity-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:provider-branching-ratchet", "--base", "exact-base", "--no-merge-base"],
+    ["check:ui-server-owned-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:runtime-process-lifecycle", "--base", "exact-base", "--no-merge-base"],
     ["check:test-timeout-race-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:test-mock-exports", "--base", "exact-base", "--no-merge-base"],

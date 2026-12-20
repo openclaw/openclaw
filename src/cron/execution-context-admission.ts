@@ -1,4 +1,5 @@
 import { access } from "node:fs/promises";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
@@ -16,7 +17,6 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
-import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
@@ -32,7 +32,7 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor } from "./human-owner.js";
-import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
+import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
   failedScheduledExecution,
@@ -135,6 +135,7 @@ export function assembleScheduledAdmissionFacts(
     toolsAllow?: ToolGrant<readonly string[]>;
     creatorRoleSandbox?: "required" | "none";
     creatorActor?: SessionCreatedActor;
+    operatorAuthority?: AdmittedRunOperatorAuthority;
   },
   parentRow: ScheduledAdmissionFacts["parentRow"],
   owner: boolean | undefined,
@@ -157,9 +158,10 @@ export function assembleScheduledAdmissionFacts(
     agentMainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId: params.agentId }),
     agentSandboxMode: resolveSandboxConfigForAgent(params.cfg, params.agentId).mode,
     ...((params.creatorRoleSandbox ??
-      resolveCreatorSandbox(params.cfg, {
+      resolveCronCreatorSandbox(params.cfg, {
         actor: "creatorActor" in params ? params.creatorActor : cronExecutionActor(params.job),
-        openclawIdPrincipal: operatorSnapshot?.openclawIdPrincipal,
+        snapshot: operatorSnapshot,
+        operatorAuthority: params.operatorAuthority,
       })) === "required"
       ? { creatorRoleSandbox: "required" as const }
       : {}),
@@ -278,6 +280,7 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
+            operatorAuthority: operatorSourceRequester ? run.operatorAuthority : undefined,
             creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
           },
           parentRow,

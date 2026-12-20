@@ -7,6 +7,7 @@ import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { agentCreationRejection } from "../../lib/agents/creation.test-support.ts";
 import "../../lib/toast-host.tsx";
 import "../../lib/toast-view.tsx";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
@@ -52,11 +53,9 @@ async function prepareDeferredAdd(surface: "card" | "detail") {
     stage: "agent-admitted" | "agent-ready",
     saved = { agentId: "workflow-operator", sessionKey },
   ) {
-    publishEvent({
-      type: "event",
-      event: "templates.add.progress",
-      payload: { requestId: "add-request", stage, ...saved },
-    });
+    publishEvent(
+      gatewayEventFrame("templates.add.progress", { requestId: "add-request", stage, ...saved }),
+    );
   }
   await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
   return { ...fixture, toast, apply, progress };

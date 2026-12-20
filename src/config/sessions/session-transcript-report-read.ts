@@ -24,6 +24,76 @@ import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
+function readReportCandidates(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  includeTail: boolean,
+) {
+  // Compressed facts need validation even when the requested report is absent.
+  // Skip only valid, plain messages with a stored final type.
+  const db = getSessionKysely(database.db);
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_events")
+      .select(["seq", "event_json"])
+      .select((eb) =>
+        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+      )
+      .where("session_id", "=", sessionId)
+      .where((eb) => {
+        const required = eb.or([
+          eb("event_json", "is", null),
+          eb("navigation_last_type", "is", null),
+          eb("navigation_last_type", "!=", "message"),
+          eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
+        ]);
+        if (!includeTail) {
+          return required;
+        }
+        const last = db
+          .selectFrom("transcript_events")
+          .select((tail) =>
+            tail
+              .case()
+              .when("navigation_last_type", "=", "message")
+              .then(tail.ref("seq"))
+              .end()
+              .as("last_message_seq"),
+          )
+          .where("session_id", "=", sessionId)
+          .orderBy("seq", "desc")
+          .limit(1);
+        return eb("seq", "<=", last).and(required.or("seq", "=", last));
+      })
+      .orderBy("seq", includeTail ? "desc" : "asc"),
+  );
+  return readReportFacts(rows, undefined, includeTail);
+}
+
+export function readUnconditionalReportParent(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): string | undefined {
+  if (isPostgresSqlConnection(database.db)) {
+    return undefined;
+  }
+  let parent: string | undefined;
+  for (const { facts } of readReportCandidates(database, sessionId, true)) {
+    if (parent !== undefined) {
+      continue;
+    }
+    if (facts.kind === "link") {
+      parent = facts.id;
+    } else if (facts.kind === "canonical" && facts.entry.type === "message") {
+      parent = facts.entry.id;
+    } else {
+      return undefined;
+    }
+  }
+  return parent;
+}
+
 export function canRuleOutTranscriptReport(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -32,29 +102,8 @@ export function canRuleOutTranscriptReport(
   if (isPostgresSqlConnection(database.db)) {
     return false;
   }
-  // Compressed facts need validation even when the requested report is absent.
-  // Skip only valid, plain messages with a stored final type.
-  const rows = iterateSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json"])
-      .select((eb) =>
-        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
-      )
-      .where("session_id", "=", sessionId)
-      .where((eb) =>
-        eb.or([
-          eb("event_json", "is", null),
-          eb("navigation_last_type", "is", null),
-          eb("navigation_last_type", "!=", "message"),
-          eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
-        ]),
-      )
-      .orderBy("seq", "asc"),
-  );
   let scanned = false;
-  for (const { facts } of readReportFacts(rows)) {
+  for (const { facts } of readReportCandidates(database, sessionId, false)) {
     scanned = true;
     if (
       facts.kind === "canonical" &&
@@ -121,12 +170,16 @@ export function buildTranscriptReportNavigation(
   rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
 ) {
-  return new TranscriptReportNavigation(readReportFacts(rows, customSelection));
+  return new TranscriptReportNavigation(
+    readReportFacts(rows, customSelection),
+    customSelection ? "custom-branch" : "report",
+  );
 }
 
 function* readReportFacts(
   rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
+  newestFirst = false,
 ) {
   function compressedFacts(report: unknown): SessionTranscriptReportFacts {
     const facts = decodeSessionTranscriptReportFacts(report);
@@ -140,9 +193,9 @@ function* readReportFacts(
   for (const row of rows) {
     hasRows = true;
     const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
-    if (row.event_json !== null && !header) {
-      header = findSessionTranscriptHeader([event]);
-      if (header) {
+    if (row.event_json !== null && (!header || newestFirst)) {
+      header = findSessionTranscriptHeader([event]) ?? header;
+      if (header && !newestFirst) {
         assertCurrentSessionTranscriptHeader(header);
       }
     }

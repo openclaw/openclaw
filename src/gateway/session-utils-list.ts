@@ -504,7 +504,7 @@ const sentinel = (key: string) => key === "global" || key === "unknown";
 export function prepareSessionRowSelection(
   projection: SessionRowProjection,
   opts: SessionsListParams,
-  prepared?: Pick<SessionRowQuery, "key" | "sessionIdOrKey"> & {
+  prepared?: Pick<SessionRowQuery, "key" | "sessionIdOrKey" | "usageOwnerCandidates"> & {
     now?: number;
     rowContext?: SessionListRowContext;
     metadataPrepared?: boolean;
@@ -526,6 +526,7 @@ export function prepareSessionRowSelection(
     prepared?.key !== undefined ||
     prepared?.sessionIdOrKey !== undefined ||
     prepared?.candidateKeys !== undefined ||
+    prepared?.usageOwnerCandidates !== undefined ||
     label !== undefined;
   const parentSessionKey = !keyed && !opts.involvingProfileId ? opts.spawnedBy : undefined;
   const sidebarChildKeys =
@@ -545,6 +546,7 @@ export function prepareSessionRowSelection(
               {
                 key: prepared?.key,
                 sessionIdOrKey: prepared?.sessionIdOrKey,
+                usageOwnerCandidates: prepared?.usageOwnerCandidates,
                 parentSessionKey,
                 sidebarChildKeys,
                 label: prepared?.key || prepared?.sessionIdOrKey ? undefined : label,

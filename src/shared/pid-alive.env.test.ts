@@ -6,6 +6,7 @@ import {
   diagnosticEnvReportScript,
   withSyntheticDiagnosticEnv,
 } from "../infra/diagnostic-env.test-support.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { getFileLockProcessStartTime } from "./pid-alive.js";
 
 beforeEach(() => {
@@ -13,10 +14,7 @@ beforeEach(() => {
   vi.stubGlobal("SEALED_RUNTIME_BUILD", true);
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it("isolates file-lock birth while retaining its stable locale and timezone", async () => {
   const nativeExec = childProcess.execFileSync;

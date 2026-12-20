@@ -14,7 +14,6 @@ import {
 } from "../../components/config-form.search.ts";
 import { splitConfigSchemaByTier } from "../../components/config-form.tiers.ts";
 import { t } from "../../i18n/index.ts";
-import { registerLabsEnglish } from "../../i18n/locales/en-labs.ts";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { schemaType, type JsonSchema } from "../../lib/config-form-utils.ts";
@@ -30,7 +29,6 @@ import { setupVisibleSchema } from "./setup-schema.ts";
 
 registerSettingsEnglish();
 registerProfileEnglish();
-registerLabsEnglish();
 
 const STATIC_SETTINGS_BLOCKS: readonly SettingsSearchTarget[] =
   Object.values(SETTINGS_SEARCH_TARGETS);

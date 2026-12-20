@@ -295,7 +295,7 @@ describe("ClawRouter provider catalog", () => {
     expect(
       provider.models.find((model) => model.id === "deepseek/deepseek-v4-flash"),
     ).toMatchObject({
-      input: ["text", "image", "audio"],
+      input: ["text", "image"],
       contextWindow: 1_050_000,
       maxTokens: 4096,
     });

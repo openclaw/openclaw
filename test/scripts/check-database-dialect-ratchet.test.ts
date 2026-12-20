@@ -1,13 +1,17 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../scripts/check-database-dialect-ratchet.mts";
 import { changedProductionFiles, inventory } from "../../scripts/database-dialect-inventory.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 function expectConstructs(root: string, expected: Record<string, string>) {
   const rows = inventory(root);
   expect(rows.map(({ file }) => file)).toEqual(Object.keys(expected).toSorted());

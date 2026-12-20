@@ -34,6 +34,7 @@ import {
 } from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
@@ -101,6 +102,14 @@ async function handleSessionFilesRead(
   if (!agentId) {
     return;
   }
+  using timing =
+    context.logGateway &&
+    startSlowRequestDiagnostics<"scopedRead" | "root" | "load" | "read" | "send">(
+      context.logGateway,
+      "slow session files request",
+      `sessions.files.${request.kind}`,
+      "scopedRead",
+    );
   const retainedTransport = request.kind === "download" || request.kind === "preview";
   const read = await retainSessionScopedRead(options, params.sessionKey, agentId, {
     requireMaterialized: true,
@@ -112,7 +121,8 @@ async function handleSessionFilesRead(
   });
   let transportOwnsRead = false;
   let readAuthority: ReturnType<typeof createSessionFileReadAuthority> | undefined;
-  return withSessionFileRoot(
+  timing?.mark("root");
+  return await withSessionFileRoot(
     {
       ...params,
       agentId,
@@ -122,6 +132,7 @@ async function handleSessionFilesRead(
     },
     context.getRuntimeConfig(),
     async (source, assertSourceCurrent, readEntry) => {
+      timing?.mark("load");
       const hostRead = createSessionFileReadAuthority(options, {
         ...source,
         agentId,
@@ -166,6 +177,7 @@ async function handleSessionFilesRead(
           { deviceActivity: request.kind === "list" },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
+        timing?.mark("read");
         const repository = loaded.repository;
         retainedRepository = repository;
         assertCurrent();
@@ -351,6 +363,7 @@ async function handleSessionFilesRead(
           }
           result = fileResult;
         }
+        timing?.mark("send");
         const publish = () => {
           assertSourceCurrent();
           if (failure) {

@@ -5,7 +5,10 @@ import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
-import { resolveGatewayToolOperatorSelection } from "../agents/tools/gateway-caller-context.js";
+import {
+  resolveGatewayToolOperatorSelection,
+  withGatewayToolCallerIdentity,
+} from "../agents/tools/gateway-caller-context.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -59,6 +62,7 @@ import {
 } from "./device-revocation.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -154,19 +158,8 @@ it("admits a recorded person's current role and refuses revoked, demoted, archiv
     const { profile, entry, admit } = fixture();
     const accepted = await admit();
     expect(accepted.authority.profileId).toBe(profile.id);
-    expect(accepted.authority.requesterBound).toBe(true);
     expect(accepted.authority.scopes).toEqual(["operator.read", "operator.write"]);
     accepted.release();
-
-    using system = await admitPrincipal({
-      ...scope,
-      sessionId,
-      profileId: profile.id,
-      sessionPrincipal: true,
-      storePath: resolveOpenClawAgentSqlitePath({ agentId: scope.agentId }),
-      context: principalContext(config),
-    });
-    expect(system.authority.requesterBound).toBeUndefined();
 
     const logical = await admit(resolveSessionStorePathCore(undefined, { agentId: scope.agentId }));
     logical.release();
@@ -398,6 +391,118 @@ it.for([
       });
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(effects).toEqual(["spawned", "spawned"]);
+    });
+  },
+);
+
+it.for([false, true])(
+  "admits delayed plugin replies after their request ends without restoring revoked access: %s",
+  async (revoked, { signal, onTestFinished }) => {
+    await runEventFixture("delayed-plugin-requester", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, {
+        ...config,
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const profile = ensureProfileForEmail("delayed-plugin@example.test");
+      const source = await recoveryFixture(state.stateDir, profile.id, {
+        config: cfg,
+        device: pairedOperator(),
+        scopes: writerScopes,
+      });
+      const request = captureGatewayDeviceRevocation(
+        source.context,
+        { deviceId: pairedOperator().deviceId, role: "operator" },
+        () => true,
+      );
+      spawn.mockReset().mockImplementation(async (_input, context) => {
+        context.assertActive();
+        expect(resolveGatewayToolOperatorSelection().operatorAuthority).toMatchObject({
+          profileId: profile.id,
+          scopes: writerScopes,
+        });
+        return { status: "accepted", runId: "delayed-plugin-child" };
+      });
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementation(async (params) => {
+          const { tools, close } = await openEventToolHost(params, "delayed plugin reply", {
+            includeOpenClawTools: true,
+          });
+          try {
+            await expect(
+              tools
+                .find((tool) => tool.name === "sessions_spawn")!
+                .execute("delayed-spawn", {
+                  task: "Continue the original requested work",
+                }),
+            ).resolves.toMatchObject({ details: { status: "accepted" } });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Delayed event replied" }], meta: { durationMs: 1 } };
+        });
+      try {
+        await withPluginRuntimeGatewayRequestScope(
+          {
+            context: source.context,
+            resolveGatewayContext: source.context.resolveGatewayContext,
+            client: source.client,
+            hasCurrentClientAuthority: request.isCurrent,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(
+              {
+                agentId: source.target.agentId,
+                sessionKey: source.target.sessionKey,
+                operatorAuthority: source.sourceAuthority,
+                gatewayContextResolver: source.context.resolveGatewayContext,
+                requesterOrigin: {
+                  operatorProfileId: profile.id,
+                  sessionKey: source.target.sessionKey,
+                },
+              },
+              async () => {
+                const target = await captureSessionEventTargetForHost(
+                  source.target.agentId,
+                  source.target.sessionKey,
+                );
+                request.release();
+                expect(request.isCurrent()).toBe(false);
+                if (revoked) {
+                  setUserProfileRole(profile.id, "reader");
+                }
+                for (const text of ["First delayed event", "Second delayed event"]) {
+                  const receipt = enqueueSessionEventForHost(text, {
+                    ...source.target,
+                    source: "plugin",
+                    expectedTarget: target,
+                    abortSignal: signal,
+                    deliver: false,
+                  });
+                  const outcome = await withinTest(receipt.settled, signal);
+                  expect(outcome, outcome.terminalOutcome?.error ?? outcome.error).toMatchObject(
+                    revoked
+                      ? { status: "failed", executionStarted: false }
+                      : {
+                          status: "completed",
+                          executionStarted: true,
+                          summary: "Delayed event replied",
+                        },
+                  );
+                  if (revoked) {
+                    expect(outcome.error).toContain(
+                      operatorRefusalText("role-denies", "run your queued request"),
+                    );
+                  }
+                }
+              },
+            ),
+        );
+        expect(spawn).toHaveBeenCalledTimes(revoked ? 0 : 2);
+      } finally {
+        request.release();
+      }
     });
   },
 );

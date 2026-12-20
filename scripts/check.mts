@@ -11,6 +11,7 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "script TypeScript erasability", args: ["check:script-erasability"] },
   { name: "SQLite worker ratchet", args: ["check:database-worker-ratchet"], usesBase: true },
   { name: "SQLite dialect ratchet", args: ["check:database-dialect-ratchet"], usesBase: true },
+  { name: "environment variable count ratchet", args: ["check:env-var-count"], usesBase: true },
   { name: "blanket lint disables", args: ["check:lint-disables"] },
   { name: "assertion SAFETY comment ratchet", args: ["check:assertion-safety"], usesBase: true },
   { name: "test timeout race ratchet", args: ["check:test-timeout-race-ratchet"], usesBase: true },

@@ -1,4 +1,3 @@
-import { inheritAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import type { TransportStream } from "@openclaw/ai/transports";
 import {
@@ -26,7 +25,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UsageProviderId } from "../infra/provider-usage.types.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
-import { getPluginOriginalValue, getPluginValueInstance } from "./plugin-instance-scope.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 import {
   resolvePluginOwnedProviderAuthWith,
@@ -429,10 +427,6 @@ export function resolveProviderStreamFn(
   if (!streamFn) {
     return undefined;
   }
-  const instance = getPluginValueInstance(streamFn);
-  if (instance) {
-    inheritAudioInputStream(streamFn, getPluginOriginalValue(streamFn, instance));
-  }
   const strip = plugin?.supportsSystemPromptCacheBoundary
     ? undefined
     : createSystemPromptCacheBoundaryStripper();
@@ -442,7 +436,7 @@ export function resolveProviderStreamFn(
   const wrapped: TransportStream = (model, context, options) =>
     streamFn(model, strip ? strip(context) : context, options);
   wrapped.resolveOutputTokens = plugin?.resolveRequestOutputTokens;
-  return inheritAudioInputStream(wrapped, streamFn);
+  return wrapped;
 }
 
 export function resolveProviderTransportTurnStateWithPlugin(

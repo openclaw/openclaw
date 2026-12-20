@@ -20,7 +20,7 @@ import {
   resolveGatewayCredentialsForUrlEdit,
   resolvePageGatewaySettings,
   type UiSettings,
-} from "./settings-storage.ts";
+} from "./settings.ts";
 
 type NativeControlAuth = {
   gatewayUrl?: string | null;

@@ -3,6 +3,11 @@ import { en } from "./en.ts";
 
 const enLabs = {
   labsPage: {
+    audioRecordings: {
+      title: "Audio recordings",
+      description:
+        "Use the microphone in Chat and New Session to send your voice to an audio-capable model instead of dictating text.",
+    },
     decisionAssistance: {
       title: "Decision assistance",
       description: "Enable experimental assistance from your configured Decision model.",
@@ -46,18 +51,6 @@ const enLabs = {
       title: "Cloud device desktop",
       description:
         "Watch and control cloud device desktops from Crabbox AWS, Azure, or Hetzner profiles with desktop support enabled.",
-    },
-    dictationAudio: {
-      title: "Transcript + audio",
-      description:
-        "Send the full recording with unedited dictation to supported models. It can include background sounds or words the transcript missed. This choice is for your profile in this browser on this Gateway.",
-      disableFailed:
-        "Audio sharing is off in this tab. Your browser couldn't save the change, so sharing may turn back on after you reload.",
-      savedOn:
-        "Audio sharing is off in this tab but still saved as on. Reloading will turn it back on. Retry to turn it on now.",
-      enableFailed:
-        "Audio sharing is off. Your browser couldn’t save the change. Retry to turn sharing on.",
-      retry: "Retry saving audio preference",
     },
   },
 } satisfies TranslationMap;

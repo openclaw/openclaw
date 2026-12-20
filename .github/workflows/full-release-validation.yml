@@ -1035,7 +1035,10 @@ jobs:
           set -euo pipefail
           # Keep trusted setup files outside the target's untracked-source scan.
           mv .release-harness "$RUNNER_TEMP/source-preflight-harness"
-          pnpm check:test-mock-exports --base "$TARGET_SHA"
+          has_mock_check="$(node -p 'Boolean(require("./package.json").scripts?.["check:test-mock-exports"])')"
+          if [[ "$has_mock_check" == "true" ]]; then
+            pnpm check:test-mock-exports --base "$TARGET_SHA"
+          fi
 
       - name: Enforce target compatibility readiness
         if: needs.resolve_target.outputs.plugin_compatibility_required == 'true'

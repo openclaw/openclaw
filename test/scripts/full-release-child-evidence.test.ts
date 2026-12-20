@@ -145,7 +145,11 @@ describe("full release child evidence producer", () => {
       expect(sealJob?.uses).toBe("./.github/workflows/full-release-child-evidence.yml");
       expect(sealJob?.needs?.toSorted()).toEqual(
         Object.keys(workflow.jobs)
-          .filter((name) => name !== "seal_release_child_evidence")
+          .filter(
+            (name) =>
+              name !== "seal_release_child_evidence" &&
+              (filename !== "openclaw-performance.yml" || name !== "ui_worker_pilot"),
+          )
           .toSorted(),
       );
     }

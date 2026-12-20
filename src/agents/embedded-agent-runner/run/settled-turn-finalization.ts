@@ -17,6 +17,7 @@ import {
 import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { observeReplyDelivery, resolveReplyExpectation } from "../../reply-completion.js";
+import { prepareSessionPlacementSandbox } from "../../session-placement-admission.js";
 import { withSessionManagerWriteAssertion } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import {
@@ -39,6 +40,7 @@ import {
 } from "./incomplete-turn-recovery.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
+import { preparePlacementReplyMedia } from "./placement-reply-media.js";
 import { createCutOffSummaryNotice } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalTimeout,
@@ -481,51 +483,71 @@ async function runPreparedSettledTurnFinalization(input: {
     const precedingTextEnd = precedingSegments?.at(-1)?.textEnd ?? 0;
     const precedingAssistantTexts =
       precedingTextEnd > 0 ? settledAttempt.assistantTexts.slice(0, precedingTextEnd) : [];
-    return {
-      outcome,
-      attempt: {
-        terminal: { kind: "ok" },
-        preparedTerminalReply,
-        sessionIdUsed: settledAttempt.sessionIdUsed,
-        sessionFileUsed: settledAttempt.sessionFileUsed,
-        ...(agentHarnessId ? { agentHarnessId } : {}),
-        modelAttempt: resolveRuntimeModelAttempt(runtimePlan),
-        ...(settledAttempt.runtimeModelSelection
-          ? { runtimeModelSelection: settledAttempt.runtimeModelSelection }
-          : {}),
-        contextTokens: settledAttempt.contextTokens,
-        contextTokensSource: settledAttempt.contextTokensSource,
-        authBindingFingerprint: settledAttempt.authBindingFingerprint,
-        runtimeArtifact: settledAttempt.runtimeArtifact,
-        systemPromptReport: settledAttempt.systemPromptReport,
-        finalPromptText: prompt,
-        ...copyAttemptDeliveryState(settledAttempt),
-        ...(precedingSegments?.length ? { answerSegments: precedingSegments } : {}),
-        messagesSnapshot: [...settledAttempt.messagesSnapshot, result.assistant],
-        assistantTexts: [
-          ...precedingAssistantTexts,
-          ...(preparedTerminalReply.text ? [preparedTerminalReply.text] : []),
-        ],
-        assistantTranscriptOwned: result.assistantTranscriptOwned,
-        assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey,
-        lastAssistantTextMessageIndex: result.assistantMessageIndex,
-        lastAssistant: result.assistant,
-        currentAttemptAssistant: result.assistant,
-        currentAttemptCompletedAssistant: result.assistant,
-        toolMetas: settledAttempt.toolMetas,
-        lastToolError: settledAttempt.lastToolError,
-        successfulNestedToolNames: settledAttempt.successfulNestedToolNames,
-        hasToolMediaBlockReply: false,
-        cloudCodeAssistFormatError: false,
-        attemptUsage: result.usage,
-        codeModeEngaged: settledAttempt.codeModeEngaged,
-        assistantTurns: 1,
-        replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-        currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-        itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
-        diagnosticTrace: result.diagnosticTrace,
-      },
+    const attempt: EmbeddedRunAttemptWithReceiptEvidence = {
+      terminal: { kind: "ok" },
+      preparedTerminalReply,
+      sessionIdUsed: settledAttempt.sessionIdUsed,
+      sessionFileUsed: settledAttempt.sessionFileUsed,
+      ...(agentHarnessId ? { agentHarnessId } : {}),
+      modelAttempt: resolveRuntimeModelAttempt(runtimePlan),
+      ...(settledAttempt.runtimeModelSelection
+        ? { runtimeModelSelection: settledAttempt.runtimeModelSelection }
+        : {}),
+      contextTokens: settledAttempt.contextTokens,
+      contextTokensSource: settledAttempt.contextTokensSource,
+      authBindingFingerprint: settledAttempt.authBindingFingerprint,
+      runtimeArtifact: settledAttempt.runtimeArtifact,
+      systemPromptReport: settledAttempt.systemPromptReport,
+      finalPromptText: prompt,
+      ...copyAttemptDeliveryState(settledAttempt),
+      ...(precedingSegments?.length ? { answerSegments: precedingSegments } : {}),
+      messagesSnapshot: [...settledAttempt.messagesSnapshot, result.assistant],
+      assistantTexts: [
+        ...precedingAssistantTexts,
+        ...(preparedTerminalReply.text ? [preparedTerminalReply.text] : []),
+      ],
+      assistantTranscriptOwned: result.assistantTranscriptOwned,
+      assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey,
+      lastAssistantTextMessageIndex: result.assistantMessageIndex,
+      lastAssistant: result.assistant,
+      currentAttemptAssistant: result.assistant,
+      currentAttemptCompletedAssistant: result.assistant,
+      toolMetas: settledAttempt.toolMetas,
+      lastToolError: settledAttempt.lastToolError,
+      successfulNestedToolNames: settledAttempt.successfulNestedToolNames,
+      hasToolMediaBlockReply: false,
+      cloudCodeAssistFormatError: false,
+      attemptUsage: result.usage,
+      codeModeEngaged: settledAttempt.codeModeEngaged,
+      assistantTurns: 1,
+      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
+      diagnosticTrace: result.diagnosticTrace,
     };
+    const placed = input.attempt.nativePlacementSandbox;
+    if (placed && input.attempt.agentId) {
+      using placement = await prepareSessionPlacementSandbox({
+        agentId: input.attempt.agentId,
+        config: input.attempt.config,
+        sessionId: input.attempt.sessionId,
+        sessionKey: input.attempt.sessionKey,
+        workspaceDir: placed.workspaceDir,
+        nativeTools: true,
+      });
+      await preparePlacementReplyMedia({
+        attempt: input.attempt,
+        config: input.attempt.config,
+        result: attempt,
+        sandbox: placement.sandbox,
+        assertCurrent: () => {
+          placement.assertCurrent();
+          controls.abortSignal.throwIfAborted();
+        },
+        signal: controls.abortSignal,
+      });
+    }
+    return { outcome, attempt };
   } finally {
     controls.close();
   }

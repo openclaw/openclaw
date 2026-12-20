@@ -131,16 +131,25 @@ export async function fetchPullChecks(
   const items: Check[] = [];
   let total = 0;
   let truncated = false;
-  for (const kind of ["runs", "statuses"] as const) {
-    try {
-      const suffix = kind === "runs" ? "/check-runs?filter=latest&per_page=" : "/status?per_page=";
-      const page = parsePage(await fetchPage(commitUrl + suffix + CHECK_LIMIT), headSha, kind);
-      items.push(...page.items);
-      total += page.total;
-      truncated ||= page.truncated;
-    } catch {
+  const pages = await Promise.all(
+    (["runs", "statuses"] as const).map(async (kind) => {
+      try {
+        const suffix =
+          kind === "runs" ? "/check-runs?filter=latest&per_page=" : "/status?per_page=";
+        return parsePage(await fetchPage(commitUrl + suffix + CHECK_LIMIT), headSha, kind);
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  for (const page of pages) {
+    if (!page) {
       truncated = true;
+      continue;
     }
+    items.push(...page.items);
+    total += page.total;
+    truncated ||= page.truncated;
   }
   items.sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.name.localeCompare(b.name));
   truncated ||= items.length > CHECK_LIMIT;

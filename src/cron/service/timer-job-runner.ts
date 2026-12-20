@@ -40,6 +40,7 @@ import {
   type CronCoreRunOutcome,
   type CronRunProgress,
   resolveInterruptedRunProgress,
+  settledRestartSessionId,
   withPrimaryWebhookInterruption,
   withPrimaryWebhookTrace,
 } from "./timer-job-runner.interruption.js";
@@ -486,16 +487,35 @@ async function executeJobCoreWithTimeoutUnfinalized(
         );
       }
     });
+    let executionPending = true;
+    const executionSettlement = runPromise.then(
+      (result) => {
+        executionPending = false;
+        hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
+        return {
+          hadPotentialSideEffects,
+          sessionId: result.sessionId,
+          sessionKey: result.sessionKey,
+        };
+      },
+      () => {
+        executionPending = false;
+        return { hadPotentialSideEffects };
+      },
+    );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       if (first === operatorCancellationMarker) {
+        const cancelled = await createInterruptionOutcome(
+          "cancelled",
+          watchdog?.activeExecution() ?? untimedExecution,
+        );
         return {
-          ...(await createInterruptionOutcome(
-            "cancelled",
-            watchdog?.activeExecution() ?? untimedExecution,
-          )),
+          ...cancelled,
+          sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
           remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          executionSettlement: runPromise,
+          ...(executionPending ? { executionSettlement } : {}),
+          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         };
       }
       const result =
@@ -503,7 +523,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
           ? first
           : {
               ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              executionSettlement: runPromise,
+              ...(executionPending ? { executionSettlement } : {}),
             };
       const outcome =
         result.status === "error" && hadPotentialSideEffects

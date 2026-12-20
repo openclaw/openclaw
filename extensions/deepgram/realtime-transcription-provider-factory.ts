@@ -31,8 +31,6 @@ type DeepgramRealtimeTranscriptionEvent = {
   message?: string;
 };
 
-const DEEPGRAM_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
-const DEEPGRAM_REALTIME_DEFAULT_ENCODING: DeepgramRealtimeTranscriptionEncoding = "mulaw";
 const DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS = 5_000;
 const DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES = 256 * 1024;
 const DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS = DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS - 100;
@@ -43,13 +41,7 @@ function readNestedDeepgramConfig(rawConfig: RealtimeTranscriptionProviderConfig
   return readRecord(providers?.deepgram ?? raw?.deepgram ?? raw) ?? {};
 }
 
-function normalizeDeepgramEncoding(
-  value: unknown,
-): DeepgramRealtimeTranscriptionEncoding | undefined {
-  const normalized = normalizeOptionalString(value)?.toLowerCase();
-  if (!normalized) {
-    return undefined;
-  }
+function toDeepgramEncoding(normalized: string): DeepgramRealtimeTranscriptionEncoding {
   if (normalized === "pcm" || normalized === "pcm_s16le" || normalized === "linear16") {
     return "linear16";
   }
@@ -88,6 +80,7 @@ function normalizeProviderConfig(
   requestedModel?: string,
 ) {
   const raw = readNestedDeepgramConfig(config);
+  const encoding = normalizeOptionalString(raw.encoding)?.toLowerCase();
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey,
@@ -97,7 +90,7 @@ function normalizeProviderConfig(
     model: requestedModel ?? normalizeOptionalString(raw.model ?? raw.sttModel),
     language: normalizeOptionalString(raw.language),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
-    encoding: normalizeDeepgramEncoding(raw.encoding),
+    encoding: encoding ? toDeepgramEncoding(encoding) : undefined,
     interimResults: readBoolean(raw.interimResults ?? raw.interim_results),
     endpointingMs: readFiniteNumber(raw.endpointingMs ?? raw.endpointing ?? raw.silenceDurationMs),
   };
@@ -150,16 +143,15 @@ export function buildDeepgramRealtimeTranscriptionProvider({
     createSession: (req) => {
       const normalizedConfig = normalizeProviderConfig(req.providerConfig);
       const directApiKey = normalizedConfig.apiKey || process.env.DEEPGRAM_API_KEY;
+      const { inputAudio, segmentation } = DEEPGRAM_REALTIME_TRANSCRIPTION_DEFAULTS;
       const config = {
         ...req,
         baseUrl: normalizeDeepgramRealtimeBaseUrl(normalizedConfig.baseUrl),
         model: normalizedConfig.model ?? DEFAULT_DEEPGRAM_AUDIO_MODEL,
-        sampleRate: normalizedConfig.sampleRate ?? DEEPGRAM_REALTIME_DEFAULT_SAMPLE_RATE,
-        encoding: normalizedConfig.encoding ?? DEEPGRAM_REALTIME_DEFAULT_ENCODING,
+        sampleRate: normalizedConfig.sampleRate ?? inputAudio.sampleRateHz,
+        encoding: normalizedConfig.encoding ?? toDeepgramEncoding(inputAudio.encoding),
         interimResults: normalizedConfig.interimResults ?? true,
-        endpointingMs:
-          normalizedConfig.endpointingMs ??
-          DEEPGRAM_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.endpointingMs,
+        endpointingMs: normalizedConfig.endpointingMs ?? segmentation.endpointingMs,
         language: normalizedConfig.language,
       };
       let speechStarted = false;
@@ -275,7 +267,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           url.searchParams.set("model", config.model);
           url.searchParams.set("encoding", config.encoding);
           url.searchParams.set("sample_rate", String(config.sampleRate));
-          url.searchParams.set("channels", "1");
+          url.searchParams.set("channels", String(inputAudio.channels));
           url.searchParams.set("interim_results", String(config.interimResults));
           url.searchParams.set("endpointing", String(config.endpointingMs));
           if (config.interimResults && config.endpointingMs <= 5_000) {

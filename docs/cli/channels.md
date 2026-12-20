@@ -96,8 +96,8 @@ state plus successful or failed account checks and audits. Channels are checked
 concurrently with a bounded deadline per channel, including account resolution and
 status hooks. A timed-out channel returns its recorded state with a warning instead
 of preventing healthy channels from returning their results.
-If the gateway is unreachable, `channels status` falls back to config-only summaries
-instead of live check output.
+If the gateway is unreachable, `channels status` shows config-only summaries
+and reads local plugin metadata in place without copying the database.
 
 If the Gateway answers with an error, such as an unknown `--channel`, the command
 reports that error and exits nonzero instead of showing an unreachable fallback.

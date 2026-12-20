@@ -21,7 +21,7 @@ import {
   loadSettings,
   resolvePageGatewaySettings,
   saveSettings,
-} from "./settings-storage.ts";
+} from "./settings.ts";
 import {
   normalizeLegacyTerminalViewLocation,
   resolveApplicationStartupSettings,
@@ -140,6 +140,7 @@ export function prepareApplicationStartup() {
     startup,
     settings,
     applicationLocation,
+    startupLocationChanged: !sameRouteLocation(startupLocation, applicationLocation),
     focusLocation,
     startsApplicationRouter,
     ownsWarmBoot,

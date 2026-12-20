@@ -35,7 +35,7 @@ structured vault that your agent reads, updates, and cites automatically:
   conversation.
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
-  or Slack channels, or import existing `memory-core` notes and historical `DREAMS.md` files.
+  or Slack channels, or import existing `memory-core` notes.
   Knowledge schedules weekly consolidation for the default agent when an
   administrator connects to the Control UI.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
@@ -57,25 +57,27 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 leaves your other memory settings alone. Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
 
-The guided switch keeps Memory Core on if changes require a restart, or if
-any agent uses extra search paths, file exclusions, conversation search, or
-notes outside the supported file names. This keeps those sources searchable
-and prevents excluded notes from being imported. Profile
-instructions in `USER.md` still load separately at the start of a session.
+The guided switch keeps Memory Core on if changes require a restart,
+an agent uses conversation search, or its memory includes non-text files. It imports notes from the same folders
+as Memory Core, including configured extra paths, even when memory search is off.
+File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 
 Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
 runs in a new conversation for each agent, using its default model. Existing
 import conversations keep their model settings. Each agent reads its own
-`MEMORY.md`, daily notes and reset notes. Changing the selected agent while
-the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
+`MEMORY.md` and notes from its memory folders, including daily and reset notes.
+Changing the selected agent while the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.
+
+Done means every selected note was verified as imported or reviewed with nothing to save.
+If a note cannot be read or confirmed, the import stays incomplete.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.
 Retry the switch to pick up unfinished work. If the browser closes or loses
 its connection, check each agent under **Knowledge → Scribes**. Run **Learn
-from Memory** there to finish an import or include a historical `DREAMS.md` diary.
+from Memory** there to finish an import.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 
@@ -113,8 +115,8 @@ and the **Knowledge** page in the Control UI:
 - **Keep your vault current with Scribes:** Open **Knowledge → Scribes** to
   turn on **Learn from conversations** (once or daily), **Learn from Granola**
   (meetings and transcripts), **Learn from Slack** (channels and threads),
-  **Learn from Memory** (one-time import of `MEMORY.md`, daily notes, and
-  `DREAMS.md`), or change **Knowledge Consolidation** from weekly to nightly.
+  **Learn from Memory** (one-time import of `MEMORY.md` and configured memory notes),
+  or change **Knowledge Consolidation** from weekly to nightly.
 - **Explore projects and timelines:** Open **Knowledge** in the sidebar to
   search by keyword, view entity pages with linked claims and dated
   **Timelines**, download retained original files, or click **Ask** on any

@@ -10,8 +10,10 @@ import {
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   SQLITE_BYTE_PAGE_BYTES,
   SQLITE_BYTE_PAGE_ROWS,
@@ -20,7 +22,11 @@ import {
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
-import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  isCronRunSessionKey,
+  isSubagentSessionKey,
+  normalizeSessionKeyPreservingOpaquePeerIds,
+} from "../../sessions/session-key-utils.js";
 import {
   assertOpenClawAgentDatabaseIdentity,
   readOpenClawAgentDatabaseIdentity,
@@ -103,11 +109,42 @@ function cleanupCandidate(
       : ["pluginExtensions", "pluginExtensionSlotKeys", "pluginNextTurnInjections"]
     ).map((field) => (cleanup.pluginId === undefined ? [field] : [field, cleanup.pluginId])),
   ];
-  return /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+  const present = /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
     (${sql.join(
       paths.map((path) => sql`${jsonType(database.db, sessionEntryJson, path)} IS NOT NULL`),
       sql` OR `,
     )}) ELSE true END`;
+  const key = normalizeSessionKeyPreservingOpaquePeerIds(cleanup.sessionKey);
+  if (!key || isPostgresSqlConnection(database.db)) {
+    return present;
+  }
+
+  // Canonical keys are exact. Session IDs can also match after JavaScript case
+  // folding, so stream the covering ID index before probing any entry JSON.
+  const target = cleanup.sessionKey?.trim().toLowerCase();
+  const ids: string[] = [];
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const query = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  for (const { current_session_id: id } of iterateSqliteQuerySync(database.db, query)) {
+    if (id.trim().toLowerCase() === target) {
+      if (ids.length === SQLITE_BYTE_PAGE_ROWS) {
+        return present;
+      }
+      ids.push(id);
+    }
+  }
+  if (ids.length === 0) {
+    return sessionNodeExpression("session_key", "=", key).and(present);
+  }
+  const keys = db
+    .selectNoFrom((eb) => eb.val(key).as("session_key"))
+    .unionAll(
+      db
+        .selectFrom("session_nodes")
+        .select("session_key")
+        .where("current_session_id", "in", sqliteStringSet(ids)),
+    );
+  return sessionNodeExpression("session_key", "in", keys).and(present);
 }
 
 function readSessionEntryPage(

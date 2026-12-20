@@ -72,24 +72,28 @@ describe("ClawRouter Cohere compatibility client", () => {
     });
   };
 
-  it.each([true, false])(
-    "uses the selected compatibility endpoint for audio input (%s)",
-    async (audio) => {
-      const payload = catalog();
-      const input = audio ? ["text", "audio"] : ["text"];
-      Object.assign(payload.providers[0]!.models[0]!, {
-        nativeCapabilities: {
-          version: "clawrouter.native-capabilities.v1",
-          endpoints: {
-            compatibility_chat: { input },
-            chat_completions: { input: audio ? ["text"] : ["text", "audio"] },
+  it("uses the selected compatibility route's input and token limits", async () => {
+    const payload = catalog();
+    Object.assign(payload.providers[0]!.models[0]!, {
+      input: ["text"],
+      nativeCapabilities: {
+        version: "clawrouter.native-capabilities.v1",
+        endpoints: {
+          compatibility_chat: {
+            input: ["text", "image"],
+            contextWindow: 8192,
+            maxOutputTokens: 2048,
           },
         },
-      });
-      const { models } = await discover(payload);
-      expect(models.find((model) => model.id === MODEL)?.input).toEqual(input);
-    },
-  );
+      },
+    });
+    const { models } = await discover(payload);
+    expect(models.find((model) => model.id === MODEL)).toMatchObject({
+      input: ["text", "image"],
+      contextWindow: 8192,
+      maxTokens: 2048,
+    });
+  });
 
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "discovers and streams through %s",
