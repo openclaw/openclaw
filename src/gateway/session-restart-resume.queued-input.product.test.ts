@@ -33,6 +33,7 @@ it.for([false, true])(
       const target = { agentId: "main", sessionKey: `${parent}:thread:42` };
       const deliveryContext = { channel: "discord", to: "channel:123" };
       const restartNotice = "The Gateway restarted while you were working.";
+      const running = "OWNER_RUNNING";
       const answer = "Resumed after restart.";
       const wake = "The tomatoes need watering.";
       const wakeAnswer = "The garden check is complete.";
@@ -40,7 +41,6 @@ it.for([false, true])(
       const caseSuffix = humanFirst ? "-human-first" : "";
       const queuedRunId = `owner-restart-queued${caseSuffix}`;
       const reached = createDeferred();
-      let restarted = false;
       const fixture = createChatFixture("queued-input-restart", {
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
         configure: (cfg) => ({
@@ -51,14 +51,17 @@ it.for([false, true])(
           tools: { profile: "minimal" },
         }),
         async respond(body) {
-          if (restarted) {
-            if (!body.includes(wake) && !body.includes(human)) {
-              return "The interrupted turn resumed.";
-            }
+          if (body.includes("conversationLabelSource")) {
+            return "Garden check";
+          }
+          if (body.includes(wake) || body.includes(human)) {
             return body.lastIndexOf(wake) > body.lastIndexOf(human) ? wakeAnswer : answer;
           }
-          reached.resolve();
-          return undefined;
+          if (body.includes(running) && !body.includes(restartNotice)) {
+            reached.resolve();
+            return undefined;
+          }
+          return "The interrupted turn resumed.";
         },
       });
       await runQaGatewayFixture(
@@ -80,7 +83,7 @@ it.for([false, true])(
           expect(
             await fixture.client.request("chat.send", {
               ...target,
-              message: "OWNER_RUNNING",
+              message: running,
               idempotencyKey: `owner-restart-running${caseSuffix}`,
             }),
           ).toMatchObject({ status: "started" });
@@ -168,7 +171,6 @@ it.for([false, true])(
               return start(params);
             });
           }
-          restarted = true;
           await fixture.restart();
           const lastInput = humanFirst ? wake : human;
           const order = humanFirst
