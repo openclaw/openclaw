@@ -63,18 +63,13 @@ function ownedProjection<T extends { dispose(): void }>(projection: T) {
   return Object.assign(projection, { [Symbol.dispose]: () => projection.dispose() });
 }
 
-function measureRows(onRow: (count: number) => void, chargeBeforeRead = false) {
+function measureRows(onRow: (count: number) => void) {
   const work = { milliseconds: 0, count: 0 };
   const clock = vi.spyOn(performance, "now").mockImplementation(() => work.milliseconds);
   const read = rowProjection.readSessionRowInputs;
   const rows = vi.spyOn(rowProjection, "readSessionRowInputs").mockImplementation((params) => {
-    if (chargeBeforeRead) {
-      work.milliseconds += 20;
-    }
     const result = read(params);
-    if (!chargeBeforeRead) {
-      work.milliseconds += 20;
-    }
+    work.milliseconds += 20;
     onRow(++work.count);
     return result;
   });
@@ -88,7 +83,6 @@ function measureRows(onRow: (count: number) => void, chargeBeforeRead = false) {
   };
 }
 
-// Resolver call counts protect O(unique model tuples), without CI wall-clock noise.
 describe("session list resolver cache", () => {
   test("bounds dirty-refresh roster work across config publication", async () => {
     const rosterSize = 32;
@@ -104,7 +98,6 @@ describe("session list resolver cache", () => {
       let insideRow = false;
       let rowReads = 0;
       const observedEntries: typeof entries = {};
-      // Getters preserve property-read accounting while keeping config snapshots cloneable.
       for (const id of Object.keys(entries)) {
         Object.defineProperty(observedEntries, id, {
           enumerable: true,
@@ -348,7 +341,6 @@ describe("session list resolver cache", () => {
             );
             expect(row).not.toHaveProperty("catalogEntry");
           }
-          // Acquisition shares both hits and misses; defaults retain their separate lookup.
           expect(catalogSpy.mock.calls.length).toBeLessThanOrEqual(10);
           catalogSpy.mockClear();
           let warmCatalogReads: number;
@@ -405,7 +397,6 @@ describe("session list resolver cache", () => {
       using _ = {
         [Symbol.dispose]: (await prepareUserProfileCatalog()).release,
       };
-      // Half the roster belongs to this owner, behind newer shared sessions.
       const store = makeStore(480, "title-batch", (index) => ({
         updatedAt: 1_000 - index,
         ...(index >= 240

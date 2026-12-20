@@ -130,7 +130,6 @@ function setupOwnedBrowser(
   const profile = resolveProfile(resolved, "openclaw")!;
   const userDataDir = resolveOpenClawUserDataDir(profile.name);
   fs.mkdirSync(userDataDir, { recursive: true });
-  // Full Chrome uses a singleton lock; the real headless shell does not create one.
   if (configuredHeadless) {
     fs.symlinkSync(`${os.hostname()}-4321`, path.join(userDataDir, "SingletonLock"));
   }

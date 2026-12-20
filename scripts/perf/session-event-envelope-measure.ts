@@ -1,62 +1,9 @@
-/**
- * Session event owner microbenchmark: 65 recipients, staggered histories, row deltas,
- * field references and legacy envelopes. Synthetic prepared rows replace only the
- * presentation boundary; the actual event projector and delivery planner run unchanged.
- * Access revision is fixed; retention accounting and broadcast diagnostics still run.
- * This measures owner CPU/allocation, not authorization or whole-Gateway latency.
- *
- * node --expose-gc --experimental-test-module-mocks --import ./scripts/tsx.mjs \
- *   scripts/perf/session-event-envelope-measure.ts --events 3000
- * Add --owner .local/base-projection.ts for a saved projection source, --delivery-owner
- * .local/delivery-baseline.ts to compare delta preparation, and --allocations
- * for a separate sampled-allocation pass. Alternate baseline/candidate timing and
- * allocation runs. Acceptance: identical payload digest, lower allocation and CPU;
- * report absolute costs and spread, and do not infer whole-Gateway tail changes.
- * --audiences selects distinct prepared row identities (default 2); use 8 with 65
- * clients to measure reuse within interleaved audiences rather than across all clients.
- * --distinct-viewers keeps each recipient's authorization key distinct while sharing
- * those prepared row identities, measuring equivalent views across viewer profiles.
- * --fresh-fields replaces every nested field per event to measure misses separately.
- * --profile <path> saves the sampled profile when used with --allocations.
- * Add --no-turbo-inlining to Node for callee attribution. Compare --clients 1/10/60
- * with --audiences 1/8/8 to distinguish single-recipient and audience fanout costs.
- * --sessions 64 rotates changing rows through the connection-owned delivery histories.
- * --reuse-envelope certifies the fixture's producer-owned envelope for both revisions.
- * --encode-envelopes includes payload encoding once per distinct projected payload.
- * The actual broadcaster and frame assembly run with inert socket sinks; use
- * --broadcast-owner <saved-source.ts> alongside --owner for baseline comparisons.
- * Histories follow 40/20/10 sidebar/dashboard/chat cohorts with staggered omissions.
- * --session-kib 128 --clients 70 --audiences 8 --distinct-viewers --source-revisions
- * exercises large changing session rows. UTF-8 counts and exact complete-frame
- * digests run in a separate replay, outside CPU/allocation.
- * --compression --port 41872 uses real negotiated Control UI WebSockets, with receivers
- * in a subprocess. Every publication reaches every peer; broadcastCpuMs and tails
- * cover synchronous broadcaster/transport work only, excluding receiver inflation.
- * --fragmented-histories preserves distinct history tokens while clearing baselines;
- * --mixed-events adds transcript messages, optional bodies, activity recaps and ancestor rows
- * to lifecycle events. Use --clients 50 --audiences 2 --sessions 2500.
- * --cpu-profile <file> attributes a separate sender-only measured pass.
- * --start-at <epoch-ms> synchronizes warmed paired senders on separate --port values;
- * a sender that misses the start fails rather than reporting an unmatched timing arm.
- * --fields-owner <saved-source.ts> replaces the field/delta owner alongside --delivery-owner.
- * patchEncoding counts JSON serializations and distinct patch sets in the digest replay.
- * --source-revisions replaces materialized rows for each transcript publication;
- * omit it to measure clock/runtime changes over unchanged materialized facts.
- * --yield-events gives each publication its own job, allowing weak samples to expire.
- * Both saved and current projection owners use the same native TypeScript loader.
- * With --expose-gc, memoryAfterGc reports retained memory after the measured pass
- * and a job boundary for weak samples. Collection precedes digest replay and is
- * outside CPU/allocation measurement.
- * Reports synchronous publication p99/max with sample counts; these are owner
- * stalls, not whole-Gateway event-loop or sessions.list latency.
- */
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
@@ -77,12 +24,13 @@ import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import type { SessionRowProjection } from "../../src/gateway/session-row-projection.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
 const { values } = parseArgs({
   options: {
     compression: { type: "boolean", default: false },
+    "skip-viewers": { type: "boolean", default: false },
     "fragmented-histories": { type: "boolean", default: false },
     "mixed-events": { type: "boolean", default: false },
     port: { type: "string", default: "41872" },
@@ -96,6 +44,7 @@ const { values } = parseArgs({
     events: { type: "string", default: "3000" },
     clients: { type: "string", default: "65" },
     audiences: { type: "string", default: "2" },
+    "distinct-profiles": { type: "boolean", default: false },
     "distinct-viewers": { type: "boolean", default: false },
     sessions: { type: "string", default: "1" },
     allocations: { type: "boolean", default: false },
@@ -218,7 +167,6 @@ const ownerHook = registerHooks({
     }
     let source = readFileSync(owner, "utf8");
     if (values["mixed-events"]) {
-      // Keep certification revisions predictable for exact frame comparison across processes.
       const revision = "const ancestorRevision = randomUUID();";
       assert(source.includes(revision));
       source = `let fixtureRevision = 0;\n${source.replace(revision, "const ancestorRevision = String(++fixtureRevision);")}`;
@@ -256,7 +204,6 @@ const fields = Object.fromEntries(
     .split(/\s+/)
     .map((name) => [name, null]),
 );
-// Optional row fields are absent while the event envelope carries null tombstones.
 const rowFields = freezeTrustedJsonSnapshot({
   createdActor: { type: "human", id: "synthetic-profile" },
   participantCount: 0,
@@ -334,7 +281,6 @@ const record = {
   entry: { sessionId: "synthetic-session", lifecycleRevision: "1" },
   materialized: { row: materializedRows[0]!, publicationIdentity: materializedRows[0]! },
 };
-// The fixture implements exactly the owner-facing read operations; presentation is mocked above.
 const projection = {
   state: { revision: {} },
   describe: () => record,
@@ -352,6 +298,7 @@ let measuredBroadcastMs: number[] = [];
 const peers = Array.from({ length: clients }, (_, index) => ({
   client: {
     connId: `synthetic-${index}`,
+    preparedRecipientProfileId: values["distinct-profiles"] ? `profile-${index}` : undefined,
     usesSharedGatewayAuth: false,
     socket: Object.assign(new EventEmitter(), {
       readyState: 1,
@@ -373,6 +320,10 @@ const peers = Array.from({ length: clients }, (_, index) => ({
           if (typeof frame === "string" || Buffer.isBuffer(frame)) {
             activeWireDigest.update(frame);
           } else {
+            if (!frames.has(frame)) {
+              frames.add(frame);
+              distinctFrames++;
+            }
             for (const segment of frame.segments) {
               activeWireDigest.update(segment);
             }
@@ -431,6 +382,8 @@ const prepare = prepareSessionEventProjection(
     : undefined,
 );
 
+const frames = new WeakSet<SerializedGatewayFrame>();
+let distinctFrames = 0;
 let envelopeEncodings = 0;
 let deliveries = 0;
 let activeWireDigest: ReturnType<typeof createHash> | undefined;
@@ -462,6 +415,10 @@ const broadcaster = createGatewayBroadcaster({
     );
   },
 });
+function skipsViewer(index: number, position: number) {
+  return index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2);
+}
+const skipViewers = !values.compression || values["skip-viewers"];
 async function publish(
   index: number,
   digest?: ReturnType<typeof createHash>,
@@ -544,9 +501,7 @@ async function publish(
       payload,
       new Set(
         peers.flatMap((peer, position) =>
-          !values.compression && index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)
-            ? []
-            : [peer.client.connId],
+          skipViewers && skipsViewer(index, position) ? [] : [peer.client.connId],
         ),
       ),
     );
@@ -575,7 +530,7 @@ async function publish(
     const project = prepare(event, payload, { sessionKeys: [key], agentId: "main" }, context);
     assert(project);
     for (const [position, peer] of peers.entries()) {
-      if (index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)) {
+      if (skipsViewer(index, position)) {
         continue;
       }
       const result = project(peer.client);
@@ -596,9 +551,16 @@ try {
       perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
     });
     await once(server, "listening");
+    const batchSizes = skipViewers
+      ? Array.from(
+          { length: 17 },
+          (_, index) => peers.filter((_peer, position) => !skipsViewer(index, position)).length,
+        )
+      : undefined;
+    assert(!batchSizes?.includes(0), "Skipping viewers needs at least five clients");
     receiver = fork(
       fileURLToPath(new URL("./ws-compression-peers.ts", import.meta.url)),
-      [JSON.stringify({ port, clients, windows: [15] })],
+      [JSON.stringify({ port, clients, windows: [15], batchSizes, events })],
       {
         execArgv: ["--import", fileURLToPath(new URL("../tsx.mjs", import.meta.url))],
         stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -680,6 +642,7 @@ try {
   const elapsedMs = performance.now() - start;
   const cpu = process.threadCpuUsage(cpuStart);
   const memoryAfter = process.memoryUsage();
+  const sortedEndToEndMs = publicationMs.toSorted((a, b) => a - b);
   const sortedPublicationMs = (values.compression ? measuredBroadcastMs : publicationMs).toSorted(
     (a, b) => a - b,
   );
@@ -699,9 +662,7 @@ try {
     if (values.profile) {
       writeFileSync(values.profile, JSON.stringify(profile));
     }
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   let memoryAfterGc: NodeJS.MemoryUsage | undefined;
@@ -710,7 +671,6 @@ try {
     global.gc();
     memoryAfterGc = process.memoryUsage();
   }
-  // Hash in a separate replay so serialization and cryptography do not mask projection savings.
   for (const peer of peers) {
     peer.rows.clear();
     if (!values["fragmented-histories"]) {
@@ -793,7 +753,16 @@ try {
     const report = once(receiver, "message", { signal: AbortSignal.timeout(30_000) });
     receiver.send("finish");
     [received] = (await report) as [CompressionPeerReport];
-    assert(received.received.every((count) => count === 200 + events * 2));
+    const expected = peers.map((_, position) => {
+      let count = 0;
+      for (let index = 0; index < Math.max(200, events); index++) {
+        if (!skipViewers || !skipsViewer(index, position)) {
+          count += Number(index < 200) + 2 * Number(index < events);
+        }
+      }
+      return count;
+    });
+    assert.deepEqual(received.received, expected);
   }
   console.log(
     JSON.stringify({
@@ -806,6 +775,7 @@ try {
       sessionKiB,
       compression: values.compression,
       fragmentedHistories: values["fragmented-histories"],
+      skipViewers,
       received,
       broadcastCpuMs,
       utf8,
@@ -815,6 +785,8 @@ try {
       clients,
       audiences,
       distinctViewers: values["distinct-viewers"],
+      distinctProfiles: values["distinct-profiles"],
+      distinctFrames,
       sessions,
       freshFields: values["fresh-fields"],
       sourceRevisions: values["source-revisions"],
@@ -826,6 +798,8 @@ try {
       elapsedMs,
       threadCpuMs: (cpu.user + cpu.system) / 1000,
       publicationSamples: publicationMs.length,
+      endToEndP95Ms: sortedEndToEndMs[Math.floor(events * 0.95)],
+      endToEndP99Ms: sortedEndToEndMs[Math.floor(events * 0.99)],
       publicationP99Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.99)],
       publicationP50Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.5)],
       publicationP95Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.95)],

@@ -1,4 +1,3 @@
-// Skill Workshop's /learn contribution: skill guidance plus the drafts and undo subcommands.
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { listWorkshopDrafts, type WorkshopDraft } from "./drafts.js";
 import { WorkshopWriteError } from "./library.js";
@@ -16,13 +15,8 @@ import {
 
 type LearnContribution = Parameters<OpenClawPluginApi["registerLearnContribution"]>[0];
 
-// Only "undo <id>" with whitespace undoes; any other "/learn undo ..." text stays a learn request.
 const UNDO_ARGS_PATTERN = /^\s+[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Builds the /learn drafts turn over the drafts the command selected. The agent proposes and
- * the user approves: nothing is saved until the user answers, and undecided drafts stay.
- */
 function buildDraftReviewPrompt(drafts: readonly WorkshopDraft[], focus: string): string {
   const listed = drafts.map((draft) => ({ id: draft.id, skill: draft.skillName }));
   return [
@@ -30,7 +24,7 @@ function buildDraftReviewPrompt(drafts: readonly WorkshopDraft[], focus: string)
     `Drafts to review (JSON): ${JSON.stringify(listed)}. Review only these.`,
     ...(focus ? [`User focus (JSON string): ${JSON.stringify(focus)}`] : []),
     "",
-    "View each draft with skill_workshop action=view draft=<id>, and view the live skill it would change. Judge the drafts together by the method below: most are local fixes, and related drafts merge into one change.",
+    "View each draft with skill_workshop action=view draft=<id>, and view the live skill it would change. Help the user judge where each edit applies and what it improves. Exclude secrets and private facts from proposals and summaries.",
     SKILL_LEARNING_METHOD_PROMPT,
     "Do not save anything yet. Show the user each change you would make (the skill, what changes, which drafts it uses) and each draft you would drop and why, then ask which to save.",
     "When the user answers, save the approved changes with create or patch and a short reason, discard the drafts the user approved or rejected, and leave drafts the user did not decide on for a later review.",
@@ -53,7 +47,6 @@ export const workshopLearnContribution: LearnContribution = {
   }),
   subcommands: [
     {
-      // "/learn drafts [skill] [focus]": a first word naming a drafted skill narrows the review.
       name: "drafts",
       handle: async ({ config, agentId, args }) => {
         const drafts = await listWorkshopDrafts(config, agentId);
@@ -68,7 +61,6 @@ export const workshopLearnContribution: LearnContribution = {
       },
     },
     {
-      // Reverts one background review's skill changes, as the Undo button on its notice asks.
       name: "undo",
       matchArgs: (args) => UNDO_ARGS_PATTERN.test(args),
       direct: true,

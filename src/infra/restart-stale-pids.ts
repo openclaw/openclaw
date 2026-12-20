@@ -35,21 +35,16 @@ import {
   type WindowsListeningPidsResult,
 } from "./windows-port-pids.js";
 
-// macOS lsof needs seconds on hosts with many mounted volumes; keep that
-// allowance separate so process and ancestor probes retain their tighter bound.
 const INITIAL_LSOF_TIMEOUT_MS = 5000;
 const PROCESS_INSPECTION_TIMEOUT_MS = 2000;
 const STALE_SIGTERM_WAIT_MS = 600;
 const STALE_SIGKILL_WAIT_MS = 400;
-// Allow the kernel to release the port after SIGKILL before the supervisor restarts.
-// Each probe has its own shorter bound so one slow lsof cannot consume the whole budget.
 const PORT_FREE_POLL_INTERVAL_MS = 50;
 const PORT_FREE_TIMEOUT_MS = 2000;
 const POLL_SPAWN_TIMEOUT_MS = 400;
 
 const restartLog = createSubsystemLogger("restart");
 
-/** Terminate externally discovered stale gateway processes and allow cleanup to settle. */
 export async function terminateStaleGatewayPids(
   pids: number[],
   options: { env?: NodeJS.ProcessEnv; assertCurrent?: () => void } = {},
@@ -86,7 +81,6 @@ export async function terminateStaleGatewayPids(
         ? target
         : { pid, startedAt: getFileLockProcessStartTime(pid, options.env) },
     );
-    // A member may have exited and recycled while its start identity was read.
     const currentMembers = new Set(readUnixProcessGroupMembers(target.pid));
     if (await canSignal(target)) {
       await signal(target.pid, "SIGTERM");
@@ -96,7 +90,6 @@ export async function terminateStaleGatewayPids(
   if (signaled.length > 0) {
     await sleep(300, inspectionSignal);
     for (const { members } of signaled) {
-      // Keep exact member identities after leader exit; never expand a recycled group.
       for (const member of members) {
         if (await canSignal(member)) {
           await signal(member.pid, "SIGKILL", false);
@@ -118,9 +111,7 @@ function sleepSync(ms: number): void {
     Atomics.wait(lock, 0, 0, timeoutMs);
   } catch {
     const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-      // Best-effort fallback when Atomics.wait is unavailable.
-    }
+    while (Date.now() - start < timeoutMs) {}
   }
 }
 
@@ -159,7 +150,6 @@ function inspectProcfsAncestors(
 
 type AncestorIdentity = { pid: number; parentPid: number; startTimeMicros: number };
 
-/** The kernel process table still exposes a root-owned parent's PPID and start second. */
 function readDarwinHiddenParentSync(pid: number, timeoutMs: number): AncestorIdentity | null {
   const result = spawnSync("ps", ["-o", "ppid=,lstart=", "-p", String(pid)], {
     env: { ...resolveDiagnosticProcessEnv(), LC_ALL: "C", TZ: "UTC" },
@@ -174,11 +164,6 @@ function readDarwinHiddenParentSync(pid: number, timeoutMs: number): AncestorIde
     : null;
 }
 
-/**
- * Darwin denies identity reads for root-owned setuid ancestors (login, sudo, sshd),
- * so a Terminal shell's native walk stops below launchd. Resume it through ps,
- * keeping start ordering at ps's one-second resolution.
- */
 function resumeDarwinAncestry(
   chain: AncestorIdentity[],
   maxDepth: number,
@@ -202,7 +187,6 @@ function resumeDarwinAncestry(
         ...(throughPid === undefined ? {} : { throughPid }),
       });
     } catch {
-      // Another root-owned ancestor: read it through ps on the next pass.
       continue;
     }
     if (!next || next.chain[0]!.startTimeMicros >= hidden.startTimeMicros + 1_000_000) {
@@ -216,7 +200,6 @@ function resumeDarwinAncestry(
   return false;
 }
 
-/** Protect the caller and every known ancestor, including an unreadable parent, from cleanup. */
 export function inspectSelfAndAncestorPidsSync(
   spawnTimeoutMs = PROCESS_INSPECTION_TIMEOUT_MS,
   options: { requireVerifiedParent?: boolean; throughPid?: number } = {},
@@ -230,7 +213,6 @@ export function inspectSelfAndAncestorPidsSync(
   ) {
     pids.add(immediateParent);
   }
-  // The native walker deliberately never queries init/launchd.
   if (process.pid === 1) {
     return { pids, complete: true };
   }
@@ -259,12 +241,10 @@ export function inspectSelfAndAncestorPidsSync(
     }
     return { pids, complete };
   } catch {
-    // Older glibc hosts can read the same kernel identities without loading proc-safe.
     return inspectProcfsAncestors(pids, options);
   }
 }
 
-/** Cleanup protects every observed ancestor, even when the remaining chain is unknown. */
 export function getSelfAndAncestorPidsSync(
   spawnTimeoutMs = PROCESS_INSPECTION_TIMEOUT_MS,
   options: { requireVerifiedParent?: boolean } = {},
@@ -275,7 +255,6 @@ export function getSelfAndAncestorPidsSync(
 function getExcludedGatewayPidsSync(spawnTimeoutMs: number, protectedPid?: number): Set<number> {
   const excluded = getSelfAndAncestorPidsSync(spawnTimeoutMs);
   if (typeof protectedPid === "number" && Number.isSafeInteger(protectedPid) && protectedPid > 0) {
-    // A reparented service can become a sibling and disappear from the ancestor walk.
     excluded.add(protectedPid);
   }
   return excluded;
@@ -309,10 +288,6 @@ function parsePidsFromLsofOutput(
   spawnTimeoutMs: number,
   protectedPid?: number,
 ): number[] {
-  // Deduplicate: dual-stack listeners (IPv4 + IPv6) cause lsof to emit the
-  // same PID twice. Return each PID at most once to avoid double-killing.
-  // Exclude self and ancestors — terminating any ancestor cascade-kills the
-  // caller via the supervisor and can start another restart cycle.
   const excluded = getExcludedGatewayPidsSync(spawnTimeoutMs, protectedPid);
   const pids: number[] = [];
   for (const line of stdout.split(/\r?\n/)) {
@@ -331,7 +306,6 @@ function parsePidsFromLsofOutput(
   return uniqueValues(pids);
 }
 
-// Recorded owners are never stale targets; unverifiable argv must stay explicit.
 function verifyWindowsGatewayArgv(pid: number, args: string[] | null): boolean {
   if (!args) {
     return false;
@@ -374,11 +348,8 @@ function filterVerifiedWindowsGatewayPidsResult(
 
 type CleanStaleGatewayProcessesOptions = {
   env?: NodeJS.ProcessEnv;
-  /** Reassert effect authority after blocking probes and before every signal. */
   assertCurrent?: () => void;
   protectedPid?: number;
-  // Resolve only after listener enumeration so supervisor respawns captured by
-  // that snapshot cannot be mistaken for stale processes. Throw to skip cleanup.
   resolveProtectedPid?: () => number | undefined;
 };
 
@@ -419,16 +390,12 @@ function findGatewayPidsOnPortWithProtectedPidSync(
   options?: CleanStaleGatewayProcessesOptions,
 ): number[] {
   if (process.platform === "win32") {
-    // Use the shared Windows port inspection (PowerShell / netstat) with
-    // command-line verification to find only openclaw gateway processes.
     const rawPids = readWindowsListeningPidsOnPortSync(port);
     return filterVerifiedWindowsGatewayPids(rawPids, resolveProtectedPidAfterEnumeration(options));
   }
   const res = scanListeningPort(port, lsofTimeoutMs);
   if (res.error) {
     const code = (res.error as NodeJS.ErrnoException).code;
-    // Missing lsof is an expected state on minimal hosts. Permission and timeout
-    // failures still need the diagnostic below because the binary was not simply absent.
     if (code === "ENOENT") {
       return [];
     }
@@ -452,13 +419,7 @@ function findGatewayPidsOnPortWithProtectedPidSync(
   );
 }
 
-/**
- * Find PIDs of gateway processes listening on the given port using synchronous lsof.
- * Returns only PIDs that belong to openclaw gateway processes (not the current process).
- */
 export function findGatewayPidsOnPortSync(port: number, spawnTimeoutMs?: number): number[] {
-  // An explicit timeout keeps the existing contract: it bounds every child
-  // process used by this probe. Only the default path splits slow lsof from ps.
   return findGatewayPidsOnPortWithProtectedPidSync(
     port,
     spawnTimeoutMs ?? INITIAL_LSOF_TIMEOUT_MS,
@@ -466,13 +427,11 @@ export function findGatewayPidsOnPortSync(port: number, spawnTimeoutMs?: number)
   );
 }
 
-// Unknown probes distinguish permanent tool failures from retryable inspection errors.
 type PollResult = { free: boolean } | { free: null; permanent: boolean };
 
 function pollPortOnce(port: number): PollResult {
   try {
     if (process.platform === "win32") {
-      // Occupancy alone matters after cleanup; keep PowerShell within the per-probe budget.
       const result = readWindowsListeningPidsResultSync(port, POLL_SPAWN_TIMEOUT_MS);
       return result.ok
         ? { free: result.pids.length === 0 }
@@ -480,34 +439,22 @@ function pollPortOnce(port: number): PollResult {
     }
     const res = scanListeningPort(port, POLL_SPAWN_TIMEOUT_MS);
     if (res.error) {
-      // Spawn-level failure. ENOENT / EACCES means lsof is permanently
-      // unavailable on this system; other errors (e.g. timeout) are transient.
       const code = (res.error as NodeJS.ErrnoException).code;
       const permanent = code === "ENOENT" || code === "EACCES" || code === "EPERM";
       return { free: null, permanent };
     }
     if (res.status === 1) {
-      // lsof canonical "no matching processes" exit — port is genuinely free.
-      // Guard: on Linux containers with restricted /proc (AppArmor, seccomp,
-      // user namespaces), lsof can exit 1 AND still emit partial output. Any
-      // record is enough to keep the poll fail-closed, even if its PID is malformed.
       return res.stdout.trim() ? { free: false } : { free: true };
     }
     if (res.status !== 0) {
-      // status > 1: runtime/permission/flag error. Cannot confirm port state —
-      // treat as a transient failure and keep polling rather than falsely
-      // reporting the port as free (which would recreate the EADDRINUSE race).
       return { free: null, permanent: false };
     }
-    // status === 0: lsof found a listener. Occupancy does not depend on whether
-    // its PID field is present, valid, or attributable to an OpenClaw process.
     return { free: false };
   } catch {
     return { free: null, permanent: false };
   }
 }
 
-/** Native and async drivers share signals, fresh admission points, and wait budgets. */
 type StaleGatewayCleanupStep = { type: "lease" } | { type: "wait"; ms: number };
 type StaleGatewayCleanupSteps<T> = Generator<
   StaleGatewayCleanupStep,
@@ -584,10 +531,6 @@ function trySignalStaleProcess(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
-/**
- * Windows-specific process termination using taskkill.
- * Sends a graceful taskkill first (/T for tree), waits, then escalates to /F.
- */
 function* terminateStaleProcessesWindows(
   pids: number[],
   starts: ReadonlyMap<number, number | null>,
@@ -632,7 +575,6 @@ function* terminateStaleProcessesWindows(
   return killed;
 }
 
-/** Wait for a free port, a permanent inspection failure, or the wall-clock deadline. */
 function* waitForPortFree(port: number): StaleGatewayCleanupSteps<void> {
   const deadline = Date.now() + PORT_FREE_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -641,25 +583,13 @@ function* waitForPortFree(port: number): StaleGatewayCleanupSteps<void> {
       return;
     }
     if (result.free === null && result.permanent) {
-      // lsof is permanently unavailable (ENOENT / EACCES) — bail immediately,
-      // no point spinning the remaining budget.
       return;
     }
-    // result.free === false: port still bound.
-    // result.free === null && !permanent: transient lsof error — keep polling.
     yield { type: "wait", ms: PORT_FREE_POLL_INTERVAL_MS };
   }
   restartLog.warn(`port ${port} still in use after ${PORT_FREE_TIMEOUT_MS}ms; proceeding anyway`);
 }
 
-/**
- * Inspect the gateway port and kill any stale gateway processes holding it.
- * Join port release (or the poll budget) so
- * the supervisor (systemd / launchctl) does not race a zombie process for
- * the port and enter an EADDRINUSE restart loop.
- *
- * Drivers resolve each yielded lease before native effects; asynchronous callers also yield waits.
- */
 function* cleanStaleGatewayProcessesSteps(
   portOverride: number | undefined,
   options: CleanStaleGatewayProcessesOptions | undefined,
@@ -701,7 +631,6 @@ function* cleanStaleGatewayProcessesSteps(
     `killing ${stalePids.length} stale gateway process(es) before restart: ${stalePids.join(", ")}`,
   );
   const killed = yield* terminateStaleProcesses(stalePids, starts, options, assertCurrent);
-  // Even an already-exited PID can leave its socket bound briefly; always join port release.
   yield* waitForPortFree(port);
   return killed;
 }
@@ -711,7 +640,6 @@ function reportStaleGatewayCleanupFailure(error: unknown): number[] {
   return [];
 }
 
-/** The native supervisor restart callback retains its synchronous execution contract. */
 export function cleanStaleGatewayProcessesSync(
   portOverride?: number,
   options?: CleanStaleGatewayProcessesOptions,
@@ -735,7 +663,6 @@ export function cleanStaleGatewayProcessesSync(
   }
 }
 
-/** Doctor and service inspection await private source preparation and remain cancellable. */
 export async function cleanStaleGatewayProcesses(
   portOverride?: number,
   options?: CleanStaleGatewayProcessesOptions,

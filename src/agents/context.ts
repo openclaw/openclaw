@@ -195,32 +195,20 @@ export function ensureContextWindowCacheLoaded(): Promise<void> {
         const discoveredTokenCache = new Map<string, number>();
         await projectModels(discoveredTokenCache, owner.modelCatalog);
         stagedTokenCache = discoveredTokenCache;
-      } catch {
-        // Static and discovered rows belong to one atomic generation. If its owner fails, keep
-        // config overrides only instead of mixing in independently rediscovered static metadata.
-      }
-      // A refresh supersedes earlier discovery, including its best-effort failure result.
+      } catch {}
       if (CONTEXT_WINDOW_RUNTIME_STATE.loadPromise === loadPromise) {
         replaceDiscoveredContextTokenCache(stagedTokenCache);
       }
     })
-    .catch(() => {
-      // Keep lookup best-effort.
-    });
+    .catch(() => {});
   CONTEXT_WINDOW_RUNTIME_STATE.loadPromise = loadPromise;
   return loadPromise;
 }
 
-/**
- * Reuse the Gateway's published catalog generation. Omitting the Gateway binding
- * falls through to a read-only owner whose key hashes the full model config.
- */
 export async function prewarmContextWindowCacheAfterReady(params: {
   config: OpenClawConfig;
   isCancelled?: () => boolean;
 }): Promise<void> {
-  // Post-ready warmup owns a published-owner generation. Do not reuse a request-time
-  // load that may have completed before Gateway catalog publication.
   beginContextWindowCacheRefresh();
   if (params.isCancelled?.()) {
     return;
@@ -237,8 +225,6 @@ export async function prewarmContextWindowCacheAfterReady(params: {
       if (!owner) {
         throw new Error("published Gateway model catalog owner is unavailable");
       }
-      // Gateway publication intentionally exposes configured/static turn facts. Full catalog
-      // inventory is a separate control-plane load and must not run in post-ready warmup.
       const caches: ContextWindowCacheState = {
         configuredTokenCache: new Map(),
         discoveredTokenCache: new Map(),
@@ -264,11 +250,8 @@ export async function prewarmContextWindowCacheAfterReady(params: {
       CONTEXT_WINDOW_RUNTIME_STATE.configuredConfig = owner.config;
       published = true;
     })
-    .catch(() => {
-      // Optional Gateway warmup is best-effort; failed publication can retry on demand.
-    })
+    .catch(() => {})
     .finally(() => {
-      // Overlapping optional warmups may publish older metadata until the next refresh.
       if (!published) {
         CONTEXT_WINDOW_RUNTIME_STATE.loadPromise = null;
       }
@@ -277,7 +260,6 @@ export async function prewarmContextWindowCacheAfterReady(params: {
   await loadPromise;
 }
 
-/** Restore configured context limits without acquiring a model catalog. */
 export function resetContextWindowCache(cfg: OpenClawConfig): void {
   beginContextWindowCacheRefresh();
   const caches = getContextWindowCaches();
@@ -286,7 +268,6 @@ export function resetContextWindowCache(cfg: OpenClawConfig): void {
   primeConfiguredContextWindowsFromConfig(cfg);
 }
 
-/** Replace cached model context metadata for the active runtime configuration. */
 export async function refreshContextWindowCache(cfg: OpenClawConfig): Promise<void> {
   resetContextWindowCache(cfg);
   await ensureContextWindowCacheLoaded();
@@ -300,11 +281,8 @@ function prepareContextWindowCache(options?: {
     return;
   }
   if (options?.allowAsyncLoad === false) {
-    // Read-only callers still need synchronous config-backed overrides, but they
-    // should not start background model discovery.
     primeConfiguredContextWindows();
   } else {
-    // Best-effort: kick off loading on demand, but don't block lookups.
     void ensureContextWindowCacheLoaded();
   }
 }

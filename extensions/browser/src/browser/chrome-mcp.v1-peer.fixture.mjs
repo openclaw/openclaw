@@ -16,7 +16,6 @@ const record = (event) => {
 
 record({ event: "started", pid: process.pid });
 if (mode === "descendant") {
-  // The descendant deliberately outlives stdio EOF; the browser session owns its cleanup.
   const child = spawn(
     process.execPath,
     ["-e", 'process.send("ready"); setInterval(() => {}, 60_000);'],

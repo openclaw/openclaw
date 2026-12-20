@@ -158,7 +158,6 @@ export function createWorkerEnvironmentStoreKernel(
         input.provisionOperationId,
         "provision operation id",
       );
-      // Persist the versioned identity contract, not unrelated provider response fields.
       const { version, leaseId, identity } = requireWorkerResourceReceipt(input.receipt);
       const receipt = { version, leaseId, identity };
       const current = getRequiredWorkerEnvironment(db, environmentId);
@@ -187,7 +186,6 @@ export function createWorkerEnvironmentStoreKernel(
         throw new Error("Worker environment owner epoch changed");
       }
       const retention = current.retention;
-      // Initial provisioning can record exact resource custody before enrollment returns a lease.
       if (
         !retention ||
         !current.resourceReceipt ||
@@ -232,7 +230,6 @@ export function createWorkerEnvironmentStoreKernel(
       const { operation } = retention;
       const { observation } = input;
       const observedOperation = observation.operation;
-      // Transport failure, an unrelated completion, or a pending observation cannot settle intent.
       const settled =
         operation &&
         observedOperation?.phase === "observed" &&
@@ -339,8 +336,6 @@ export function createWorkerEnvironmentStoreKernel(
       if (current.sharedHost === input.sharedHost) {
         return current;
       }
-      // Provider inspection owns facts that may predate their durable column. Persist an
-      // explicit value before tunnel startup so upgraded leases cannot keep stale isolation.
       return updateWorkerEnvironmentRecord(db, environmentId, current.state, {
         shared_host: input.sharedHost ? 1 : 0,
         updated_at_ms: now(),
@@ -358,8 +353,6 @@ export function createWorkerEnvironmentStoreKernel(
         throw new Error(`Worker environment ${environmentId} resource receipt lease changed`);
       }
       const updatedAtMs = now();
-      // Lease identity and teardown ownership must become durable together. A crash between
-      // separate writes would make startup replay an operation whose fixed id may be terminal.
       return updateWorkerEnvironmentRecord(db, environmentId, current.state, {
         lease_id: leaseId,
         state: "destroying",

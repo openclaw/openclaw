@@ -9,6 +9,8 @@ import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
+import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
@@ -21,9 +23,11 @@ import type { NormalizedUsage } from "../../usage.js";
 import { log } from "../logger.js";
 import {
   createPromptCacheRequestObserver,
+  shouldWarnPromptCacheDrop,
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
-import { getProviderPromptState } from "../provider-prompt-state.js";
+import { checkpointSummaryRequest, getProviderPromptState } from "../provider-prompt-state.js";
+import { readReservedMcpNames } from "../session-prompt-state.js";
 import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
   dropReasoningFromHistory,
@@ -55,7 +59,11 @@ import {
   streamWithIdleTimeout,
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
+import {
+  resolvePersistedRequestAnchor,
+  type RequestContextObservation,
+} from "./preemptive-compaction.js";
+import { requestImagePressure } from "./request-image-pressure.js";
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -131,7 +139,6 @@ export function installEmbeddedAttemptStreamGuards(
     }
   };
   const providerPromptState = getProviderPromptState(attempt.runId);
-  // Turn facts attribute a prefix change to the kind of turn that caused it.
   const turnFacts =
     `trigger=${attempt.trigger ?? "unknown"} ` +
     `provenance=${attempt.inputProvenance?.kind ?? "none"}${attempt.inputProvenance?.sourceTool ? `:${attempt.inputProvenance.sourceTool}` : ""} ` +
@@ -146,6 +153,7 @@ export function installEmbeddedAttemptStreamGuards(
       cacheRetention: effectivePromptCacheRetention,
       streamStrategy,
       transport: effectiveAgentTransport,
+      prepareHistoryPressure: attempt.sessionForkRequest !== undefined,
       getSystemPromptSeries: () => input.prepared.sessionRuntime.state.systemPromptSeries,
     },
     (observation, snapshot) => {
@@ -153,8 +161,9 @@ export function installEmbeddedAttemptStreamGuards(
         const changes =
           observation.changes?.map((change) => `${change.code}(${change.detail})`).join(", ") ??
           observation.dropCause;
-        log[observation.dropCause?.startsWith("unattributed:") ? "debug" : "warn"](
-          `[prompt-cache] cache read dropped ${observation.previousCacheRead} -> ${observation.cacheRead} ` +
+        log[shouldWarnPromptCacheDrop(observation) ? "warn" : "debug"](
+          `[prompt-cache] cache read dropped ${observation.previousReusable} -> ${observation.cacheRead} ` +
+            `(previous read ${observation.previousCacheRead ?? 0} + write ${observation.previousCacheWrite ?? 0}) ` +
             `runId=${attempt.runId} request=${observation.requestIndex} for ${snapshot.provider}/${snapshot.modelId} via ${streamStrategy}; ${changes}; ` +
             `requestGapMs=${observation.requestGapMs ?? "unknown"} promptTokens=${observation.promptTokens ?? "unknown"} ` +
             `responseId=${observation.responseId ?? "unknown"} sessionId=${attempt.sessionId} ` +
@@ -183,10 +192,6 @@ export function installEmbeddedAttemptStreamGuards(
     session.agent.streamFn = cacheTrace.wrapStreamFn(session.agent.streamFn);
   }
 
-  // Anthropic Claude endpoints can reject replayed `thinking` blocks on
-  // any follow-up provider call, including tool continuations. Sanitize
-  // outbound messages where policy allows rewriting; otherwise preserve
-  // latest thinking and let the recovery wrapper retry once without it.
   if (transcriptPolicy.dropThinkingBlocks || transcriptPolicy.dropReasoningFromHistory) {
     installStreamWrapper(wrapStreamFnWithMessageTransform, (messages) => {
       const reasoningSanitized = transcriptPolicy.dropReasoningFromHistory
@@ -208,20 +213,22 @@ export function installEmbeddedAttemptStreamGuards(
     });
   }
 
-  // Tool continuations bypass startup history sanitization; each request must
-  // satisfy the provider's tool-call ID format and pairing rules.
   const replayToolCallIdSanitizerDecision = {
     sanitizeToolCallIds: transcriptPolicy.sanitizeToolCallIds,
     toolCallIdMode: transcriptPolicy.toolCallIdMode,
     isOpenAIResponsesApi,
   };
+  const replayToolCallIdMode = shouldApplyReplayToolCallIdSanitizer(
+    replayToolCallIdSanitizerDecision,
+  )
+    ? replayToolCallIdSanitizerDecision.toolCallIdMode
+    : undefined;
   let normalizeToolCallIds: Parameters<typeof wrapStreamFnWithMessageTransform>[1] | undefined;
-  if (shouldApplyReplayToolCallIdSanitizer(replayToolCallIdSanitizerDecision)) {
-    const mode = replayToolCallIdSanitizerDecision.toolCallIdMode;
+  if (replayToolCallIdMode) {
     normalizeToolCallIds = (messages, model) =>
       sanitizeReplayToolCallIdsForStream({
         messages,
-        mode,
+        mode: replayToolCallIdMode,
         allowedToolNames: replayAllowedToolNames,
         preserveNativeAnthropicToolUseIds: transcriptPolicy.preserveNativeAnthropicToolUseIds,
         duplicateToolCallIdStyle: transcriptPolicy.duplicateToolCallIdStyle,
@@ -252,6 +259,22 @@ export function installEmbeddedAttemptStreamGuards(
     transcriptPolicy,
     attempt.provider,
   );
+  const toolCallGuard = {
+    unknownToolThreshold: 10,
+    isCallable(name: string) {
+      const definition = session.getToolDefinition?.(name);
+      return definition
+        ? input.prepared.promptToolPolicy.current.callableToolNames.includes(name) &&
+            isAgentToolExecutionAvailable(getToolDefinitionSource(definition) ?? definition)
+        : undefined;
+    },
+    get reservedToolNames() {
+      const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+      const state = input.prepared.sessionRuntime.sessionPromptState;
+      const pin = fork ?? state?.pendingToolSurface ?? state?.toolSurface;
+      return pin && readReservedMcpNames(pin);
+    },
+  };
   let lastReplyScrubbedEndingToolName: string | undefined;
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
@@ -259,11 +282,14 @@ export function installEmbeddedAttemptStreamGuards(
     (value) => {
       lastReplyScrubbedEndingToolName = value;
     },
+    toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, {
-    // Unknown-tool recovery stays active even when configurable loop detection is disabled.
-    unknownToolThreshold: 10,
-  });
+  installStreamWrapper(
+    wrapStreamFnTrimToolCallNames,
+    liveAllowedToolNames,
+    toolCallGuard,
+    replayToolCallIdMode,
+  );
 
   if (
     shouldRepairMalformedToolCallArguments({
@@ -278,8 +304,6 @@ export function installEmbeddedAttemptStreamGuards(
     installStreamWrapper(createHtmlEntityToolCallArgumentDecodingWrapper);
   }
 
-  // Tool-call repair can replace structured arguments from fragmented deltas.
-  // Restore provider-masked text afterward so executable args stay canonical.
   if (providerTextTransforms?.output?.length) {
     session.agent.streamFn = wrapStreamFnTextTransforms({
       streamFn: session.agent.streamFn,
@@ -290,13 +314,8 @@ export function installEmbeddedAttemptStreamGuards(
   if (anthropicPayloadLogger) {
     session.agent.streamFn = anthropicPayloadLogger.wrapStreamFn(session.agent.streamFn);
   }
-  // Anthropic-compatible providers can add new stop reasons before shared model runtime maps them.
-  // Recover the known "sensitive" stop reason here so a model refusal does not
-  // bubble out as an uncaught runner error and stall channel polling.
   installStreamWrapper(wrapStreamFnHandleSensitiveStopReason);
 
-  // An explicit override remains intentional even when it equals the default.
-  // Older callers only communicate the override through a different value.
   const configuredRunTimeoutMs = resolveAgentTimeoutMs({
     cfg: attempt.config,
   });
@@ -312,8 +331,6 @@ export function installEmbeddedAttemptStreamGuards(
   const idleTimeoutMs = resolveLlmIdleTimeoutMs({ ...timeoutOptions, trigger: attempt.trigger });
   const firstEventTimeoutMs = resolveLlmFirstEventTimeoutMs(timeoutOptions);
   if (idleTimeoutMs > 0 || firstEventTimeoutMs > 0) {
-    // Local providers opt out of gap policing, but stream creation still needs
-    // a deadline when response headers never arrive.
     installStreamWrapper(
       streamWithIdleTimeout,
       idleTimeoutMs > 0 ? idleTimeoutMs : firstEventTimeoutMs,
@@ -338,8 +355,14 @@ export function installEmbeddedAttemptStreamGuards(
   }
   const modelCallSequence = (attempt.modelCallSequence ??= { value: 0 });
   const firstModelCallNumber = modelCallSequence.value + 1;
+  let providerRequestStartedAt: number | undefined;
+  let boundaryCompaction: { summaryStarted: boolean } | undefined;
   let modelResponseTerminal = false;
   let activeModelCallId: string | undefined;
+  const emitModelDispatch = () => {
+    input.setup.prepStages.mark("model-dispatch");
+    input.setup.emitPrepStageSummary("model-dispatch");
+  };
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -351,7 +374,6 @@ export function installEmbeddedAttemptStreamGuards(
     model: attempt.modelId,
     api: attempt.model.api,
     transport: effectiveAgentTransport,
-    // No-gap local inference remains recoverable at its existing transport deadline.
     requestTimeoutMs:
       idleTimeoutMs || Math.min(attempt.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
     ...(attempt.contextWindowInfo?.tokens
@@ -386,9 +408,16 @@ export function installEmbeddedAttemptStreamGuards(
     onStarted: (callId) => {
       activeModelCallId = callId;
       modelResponseTerminal = false;
-      if (modelCallSequence.value === firstModelCallNumber) {
-        input.setup.prepStages.mark("model-dispatch");
-        input.setup.emitPrepStageSummary("model-dispatch");
+      if (boundaryCompaction) {
+        boundaryCompaction.summaryStarted ||= checkpointSummaryRequest.getStore() === true;
+      } else if (modelCallSequence.value === firstModelCallNumber) {
+        if (providerRequestStartedAt !== undefined) {
+          input.setup.recordPrepWait?.(
+            "model-dispatch.provider-request-preparation",
+            providerRequestStartedAt,
+          );
+        }
+        emitModelDispatch();
       }
       attempt.onExecutionPhase?.({
         phase: "model_call_started",
@@ -401,55 +430,88 @@ export function installEmbeddedAttemptStreamGuards(
   });
   return {
     normalizeToolCallIds,
-    /**
-     * Returns the measured predecessor that may anchor this exact request's pressure.
-     * `extendsRequest` is the anchor of a request this one only appends to; the
-     * caller owns that prefix, so the adjacency rule for ordinary requests does not apply.
-     */
+    measureRequestBoundaryCompaction: async (compact: () => Promise<void>) => {
+      if (modelCallSequence.value >= firstModelCallNumber || !input.setup.recordPrepWait) {
+        return compact();
+      }
+      const startedAt = Date.now();
+      const timing = { summaryStarted: false };
+      boundaryCompaction = timing;
+      let completed = false;
+      try {
+        await compact();
+        completed = true;
+      } finally {
+        boundaryCompaction = undefined;
+        input.setup.recordPrepWait(
+          timing.summaryStarted
+            ? "model-dispatch.compaction-summary"
+            : "model-dispatch.compaction-check",
+          startedAt,
+        );
+        if (!completed || modelCallSequence.value >= firstModelCallNumber) {
+          emitModelDispatch();
+        }
+      }
+    },
+    startProviderRequestPreparation: () => {
+      if (modelCallSequence.value < firstModelCallNumber) {
+        providerRequestStartedAt = Date.now();
+      }
+    },
     onModelRequest: async (
-      ...args: [
-        ...Parameters<typeof cacheObserver.onModelRequest>,
-        fixedTokenPressure?: FixedRequestTokenPressure,
-        extendsRequest?: MeasuredRequestContext,
-      ]
+      model: Parameters<StreamFn>[0],
+      context: Parameters<StreamFn>[1],
+      signal?: AbortSignal,
+      fixedTokenPressure?: FixedRequestTokenPressure,
+      extendsRequest?: MeasuredRequestContext,
     ) => {
       const previous = cacheObserver.getContextUsage();
-      const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
+      const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
+      const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
+      const request = await cacheObserver.onModelRequest(model, context, signal);
+      if (cacheStartedAt !== undefined) {
+        input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
+      }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
-      // Same system prompt, tools and history as the session's previous request.
-      const prefixKept =
-        request.prefixUnchanged &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        );
       const previousRequest =
-        args[4] ??
-        (adjacent && prefixKept ? previous : undefined) ??
-        // A run's first request: that previous request belongs to an earlier run, and its
-        // measured response is in the transcript. A pinned series fixes the system prompt since.
-        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
+        extendsRequest ??
+        (adjacent && request.prefixUnchanged ? previous : undefined) ??
+        (request.requestIndex === 1 &&
+        request.prefixUnchanged &&
+        request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(context.messages, model, request.minimumAnchorIndex)
           : undefined);
+      const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
-        context: args[1],
-        fixedTokenPressure: args[3],
+        context,
+        fixedTokenPressure,
         previousRequest,
       });
-      if (args[0].api === "openai-completions") {
+      if (accountingStartedAt !== undefined) {
+        input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
+      }
+      if (model.api === "openai-completions") {
         measuredRequestPressure.set(
-          args[0],
-          args[1],
-          previousRequest && previousRequest.contextTokens > 0 ? pressure : undefined,
+          model,
+          context,
+          previousRequest && previousRequest.contextTokens > 0
+            ? pressure.estimatedPromptTokens
+            : undefined,
         );
       }
-      return previousRequest;
+      return {
+        previousRequest,
+        projectedPressure:
+          requestImagePressure(attempt.model) === requestImagePressure(model)
+            ? pressure
+            : undefined,
+      } satisfies RequestContextObservation;
     },
     onModelUsage: (
       usage: NormalizedUsage | undefined,
       identity?: Pick<AssistantMessage, "responseId" | "turnId">,
     ) => {
-      // Async-tool fragments also end messages. result() marks the terminal
-      // response before core commits its final fragment with normalized usage.
       if (modelResponseTerminal) {
         modelResponseTerminal = false;
         cacheObserver.onModelUsage(usage, providerPromptState.lastAttempt, identity);

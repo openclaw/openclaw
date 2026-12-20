@@ -7,7 +7,6 @@ import { sessionActions, storeFixture, useTestTempDirs } from "./test-support.js
 
 const tempDirs = useTestTempDirs();
 
-// Drives the plugin's registered session actions over the real storage implementation.
 async function fixture() {
   const { api, config } = await storeFixture(tempDirs.make("knowledge-workflows-"), {
     policy: { writesEnabled: true, operatorRead: true },
@@ -37,7 +36,6 @@ async function fixture() {
   }
   return { call, vaultId: config.vaultId };
 }
-// Reads a settled call already asserted to have fulfilled.
 const value = <T>(result: PromiseSettledResult<T>) => (result as PromiseFulfilledResult<T>).value;
 
 it("concurrent service calls publish once, allow reads, and recover after a rejected edit", async () => {

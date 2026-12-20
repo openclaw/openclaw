@@ -34,7 +34,6 @@ import {
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 function projectEntry(entry: SessionEntry, projection?: SessionEntryProjection): SessionEntry {
-  // Strip large optional snapshots before the owner detaches a list result.
   return attachSessionEntrySnapshots({ ...entry }, {}, projection);
 }
 
@@ -440,7 +439,6 @@ export function executeSessionActorMemoryEntryCommand(
           archivedSessionKeys.push(archive.sessionKey);
         }
       }
-      // Archives and sibling entries can still own the ID after the removals.
       const afterCount = countEntries(removedMcp);
       return {
         removedSessionKeys,

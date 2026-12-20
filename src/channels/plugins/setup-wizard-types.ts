@@ -12,14 +12,12 @@ export type ChannelSetupPlugin = {
   meta: ChannelMeta;
   capabilities: ChannelCapabilities;
   config: ChannelConfigAdapter<unknown>;
-  /** Channel-owned typed setup contract. Preferred over the legacy shared input adapter. */
   setupContract?: ChannelOwnedSetupContract;
   /** @deprecated Use setupContract for new plugins. */
   setup?: ChannelSetupAdapter;
   setupWizard?: ChannelSetupWizard | ChannelSetupWizardAdapter;
 };
 
-/** Status block shown before users select channels during setup. */
 export type ChannelSetupWizardStatus = {
   configuredLabel: string;
   unconfiguredLabel: string;
@@ -44,7 +42,6 @@ export type ChannelSetupWizardStatus = {
   ) => number | undefined | Promise<number | undefined>;
 };
 
-/** Snapshot of one credential before prompting or reusing existing config. */
 type ChannelSetupWizardCredentialState = {
   accountConfigured: boolean;
   hasConfiguredValue: boolean;
@@ -69,7 +66,6 @@ type ChannelSetupWizardNote = {
   shouldShow?: (params: ChannelSetupWizardStepContext) => boolean | Promise<boolean>;
 };
 
-/** Lets a wizard configure an account entirely from existing environment. */
 type ChannelSetupWizardEnvShortcut = {
   prompt: string;
   preferredEnvVar?: string;
@@ -78,7 +74,6 @@ type ChannelSetupWizardEnvShortcut = {
 };
 
 export type ChannelSetupWizardCredential = {
-  /** Plugin-owned key written into the runtime setup input. */
   inputKey: string;
   providerHint: string;
   credentialLabel: string;
@@ -106,11 +101,9 @@ export type ChannelSetupWizardCredential = {
 };
 
 export type ChannelSetupWizardTextInput = {
-  /** Plugin-owned key written into the runtime setup input. */
   inputKey: string;
   message: string;
   placeholder?: string;
-  /** Mask input and keep any configured value server-side. */
   sensitive?: boolean;
   required?: boolean;
   applyEmptyValue?: boolean;
@@ -173,14 +166,12 @@ export type ChannelSetupWizard = {
     options?: ChannelSetupConfigureContext["options"];
     shouldPromptAccountIds: boolean;
   }) => boolean;
-  /** Optional pre-step hook for deriving helper config or credential values. */
   prepare?: (
     params: ChannelSetupWizardHookContext,
   ) => ChannelSetupWizardHookResult | Promise<ChannelSetupWizardHookResult>;
   stepOrder?: "credentials-first" | "text-first";
   credentials: ChannelSetupWizardCredential[];
   textInputs?: ChannelSetupWizardTextInput[];
-  /** Optional post-step hook for final validation, writes, or post prompts. */
   finalize?: (
     params: ChannelSetupWizardHookContext & {
       forceAllowFrom: boolean;
@@ -239,14 +230,11 @@ export type ChannelSetupWizard = {
 };
 
 export type SetupChannelsOptions = {
-  /** Workspace already selected by the caller, used for trusted plugin discovery. */
   workspaceDir?: string;
   allowDisable?: boolean;
   allowIMessageInstall?: boolean;
   allowSignalInstall?: boolean;
-  /** Revalidate host authority immediately before an installer or other durable effect. */
   beforePersistentEffect?: () => Promise<void>;
-  /** Pure live setup-owner check after asynchronous preparation and at the final write grant. */
   assertPersistentEffectCurrent?: () => void;
   onSelection?: (selection: ChannelId[]) => void;
   onPostWriteHook?: (hook: ChannelOnboardingPostWriteHook) => void;
@@ -256,24 +244,14 @@ export type SetupChannelsOptions = {
   promptAccountIds?: boolean;
   forceAllowFromChannels?: ChannelId[];
   deferStatusUntilSelection?: boolean;
-  /**
-   * The controlling client finishes device linking itself after config is
-   * written (e.g. Control UI renders the WhatsApp QR via web.login.*), so
-   * setup surfaces must skip terminal-interactive login/link prompts.
-   */
   deferDeviceLinkToClient?: boolean;
   skipStatusNote?: boolean;
   skipDmPolicyPrompt?: boolean;
   skipConfirm?: boolean;
   quickstartDefaults?: boolean;
   initialSelection?: ChannelId[];
-  /** Finish after the explicitly targeted channel is configured or paused. */
   finishAfterInitialSelection?: boolean;
   secretInputMode?: "plaintext" | "ref";
-  /**
-   * The signed-in administrator running setup. When they set up their own operator account,
-   * they may also link it to this profile; `onLink` runs during the prompt, before config commit.
-   */
   operatorProfile?: {
     label: string;
     onLink: (identity: { channelId: string; accountId: string; senderId: string }) => void;
@@ -312,7 +290,6 @@ type ChannelSetupConfigureContext = ChannelSetupStatusContext & {
   forceAllowFrom: boolean;
 };
 
-/** Deferred hook for channel work that must run after config persistence. */
 export type ChannelOnboardingPostWriteHook = {
   channel: ChannelId;
   accountId: string;
@@ -327,7 +304,6 @@ export type ChannelSetupResult =
     }
   | {
       cfg: OpenClawConfig;
-      /** Paused setup is persisted without configured-account hooks or routing. */
       completion: "paused";
       accountId?: never;
     };

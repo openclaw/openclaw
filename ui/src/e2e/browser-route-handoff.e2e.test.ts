@@ -502,7 +502,6 @@ suite.define(() => {
           }
           const liveTurn = page.locator(`.chat-group[data-chat-row-key*="${runId}"]`);
           const expectToolOutput = async (toolCallId: string, text: string) => {
-            // Share one deadline; Playwright treats a zero timeout as unlimited.
             const deadline = performance.now() + 15_000;
             const remainingTimeout = () => {
               const remaining = deadline - performance.now();
@@ -511,7 +510,6 @@ suite.define(() => {
               }
               return { timeout: remaining };
             };
-            // Rows can regroup and unmount; act through this run's exact tool identity.
             const tool = liveTurn.locator(`[data-message-id^="tool:assistant:${toolCallId}:"]`);
             const activity = liveTurn.locator(".chat-activity-group__summary");
             await activity.waitFor(remainingTimeout());
@@ -552,7 +550,6 @@ suite.define(() => {
             expect(requestPath(request)).not.toBe("/tabs/focus");
           }
 
-          // The same live transport must still carry actionable browser results.
           await emitResult("browser-control", "browser", "Browser control output", {
             browserTab: {
               target: "host",
@@ -617,7 +614,15 @@ suite.define(() => {
           });
           const routes = latestRoute === "node" ? [hostTab, nodeTab] : [nodeTab, hostTab];
           const selected = routes[1]!;
+          const sessionKey = "agent:main:main";
+          const loginStatus = {
+            method: "GET",
+            path: "/login",
+            query: { card: true },
+            tabScope: { sessionKey },
+          };
           const gateway = await installMockGateway(page, {
+            sessionKey,
             featureMethods: ["chat.metadata", "chat.startup", "browser.request"],
             historyMessages: [
               { role: "user", content: "Open the pages", timestamp: 1_000 },
@@ -627,6 +632,7 @@ suite.define(() => {
               { role: "assistant", content: "The pages are ready.", timestamp: 5_000 },
             ],
             methodResponses: browserResponses(
+              browserCase("/login", { login: null }, loginStatus),
               ...routes.flatMap((tab) => {
                 const address = {
                   target: tab.target,
@@ -660,13 +666,16 @@ suite.define(() => {
           await page.getByText("The pages are ready.", { exact: true }).waitFor();
           expect(await page.locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await page.locator("section.bp").count()).toBe(0);
-          expect(await browserRequests()).toEqual([]);
+          await gateway.waitForRequest("browser.request", { match: loginStatus });
+          expect((await browserRequests()).map((request) => request.params)).toEqual([loginStatus]);
           const panel = page.locator("section.bp");
           await openChatSidePanelType(page, "Browser");
           await panel.locator('.bp-shot[alt="' + selected.title + '"]').waitFor();
           expect(await panel.locator(".bp-profile").textContent()).toBe(selected.profile);
           expect(await focusRequests()).toEqual([]);
-          for (const request of await browserRequests()) {
+          const requests = await browserRequests();
+          expect(requests[0]?.params).toEqual(loginStatus);
+          for (const request of requests.slice(1)) {
             expect(request.params).toMatchObject({
               target: selected.target,
               query: { profile: selected.profile },

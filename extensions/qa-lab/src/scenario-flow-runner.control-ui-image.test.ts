@@ -48,7 +48,6 @@ function runTranscriptStep(kind: "text" | "image", pages: string[]) {
       webOpenPage: async () => ({ pageId: "fresh-transcript" }),
       webWait: async () => ({ ok: true }),
       webEvaluate: async (params: { expression: string }) => {
-        // Execute the loaded browser expression against a DOM, not a selector-result stub.
         const observed: unknown = runInNewContext(params.expression, { document: readDocument() });
         observations.push(observed);
         return observed;

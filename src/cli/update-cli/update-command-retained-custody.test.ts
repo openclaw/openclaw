@@ -20,7 +20,6 @@ const NATIVE_CLEANUP_GUARD_MS = 5_000;
 let preparedParent: ReturnType<typeof startParent> | undefined;
 const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Keep fixture inputs if either the parent or its independently retained groups are unjoined.
     await preparedParent?.cleanup();
     preparedParent = undefined;
     cleanup();
@@ -78,7 +77,6 @@ function setup() {
   return fixture;
 }
 
-/** Start imports and real executor admission before a test owns its behavior deadline. */
 function startParent(killProcessTree: boolean) {
   const fixture = setup();
   const abort = new AbortController();
@@ -111,7 +109,6 @@ function startParent(killProcessTree: boolean) {
         throw new Error("Fixture command was already dispatched");
       }
       dispatched = true;
-      // The missing executable has no controller; every Node command records its own receipt.
       missingExecutable = missing;
       behaviorTimer = setTimeout(
         () => abort.abort(new Error("Fixture behavior deadline expired")),
@@ -144,7 +141,6 @@ function startParent(killProcessTree: boolean) {
       if (parentPid !== undefined) {
         expect(isPidAlive(parentPid)).toBe(false);
       }
-      // The real owner can settle a timeout or spawn failure before any controller starts.
       if (dispatched && !fs.existsSync(fixture.outcome)) {
         if (missingExecutable) {
           throw new Error(`Native launch did not report settlement; retaining ${fixture.root}`);
@@ -159,7 +155,6 @@ function startParent(killProcessTree: boolean) {
           .poll(() => isChildProcessTreeAlive({ pid: native.gate }), { timeout: 5000 })
           .toBe(false);
       }
-      // Retire the private directory without releasing still-current signal leases.
     },
   };
 }
@@ -241,7 +236,6 @@ describe.skipIf(process.platform === "win32")("POSIX bound native control", () =
           expect(fs.existsSync(fixture.effect)).toBe(false);
           fs.writeFileSync(fixture.finish, "");
           await expectEffect(fixture);
-          // Release requires both the recorded gate and its native lineage to disappear.
           for (const root of [fixture.a, fixture.b]) {
             await expect
               .poll(
@@ -296,7 +290,6 @@ describe.skipIf(process.platform === "win32")("POSIX bound native control", () =
           missing: name === "missing binary",
         });
         if (name === "signal" && !fs.existsSync(fixture.outcome)) {
-          // Unconfirmed signal cleanup must retain both roots without reporting settlement.
           expect(result).toMatchObject({
             code: 1,
             stderr: expect.stringContaining(

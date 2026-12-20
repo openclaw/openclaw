@@ -1,4 +1,3 @@
-// Covers Gateway startup planning for manifestless files listed in plugins.load.paths.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

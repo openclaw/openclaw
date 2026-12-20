@@ -1,11 +1,46 @@
-/** Private source selection accepted under the session creation lifecycle lock. */
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+
 export type PendingSessionWorktree = {
   workspace?: string;
-  /** Source custody accepted by the locked creation owner, not public request input. */
   source?: { kind: "project" | "worktree"; id: string };
   name?: string;
   baseRef?: string;
-  /** Verified commit used for checkout while baseRef remains user-facing metadata. */
   baseCommit?: string;
   titleSource: string;
+  setupConsent?: string;
 };
+
+type SetupEntry = {
+  sessionId: string;
+  lifecycleRevision?: string;
+  projectId?: string;
+  pendingProjectGitUrl?: string;
+};
+
+export function sessionWorktreeSetupConsent(
+  source: string | undefined,
+  databaseIdentity: string | undefined,
+  entry: SetupEntry,
+  intent: PendingSessionWorktree,
+): string | undefined {
+  if (!source || !databaseIdentity || !entry.sessionId || !entry.lifecycleRevision) {
+    return undefined;
+  }
+  return sha256Hex(
+    JSON.stringify([
+      source,
+      databaseIdentity,
+      entry.sessionId,
+      entry.lifecycleRevision,
+      entry.projectId,
+      entry.pendingProjectGitUrl,
+      intent.workspace,
+      intent.source?.kind,
+      intent.source?.id,
+      intent.name,
+      intent.baseRef,
+      intent.baseCommit,
+      intent.titleSource,
+    ]),
+  );
+}

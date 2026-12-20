@@ -1,5 +1,16 @@
 import { beforeEach, expect, it } from "vitest";
 import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import {
+  createAgentEventHandler,
+  createChatRunState,
+  createSessionEventSubscriberRegistry,
+  createSessionMessageSubscriberRegistry,
+} from "../gateway/server-chat.js";
+import {
+  emitAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
+  onAgentEvent,
+} from "../infra/agent-events.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
@@ -76,7 +87,6 @@ it("delivers the complete answer after two tool rounds", async () => {
     await h.chat(narration);
     await h.chat("", { replace: true });
     await h.preamble(`commentary-${round}`, narration);
-    // A completion echo must not retire another answer's baseline.
     await h.preamble(`commentary-${round}`, narration);
     await h.round(`read-${round}`);
     expected.push(narration, `read-${round}:in_progress`, `read-${round}:completed`);
@@ -329,7 +339,6 @@ it("replays tools completed offline from committed history without duplicating l
         ],
       };
     }
-    // The entire turn settled before reconnect, so there is no in-flight snapshot.
     return {};
   });
   h.agent.handleGatewayDisconnect("closed");
@@ -503,4 +512,192 @@ it("keeps a distinct preamble with identical text and ignores unprojected or for
   await h.preamble("unrelated", "Answer.", { preamble: {} });
   await h.finish("Answer.");
   expect(h.updates()).toEqual(["Answer.", "Answer."]);
+});
+
+it("delivers replaced ACPX post-tool answers through Gateway event projection and retires live text", async () => {
+  const sessionKey = "agent:main:main";
+  const scenario = createPromptScenario({ send: () => ({}) });
+  const { result: prompt, sent } = scenario.start();
+  const runId = await sent;
+  const itemId = `${runId}:acp:assistant`;
+  const chatRunState = createChatRunState();
+  chatRunState.registry.add(runId, { sessionKey, clientRunId: runId });
+  chatRunState.toolEventRecipients.add(runId, "acp-conn");
+  const pendingDeliveries: Array<Promise<void>> = [];
+  const forward = (event: string, payload: unknown) => {
+    if (event === "chat" || event === "agent") {
+      pendingDeliveries.push(scenario.event(event, payload as Record<string, unknown>));
+    }
+  };
+  const handler = createAgentEventHandler({
+    broadcast: forward,
+    broadcastToConnIds: forward,
+    nodeSendToSession: () => {},
+    nodeHasSessionSubscribers: () => false,
+    agentRunSeq: new Map(),
+    chatRunState,
+    resolveSessionKeyForRun: () => sessionKey,
+    clearAgentRunContext: () => {},
+    toolEventRecipients: chatRunState.toolEventRecipients,
+    sessionEventSubscribers: createSessionEventSubscriberRegistry(),
+    sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
+    loadGatewaySessionLifecycleSnapshotForEvent: () => ({ row: null }),
+    persistGatewaySessionLifecycleEventForEvent: async () => undefined,
+  });
+  const unsubscribe = onAgentEvent((evt) => {
+    if (evt.runId === runId) {
+      pendingDeliveries.push(Promise.resolve(handler(evt)));
+    }
+  });
+  try {
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: {
+        itemId,
+        text: "Checking reminders...",
+        delta: "Checking reminders...",
+        replaceable: true,
+      },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: {
+        phase: "start",
+        name: "read",
+        toolCallId: "t-1",
+        args: {},
+        followsAssistantText: true,
+      },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: { phase: "result", name: "read", toolCallId: "t-1", result: "ok" },
+    });
+    emitAgentEventWithAssistantSourceIfCurrent(
+      {
+        runId,
+        sessionKey,
+        stream: "item",
+        data: {
+          kind: "preamble",
+          itemId: `${runId}:acp:commentary:1`,
+          phase: "end",
+          progressText: "Checking reminders...",
+        },
+      },
+      undefined,
+      { itemId, text: "", replace: true },
+    );
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: {
+        itemId,
+        text: "Adding reminder...",
+        delta: "",
+        replace: true,
+        replaceable: true,
+      },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: {
+        phase: "start",
+        name: "write",
+        toolCallId: "t-2",
+        args: {},
+        followsAssistantText: true,
+      },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: { phase: "result", name: "write", toolCallId: "t-2", result: "ok" },
+    });
+    emitAgentEventWithAssistantSourceIfCurrent(
+      {
+        runId,
+        sessionKey,
+        stream: "item",
+        data: {
+          kind: "preamble",
+          itemId: `${runId}:acp:commentary:2`,
+          phase: "end",
+          progressText: "Adding reminder...",
+        },
+      },
+      undefined,
+      { itemId, text: "", replace: true },
+    );
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: {
+        itemId,
+        text: "Set for ",
+        delta: "",
+        replace: true,
+        replaceable: true,
+      },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: {
+        itemId,
+        text: "Set for 8:00 AM.",
+        delta: "8:00 AM.",
+        replaceable: true,
+      },
+    });
+    chatRunState.flushPendingText(runId);
+    chatRunState.retireBuffer(runId, [itemId]);
+    expect(chatRunState.resolveBuffer(runId)).toMatchObject({ text: "", suppress: true });
+    expect(chatRunState.resolveBuffer(runId, { final: true })).toMatchObject({
+      text: "Set for 8:00 AM.",
+      displayText: "",
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "lifecycle",
+      data: { phase: "end" },
+    });
+    await Promise.all(pendingDeliveries);
+    await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+    const updates = scenario.sessionUpdate.mock.calls.flatMap(([{ update }]) => {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        return ["text" in update.content ? update.content.text : undefined];
+      }
+      return update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update"
+        ? [`${update.toolCallId}:${update.status}`]
+        : [];
+    });
+    expect(updates).toEqual([
+      "Checking reminders...",
+      "t-1:in_progress",
+      "t-1:completed",
+      "Adding reminder...",
+      "t-2:in_progress",
+      "t-2:completed",
+      "Set for",
+      " 8:00 AM.",
+    ]);
+  } finally {
+    unsubscribe();
+    await handler.dispose();
+    chatRunState.clear();
+  }
 });

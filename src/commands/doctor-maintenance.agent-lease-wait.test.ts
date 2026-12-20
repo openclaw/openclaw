@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { TICK_INTERVAL_MS } from "../gateway/server-constants.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayLock, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
@@ -35,7 +35,6 @@ import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import { mockDoctorMaintenancePollClock } from "./doctor-maintenance.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// With no recorded rehearsal, waits end 30 min after Doctor started, less the 10 min floor.
 const FALLBACK_DEADLINE_MS = 1_200_000;
 
 afterEach(() => {
@@ -58,9 +57,7 @@ function holdForeignLease(options: { update: boolean; externalPolicy?: boolean; 
   });
   closeOpenClawStateDatabaseForTest();
   const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-  // Doctor and its worker threads share process.pid; a lease there is Doctor's own.
   const holderPid = options.own ? process.pid : process.ppid;
-  // The claim API records the caller; rewrite it as the other process's row.
   const raw = new DatabaseSync(databasePath);
   raw
     .prepare(
@@ -72,7 +69,6 @@ function holdForeignLease(options: { update: boolean; externalPolicy?: boolean; 
     databasePath,
     holderPid,
     ownerPath: resolveGatewayStateOwnerPath(databasePath),
-    // The holder records its close through its own shared-state connection.
     release() {
       const holder = new DatabaseSync(databasePath);
       holder.prepare("DELETE FROM agent_database_leases WHERE lease_id = ?").run(leaseId);
@@ -119,7 +115,6 @@ function startDoctor(waitForMaintenance = false, assertCurrent?: () => void) {
       return { error };
     },
   );
-  // Settles once Doctor logs a matching line, or once admission settles without one.
   const logged = (fragment: string) =>
     Promise.race([
       new Promise<void>((resolve) => {
@@ -155,7 +150,6 @@ it.each([
     const holder = holdForeignLease({ update, externalPolicy });
     const doctor = startDoctor(waitForMaintenance);
     await doctor.firstWait;
-    // The holder must write shared state to close; Doctor's ownership would refuse it.
     expect(fs.existsSync(holder.ownerPath)).toBe(false);
     await doctor.advanceTo(45_000);
     expect(doctor.log).toHaveBeenCalledWith(expect.stringContaining("Still waiting"));
@@ -179,7 +173,7 @@ it("keeps legacy startup excluded until Doctor's own resources drain", async () 
       fs.closeSync(fs.openSync(stateLockPath, "wx", 0o600));
       fs.unlinkSync(stateLockPath);
     };
-    const closing = createDeferredCore();
+    const closing = createTestCheckpoint();
     const settle = createDeferredCore();
     let releasing: Promise<void> | undefined;
     try {
@@ -205,11 +199,7 @@ it("keeps legacy startup excluded until Doctor's own resources drain", async () 
         );
       });
       releasing = maintenance.release();
-      await awaitGateBeforeSettlement(
-        closing.promise,
-        releasing,
-        "Doctor released before draining its resource",
-      );
+      await closing.waitBefore(releasing, "Doctor released before draining its resource");
       expect(claimLegacyLock).toThrow(/EEXIST/);
       settle.resolve();
       await releasing;
@@ -245,7 +235,6 @@ it.each([false, true])(
         message: expect.stringContaining(`Waited 1200 s; database held by PID ${holder.holderPid}`),
         refusal: { kind: "deferred", reason: "agent-database-in-use" },
       });
-      // A failed admission releases ownership for the holder and the next Doctor.
       expect(fs.existsSync(holder.ownerPath)).toBe(false);
     } finally {
       stateHolder?.release();
@@ -262,7 +251,6 @@ it.each([
   "refuses active agent leases immediately (%s)",
   async (_name, update, own, gateway, waitForMaintenance) => {
     const holder = holdForeignLease({ update, own, externalPolicy: gateway });
-    // The serving Gateway may own the lease; its lifecycle lock would mask the refusal.
     const serving = gateway ? holdState(holder.databasePath, true) : undefined;
     try {
       const doctor = startDoctor(waitForMaintenance);
@@ -389,7 +377,6 @@ it.each(["slow-released", "authority-lost", "rowless-released"] as const)(
       }
       const completed = await doctor.result;
       await ("maintenance" in completed ? completed.maintenance?.release() : undefined);
-      // Lease release is synchronous; its requested heartbeat shutdown still owns a deadline.
       await Promise.all(heartbeatStops);
       if (outcome === "rowless-released") {
         expect(vi.getTimerCount()).toBe(0);

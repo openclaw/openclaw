@@ -429,8 +429,11 @@ default.
   a flood of bot chatter should not starve human messages.
 - **Proactive messages not arriving:** QQ may block bot-initiated messages if
   the user has not interacted recently.
-- **Voice not transcribed:** check that STT is configured and the provider is
-  reachable.
+- **Bot replies "gone to Mars":** correct `appId` and `clientSecret`, then
+  check `openclaw channels status --probe` after
+  [hot reload](/gateway/configuration/hot-reload).
+- **Voice not transcribed:** configure `channels.qqbot.stt` or
+  `tools.media.audio`, and check that the provider is reachable.
 
 ## Related
 

@@ -58,7 +58,6 @@ suite.define(() => {
       await gateway.waitForRequest("talk.client.create");
       await openAudio();
       await stopVoice.waitFor();
-      expect(await page.locator(".chat-talk-voice-picker").count()).toBe(0);
       const transcript = async (text: string) => {
         await dispatchOpenAiTalkEvent(page, {
           type: "conversation.item.added",

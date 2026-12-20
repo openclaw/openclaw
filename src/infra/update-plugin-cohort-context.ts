@@ -13,6 +13,5 @@ export type PluginCohortPublicationContext = PluginCohortRecoveryWriteBinding & 
   ) => void;
 };
 
-/** Original admitted updater/Doctor authority; consumers still guard their own effects. */
 export const pluginCohortPublicationContext =
   new AsyncLocalStorage<PluginCohortPublicationContext>();

@@ -226,7 +226,6 @@ describe("MCP serving registration ownership", () => {
         .callTool({ name: "mcp_native_read" }, { signal: controller.signal })
         .catch((error: unknown) => error);
       await waitForStart(state.started.promise, call);
-      // The peer shares the registry but owns a different SDK lifetime.
       foreignHost.run(() =>
         withPluginRuntimeRegistryScope(acquisition.registry, () =>
           controller.abort("peer cancellation reason"),
@@ -288,7 +287,6 @@ describe("MCP serving registration ownership", () => {
               // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP exposes a callback property.
               created.onclose = onclose;
               if (connectError) {
-                // The real SDK rejects the serving owner's second connection.
                 connection = created.connect(inbound);
               } else {
                 queueMicrotask(() => {

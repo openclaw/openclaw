@@ -1,5 +1,6 @@
 import path from "node:path";
 import { root } from "../infra/fs-safe.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import { createConfigIoContext } from "./io.context.js";
 import { captureConfigHealthStateStore } from "./io.health-state.js";
@@ -50,7 +51,8 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
     readBestEffortConfig: async () =>
       (await readBestEffortConfigSnapshotFromContext(context)).config,
     readBestEffortConfigSnapshot: () => readBestEffortConfigSnapshotFromContext(context),
-    readSourceConfigBestEffort: () => readSourceConfigBestEffortFromContext(context),
+    readSourceConfigBestEffort: () =>
+      withoutFileLogging(() => readSourceConfigBestEffortFromContext(context)),
     readConfigFileSnapshot: (readOptions: ConfigSnapshotReadOptions = {}) =>
       readConfigFileSnapshotFromContext(context, readOptions),
     readConfigFileSnapshotFromRaw: async (sourceRaw: string) =>
@@ -62,7 +64,6 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
       readConfigFileSnapshotForWriteFromContext(context, readOptions),
     prepareConfigRecovery: (current: ConfigFileSnapshot) =>
       prepareConfigRecoveryFromContext(context, current),
-    /** True reports committed file work; health metadata remains best-effort. */
     promoteConfigSnapshotToLastKnownGood: async (
       snapshot: ConfigFileSnapshot,
     ): Promise<boolean> => {
@@ -171,7 +172,6 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
   };
 }
 
-/** Resolve the final config target without observing or opening its storage. */
 export async function readConfigSnapshotBeforeEngineSelection(
   env: NodeJS.ProcessEnv = process.env,
   options: Pick<ConfigSnapshotReadOptions, "isolateEnv" | "onSourceEnvApplied"> = {},
@@ -184,7 +184,6 @@ export async function readConfigSnapshotBeforeEngineSelection(
       pluginValidation: "core-only",
     }).readConfigFileSnapshot({ onSourceEnvApplied: options.onSourceEnvApplied });
   let snapshot = await read();
-  // One-shot config env may select another target before storage becomes process-stable.
   while (snapshot.path !== resolveConfigPath(readEnv)) {
     snapshot = await read();
   }

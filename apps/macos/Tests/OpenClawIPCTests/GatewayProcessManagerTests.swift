@@ -42,6 +42,9 @@ struct GatewayProcessManagerTests {
             profile: AppProfile(environment: [:]),
             listenerPID: 1402,
             managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(listenerPID: 1402, managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(
+            listenerPID: 1402, managedServicePID: 2380, parentPID: { _ in 1 }))
     }
 
     @Test(arguments: [(false, false), (false, true), (true, true)])
@@ -137,7 +140,7 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: ["ready", "paused", "quit", "generation"])
+    @Test(arguments: ["ready", "paused", "resumed", "quit", "generation"])
     func `joined runtime preparation never publishes readiness from a retired lifecycle`(
         scenario: String) async throws
     {
@@ -148,19 +151,23 @@ struct GatewayProcessManagerTests {
             let manager = GatewayProcessManager()
             let appState = AppStateStore.shared
             let priorPause = appState.isPaused
-            appState.isPaused = false
+            appState.isPaused = scenario == "resumed"
             defer { appState.isPaused = priorPause }
             manager.desiredActive = true
             let generation = manager.gatewayStartGeneration
             manager.bundledUpdateTask = Task {
                 entered.open()
                 await finish.wait()
-                return .init(activation: .ready, generation: generation, source: .request)
+                return .init(
+                    activation: scenario == "resumed" ? .deferred : .ready, generation: generation, source: .request)
             }
             let request = Task { try await manager.prepareBundledRuntimeAfterUpdate() }
             await entered.wait()
             switch scenario {
             case "paused": appState.isPaused = true
+            case "resumed":
+                appState.isPaused = false
+                manager.gatewayStartGeneration &+= 1
             case "quit": manager.isTerminating = true
             case "generation":
                 manager.stop()
@@ -172,7 +179,7 @@ struct GatewayProcessManagerTests {
                 await #expect(throws: CancellationError.self) { try await request.value }
             } else {
                 let activation = try await request.value
-                #expect(activation == (scenario == "paused" ? .deferred : .ready))
+                #expect(activation == (["paused", "resumed"].contains(scenario) ? .deferred : .ready))
             }
             manager.bundledUpdateTask = nil
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "install" })
@@ -817,6 +824,9 @@ struct GatewayProcessManagerTests {
                 if arguments.first == "uninstall" { try? FileManager.default.removeItem(at: plist) }
             })
 
+            if definition == "outside-entrypoint" {
+                #expect(manager.installation == .external)
+            }
             manager.stop()
             await manager.waitForStartupAttempt()
 
@@ -830,6 +840,10 @@ struct GatewayProcessManagerTests {
             #expect((try? Data(contentsOf: plist)) == original)
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "uninstall" })
             #expect(AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) == nil)
+            if definition == "outside-entrypoint" {
+                #expect(manager.status == .stopped)
+                return
+            }
             guard case .failed = manager.status else { Issue.record("Pause must explain why the service was preserved")
                 return
             }
@@ -1380,7 +1394,7 @@ struct GatewayProcessManagerTests {
             let serviceDirectoryContents = try FileManager.default.contentsOfDirectory(
                 atPath: runtime.serviceBun.deletingLastPathComponent().path)
             #expect(serviceDirectoryContents == ["bun"])
-            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map { $0.first } ==
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map(\.first) ==
                 ["status", "install"])
         }
     }

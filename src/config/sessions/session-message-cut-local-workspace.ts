@@ -2,7 +2,6 @@ import type { SessionAccessScope } from "./session-accessor.types.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Settle the source before the transcript fences its incarnation, without creating a projection. */
 export async function prepareMessageCutLocalWorkspace(
   scope: SessionAccessScope & { agentId: string },
   entry: InternalSessionEntry,

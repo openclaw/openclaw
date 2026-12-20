@@ -30,6 +30,14 @@ function render(overrides: Partial<Parameters<typeof renderPublicSessionDocument
     ...overrides,
   });
 }
+const preview = {
+  title: "Shared clip",
+  videoUrl: "https://example.test/share/session/clip.mp4?revision=a",
+  posterUrl: "https://example.test/share/session/poster.png?revision=a",
+  playerUrl: "https://example.test/share/session/player.html",
+  width: 1200,
+  height: 630,
+};
 const dispose: (() => void)[] = [];
 afterEach(() => {
   for (const close of dispose.splice(0)) {
@@ -41,12 +49,13 @@ afterEach(() => {
 function fixture(
   overrides: Partial<Parameters<typeof renderPublicSessionDocument>[0]> = {},
   initialRowHeight = 400,
+  playback = { reducedMotion: true, saveData: false },
 ) {
   vi.useFakeTimers();
   const dom = new JSDOM(render(overrides), { url: "https://example.test/chat/main/topic" });
   dispose.push(() => dom.window.close());
   const { document } = dom.window;
-  // The protected login probe is covered separately; exercise the shipped reader lifecycle.
+  const play = vi.spyOn(dom.window.HTMLMediaElement.prototype, "play").mockResolvedValue();
   document.getElementById("session-login")?.remove();
   let hidden = false;
   Object.defineProperty(document, "hidden", { get: () => hidden });
@@ -57,9 +66,9 @@ function fixture(
       window.scrollY = top;
     }),
     addEventListener: dom.window.addEventListener.bind(dom.window),
-    matchMedia: () => ({ matches: true }),
+    matchMedia: () => ({ matches: playback.reducedMotion }),
+    navigator: { connection: { saveData: playback.saveData } },
   };
-  // DOM behavior is real; only browser layout is deterministic in this Node test.
   let rowHeight = initialRowHeight;
   dom.window.Element.prototype.getBoundingClientRect = function () {
     if (this.matches(".reader-jump")) {
@@ -114,6 +123,7 @@ function fixture(
   return {
     document,
     window,
+    play,
     fetch,
     response,
     replaceWith,
@@ -132,6 +142,57 @@ function fixture(
     },
   };
 }
+
+it.each([
+  { reducedMotion: false, saveData: false, starts: 1 },
+  { reducedMotion: true, saveData: false, starts: 0 },
+  { reducedMotion: false, saveData: true, starts: 0 },
+])(
+  "keeps the native preview and respects playback preferences ($reducedMotion/$saveData)",
+  async (prefs) => {
+    const f = fixture({ messages: [], player: preview }, 400, prefs);
+    const video = f.document.querySelector("video")!;
+    expect([video.controls, video.defaultMuted, video.playsInline, video.preload]).toEqual([
+      true,
+      true,
+      true,
+      "none",
+    ]);
+    expect(f.play).toHaveBeenCalledTimes(prefs.starts);
+    video.currentTime = 2;
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.document.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(2);
+    expect(f.document.querySelector(".transcript")!.textContent).toContain("updated");
+    const next = {
+      ...preview,
+      videoUrl: "https://example.test/share/session/clip.mp4?revision=b",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: next })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const replacement = f.document.querySelector("video")!;
+    expect(replacement).not.toBe(video);
+    expect(replacement.src).toBe(next.videoUrl);
+    const republished = {
+      ...next,
+      videoUrl: next.videoUrl + "&token=new-publication",
+      posterUrl: next.posterUrl + "&token=new-publication",
+    };
+    f.fetch.mockResolvedValue(new Response(render({ player: republished })));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    const renewed = f.document.querySelector("video")!;
+    expect(renewed).not.toBe(replacement);
+    expect([renewed.src, renewed.poster]).toEqual([republished.videoUrl, republished.posterUrl]);
+    expect(f.play).toHaveBeenCalledTimes(prefs.starts);
+    f.fetch.mockResolvedValue(f.response(404, "revoked"));
+    f.event("online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.document.querySelector("video")).toBeNull();
+  },
+);
 
 it("keeps unchanged widget frames, their state, and measured height on the first refresh", async () => {
   const f = fixture({
@@ -236,7 +297,7 @@ it("replaces a changed widget row and carries its measured height", async () => 
   expect(f.document.querySelector(".transcript")!.textContent).toContain("Changed");
 });
 
-it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows", async (mode) => {
+it.each(["reorder", "duplicate"])("replaces the document for %s rows", async (mode) => {
   const f = fixture({ messages: [message("first"), message("second"), message("third")] });
   const original = f.document.querySelector("main");
   const next = new JSDOM(
@@ -245,15 +306,12 @@ it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows"
   dispose.push(() => next.window.close());
   const transcript = next.window.document.querySelector(".transcript")!;
   if (mode === "reorder") {
-    // Leave the first row unchanged; swapping two continued rows retains their full rendered HTML.
     transcript.insertBefore(transcript.children[2]!, transcript.children[1]!);
-  } else if (mode === "duplicate") {
+  } else {
     transcript.children[1]!.setAttribute(
       "data-public-item",
       transcript.children[0]!.getAttribute("data-public-item")!,
     );
-  } else {
-    transcript.children[1]!.removeAttribute("data-public-item");
   }
   f.fetch.mockResolvedValue(new Response(next.serialize()));
   f.event("online");

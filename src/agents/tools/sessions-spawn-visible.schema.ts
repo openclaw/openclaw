@@ -66,7 +66,6 @@ export function validateVisibleSpawnOptions(
   raw: Record<string, unknown>,
   runtime: "subagent" | "acp",
 ): void {
-  // A visible session starts one run; empty attachment fields request no staging.
   const requestedMode = raw.mode === "run" ? undefined : raw.mode;
   const unsupported = [
     ["runtime", runtime === "subagent" ? undefined : runtime, 'supports runtime="subagent" only'],
@@ -102,7 +101,6 @@ export function validateVisibleSpawnOptions(
   }
 }
 
-/** Formats the visible spawn call a model should retry with. */
 export function correctedVisibleSpawnCall(raw: Record<string, unknown>): string {
   const corrected = Object.fromEntries(
     [

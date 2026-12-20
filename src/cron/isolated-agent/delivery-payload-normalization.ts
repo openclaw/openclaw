@@ -1,8 +1,12 @@
-// Normalizes cron result and notification payloads before custody, TTS, or transport.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
+import { matchDeliveryAudioDirectiveEnd } from "../../utils/directive-tags.js";
+import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
 
 type CronChannelTransform = {
   apply: (payload: ReplyPayload) => ReplyPayload | null;
@@ -26,10 +30,19 @@ export function normalizeDirectCronDeliveryPayloads(params: {
     normalizeOptionalString(params.outputText) ??
     normalizeOptionalString(params.summary) ??
     normalizeOptionalString(params.synthesizedText);
-  const candidates = params.deliveryPayloads.filter((payload) =>
-    hasReplyPayloadContent(payload, { trimText: true }),
-  );
-  if (candidates.length === 0 && fallbackText) {
+  const hasContent = (payload: ReplyPayload) => {
+    const parsed = payload.text ? parseReplyDirectives(payload.text) : undefined;
+    return hasReplyPayloadContent(
+      {
+        ...payload,
+        text: parsed ? parsed.text : payload.text,
+        mediaUrls: [...(payload.mediaUrls ?? []), ...(parsed?.mediaUrls ?? [])],
+      },
+      { trimText: true },
+    );
+  };
+  const candidates = params.deliveryPayloads.filter(hasContent);
+  if (candidates.length === 0 && fallbackText && hasContent({ text: fallbackText })) {
     candidates.push({ text: fallbackText });
   }
   const fallbackIndex = fallbackText
@@ -95,12 +108,63 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   return { kind: "deliver", payload: payloads };
 }
 
-/**
- * Appends the Control UI run-inspection link to the last visible payload.
- * Callers invoke this only after silent-reply suppression so a link cannot turn
- * a silent or empty run into a visible announcement; the payload is replaced
- * rather than mutated because payload objects can be aliased by the caller.
- */
+/** Heads the first text payload with `[job name]` when `cron.labelResults` is on. */
+export function labelCronDeliveryPayloads(
+  payloads: ReplyPayload[],
+  job: { id: string; name?: string },
+  cfg: Pick<OpenClawConfig, "cron"> | undefined,
+): ReplyPayload[] {
+  if (cfg?.cron?.labelResults !== true) {
+    return payloads;
+  }
+  const index = payloads.findIndex(
+    (payload) =>
+      Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
+      hasReplyPayloadContent(payload, { trimText: true }),
+  );
+  if (index < 0) {
+    return payloads;
+  }
+  const payload = payloads[index]!;
+  const source = payload.text ?? "";
+  const codeRegions = findCodeRegions(source);
+  const readReply = createInlineReplyTagReader(source);
+  let offset = 0;
+  while (offset < source.length) {
+    const start = offset + (source.slice(offset).match(/^\s*/)?.[0].length ?? 0);
+    if (isInsideCode(start, codeRegions) || !source.startsWith("[[", start)) {
+      break;
+    }
+    const end = matchDeliveryAudioDirectiveEnd(source, start) ?? readReply(start)?.end;
+    if (end === undefined) {
+      break;
+    }
+    offset = end;
+  }
+  const rest = source.slice(offset);
+  const restTrimmed = rest.trimStart();
+  const contentStart = offset + (rest.length - restTrimmed.length);
+  const leadingCode = codeRegions.find(
+    (region) => region.block && region.start <= contentStart && contentStart < region.end,
+  );
+  const body = leadingCode ? source.slice(Math.max(offset, leadingCode.start)) : restTrimmed;
+  const separator = leadingCode && /^[\t ]/.test(body) ? "\n\n" : "\n";
+  const text = `${source.slice(0, offset)}[${normalizeOptionalString(job.name) ?? job.id}]${separator}${body}`;
+  const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
+  return payloads.map((entry, at) => {
+    if (at === index) {
+      return labeled;
+    }
+    if (entry.fallbackText?.replacesPayloadIndex !== index) {
+      return entry;
+    }
+    return copyReplyPayloadMetadata(entry, {
+      ...entry,
+      fallbackText: { ...entry.fallbackText, text },
+    });
+  });
+}
+
 export function appendCronRunInspectionLink(
   payloads: ReplyPayload[],
   inspectionUrl: string | undefined,
@@ -111,9 +175,6 @@ export function appendCronRunInspectionLink(
     return payloads;
   }
   const payload = payloads[index]!;
-  // These channels render Markdown links natively without replacing the reply
-  // with a card or competing with its existing interactive controls. Encode
-  // Markdown URL delimiters so configured origins/base paths stay one link.
   const link =
     channel === "telegram" || channel === "discord"
       ? `[Inspect run](${inspectionUrl.replace(/[()]/g, (char) => (char === "(" ? "%28" : "%29"))})`

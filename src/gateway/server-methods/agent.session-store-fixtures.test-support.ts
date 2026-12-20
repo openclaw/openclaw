@@ -17,7 +17,6 @@ export function mockClonedSessionStoreUpdate() {
         store: Record<string, unknown>,
       ) => SessionStoreUpdateResult | Promise<SessionStoreUpdateResult>,
     ) => {
-      // Rebuild per update and capture its return, not the mutable store slot.
       const store = { [loaded.canonicalKey]: structuredClone(loaded.entry) };
       const result = await updater(store);
       capturedEntry = result;

@@ -352,7 +352,6 @@ describe("resolveDelegatedAccessToken", () => {
       failWrite ? delegatedTokens.accessToken : refreshed.accessToken,
     );
     if (failWrite) {
-      // Microsoft keeps the old grant reusable; publication failure must not strand it.
       oauthTokenMocks.refreshMSTeamsDelegatedTokens.mockResolvedValueOnce(refreshed);
       expect(await resolveDelegatedAccessToken(tokenParams)).toBe(refreshed.accessToken);
       expect(oauthTokenMocks.refreshMSTeamsDelegatedTokens).toHaveBeenLastCalledWith(

@@ -48,6 +48,12 @@ process.stdin.on("end", () => {
 });
 `;
 
+export function buildAgyContainedToolGuidance(hasOpenClawTools: boolean): string {
+  return hasOpenClawTools
+    ? "Antigravity built-in tools are disabled in this turn. Use only tools from the `openclaw` MCP server."
+    : "Antigravity built-in tools are disabled in this turn and no other tools are available. Answer without calling tools.";
+}
+
 function buildAgyContainedHooks(denyScriptPath: string): string {
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
   return `${JSON.stringify({
@@ -154,9 +160,6 @@ async function buildContainedRoot(root: string): Promise<void> {
   const cliDir = path.join(geminiDir, "antigravity-cli");
   const cwd = path.join(root, "cwd");
   const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
-  if (!(await exists(token))) {
-    throw containmentError(`${token} is missing. Sign in with \`agy --login\`, then retry.`);
-  }
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
@@ -172,7 +175,7 @@ async function buildContainedRoot(root: string): Promise<void> {
   await assertOutsideWorkspace(cwd);
 }
 
-function isNativeAgyLaunch(command: readonly string[]): boolean {
+export function isNativeAgyLaunch(command: readonly string[]): boolean {
   const native = resolveNativeCliLaunch("antigravity");
   return (
     native !== undefined &&

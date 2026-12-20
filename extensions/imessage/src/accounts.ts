@@ -123,9 +123,6 @@ function normalizeIMessageDbPath(value: string | undefined | null): string {
   return value?.trim() ?? "";
 }
 
-// Stable signature for the local Messages backend an iMessage account targets.
-// Enabled accounts with the same signature watch the same source. Starting both
-// watchers can deliver every inbound message twice.
 function resolveIMessageAccountSourceSignature(account: ResolvedIMessageAccount): string {
   const cliPath = normalizeIMessageCliPath(account.config.cliPath);
   const dbPath = normalizeIMessageDbPath(account.config.dbPath);
@@ -133,7 +130,6 @@ function resolveIMessageAccountSourceSignature(account: ResolvedIMessageAccount)
     cliPath,
     remoteHost: account.config.remoteHost,
   });
-  // A remote path belongs to the SSH host and must not expand against the local home.
   if (remoteHost) {
     return JSON.stringify([cliPath, dbPath, remoteHost]);
   }
@@ -143,7 +139,6 @@ function resolveIMessageAccountSourceSignature(account: ResolvedIMessageAccount)
     : home
       ? path.join(home, "Library", "Messages", "chat.db")
       : undefined;
-  // Preserve the exact executable: same-basename SSH wrappers can target different hosts.
   return JSON.stringify([cliPath, localDbPath ? path.resolve(localDbPath) : "", ""]);
 }
 
@@ -163,7 +158,6 @@ function groupIMessageAccountsBySource(cfg: OpenClawConfig) {
 }
 
 function resolveIMessageAccountSourceOwner(accounts: readonly ResolvedIMessageAccount[]) {
-  // Named accounts precede the implicit default so their bindings remain usable.
   return accounts.find((account) => account.accountId !== DEFAULT_ACCOUNT_ID) ?? accounts[0];
 }
 
@@ -176,14 +170,6 @@ function resolveIMessageDatabaseFileIdentity(dbPath: string): string | undefined
   }
 }
 
-/**
- * Returns the owner account id when `account` is an enabled duplicate of
- * another enabled account that targets the same local Messages source. Used
- * by the iMessage gateway lifecycle to skip starting redundant `imsg rpc`
- * watchers without otherwise marking the duplicate
- * disabled — outbound selection, status surfaces, and capability listings
- * keep treating both accounts normally.
- */
 export function resolveIMessageDuplicateSourceOwner(params: {
   cfg: OpenClawConfig;
   account: ResolvedIMessageAccount;

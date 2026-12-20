@@ -1,10 +1,5 @@
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 
-/**
- * Ordinary parallel New (`succeedsParent: false`) inherits an active parent.
- * It must not refuse, and it must not run parent reset hooks, because those
- * hooks belong to a successor reset. Forks and worktrees keep the active-parent refusal.
- */
 export function resolveActiveParentSessionCreate(
   params: {
     emitCommandHooks?: boolean;
