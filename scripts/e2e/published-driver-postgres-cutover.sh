@@ -126,16 +126,41 @@ driver_phase() {
   if [[ -f "$file" && ! -L "$file" && -r "$file" ]] && bytes=$(stat -c %s -- "$file") &&
     (( bytes > 0 && bytes <= 64 )) && IFS= read -r -n 64 name <"$file"; then
     case "$name" in
-      app-entry|driver-inputs|install-driver|installed-identity|postgres-fresh|fixture|seed-state|install-service|before-ready|gateway-before|before-build|seed-ack|seed-read|prepare-target|prepare|after-capture-build|after-capture-pid|after-capture-read|after-capture-ack|after-capture-reread|ack-pid|activate|rollback-ready|rollback-build|rollback-pid|rollback-read|rollback-workspace-read|ledger|recorded-run|restored-write|restored-reread|stop-service|assertions)
+      app-entry|driver-inputs|install-driver|installed-identity|postgres-fresh|fixture|seed-state|install-service|before-ready|gateway-before|before-build|seed-ack|seed-read|prepare-target|prepare|during-capture-read|after-capture-build|after-capture-pid|after-capture-read|after-capture-ack|after-capture-reread|ack-pid|activate|rollback-ready|rollback-build|rollback-pid|rollback-read|rollback-workspace-read|ledger|recorded-run|restored-write|restored-reread|stop-service|assertions)
         if cmp -s -- "$file" <(printf '%s\n' "$name"); then printf '%s' "$name"; return; fi ;;
     esac
   fi
   printf 'unknown'
 }
 
+driver_observations() {
+  python3 - "$work/$active_mode" "$work/$active_mode.cid" <<'PYOBS'
+import json, os, re, stat, sys
+from pathlib import Path
+root, cid = map(Path, sys.argv[1:])
+def regular(file):
+    try:
+        return stat.S_ISREG(os.lstat(file).st_mode)
+    except FileNotFoundError:
+        return False
+valid_id = False
+if regular(cid):
+    with cid.open("rb") as stream:
+        valid_id = re.fullmatch(rb"[0-9a-f]{64}\n?", stream.read(66)) is not None
+print(json.dumps({
+    "containerIdValid": valid_id,
+    "phaseFilePresent": regular(root / "phase.txt"),
+    "stateBeforePresent": regular(root / "state-before.json"),
+    "captureRpcOutputPresent": regular(root / "during-capture-read.stdout"),
+}))
+PYOBS
+}
+
 write_failure() {
-  jq -n --arg stage "$stage" --arg mode "$active_mode" --arg phase "$2" --argjson rc "$1" \
-    '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc}' >"$work/wrapper-failure.json" &&
+  local observations
+  observations=$(driver_observations 2>/dev/null) || observations='{"containerIdValid":null,"phaseFilePresent":null,"stateBeforePresent":null,"captureRpcOutputPresent":null}'
+  jq -n --arg stage "$stage" --arg mode "$active_mode" --arg phase "$2" --argjson rc "$1" --argjson observations "$observations" \
+    '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc,observations:$observations}' >"$work/wrapper-failure.json" &&
     mv -fT -- "$work/wrapper-failure.json" "$public/failure.json"
 }
 

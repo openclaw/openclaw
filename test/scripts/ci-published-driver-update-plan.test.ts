@@ -725,7 +725,11 @@ function runFakeCutover(
       "docker_e2e_build_or_reuse() { :; }",
       'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; cp "$PWD/builder.json" "$work/inputs/fixture.json"; case "$BAD_OUTPUT" in next.tgz|fixture.json) mv "$work/inputs/$BAD_OUTPUT" "$work/inputs/local-alias"; ln -s local-alias "$work/inputs/$BAD_OUTPUT";; esac; }',
       'docker_e2e_run_with_harness() { if [[ "$BAD_OUTPUT" == entry ]]; then while [[ "$1" != bash ]]; do shift; done; local cell="${3//\\/tmp\\/cutover-evidence/$raw}"; node() { return 33; }; (export -f node; bash -euc "$cell" "$4" "$5"); return; fi',
-      'if [[ "$BAD_OUTPUT" == detail-unavailable ]]; then driver_phase() { return 86; }; fi; printf "%s" "$MARKER" >"$raw/phase.txt"; echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
+      'if [[ "$BAD_OUTPUT" == detail-unavailable ]]; then driver_phase() { return 86; }; driver_observations() { return 86; }; fi',
+      'printf "%s" "$MARKER" >"$raw/phase.txt"',
+      'if [[ "$BAD_OUTPUT" == observations-* ]]; then printf "%064d" 1 >"$DOCKER_E2E_CONTAINER_CIDFILE"; printf "%s" "private-builder-note" >"$raw/state-before.json"; : >"$raw/during-capture-read.stdout"; fi',
+      'case "$BAD_OUTPUT" in observations-links|observations-directories) for file in "$DOCKER_E2E_CONTAINER_CIDFILE" "$raw/phase.txt" "$raw/state-before.json" "$raw/during-capture-read.stdout"; do mv "$file" "$file.saved"; if [[ "$BAD_OUTPUT" == observations-links ]]; then ln -s "$file.saved" "$file"; else mkdir "$file"; fi; done;; observations-invalid-id) printf "%s" "secret-canary" >"$DOCKER_E2E_CONTAINER_CIDFILE";; observations-oversize-id) printf "%066d" 1 >"$DOCKER_E2E_CONTAINER_CIDFILE";; esac',
+      'echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
     ].join("\n"),
   );
   const result = f.run(
@@ -804,6 +808,32 @@ it.each(["invalid-build", "unbound-build", "invalid-schema", "oversize-fixture"]
 );
 
 it.each([
+  ["observations-present", true, true],
+  ["observations-links", false, false],
+  ["observations-directories", false, false],
+  ["observations-invalid-id", false, true],
+  ["observations-oversize-id", false, true],
+] as const)(
+  "exports only boolean failure boundary observations: %s",
+  (fault, cidValid, filesPresent) => {
+    const { f, result } = runFakeCutover("during-capture-read\n", fault);
+    expect(result.status).toBe(37);
+    const receipt = f.read("evidence/public/failure.json");
+    expect(JSON.parse(receipt).observations).toEqual({
+      containerIdValid: cidValid,
+      phaseFilePresent: filesPresent,
+      stateBeforePresent: filesPresent,
+      captureRpcOutputPresent: filesPresent,
+    });
+    expect(receipt).not.toMatch(/secret-canary|private-builder-note|postgresql:\/\//u);
+    expect(JSON.parse(f.read("evidence/public/cleanup.json"))).toEqual({
+      exitCode: 37,
+      resourcesAbsent: true,
+    });
+  },
+);
+
+it.each([
   ["entry", "app-entry", 33],
   ["detail-unavailable", "unknown", 37],
 ] as const)(
@@ -816,6 +846,12 @@ it.each([
       mode: "reuse",
       phase,
       exitCode,
+      observations: {
+        containerIdValid: fault === "detail-unavailable" ? null : false,
+        phaseFilePresent: fault === "detail-unavailable" ? null : true,
+        stateBeforePresent: fault === "detail-unavailable" ? null : false,
+        captureRpcOutputPresent: fault === "detail-unavailable" ? null : false,
+      },
     });
     expect(JSON.parse(f.read("evidence/public/cleanup.json")).resourcesAbsent).toBe(true);
   },
@@ -827,6 +863,7 @@ it.each([
   ["driver-inputs\n", "driver-inputs"],
   ["installed-identity\n", "installed-identity"],
   ["postgres-fresh\n", "postgres-fresh"],
+  ["during-capture-read\n", "during-capture-read"],
   ["", "unknown"],
   ["prepare\nsecret-canary\n", "unknown"],
   ["postgresql://user:secret-canary@fixture/db\n", "unknown"],
@@ -840,6 +877,12 @@ it.each([
     mode: "reuse",
     phase,
     exitCode: 37,
+    observations: {
+      containerIdValid: false,
+      phaseFilePresent: true,
+      stateBeforePresent: false,
+      captureRpcOutputPresent: false,
+    },
   });
   const publicFiles = ["admission.json", "cleanup.json", "failure.json", "provenance.json"];
   expect(readdirSync(f.file("evidence/public")).toSorted()).toEqual([...publicFiles, "reuse"]);
