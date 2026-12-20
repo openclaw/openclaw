@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
+import {
+  distroboxTestEnv,
+  hostUserBusAddress,
+  setHostUserRuntime,
+} from "../test-utils/container-host-fs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { resolveContainerHostServiceBlock } from "./container-host.js";
 
@@ -68,7 +72,7 @@ describe("resolveContainerHostServiceBlock", () => {
     );
     expect(result?.hints).toEqual([
       "Create an executable wrapper in your home folder that enters the container with /usr/bin/distrobox-enter -n dev-box -- and runs the CLI's absolute path inside it. " +
-        "Follow the docs recipe, which hands the service's environment over in a private file so credentials stay off command lines.",
+        "Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines.",
       "Then run: openclaw gateway install --wrapper <wrapper>",
       "See https://docs.openclaw.ai/cli/gateway/service#install-inside-distrobox-or-toolbx",
     ]);
@@ -106,6 +110,16 @@ describe("resolveContainerHostServiceBlock", () => {
 
     expect(block(distroboxTestEnv)).toBe(undefined);
     expect(block(toolboxEnv)).toBe(undefined);
+  });
+
+  it("follows an explicit session bus to the host's manager even when the runtime folder is private", () => {
+    setHostUserRuntime("private");
+    const ownBus = `unix:path=${distroboxTestEnv.XDG_RUNTIME_DIR}/bus`;
+
+    expect(
+      block({ ...distroboxTestEnv, DBUS_SESSION_BUS_ADDRESS: hostUserBusAddress })?.message,
+    ).toMatch(/^Gateway install blocked: /u);
+    expect(block({ ...distroboxTestEnv, DBUS_SESSION_BUS_ADDRESS: ownBus })).toBe(undefined);
   });
 
   it("allows shells that carried container variables out to the host", () => {

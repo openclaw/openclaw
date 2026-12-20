@@ -22,18 +22,43 @@ function readToolboxName(): string | undefined {
   }
 }
 
-function sharesHostUserRuntime(env: NodeJS.ProcessEnv): boolean {
-  const runtimeDir = env.XDG_RUNTIME_DIR?.trim() || `/run/user/${process.geteuid?.()}`;
-  if (!runtimeDir.startsWith("/")) {
-    return false;
-  }
+function fileIdentity(file: string): string | undefined {
   try {
-    const inside = statSync(runtimeDir);
-    const host = statSync(`${HOST_ROOT}${runtimeDir}`);
-    return inside.dev === host.dev && inside.ino === host.ino;
+    const stat = statSync(file);
+    return `${stat.dev}:${stat.ino}`;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function sessionBusSockets(address = ""): string[] {
+  return address.split(";").flatMap((entry) => {
+    const socket = /^unix:(?:[^,]*,)*path=([^,]+)/.exec(entry.trim())?.[1];
+    if (!socket) {
+      return [];
+    }
+    try {
+      return [decodeURIComponent(socket)];
+    } catch {
+      return [socket];
+    }
+  });
+}
+
+function reachesHostUserManager(env: NodeJS.ProcessEnv): boolean {
+  const uid = process.geteuid?.();
+  const runtimeDir = env.XDG_RUNTIME_DIR?.trim() || `/run/user/${uid}`;
+  const managerSockets = (dir: string) =>
+    dir.startsWith("/") ? [`${dir}/bus`, `${dir}/systemd/private`] : [];
+  const hostRoutes = new Set(
+    [runtimeDir, `/run/user/${uid}`]
+      .flatMap(managerSockets)
+      .map((socket) => fileIdentity(`${HOST_ROOT}${socket}`))
+      .filter((identity) => identity !== undefined),
+  );
+  return [...sessionBusSockets(env.DBUS_SESSION_BUS_ADDRESS), ...managerSockets(runtimeDir)].some(
+    (route) => hostRoutes.has(fileIdentity(route) ?? ""),
+  );
 }
 
 function resolveContainerHost(env: NodeJS.ProcessEnv): ContainerHost | null {
@@ -47,7 +72,7 @@ function resolveContainerHost(env: NodeJS.ProcessEnv): ContainerHost | null {
     const name = readToolboxName();
     host = name ? { tool: "Toolbx", name, enter: [toolboxPath, "run", "--container", name] } : null;
   }
-  return host && sharesHostUserRuntime(env) ? host : null;
+  return host && reachesHostUserManager(env) ? host : null;
 }
 
 export function resolveContainerHostServiceBlock(params: {
@@ -71,7 +96,7 @@ export function resolveContainerHostServiceBlock(params: {
       "Install it with a wrapper that enters the container, or run the install on the host.",
     hints: [
       `Create an executable wrapper in your home folder that enters the container with ${host.enter.join(" ")} and runs the CLI's absolute path inside it. ` +
-        "Follow the docs recipe, which hands the service's environment over in a private file so credentials stay off command lines.",
+        "Follow the docs recipe, which hands the service's environment over on standard input so credentials stay off command lines.",
       params.service === "gateway"
         ? `Then run: ${formatCliCommand("openclaw gateway install --wrapper <wrapper>", env)}`
         : `Then run: OPENCLAW_WRAPPER=<wrapper> ${formatCliCommand("openclaw node install", env)}`,

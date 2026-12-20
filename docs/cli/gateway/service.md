@@ -350,15 +350,15 @@ openclaw gateway restart
 
 ### Install inside distrobox or Toolbx
 
-distrobox boxes created without `--init` and Toolbx containers share the host's systemd user manager, so install through a wrapper that enters the container. This wrapper passes the service's environment in a private file, keeping credentials off command lines:
+distrobox boxes created without `--init` and Toolbx containers share the host's systemd user manager, so install through a wrapper that enters the container. This wrapper passes the service's environment on standard input, keeping credentials off command lines:
 
 ```bash
 #!/bin/sh
-env_file=$(mktemp "$XDG_RUNTIME_DIR/openclaw-env.XXXXXX") || exit 1
-export -p > "$env_file"
 exec env -i HOME="$HOME" USER="$USER" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
   /usr/bin/distrobox-enter -n mybox -- \
-  sh -c '. "$1"; rm -f "$1"; shift; exec /usr/bin/openclaw "$@"' sh "$env_file" "$@"
+  sh -c 'eval "$(cat)"; exec /usr/bin/openclaw "$@"' sh "$@" <<EOF
+$(export -p)
+EOF
 ```
 
 Replace `/usr/bin/openclaw` with the CLI's in-container path. For Toolbx, launch with `/usr/bin/toolbox run --container mybox`.
