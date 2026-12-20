@@ -297,7 +297,7 @@ export async function sendPreparedChatQueueItem(
       const finishSending = beginChatSending(host, matchesSelection, scope);
       if (isVisible()) {
         if (!host.chatRunId) {
-          resetToolStream(host);
+          resetToolStream(host, { preserveResults: true });
           host.providerPolicyNotice = null;
         }
         setChatError(host, null);
@@ -427,7 +427,7 @@ export async function sendPreparedChatQueueItem(
               sessionKey: route,
               clearIndicators: ownsLocalRun,
               clearLocalRun: ownsLocalRun,
-              clearToolStream: ownsLocalRun,
+              clearToolStreamForRun: ownsLocalRun,
               publishRunStatus: false,
               armLocalTerminalReconcile:
                 !(
