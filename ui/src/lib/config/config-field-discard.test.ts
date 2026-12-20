@@ -81,6 +81,27 @@ describe("field-scoped config draft cancellation", () => {
     },
   );
 
+  it("keeps a newly added empty entry when cancelling another draft field", async () => {
+    vi.useFakeTimers();
+    const { runtimeConfig } = rejectedEdit();
+    try {
+      await runtimeConfig.ensureLoaded();
+      const field = ["talk", "providers", "unfinished", "voiceId"];
+      runtimeConfig.patchForm(field, "fixture-voice");
+      await runtimeConfig.flushFormChanges();
+      runtimeConfig.patchForm(["talk", "providers", "custom-1"], {});
+
+      await expect(runtimeConfig.discardFormValue(field)).resolves.toBe(true);
+
+      expect(runtimeConfig.state.configForm).toEqual({
+        count: 1,
+        talk: { providers: { "custom-1": {} } },
+      });
+    } finally {
+      runtimeConfig.dispose();
+    }
+  });
+
   it("waits for a pending acknowledgement and preserves its committed value", async () => {
     vi.useFakeTimers();
     const server = createDeferredSetServerMock();

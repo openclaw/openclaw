@@ -207,7 +207,7 @@ export function configFormForSubmit(state: RuntimeConfigState): Record<string, u
   const form = schema
     ? (coerceConfigFormValues(state.configForm, schema) as Record<string, unknown>)
     : state.configForm;
-  return pruneEmptyConfigForm(form, state.configFormOriginal);
+  return pruneEmptyConfigForm(form, state.configFormOriginal, state.configForm);
 }
 
 export type ConfigSubmittedDraft = {
@@ -599,7 +599,7 @@ export function discardConfigFormValue(state: RuntimeConfigState, path: Array<st
   } else {
     setPathValue(current, path, previous);
   }
-  current = pruneEmptyConfigForm(current, original);
+  current = pruneEmptyConfigForm(current, original, state.configForm);
   if (configContentConflicts(original, current, canonical, "form")) {
     state.configAutoSaveStatus = "conflict";
     state.lastError = "config changed since last load; re-run config.get and retry";

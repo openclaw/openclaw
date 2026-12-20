@@ -180,20 +180,43 @@ export function containsRedactedSentinel(value: unknown): boolean {
   const children = Array.isArray(value) ? value : isRecord(value) ? Object.values(value) : [];
   return value === REDACTED_SENTINEL || children.some(containsRedactedSentinel);
 }
-function pruneEmptyConfigValue(value: unknown, originalValue: unknown): unknown {
+function pruneEmptyConfigValue(
+  value: unknown,
+  originalValue: unknown,
+  beforeCleanup: unknown,
+): unknown {
   if (Array.isArray(value)) {
     const originalItems = Array.isArray(originalValue) ? originalValue : [];
-    return value.map((item, index) => pruneEmptyConfigValue(item, originalItems[index]));
+    const beforeItems = Array.isArray(beforeCleanup)
+      ? beforeCleanup.length === value.length
+        ? beforeCleanup
+        : value
+      : undefined;
+    return value.map((item, index) =>
+      pruneEmptyConfigValue(item, originalItems[index], beforeItems?.[index]),
+    );
   }
   if (!isRecord(value)) {
     return value;
   }
   const original = isRecord(originalValue) ? originalValue : null;
+  const before = isRecord(beforeCleanup) ? beforeCleanup : value;
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, item]) => {
       const existed = original !== null && Object.hasOwn(original, key);
-      const pruned = pruneEmptyConfigValue(item, existed ? original[key] : undefined);
-      if (!existed && isRecord(pruned) && Object.keys(pruned).length === 0) {
+      const beforeItem = Object.hasOwn(before, key) ? before[key] : item;
+      const pruned = pruneEmptyConfigValue(
+        item,
+        existed ? original[key] : undefined,
+        beforeCleanup === undefined ? undefined : beforeItem,
+      );
+      if (
+        !existed &&
+        isRecord(pruned) &&
+        Object.keys(pruned).length === 0 &&
+        (beforeCleanup === undefined ||
+          (isRecord(beforeItem) && Object.keys(beforeItem).length > 0))
+      ) {
         return [];
       }
       return [[key, pruned]];
@@ -204,11 +227,12 @@ function pruneEmptyConfigValue(value: unknown, originalValue: unknown): unknown 
 export function pruneEmptyConfigForm(
   form: Record<string, unknown>,
   original: Record<string, unknown> | null | undefined,
+  beforeCleanup?: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!original) {
     return form;
   }
-  const pruned = pruneEmptyConfigValue(form, original);
+  const pruned = pruneEmptyConfigValue(form, original, beforeCleanup);
   return isRecord(pruned) ? pruned : form;
 }
 
