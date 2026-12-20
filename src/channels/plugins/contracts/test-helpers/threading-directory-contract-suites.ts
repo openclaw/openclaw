@@ -43,8 +43,22 @@ function expectDirectoryEntryShape(entry: ChannelDirectoryEntry) {
   });
 }
 
+const requiredThreadingAdapters = new Set([
+  "discord",
+  "googlechat",
+  "line",
+  "matrix",
+  "mattermost",
+  "msteams",
+  "slack",
+  "telegram",
+  "x",
+  "zalo",
+  "zalouser",
+]);
+
 export function expectChannelThreadingReturnValuesNormalized(
-  plugin: Pick<ChannelPlugin, "capabilities" | "threading">,
+  plugin: Pick<ChannelPlugin, "id" | "capabilities" | "threading">,
 ) {
   const threading = plugin.threading;
   const operations = threading?.operations;
@@ -57,11 +71,14 @@ export function expectChannelThreadingReturnValuesNormalized(
     expect(threading?.discovery).toBeUndefined();
     expect(threading?.threadAddressing).toBeUndefined();
   }
+  if (requiredThreadingAdapters.has(plugin.id)) {
+    expect(threading, plugin.id).toBeDefined();
+  }
   if (!threading) {
     return;
   }
+  expectContractFields(threading, { threadAddressing: optional(oneOf("address", "message")) });
   if (reply) {
-    expect(["address", "message"]).toContain(threading.threadAddressing);
     expect(reply.resolveTarget).toBeTypeOf("function");
     expect(resolveThreadActions([reply.action], operations)).toEqual({ reply: reply.action });
   }
