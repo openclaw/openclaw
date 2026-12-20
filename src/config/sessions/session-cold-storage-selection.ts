@@ -598,7 +598,21 @@ function selectSessionColdCleanupSessions(
     let needsCleanup = Boolean(cold.hasCleanup);
     if (!needsCleanup) {
       const sessionId = cold.session_id;
-      const afterSeq = cursor?.sessionId === sessionId ? (cursor.afterSeq ?? -1) : -1;
+      const resume = cursor?.sessionId === sessionId ? cursor : undefined;
+      let afterSeq = resume?.afterSeq ?? -1;
+      const prefix = resume?.cleanPrefix;
+      if (
+        prefix &&
+        (!marks ||
+          prefix.sessionId !== sessionId ||
+          prefix.throughSeq !== afterSeq ||
+          prefix.archiveSha256 !== cold.archive_sha256 ||
+          prefix.archivedAt !== cold.archived_at ||
+          prefix.observedEpoch !== (cold.markEpoch ?? null) ||
+          prefix.maxSeq !== readSessionColdMaxSeq(database, sessionId))
+      ) {
+        afterSeq = -1;
+      }
       if (afterSeq === -1 && Boolean(cold.verifiedClean)) {
         continue;
       }
@@ -650,20 +664,26 @@ function selectSessionColdCleanupSessions(
       }
       remainingRows -= scannedRows;
       const scannedMaxSeq = cleanupCursor.afterSeq ?? -1;
-      if (
-        !postgres &&
-        afterSeq === -1 &&
-        !needsCleanup &&
-        (remainingRows > 0 || scannedMaxSeq === readSessionColdMaxSeq(database, sessionId))
-      ) {
+      if (!postgres && !needsCleanup && (afterSeq === -1 || prefix)) {
         if (marks) {
-          cleanupMarkVerdicts.push({
+          const maxSeq =
+            afterSeq !== -1 && prefix
+              ? prefix.maxSeq
+              : remainingRows > 0
+                ? scannedMaxSeq
+                : readSessionColdMaxSeq(database, sessionId);
+          const verdict = {
             sessionId,
             archiveSha256: cold.archive_sha256,
             archivedAt: cold.archived_at,
-            maxSeq: scannedMaxSeq,
+            maxSeq,
             observedEpoch: cold.markEpoch ?? null,
-          });
+          };
+          if (scannedMaxSeq === maxSeq) {
+            cleanupMarkVerdicts.push(verdict);
+          } else {
+            cleanupCursor.cleanPrefix = { ...verdict, throughSeq: scannedMaxSeq };
+          }
         } else {
           installCleanupMarks = true;
         }
