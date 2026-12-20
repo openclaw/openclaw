@@ -125,11 +125,197 @@ describe("splitMediaFromOutput", () => {
     expectOrderedMediaOutputCase(`MEDIA:${file}\n${secondLine}`, [file, secondTickPath]);
   });
 
+  it.each(["`", "``"])("keeps the next line's %s delimiter after a spaced filename", (marker) => {
+    const file = `/tmp/final ${marker}report image.png`;
+    const clip = "deliveries/clip.mp4";
+    const line = `${marker}MEDIA:${clip}${marker}`;
+    expectOrderedMediaOutputCase(`MEDIA:${file}\n${line}`, [file, clip]);
+    expectOrderedMediaOutputCase(`MEDIA:${file}\r\n  ${marker} MEDIA:${clip} ${marker}  `, [
+      file,
+      clip,
+    ]);
+    expectUnrecognizedMediaTextCase(`Use ${marker}example\n${line}`);
+    for (const example of [
+      `${line} and more`,
+      `MEDIA:${clip} ${marker}`,
+      `MEDIA:${clip} ${marker} more`,
+      `${marker}MEDIA:${clip}`,
+      `${marker}example\n**MEDIA:${clip}**\n${marker}`,
+      `Use ${marker}example\n**MEDIA:${clip}**\n${marker}`,
+    ]) {
+      expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, {
+        text: example,
+        mediaUrls: [file],
+      });
+    }
+  });
+
+  it.each(["`", "``"].flatMap((marker) => ["", " "].map((gap) => ({ marker, gap }))))(
+    "does not pair a filename with a later example ($marker, gap='$gap')",
+    ({ marker, gap }) => {
+      const file = `/tmp/final ${marker}${gap}report image.png`;
+      const clip = "deliveries/clip.mp4";
+      const first = `MEDIA:${file}\nMEDIA:${clip}\n`;
+      for (const prefix of ["Use ", "Use “", 'Use "', "Use:", "Use —", "Use «", "Use"]) {
+        const example = `${prefix}${marker}example\n**MEDIA:deliveries/example.mp4**\nend${marker}`;
+        expectParsedMediaOutputCase(first + example, { text: example, mediaUrls: [file, clip] });
+      }
+      expectOrderedMediaOutputCase(first + `${marker}MEDIA:deliveries/end.png${marker}`, [
+        file,
+        clip,
+        "deliveries/end.png",
+      ]);
+      for (const opener of [`Use ${marker}`, `Use “${marker}`, `Example${marker}`, marker]) {
+        const example = `${opener}\n**MEDIA:deliveries/example.mp4**\nend${marker}`;
+        expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, {
+          text: example,
+          mediaUrls: [file],
+        });
+        expectParsedMediaOutputCase(first + example, { text: example, mediaUrls: [file, clip] });
+      }
+      const other = `/tmp/other ${marker}${gap}draft image.png`;
+      expectOrderedMediaOutputCase(`MEDIA:${file}\nMEDIA:${other}`, [file, other]);
+      const closing = `MEDIA:${clip}\nend${marker}`;
+      expectParsedMediaOutputCase(`MEDIA:${file}\n${closing}`, {
+        text: closing,
+        mediaUrls: [file],
+      });
+    },
+  );
+
   it("keeps a multiline example that closes outside the spaced filename", () => {
     const example = "**MEDIA:deliveries/example.mp4**\nend`";
     const result = splitMediaFromOutput(`MEDIA:/tmp/final.v1 \`draft image.png\n${example}`);
     expect(result.mediaUrls).toEqual(["/tmp/final.v1 `draft image.png"]);
     expect(result.text).toBe(example);
+  });
+
+  it("keeps the end of a multiline example separate from later inline code", () => {
+    const file = "/tmp/final `report image.png";
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\nUse \`code\``, {
+      text: `${example}\nUse \`code\``,
+      mediaUrls: [file],
+    });
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\n\`MEDIA:deliveries/next.mp4\``, {
+      text: example,
+      mediaUrls: [file, "deliveries/next.mp4"],
+    });
+  });
+
+  it("resolves a literal filename and a code opener independently in one reply", () => {
+    const file = "/tmp/final `report image.png";
+    const other = "/tmp/next `file image.png";
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    const first = `Example\`\n${example}`;
+    const result = splitMediaFromOutput(`MEDIA:${file}\n${first}\n\nMEDIA:${other}\n${example}`);
+    expect(result.mediaUrls).toEqual([file, other]);
+    expect(result.text).toBe(`${first}\n\n${example}`);
+  });
+
+  it.each([1, 2, 5])("keeps a multiline example before %i code-wrapped attachments", (count) => {
+    const file = "/tmp/final `report image.png";
+    const example = "Use `example\n**MEDIA:deliveries/example.mp4**\nend`";
+    const files = Array.from({ length: count }, (_, i) => `deliveries/next${i}.mp4`);
+    const tail = files.map((url) => `\`MEDIA:${url}\``).join("\n");
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\n${tail}`, {
+      text: example,
+      mediaUrls: [file, ...files],
+    });
+  });
+
+  it("keeps a code example between two attachments with backticks in their names", () => {
+    const file = "/work/final `report image.png";
+    const other = "/work/next`file.png";
+    const example = "Use `example\n**MEDIA:/work/example.mp4**\nend`";
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}\nMEDIA:"${other}"`, {
+      text: example,
+      mediaUrls: [file, other],
+    });
+    const unterminated = `Use \`example\nMEDIA:"${other}"`;
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${unterminated}`, {
+      text: unterminated,
+      mediaUrls: [file],
+    });
+  });
+
+  it.each([
+    ["[sample](file:///tmp/demo.png)", "file:///tmp/demo.png"],
+    ["[sample](sandbox:/tmp/demo.png)", "file:///tmp/demo.png"],
+    ["![sample](https://example.com/demo.png)", "https://example.com/demo.png"],
+  ])("uses the same code boundaries for %s and MEDIA directives", (link, url) => {
+    const file = "/tmp/final `report image.png";
+    const first = `MEDIA:${file}\n`;
+    const example = `Use \`example\n${link}\nend\``;
+    const options = { extractMarkdownImages: true };
+    expectParsedMediaOutputCase(first + example, { text: example, mediaUrls: [file] }, options);
+    expectParsedMediaOutputCase(
+      `${first}${link}\nUse \`example\``,
+      { text: "Use `example`", mediaUrls: [file, url] },
+      options,
+    );
+    const caption = `Use \`example\nMEDIA: See ${link}\nend\``;
+    expectParsedMediaOutputCase(first + caption, { text: caption, mediaUrls: [file] }, options);
+  });
+
+  it.each([
+    ["`", "``"],
+    ["``", "`"],
+    ["`", "````"],
+  ])("keeps %s examples literal even with nested %s directives", (outer, inner) => {
+    const file = `/tmp/final ${outer}report image.png`;
+    const nested = `${inner}MEDIA:/tmp/example.mp4${inner}`;
+    const example = `Use ${outer}example\n${nested}\nend${outer}`;
+    expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, { text: example, mediaUrls: [file] });
+    expectParsedMediaOutputCase(
+      `MEDIA:${file}\n${example}\n${outer}MEDIA:deliveries/next.png${outer}`,
+      {
+        text: example,
+        mediaUrls: [file, "deliveries/next.png"],
+      },
+    );
+  });
+
+  it.each([" and \\`", "\n\\`", " and `", " and `word` then \\`"])(
+    "keeps a trailing %s from exposing a multiline example",
+    (suffix) => {
+      const file = "/tmp/final `report image.png";
+      for (const marker of ["**", "``"]) {
+        const example = `Use \`example\n${marker}MEDIA:deliveries/example.mp4${marker}\nend\`${suffix}`;
+        expectParsedMediaOutputCase(`MEDIA:${file}\n${example}`, {
+          text: example,
+          mediaUrls: [file],
+        });
+      }
+    },
+  );
+
+  it.each([1, 2, 3, 4])("checks %i backslashes before a disputed closing backtick", (count) => {
+    const file = "/tmp/final `report image.png";
+    const clip = "/tmp/clip.mp4";
+    const tail = "Use " + "\\".repeat(count) + "`";
+    const body = `MEDIA:${clip}\n${tail}`;
+    expectParsedMediaOutputCase(
+      `MEDIA:${file}\n${body}`,
+      count % 2 ? { text: tail, mediaUrls: [file, clip] } : { text: body, mediaUrls: [file] },
+    );
+    expectUnrecognizedMediaTextCase(`Use \`example\n${body}`);
+  });
+
+  it.each([
+    "Here is the next file.",
+    "Here is the next file.\nMore detail.",
+    "Here is the next file:",
+    "Output media:",
+    "Here is some MEDIA: for you",
+  ])("does not change attachments when the next one has a caption: %s", (caption) => {
+    const file = "/tmp/final `report image.png";
+    const example = "**MEDIA:deliveries/example.mp4**\nend`";
+    const input = `MEDIA:${file}\n${example}\n${caption}\n\`MEDIA:deliveries/next.png\``;
+    expectParsedMediaOutputCase(input, {
+      text: `${example}\n${caption}`,
+      mediaUrls: [file, "deliveries/next.png"],
+    });
   });
 
   it("tracks a local path that is also a suffix of a rejected URL", () => {

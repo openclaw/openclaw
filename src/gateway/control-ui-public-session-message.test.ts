@@ -47,3 +47,9 @@ it.each(["user", "assistant"])("still hides plain media paths within multiline %
   const content = "Use `example\nMEDIA:./private/hidden.pdf\nend`";
   expect(publicSessionMessageText({ role, content })).toBe("Use `example\nend`");
 });
+
+it("preserves a quoted multiline example after private attachments", () => {
+  const example = "Use “`example\n**MEDIA:deliveries/example.mp4**\nend`”";
+  const content = "MEDIA:/tmp/final `report image.png\nMEDIA:/tmp/clip.mp4\n" + example;
+  expect(publicSessionMessageText({ role: "assistant", content })).toBe(example);
+});
