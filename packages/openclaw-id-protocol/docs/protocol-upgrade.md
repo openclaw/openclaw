@@ -125,9 +125,19 @@ none ─► preparing ─► confirmed ─► switching ─► retiring ─► a
 - **preparing**: v2 keys and the setup binding are created beside the running v1 link. v1
   keeps serving. Cancel or restart discards the attempt.
 - **confirmed**: the owner signed in and confirmed the exact binding (`/v2/claws/confirm`).
-- **switching**: the Gateway durably records `{ successor, unlink, succession }` **before**
-  sending, then stops admitting v1 peers. After a restart in this state it re-sends the same
-  request, or reads the predecessor's `410` to learn the outcome. It never resumes v1 here.
+- **switching**: the Gateway durably records `{ successor, unlink, succession, request }`
+  **before** sending, then stops admitting v1 peers and stops publishing anything that changes
+  the v1 `binding_seq`. After a restart it asks Discovery about the predecessor:
+  - `410` with a succession naming this successor and digest: the switch committed; retire.
+  - `410` without it: refuse and stay closed with `upgrade.state = "failed"`.
+  - Predecessor live and the confirmed approval not yet expired (with a 60-second clock-skew
+    margin): re-send the identical request.
+  - Predecessor live and the approval expired (plus margin): the switch can never commit,
+    because Discovery refuses expired approvals and codes. Discard the attempt and resume v1,
+    which was never retired. The owner can start again.
+
+  Remote access stays closed until one of these resolves.
+
 - **retiring**: runs the v1 unlink's local effects without sending another unlink (Discovery
   already has it): close remote sessions, revoke tunnel device tokens, stop the v1 tunnel,
   clear the v1 owner devices, members, nodes and invites. Before clearing, save a
@@ -173,22 +183,27 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 
 ## Remote clients
 
+- **Loader hosting**: owners upgrade one at a time, so the loader chooses its build per
+  hostname. Discovery serves `GET /v2/hostnames/{hostname}/protocol` →
+  `{ "protocol": "v1" | "v2" }` (`404` for unknown or retired names, public, cacheable for 60
+  seconds), and the loader Worker serves the v1 or v2 assets on that origin accordingly. A v2
+  assembly is never served on an origin whose protocol is v1.
 - **Loader**: when a browser holds v1 state for an address now served by v2, or receives
   `410 unlinked` with a verified `succession`, it shows "This claw upgraded its security.
   Sign in to reconnect" and continues into v2 enrollment: an owner gets the approval or kit
-  path, a member gets "request access".
+  path, a member is told to ask the owner for a new invitation.
 - **Mac and iOS apps**: the same message when a pinned v1 claw returns a verified succession.
   Follow-up work; older app versions show the existing "unlinked" message.
 
 ## Delivery
 
-| PR  | Repository  | Scope                                                                   |
-| --- | ----------- | ----------------------------------------------------------------------- |
-| 1   | openclaw    | This design and `ClawSuccession` in the protocol package                |
-| 2   | discovery   | Handover in v2 setup, atomic switch, retry, `410` with succession       |
-| 3   | openclaw    | Gateway policy, upgrade states, retirement, snapshot, status, CLI, docs |
-| 4   | claw-loader | Upgraded-claw message and continuation into v2 enrollment               |
-| 5   | openclaw    | Control UI setup/upgrade dialog and reconnect screen                    |
+| PR  | Repository  | Scope                                                                              |
+| --- | ----------- | ---------------------------------------------------------------------------------- |
+| 1   | openclaw    | This design and `ClawSuccession` in the protocol package                           |
+| 2   | discovery   | Handover in v2 setup, atomic switch, retry, `410` with succession, protocol lookup |
+| 3   | openclaw    | Gateway policy, upgrade states, retirement, snapshot, status, CLI, docs            |
+| 4   | claw-loader | Upgraded-claw message and continuation into v2 enrollment                          |
+| 5   | openclaw    | Control UI setup/upgrade dialog and reconnect screen                               |
 
 PRs 2–4 build on PR 1. PR 5 builds on PR 3. Mac and iOS messaging follow.
 
