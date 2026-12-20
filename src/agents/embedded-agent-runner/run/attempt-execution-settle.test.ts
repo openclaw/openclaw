@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
@@ -597,7 +597,6 @@ describe("runEmbeddedAttemptSettledPhase", () => {
           "Current context",
           true,
         );
-        assert(kept);
         await source.appendCompactionAsync("Earlier image failure summarized", kept, 100);
         const current = await reopen();
         const expected = current.manager.buildSessionContext().messages;

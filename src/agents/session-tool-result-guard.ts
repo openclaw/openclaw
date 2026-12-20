@@ -435,6 +435,9 @@ export function installSessionToolResultGuard(
 
   sessionManager[sessionManagerCaptureCustomMessageWrite] = () => {
     const context = captureMessageContext();
+    if (!context.beforeMessageWriteHook) {
+      return undefined;
+    }
     return (message) => {
       const prepared = applyBeforeWriteHook(message, context)?.message;
       if (prepared && prepared.role !== "custom") {

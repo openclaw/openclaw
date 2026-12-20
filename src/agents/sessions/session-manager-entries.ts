@@ -56,7 +56,7 @@ export const sessionManagerCaptureCustomMessageWrite = Symbol(
 );
 
 export class SessionManagerEntries extends SessionManagerAppend {
-  [sessionManagerCaptureCustomMessageWrite]?: () => CustomMessageWriteFilter;
+  [sessionManagerCaptureCustomMessageWrite]?: () => CustomMessageWriteFilter | undefined;
 
   private createEntry<T extends { type: SessionEntry["type"] }>(data: T, timestamp = Date.now()) {
     return {
@@ -193,32 +193,22 @@ export class SessionManagerEntries extends SessionManagerAppend {
     display: boolean,
     details?: unknown,
     timestamp?: number,
-  ): Promise<string | undefined> {
-    const filter = this[sessionManagerCaptureCustomMessageWrite]?.();
-    return withSessionManagerAppend(this, async () => {
-      const entry = this.createCustomMessageEntry(
-        {
-          role: "custom",
-          customType,
-          content,
-          display,
-          details,
-          timestamp: timestamp ?? Date.now(),
-        },
-        filter,
-      );
-      if (!entry) {
-        return undefined;
-      }
-      await this.appendEntryAsync(entry, { invalidateSerializedPrefixCache: true });
-      return entry.id;
-    });
+  ): Promise<string> {
+    const entry = this.createCustomMessageEntry(
+      { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
+      this[sessionManagerCaptureCustomMessageWrite]?.(),
+    );
+    if (!entry) {
+      return "";
+    }
+    await this.appendEntryAsync(entry, { invalidateSerializedPrefixCache: true });
+    return entry.id;
   }
 
   async [sessionManagerAppendPromptContext](
     message: CustomMessage,
     prepare: PrepareModelPromptProjection,
-  ): Promise<string | undefined> {
+  ): Promise<string> {
     const filter = this[sessionManagerCaptureCustomMessageWrite]?.();
     return withSessionManagerAppend(this, async () => {
       const target = this.getSessionTarget();
@@ -227,7 +217,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
         actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
       const entry = this.createCustomMessageEntry(message, filter);
       if (!entry) {
-        return undefined;
+        return "";
       }
       await this.appendEntryAsync(
         entry,

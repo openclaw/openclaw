@@ -5,6 +5,7 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, describe, expect, it } from "vitest";
 import { convertToLlm } from "../../packages/agent-core/src/harness/messages.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
@@ -16,6 +17,7 @@ import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
 import { sessionManagerAppendPromptContext } from "./sessions/model-prompt-projection-append.js";
 import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
+import { withSessionManagerWrite } from "./sessions/session-manager-write-admission.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -82,18 +84,30 @@ describe("installSessionToolResultGuard", () => {
     expect(hookRan).toBe(false);
   });
 
-  it("preserves custom JSON serialization without write hooks", async () => {
+  it("captures custom JSON before queued writes without write hooks", async () => {
     const { sm } = setup();
+    const serialized = { content: "serialized", details: "saved" };
     const content = [
       {
         type: "text" as const,
         text: "original",
-        toJSON: () => ({ type: "text", text: "serialized" }),
+        toJSON: () => ({ type: "text", text: serialized.content }),
       },
     ];
-    await sm.appendCustomMessageEntryAsync("context", content, false, {
-      toJSON: () => ({ text: "saved" }),
-    });
+    const gate = createDeferred<void>();
+    const held = withSessionManagerWrite(sm, () => gate.promise);
+    try {
+      const append: Promise<string> = sm.appendCustomMessageEntryAsync("context", content, false, {
+        toJSON: () => ({ text: serialized.details }),
+      });
+      serialized.content = "changed";
+      serialized.details = "changed";
+      gate.resolve();
+      await Promise.all([held, append]);
+    } finally {
+      gate.resolve();
+      await held;
+    }
     expect(sm.buildSessionContext().messages).toEqual([
       expect.objectContaining({
         content: [{ type: "text", text: "serialized" }],
@@ -125,16 +139,13 @@ describe("installSessionToolResultGuard", () => {
               };
         },
       });
-      const blockedResult = append === "appendCustomMessageEntry" ? "" : undefined;
-      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBe(
-        blockedResult,
-      );
+      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBe("");
       expect(sm.getEntries()).toEqual([]);
       expect(sm.getLeafId()).toBeNull();
       const entryId = await sm[append]("context", "private", false, { text: "private" });
       expect(entryId).toBeTruthy();
       expect(sm.getEntries()[0]?.id).toBe(entryId);
-      expect(await sm[append]("context", "blocked", false)).toBe(blockedResult);
+      expect(await sm[append]("context", "blocked", false)).toBe("");
       expect(sm.getLeafId()).toBe(entryId);
       expect(sm.buildSessionContext().messages).toEqual([
         expect.objectContaining({
