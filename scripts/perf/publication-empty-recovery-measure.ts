@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
@@ -11,7 +11,7 @@ import { getHeapStatistics } from "node:v8";
 import type { Worker } from "node:worker_threads";
 import type { DB as StateDatabase } from "../../src/state/openclaw-state-db.generated.js";
 import type { OpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -257,8 +257,6 @@ try {
   const profile = values.allocations
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
-  const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
   assert.deepEqual(await readPending(), before);
   assert.equal(processed, publications * iterations);
   console.log(
@@ -281,7 +279,7 @@ try {
       mainThreadCpuUsPerOperation: (mainCpu.user + mainCpu.system) / iterations,
       processCpuUsPerOperation: (processCpu.user + processCpu.system) / iterations,
       mainThreadAllocatedBytesPerOperation: profile
-        ? allocated(profile.head) / iterations
+        ? sumSampledHeapBytes(profile.head) / iterations
         : undefined,
       loadBefore,
       loadAfter: loadavg(),

@@ -17,6 +17,7 @@ type CronScheduledToolProjection = Readonly<{
 }>;
 
 const scheduledToolProjections = new WeakMap<object, CronScheduledToolProjection>();
+const pinnedTargetArguments = Symbol("openclaw.pinnedExecTargetArguments");
 
 const EXEC_POLICY_PARAMETER_NAMES = new Set(["host", "security", "ask"]);
 const NODE_EXEC_PARAMETER_NAMES = new Set(["command", "workdir", "env", "timeoutSeconds", "node"]);
@@ -135,7 +136,7 @@ export function pinExecToolTarget(tool: AnyAgentTool, target: PinnedExecToolTarg
   const prepare = tool.prepareBeforeToolCallParams;
   const finalize = tool.finalizeBeforeToolCallParams;
   const getExecutionTimeoutMs = tool.getExecutionTimeoutMs;
-  return {
+  const pinned: AnyAgentTool = {
     ...tool,
     interruptible: target.host === "node" ? undefined : tool.interruptible,
     parameters: restrictExecToolParameters(tool.parameters, target.host, Boolean(pinnedNode)),
@@ -156,6 +157,19 @@ export function pinExecToolTarget(tool: AnyAgentTool, target: PinnedExecToolTarg
     execute: (toolCallId, args, signal, onUpdate) =>
       tool.execute(toolCallId, pinArgs(args), signal, onUpdate),
   };
+  Object.defineProperty(pinned, pinnedTargetArguments, {
+    value: pinArgs,
+    enumerable: true,
+    configurable: true,
+  });
+  return pinned;
+}
+
+export function readPinnedExecTargetArguments(tool: {
+  name: string;
+  [pinnedTargetArguments]?: (args: unknown) => Record<string, unknown>;
+}): ((args: unknown) => Record<string, unknown>) | undefined {
+  return tool[pinnedTargetArguments];
 }
 
 function pinExecToolArgs(

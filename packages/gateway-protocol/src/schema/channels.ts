@@ -278,6 +278,8 @@ const TalkCatalogProviderSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
   configured: Type.Boolean(),
+  local: Type.Optional(Type.Boolean()),
+  selectionId: Type.Optional(NonEmptyString),
   apiKeyRequired: Type.Optional(Type.Literal(true)),
   authRoute: Type.Optional(stringLiteralUnion(["api-key", "chatgpt-sign-in"])),
   aliases: Type.Optional(Type.Array(NonEmptyString)),
@@ -321,6 +323,8 @@ const TalkCatalogProviderGroupProperties = {
 const TalkCatalogProviderGroupSchema = closedObject(TalkCatalogProviderGroupProperties);
 
 const TalkCatalogTranscriptionGroupSchema = closedObject({
+  keyOwnerAgentId: Type.Optional(NonEmptyString),
+  mediaOwnerAgentId: Type.Optional(NonEmptyString),
   ...TalkCatalogProviderGroupProperties,
   source: Type.Optional(
     stringLiteralUnion([
@@ -390,6 +394,8 @@ const BrowserRealtimeWebRtcSdpSessionSchema = closedObject({
   transport: Type.Literal("webrtc"),
   voiceSessionId: NonEmptyString,
   clientSecret: NonEmptyString,
+  protocol: Type.Optional(NonEmptyString),
+  providerSessionId: Type.Optional(NonEmptyString),
   offerUrl: Type.Optional(Type.String()),
   offerHeaders: Type.Optional(Type.Record(Type.String(), Type.String())),
   model: Type.Optional(Type.String()),

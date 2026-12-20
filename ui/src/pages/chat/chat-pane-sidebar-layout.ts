@@ -183,6 +183,7 @@ export function createSidebarFullMessageLoader(
       result?.ok &&
       message &&
       !asOptionalRecord(message["__openclaw"])?.importedFrom &&
+      asOptionalRecord(message["__openclaw"])?.truncated !== true &&
       !(message.role === "assistant" && message.stopReason === "error")
     ) {
       if (scope.messages.size >= 16) {

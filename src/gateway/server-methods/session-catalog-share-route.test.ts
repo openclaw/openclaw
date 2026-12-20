@@ -4,6 +4,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { markPluginRegistryActive } from "../../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
@@ -192,4 +193,41 @@ it("resolves a cold route against this caller's read and write scopes", async ()
   expect(await resolve(["operator.sessions.write"], lookup)).toEqual([true, null]);
   expect(provider.list).not.toHaveBeenCalled();
   expect(provider.read).not.toHaveBeenCalled();
+});
+
+it("refuses share-route discovery as retryable until startup publishes catalogs", async () => {
+  hoisted.activeRegistry.sessionCatalogs = [];
+  const route = async (
+    startupPending: boolean,
+    params: { routeSegment: string } | { catalogId: string } = { routeSegment: "beam" },
+  ) => {
+    const respond = vi.fn<RespondFn>();
+    const unavailableGatewayMethods: ReadonlySet<string> = new Set(
+      startupPending ? STARTUP_UNAVAILABLE_GATEWAY_METHODS : [],
+    );
+    await sessionCatalogHandlers["sessions.catalog.route"]?.({
+      req: { type: "req", id: "catalog-route", method: "sessions.catalog.route" },
+      params,
+      respond,
+      client: null,
+      isWebchatConnect: () => false,
+      context: { unavailableGatewayMethods } as GatewayRequestContext,
+    });
+    return respond.mock.calls[0];
+  };
+  expect(await route(true)).toEqual([
+    false,
+    undefined,
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: expect.objectContaining({ method: "sessions.catalog.route" }),
+    }),
+  ]);
+  expect(await route(true, { catalogId: "pi" })).toEqual([true, null]);
+  expect(await route(false)).toEqual([true, null]);
+  hoisted.activeRegistry.sessionCatalogs = [
+    { provider: catalogProvider("beam", { shareRoute: { ...SHARE_ROUTE, routeSegment: "beam" } }) },
+  ];
+  expect(await route(true)).toEqual([true, null]);
 });

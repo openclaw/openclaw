@@ -45,6 +45,7 @@ it("resolves a node separately, refreshes authenticated activity, and invalidate
   const publisher = createTunnelPrincipalPublisher({
     authority: async () => authority,
     current: () => authority,
+    scheduledOwner: () => undefined,
     enabled: () => true,
     status: () => ({ state: "off" }),
     warn: () => {},

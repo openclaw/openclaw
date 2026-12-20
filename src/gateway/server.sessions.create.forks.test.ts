@@ -7,6 +7,10 @@ import {
   replaceDiscoveredContextTokenCache,
 } from "../agents/context-cache.js";
 import { resetContextWindowCacheForTest } from "../agents/context.test-support.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -19,6 +23,7 @@ import {
   isColdPluginRuntimeLoaded,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { retireSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import {
   forkableClaudeCliBackend,
@@ -870,6 +875,43 @@ test("sessions.create preserves write-scoped fresh selection but gates adopted r
     message: "missing scope: operator.admin",
   });
 
+  const profile = prepareCandidateModelProfile({
+    provider: "openai",
+    modelId: "gpt-test-a",
+    wireModelId: "gpt-test-a",
+    runtime: "openclaw",
+  });
+  const queueSelection = (pathForStore: string) => {
+    const queued: InternalFollowupRun = createQueueTestRun(
+      { prompt: "queued" },
+      {
+        sessionKey: existingKey,
+        sessionId: "sess-existing",
+        agentId: "main",
+        model: "gpt-test-a",
+        thinkLevel: "low",
+        config: getRuntimeConfig(),
+        hasSessionModelOverride: true,
+        modelOverrideSource: "user",
+      },
+    );
+    queued.run.preparedModelProfile = profile;
+    expect(
+      enqueueFollowupRun(existingKey, queued, { mode: "followup" }, "none", undefined, false, {
+        storePath: pathForStore,
+      }),
+    ).toBe(true);
+    const input = expectDefined(queued.controllerInput, "queued selection");
+    onTestFinished(async () => {
+      retireSessionControllerInput(input);
+      await input.settlement.promise;
+    });
+    return queued;
+  };
+  const foreign = queueSelection(path.join(path.dirname(storePath), "other", "sessions.json"));
+  const primary = queueSelection(storePath);
+  expect(primary.controllerInput?.mailbox).not.toBe(foreign.controllerInput?.mailbox);
+
   const admin = await directSessionReq<CreatedSession>(
     "sessions.create",
     { key: existingKey, model: "openai/gpt-test-b", thinkingLevel: "high", fastMode: true },
@@ -883,6 +925,10 @@ test("sessions.create preserves write-scoped fresh selection but gates adopted r
     fastMode: true,
   });
   expect(admin.payload?.entry?.contextWindow).toBeUndefined();
+  expect(primary.run).toMatchObject({ model: "gpt-test-b", thinkLevel: "high" });
+  expect(primary.run.preparedModelProfile).toBeUndefined();
+  expect(foreign.run).toMatchObject({ model: "gpt-test-a", thinkLevel: "low" });
+  expect(foreign.run.preparedModelProfile).toBe(profile);
   const stored = loadSessionEntry({ sessionKey: existingKey, storePath });
   expect(stored?.modelOverride).toBe("gpt-test-b");
   expect(stored?.contextWindow).toBeUndefined();

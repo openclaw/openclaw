@@ -16,6 +16,7 @@ import {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { renderAssistantFormatFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "../agents/subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -663,8 +664,7 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         );
       }
       const [held] = children;
-      const readHeld = createDeferred();
-      const releaseRead = createDeferred();
+      const readGate = createEnteredGate();
       let confirming = 0;
       let holding = true;
       confirmations.mockClear();
@@ -679,15 +679,14 @@ it("confirms a stopped child's kill without losing either of two overlapping con
       reads.mockImplementation(async (params) => {
         if (holding && confirming > 0 && params.childSessionKey === held!.sessionKey) {
           holding = false;
-          readHeld.resolve();
-          await releaseRead.promise;
+          await readGate.hold();
         }
         return await actualRead(params);
       });
       await client.request("sessions.abort", { key: parentSessionKey, clearQueued: true });
-      await readHeld.promise;
+      await readGate.entered;
       await sweepPastKillReconciliation();
-      releaseRead.resolve();
+      readGate.release();
       for (const child of children) {
         await waitForRunOrRemoval(
           child.runId,

@@ -3,9 +3,9 @@ import { createUniqueId, Show } from "solid-js";
 import { liveChecked } from "../../lib/reactive/live-checked.ts";
 import type { SettingsToggleControl } from "./settings-ui.types.ts";
 
-export type SwitchSize = "sm" | "md";
+type SwitchSize = "sm" | "md";
 
-export type SwitchProps = SettingsToggleControl & {
+type SwitchProps = SettingsToggleControl & {
   size?: SwitchSize;
   ariaLabel?: string;
   ariaDescription?: string;

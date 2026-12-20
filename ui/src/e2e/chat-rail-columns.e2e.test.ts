@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
-import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -74,7 +74,7 @@ function scenario(): ControlUiMockGatewayScenario {
       "desktop.observe",
       "environments.list",
       "environments.status",
-      "sessions.companion.state",
+      "sessions.create",
       "sessions.diff",
       "terminal.open",
     ],
@@ -105,11 +105,6 @@ function scenario(): ControlUiMockGatewayScenario {
         additions: 1,
         deletions: 0,
       },
-      "sessions.companion.ask": {
-        answer: "The mobile side chat stayed inside its panel.",
-        ts: Date.UTC(2026, 7, 16, 12, 0),
-      },
-      "sessions.companion.state": { exchanges: [] },
       "sessions.files.list": {
         files: fileRows.map(([kind, name, filePath]) => ({
           kind,
@@ -374,8 +369,6 @@ async function exerciseTabbedPanel(page: Page) {
   await openFromPlus(page, "Browser");
   await waitForSlot(page, "browser");
   await capturePanelThemes(page, "rails-tabs-browser");
-  await openFromPlus(page, "Side chat");
-  await waitForSlot(page, "companion");
   await openFromPlus(page, "Desktop");
   await waitForSlot(page, "desktop");
   const desktopObserve = await gateway.waitForRequest("desktop.observe");
@@ -386,7 +379,7 @@ async function exerciseTabbedPanel(page: Page) {
     await page.mouse.move(80, 80);
     await expect
       .poll(() => tabLabels(page))
-      .toEqual(["Files", "Review", "zsh", "Browser", "Side chat", "Desktop"]);
+      .toEqual(["Files", "Review", "zsh", "Browser", "Desktop"]);
     await expect.poll(() => narrowestRailTabLabel(page)).toBeGreaterThanOrEqual(24);
     await expect
       .poll(() =>
@@ -408,7 +401,7 @@ async function exerciseTabbedPanel(page: Page) {
           });
         }),
       )
-      .toEqual(Array.from({ length: 6 }, () => [16, 16, 15, 15, 0, 0]));
+      .toEqual(Array.from({ length: 5 }, () => [16, 16, 15, 15, 0, 0]));
     const filesTab = rail.locator(".tabstrip-tab").filter({ hasText: "Files" });
     const filesClose = rail.getByRole("button", { name: "Close Files", exact: true });
     const desktopClose = rail.getByRole("button", { name: "Close Desktop", exact: true });
@@ -549,7 +542,7 @@ async function exerciseTabbedPanel(page: Page) {
   await header.waitFor();
   await expect
     .poll(() => tabLabels(page))
-    .toEqual(["Files", "Review", "zsh", "Browser", "Side chat", "Desktop"]);
+    .toEqual(["Files", "Review", "zsh", "Browser", "Desktop"]);
   await expect.poll(() => panelSize(page, "width")).toBeCloseTo(resizedWidth, 0);
   expect(await activeTabLabel(page).textContent()).toContain("Files");
 
@@ -562,7 +555,7 @@ async function exerciseTabbedPanel(page: Page) {
   await page.keyboard.press("Control+Backquote");
   await expect.poll(async () => (await tabLabels(page)).includes("zsh")).toBe(false);
 
-  for (const label of ["Review", "Browser", "Side chat", "Desktop", "Files"]) {
+  for (const label of ["Review", "Browser", "Desktop", "Files"]) {
     await header.getByRole("button", { name: `Close ${label}`, exact: true }).click();
   }
   await expect.poll(() => header.isVisible()).toBe(false);
@@ -689,9 +682,9 @@ suite.define(() => {
         const gateway = await startChat(page, "light");
         await activateChatHeaderPanelAction(page, "Show session files");
         await openFromPlus(page, "Terminal");
-        await openFromPlus(page, "Side chat");
-        await rail.locator(".tabstrip-tab").filter({ hasText: "Side chat" }).click();
-        await expect.poll(async () => tabLabels(page)).toEqual(["Files", "zsh", "Side chat"]);
+        await openFromPlus(page, "Review");
+        await rail.locator(".tabstrip-tab").filter({ hasText: "Review" }).click();
+        await expect.poll(async () => tabLabels(page)).toEqual(["Files", "zsh", "Review"]);
         await expect.poll(() => narrowestRailTabLabel(page)).toBeGreaterThanOrEqual(24);
 
         const geometry = await sidePanelBody(page).evaluate((element) => {
@@ -702,15 +695,6 @@ suite.define(() => {
         expect(geometry.right).toBeLessThanOrEqual(geometry.viewport + 1);
         expect(geometry.width).toBeGreaterThan(300);
 
-        const companion = rail.locator("openclaw-chat-session-rail");
-        const companionGaps = await companion.locator(".chat-session-rail").evaluate((element) => {
-          const body = element.closest(".side-panel__panel")?.getBoundingClientRect();
-          const rect = element.getBoundingClientRect();
-          return { top: rect.top - (body?.top ?? 0), bottom: rect.bottom - (body?.bottom ?? 0) };
-        });
-        expect(companionGaps.top).toBeGreaterThanOrEqual(-1);
-        expect(companionGaps.bottom).toBeLessThanOrEqual(1);
-
         const mainComposer = page.getByRole("textbox", { name: "Chat composer", exact: true });
         expect(await mainComposer.isVisible()).toBe(true);
         await selectChatLayoutAction(page, "Minimize side panel");
@@ -719,85 +703,26 @@ suite.define(() => {
           true,
         );
         await selectChatLayoutAction(page, "Side panel");
-        const input = companion.getByRole("textbox", { name: "Ask in side chat" });
-        await input.fill("Can I use side chat here?");
-        await gateway.deferNext("sessions.companion.ask");
-        await companion.getByRole("button", { name: "Ask", exact: true }).click();
-        const request = await gateway.waitForRequest("sessions.companion.ask");
-        expect(request.params).toEqual({
-          agentId: "main",
-          askId: expect.any(String),
-          question: "Can I use side chat here?",
-          sessionKey,
-        });
         const host = page.locator(".chat-mobile-host");
-        const actions = page.locator(
-          ".agent-chat__header--mobile .chat-header-session-menu__trigger",
-        );
-        const actionMenu = actions.locator("xpath=ancestor::openclaw-chat-header-session-menu[1]");
-        const clear = actionMenu.getByRole("menuitem", { name: "Clear side chat", exact: true });
-        const pendingResets = (await gateway.getRequests("sessions.companion.reset")).length;
-        await host
-          .locator(".chat-mobile-host__header")
-          .getByRole("button", { name: "Close", exact: true })
-          .click();
-        await host.waitFor({ state: "hidden" });
-        await actions.click();
-        await clear.waitFor();
-        expect(await clear.isDisabled()).toBe(true);
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(pendingResets);
-        await page.keyboard.press("Escape");
-        await clear.waitFor({ state: "hidden" });
-        await gateway.resolveDeferred("sessions.companion.ask");
-        await openChatPanels(page, "mobile");
-        await companion
-          .getByText("The mobile side chat stayed inside its panel.", { exact: true })
-          .waitFor();
-        const resets = (await gateway.getRequests("sessions.companion.reset")).length;
-        await host
-          .locator(".chat-mobile-host__header")
-          .getByRole("button", { name: "Close", exact: true })
-          .click();
-        await host.waitFor({ state: "hidden" });
-        await actions.click();
-        await clear.waitFor();
-        await expect.poll(() => clear.isEnabled()).toBe(true);
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(resets);
-        await captureRichPanel(page, "rails-side-chat-mobile-light");
-        await page.keyboard.press("Escape");
-        await clear.waitFor({ state: "hidden" });
-        await openChatPanels(page, "mobile");
-        await companion.waitFor();
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(resets);
-        await companion
-          .getByText("The mobile side chat stayed inside its panel.", { exact: true })
-          .waitFor();
         expect((await host.boundingBox())!.width).toBeCloseTo(390, 0);
         await captureRichPanel(page, "rails-tabs-mobile-light");
-        await host
-          .locator(".chat-mobile-host__header")
-          .getByRole("button", { name: "Close", exact: true })
-          .click();
-        await host.waitFor({ state: "hidden" });
-        await actions.click();
-        await expect.poll(() => clear.isEnabled()).toBe(true);
-        await clear.click();
-        const reset = await gateway.waitForRequest("sessions.companion.reset", { after: resets });
-        expect(reset.params).toEqual({ sessionKey, agentId: "main" });
-        expect(await gateway.getRequests("sessions.companion.reset")).toHaveLength(resets + 1);
-        await clear.waitFor({ state: "hidden" });
-        await openChatPanels(page, "mobile");
-        await companion
-          .getByText("Answers come from this session’s conversation and its project files.", {
-            exact: true,
-          })
-          .waitFor();
-        expect(await companion.locator(".chat-session-rail__exchange").count()).toBe(0);
-        expect(await input.inputValue()).toBe("");
-        expect(await input.isEditable()).toBe(true);
-        expect(await companion.getByRole("button", { name: "Ask", exact: true }).isDisabled()).toBe(
-          true,
-        );
+        await openFromPlus(page, "Side chat");
+        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+          parentSessionKey: sessionKey,
+          fork: true,
+          surface: "side-chat",
+        });
+        await expect.poll(() => page.locator(".chat-mobile-host:visible").count()).toBe(0);
+        await expect.poll(() => mainComposer.count()).toBe(1);
+        await mainComposer.fill("Can I use side chat here?");
+        await mainComposer.press("Enter");
+        const send = await gateway.waitForRequest("chat.send");
+        expect(send.params).toMatchObject({
+          message: "Can I use side chat here?",
+          sessionKey: expect.any(String),
+        });
+        expect(send.params).not.toMatchObject({ sessionKey });
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       },
       { viewport: { height: 844, width: 390 } },
     );

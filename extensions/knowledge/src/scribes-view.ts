@@ -209,9 +209,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui),
-    selected && !selected.plugin
-      ? Promise.resolve({})
-      : detectSources(host, agentId).catch(() => ({})),
+    detectSources(host, agentId, selected).catch(() => ({})),
   ]);
   let snapshots = loaded;
   if (host.connection.canAdmin) {
@@ -278,18 +276,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
     start: async (setup, text) => {
-      if (snapshot.scribe.requiredTools) {
-        const { missing } = await ui.base.invoke("scribe_preflight", {
-          agent: agentId,
-          scribe: snapshot.scribe.id,
-        });
-        if (missing.length) {
-          throw new ScribeActionError(
-            t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
-          );
-        }
-      }
-      await startScribe(host, snapshot, agentId, setup, text, attempt);
+      await startScribe(host, ui.base, snapshot, agentId, setup, text, attempt);
       ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));
       openScribe(ui, snapshot.scribe.id);
     },

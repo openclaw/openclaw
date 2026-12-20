@@ -16,6 +16,7 @@ type UserChatMessageContentBlock = {
   url?: string;
   fileName?: string;
   source?: unknown;
+  nativeAudio?: true;
   attachment?: {
     url: string;
     kind: Extract<MediaKind, "audio" | "video" | "document">;
@@ -106,6 +107,7 @@ export function buildLocalUserMessage(
         hasVideoMediaFileExtension(attachment.fileName ?? ""));
     content.push({
       type: "attachment",
+      ...(attachment.recordedAudio ? { nativeAudio: true as const } : {}),
       attachment: {
         url: previewUrl,
         kind: attachment.mimeType.startsWith("audio/") ? "audio" : isVideo ? "video" : "document",

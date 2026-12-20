@@ -210,6 +210,30 @@ describe("model fallback transcript dividers", () => {
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
 
+    const prompt = (message: object, tokens: number) => ({
+      ...message,
+      usage: { contextUsage: { state: "available", promptTokens: tokens } },
+    });
+
+    it("keeps a handoff before its prompt when a later fallback supplies the reason", () => {
+      const items = buildItems({
+        messages: [
+          userTurn(1000),
+          reply("b", 2000, { previousModel: "fixture/a", omitted: 12 }),
+          fallback(3000, "fixture/a", "fixture/b"),
+        ],
+      });
+      expect(items).toMatchObject([
+        {
+          kind: "notice",
+          label: "Context handoff fixture/a → fixture/b",
+          description: "Reason: empty response",
+        },
+        { kind: "group", role: "user" },
+        { kind: "group", role: "assistant" },
+      ]);
+    });
+
     it("marks a cold return of the same model once, without a model change", () => {
       const items = transitions([
         reply("a", 1000),
@@ -225,15 +249,124 @@ describe("model fallback transcript dividers", () => {
           kind: "notice",
           key: expect.stringContaining("notice:context-handoff:"),
           icon: "arrowLeftRight",
-          label: "Earlier messages omitted: 20 · Full history still saved",
+          label: "Idle compacted",
         }),
       ]);
       expect(items[0]).not.toHaveProperty("modelChange");
     });
 
+    it("shows the recorded prompt size before a cold return with a notice in between", () => {
+      const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+      const idle = { omitted: 221, idle: true, promptTokensBefore: 271_090 };
+      const items = transitions([
+        prompt(reply("a", 1000), 271_090),
+        { ...notice, timestamp: 1500, openclawDeliveryMirror: undefined, usage: zero },
+        userTurn(2000),
+        prompt(reply("a", 3000, idle), 77_938),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({ label: "Idle compacted · 271.1k → 77.9k tokens" }),
+      ]);
+    });
+
+    it("shows no sizes for a cold return recorded without them", () => {
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        userTurn(2000),
+        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+      ]);
+      expect(items).toEqual([expect.objectContaining({ label: "Idle compacted" })]);
+    });
+
+    it("shows the prompt shrinking across a handoff inline and on hover", () => {
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        switchTo("b", "a", 2000),
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
+        userTurn(4000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+      expect(items[0]).not.toHaveProperty("handoffDetail");
+    });
+
+    it("labels the running turn's switch from its live handoff until a reply records it", () => {
+      const live = {
+        runId: "run-live",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 12,
+        sentAt: 2500,
+      };
+      const build = (messages: unknown[], runId: string | null) =>
+        buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
+          item.kind === "notice" || item.kind === "divider" ? [item] : [],
+        );
+      const running = [prompt(reply("a", 1000), 182_400), switchTo("b", "a", 2000)];
+      expect(build(running, "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      expect(build(running, "run-other")).toEqual([
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
+      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      const saved = [
+        ...running,
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
+      ];
+      expect(build(saved, null)).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+    });
+
+    it("compares the prompt sizes without implying a share when the prompt grows", () => {
+      // A bounded view after a short chat plus a long new request can be larger than before.
+      const items = transitions([
+        prompt(reply("a", 1000), 20_000),
+        switchTo("b", "a", 2000),
+        prompt(
+          reply("b", 3000, { previousModel: "fixture/a", omitted: 2, promptTokensBefore: 20_000 }),
+          30_000,
+        ),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          handoffMetric: "20k → 30k tokens",
+        }),
+      ]);
+    });
+
     it("labels the change into the model whose request was served a recorded view", () => {
-      const detail = (omitted: number) =>
-        `Earlier messages omitted: ${omitted} · Full history still saved`;
+      const detail = (_omitted: number) => "Context handoff done";
       const handoff = (from: string, to: string, omitted: number, extra = {}) =>
         expect.objectContaining({
           ...extra,
@@ -287,6 +420,8 @@ describe("model fallback transcript dividers", () => {
         handoff("c", "d", 4),
         handoff("d", "c", 5),
       ]);
+      // Without prompt sizes on both sides there is no inline size.
+      expect(items.some((item) => "handoffMetric" in item)).toBe(false);
     });
   });
 

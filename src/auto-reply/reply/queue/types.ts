@@ -6,8 +6,13 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
-import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type {
+  GetReplyOptions,
+  GroupHistorySnapshot,
+  SourceReplyDeliveryMode,
+} from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
+import type { createReplyTurnRotationEvidence } from "../reply-turn-rotation.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -48,6 +53,9 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   line: string;
   senderIds: readonly string[];
+  snapshot?: (
+    readBody?: (entry: HistoryEntry) => string,
+  ) => GroupHistorySnapshot["entries"][number];
   editable?: {
     entry: HistoryEntry;
     format: (body: string, captionInQuote?: boolean) => string | undefined;
@@ -55,14 +63,17 @@ type QuietGroupRow = {
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender" | "retainQueuedRows"
+  "owner" | "key" | "includesSender" | "retainQueuedRows" | "capture"
 > & {
   own: QuietGroupRow[];
+  ownTruncated?: true;
   ownBlock?: string;
   replyTarget?: {
     entry: HistoryEntry;
+    retainedEntry?: HistoryEntry;
+    snapshot?: () => GroupHistorySnapshot["replyTarget"];
     original: string;
-    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
+    renderEdit: () => { quote: string; historyWithoutCaption?: string } | undefined;
   };
   active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
@@ -89,6 +100,7 @@ export type QueuedSteeringContext = SteeringInboundContext & {
 };
 
 export type InternalFollowupRun = FollowupRun & {
+  queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };

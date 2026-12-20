@@ -13,10 +13,7 @@ import { buttonByLabel, createWorkboardView, openCardMenu } from "./view.test-su
 const provisional = "subagent:workboard-default-card-1";
 const canonical = "agent:writer:existing";
 
-function renderDetails(
-  card: WorkboardCard,
-  overrides: Parameters<typeof createWorkboardView>[0] = {},
-) {
+function renderDetails(card: WorkboardCard, overrides: Parameters<typeof createWorkboardView>[0]) {
   const props = { canWrite: true, onOpenSession: vi.fn(), ...overrides };
   const view = createWorkboardView(props);
   const { state } = view;

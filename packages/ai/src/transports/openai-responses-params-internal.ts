@@ -3,6 +3,7 @@ import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-cat
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { preparedRequestSuffix } from "../provider-options.js";
+import { PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
   isOpenAIGpt6Model,
@@ -16,7 +17,6 @@ import { resolveOpenAIResponsesTextFormat } from "../providers/openai-response-f
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
-import { resolveOpenAIStrictToolSetting } from "../providers/openai-tool-schema.js";
 import { hasResponsesWebSearchTool } from "../providers/openai-web-search-tools.js";
 import { clampMaxTokensToModel } from "../providers/simple-options.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -137,6 +137,7 @@ function responsesInputOptions(
     !usesNativeOpenAICodexResponsesBackend(model) &&
     (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
   return {
+    providerInput: options?.[PROVIDER_MODEL_INPUT],
     includeSystemPrompt: !payloadPolicy.usesInstructionsField,
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
@@ -204,6 +205,14 @@ export function prepareCompactedInput(
     take,
     evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds),
   };
+}
+
+export function resolveResponsesMaxTokens(
+  model: Model,
+  options?: Pick<OpenAIResponsesOptions, "maxTokens">,
+) {
+  const limit = options?.maxTokens || model.maxTokens;
+  return limit ? clampMaxTokensToModel(model, Math.max(limit, 16)) : undefined;
 }
 
 export function buildOpenAIResponsesParams(
@@ -279,9 +288,9 @@ export function buildOpenAIResponsesParams(
     ...(instructions ? { instructions } : {}),
     ...(metadata ? { metadata } : {}),
   };
-  const effectiveMaxTokens = options?.maxTokens || model.maxTokens;
-  if (effectiveMaxTokens) {
-    params.max_output_tokens = clampMaxTokensToModel(model, Math.max(effectiveMaxTokens, 16));
+  const maxOutputTokens = resolveResponsesMaxTokens(model, options);
+  if (maxOutputTokens !== undefined) {
+    params.max_output_tokens = maxOutputTokens;
   }
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;
@@ -305,10 +314,8 @@ export function buildOpenAIResponsesParams(
   }
   if (context.tools) {
     const tools = context.tools;
-    const strict = resolveOpenAIStrictToolSetting(compat);
     const { projection, tools: converted } = prepareResponsesTools(
       tools,
-      strict,
       model,
       conversion.mutableInput,
     );

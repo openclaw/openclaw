@@ -122,6 +122,19 @@ it("still scopes an inherited Gateway cache without a real launcher channel", as
   });
 });
 
+it("drops an inherited Gateway cache if the scoped Windows path is too long during Node recovery", async () => {
+  const { stdout, stderr } = await evalModule(`
+    import { resolveOpenClawCompileCacheDirectory, resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(helperUrl.href)};
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const env = { NODE_COMPILE_CACHE: process.cwd().padEnd(190, "a") };
+    const directory = resolveOpenClawCompileCacheDirectory({ installRoot: process.cwd(), env, foregroundGateway: true });
+    const next = resolveOpenClawCompileCacheRespawnEnv({ directory, env, foregroundGateway: true, replacingRuntime: true });
+    process.stdout.write(JSON.stringify(next ?? env));
+  `);
+  expect(stderr).toContain("Windows cache path exceeds 200 characters");
+  expect(JSON.parse(stdout)).toEqual({ NODE_DISABLE_COMPILE_CACHE: "1" });
+});
+
 async function maintainCompileCache(directory: string) {
   await run(process.execPath, [modulePath, "--maintain", directory], { env: {} });
 }

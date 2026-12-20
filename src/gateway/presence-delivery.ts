@@ -21,6 +21,16 @@ export function createPresenceReset(
   return { reset: true, version, presence, keys: source.map(getSystemPresenceKey) };
 }
 
+export function createPresenceDeliverySnapshot(
+  keys: string[],
+  presence: SystemPresence[],
+  version: number,
+): PresenceDeliverySnapshot {
+  const rows = new Map<string, SystemPresence>();
+  keys.forEach((key, index) => rows.set(key, presence[index]!));
+  return { version, rows };
+}
+
 export type PresenceDelivery = {
   fragment: Buffer;
   snapshot: PresenceDeliverySnapshot;
@@ -95,10 +105,8 @@ export function preparePresenceDelivery(
   const { keys, audiences } = publication;
   let audience = audiences.get(presence);
   if (!audience) {
-    const rows = new Map<string, SystemPresence>();
-    keys.forEach((key, index) => rows.set(key, presence[index]!));
     audience = {
-      snapshot: { version, rows },
+      snapshot: createPresenceDeliverySnapshot(keys, presence, version),
       deltas: new WeakMap(),
     };
     audiences.set(presence, audience);

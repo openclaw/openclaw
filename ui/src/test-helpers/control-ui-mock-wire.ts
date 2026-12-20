@@ -1,4 +1,4 @@
-export type ControlUiMockRequestFrame = {
+type ControlUiMockRequestFrame = {
   id?: unknown;
   method?: unknown;
   params?: unknown;

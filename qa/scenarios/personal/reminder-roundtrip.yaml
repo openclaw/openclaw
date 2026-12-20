@@ -22,7 +22,7 @@ scenario:
     - Outbound reminder contains only the safe marker.
   docsRefs:
     - docs/automation/cron-jobs.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/cron-run-wait.ts
     - extensions/qa-lab/src/bus-state.ts

@@ -56,6 +56,7 @@ export type QaGatewayChildStateMutationContext = {
   runtimeEnv: NodeJS.ProcessEnv;
   stateDir: string;
   tempRoot: string;
+  runCli?: (args: readonly string[]) => Promise<string>;
 };
 
 export type QaGatewayChildListeningContext = {
@@ -131,6 +132,11 @@ export type QaGatewayChildParams = {
     lost: () => void;
   };
   rpcPassword?: string;
+  onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
+  onGatewayEvent?: Parameters<
+    typeof import("./gateway-rpc-client.js").startQaGatewayRpcClient
+  >[0]["onEvent"];
+  prepareState?: (context: QaGatewayChildStateMutationContext) => Promise<void>;
   runtimePreloads?: readonly string[];
 };
 
@@ -635,6 +641,22 @@ export async function prepareQaGatewayChild(
           }),
         );
       }
+      const preparedRuntimeEnv = env;
+      await params.prepareState?.({
+        configPath,
+        runtimeEnv: preparedRuntimeEnv,
+        stateDir,
+        tempRoot,
+        runCli: (args) =>
+          runQaGatewayCliCommand({
+            lifetime,
+            executablePath: nodeExecPath,
+            argsPrefix: cliArgsPrefix,
+            args,
+            cwd: gatewayCwd,
+            env: preparedRuntimeEnv,
+          }),
+      });
       lifetime.assertOpen();
       return { cfg, env, gatewayPort, baseUrl, wsUrl };
     },

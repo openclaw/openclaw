@@ -73,7 +73,7 @@ type AttachmentProps = {
   onOpenSidebar?: (content: SidebarContent) => void;
   onAssistantAttachmentLoaded?: () => void;
 };
-export type MessageAttachmentProps = AttachmentProps & {
+type MessageAttachmentProps = AttachmentProps & {
   item: AssistantAttachmentItem;
   presentation?: "inline" | "card" | "preview";
   gallery?: boolean;
@@ -179,15 +179,18 @@ function attachmentFileSearch(
   if (
     item.type !== "attachment_error" ||
     item.attachment.code !== "file-too-large" ||
-    !item.attachment.label.trim() ||
-    !options.sessionKey ||
+    !options.sessionKey?.trim() ||
     !options.onFindWorkspaceFile
   ) {
     return undefined;
   }
+  const name = item.attachment.label.trim();
+  if (!name || /^Attachment [1-9][0-9]*$/u.test(name)) {
+    return undefined;
+  }
   return () =>
     options.onFindWorkspaceFile?.({
-      name: item.attachment.label,
+      name,
       sessionKey: options.sessionKey,
       agentId: options.agentId,
     });
@@ -489,7 +492,9 @@ function AttachmentContent(
           prop:authToken={model().media?.authToken}
           prop:sizeBytes={model().media?.sizeBytes}
           prop:serverDurationMs={model().media?.durationMs}
-          prop:voiceNote={attachment().isVoiceNote === true}
+          prop:voiceNote={attachment().isVoiceNote === true || props.item.nativeAudio === true}
+          prop:recording={props.item.nativeAudio === true}
+          prop:caption={props.item.audioCaption}
           prop:onExpand={attachment().isVoiceNote ? undefined : model().openAttachmentSidebar}
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
         />

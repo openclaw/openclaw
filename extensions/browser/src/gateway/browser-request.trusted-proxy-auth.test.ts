@@ -24,7 +24,7 @@ const { stopBrowserControlService } = await import("../control-service.js");
 const { startBrowserControlServerFromConfig, stopBrowserControlServer } =
   await import("../server.js");
 const { getBridgeAuthForPort } = await import("../browser/bridge-auth-registry.js");
-const { captureRuntimeConfigAsyncReader, clearConfigCache, clearRuntimeConfigSnapshot } =
+const { captureRuntimeConfigAsyncReader, clearRuntimeConfigSnapshot } =
   await import("openclaw/plugin-sdk/runtime-config-snapshot");
 
 let root = "";
@@ -55,7 +55,6 @@ beforeEach(async () => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("VITEST", "0");
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   await captureRuntimeConfigAsyncReader()();
 });
@@ -64,7 +63,6 @@ afterEach(async () => {
   await stopBrowserControlService();
   await stopBrowserControlServer();
   vi.unstubAllEnvs();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   fs.rmSync(root, { recursive: true, force: true });
 });

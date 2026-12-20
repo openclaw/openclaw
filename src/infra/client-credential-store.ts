@@ -33,7 +33,6 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
 import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import {
@@ -63,9 +62,9 @@ const admittedFiles = resolveGlobalSingleton(
   () => new Map<string, { identity: string; version: number }>(),
   (files) => files.clear(),
 );
-class ClientCredentialBusyError extends Error {
-  constructor() {
-    super("Client credential owner is busy.");
+export class ClientCredentialBusyError extends Error {
+  constructor(message = "Client credential owner is busy.") {
+    super(message);
     this.name = "ClientCredentialBusyError";
   }
 }
@@ -115,7 +114,6 @@ export function hasClientCredentialStoreMigrationWork(
   }
   try {
     assertSqliteSchemaContains(database, "Client credentials", CLIENT_CREDENTIAL_SCHEMA_SQL);
-    assertSqliteIntegrity(database, "Client credentials");
   } catch {
     return true;
   }
@@ -346,7 +344,6 @@ function* openClientCredentialCustodySteps(
                 "Client credentials",
                 CLIENT_CREDENTIAL_SCHEMA_SQL,
               );
-              assertSqliteIntegrity(database, "Client credentials");
             }
             publishSqliteDatabaseAdmission(database, schemaAdmission, true);
           }

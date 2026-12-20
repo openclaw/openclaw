@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VitestBatchRunParams } from "../../scripts/lib/vitest-batch-runner.mts";
 import {
   listVitestRuntimeConsumerFiles,
+  prepareVitestControlUi,
   resolveVitestCliEntry,
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
@@ -17,6 +18,7 @@ import { createDeferred, withTestTimeout } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createInfraVitestConfig } from "../vitest/vitest.infra.config.ts";
 import { createToolingVitestConfig } from "../vitest/vitest.tooling.config.ts";
+import * as uiPathInventory from "../vitest/vitest.ui-paths.mjs";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 import { createControlledWorkerCompiler } from "./vitest-worker-artifacts.test-support.js";
 
@@ -1240,6 +1242,27 @@ describe("test-projects build admission", () => {
   const avatarTarget = "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts";
   const mockUiTarget = "ui/src/e2e/chat-code-block-fences.e2e.test.ts";
 
+  it("builds missing Control UI assets without rebuilding the prebuilt QA Gateway", async () => {
+    vi.stubEnv("OPENCLAW_E2E_USE_PREBUILT_DIST", "1");
+    commands.uiAssets.mockReturnValueOnce({ kind: "missing-index", indexPath: null });
+    await start(["ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts"]);
+    await expectPassed();
+    expect(preparationArgs()).toEqual([uiBuildArgs]);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(2);
+  });
+
+  it("prepares Doctor UI assets without resolving the real-Gateway catalog", async () => {
+    const inventory = vi.spyOn(uiPathInventory, "getUiE2eRealGatewayTestFiles");
+    expect(
+      await prepareVitestControlUi(
+        [{ includePatterns: ["test/doctor-guest-session-upgrade.e2e.test.ts"] }],
+        {},
+      ),
+    ).toBe(0);
+    expect(commands.uiAssets).toHaveBeenCalledOnce();
+    expect(inventory).not.toHaveBeenCalled();
+  });
+
   it.each([
     "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
     "test/doctor-guest-session-upgrade.e2e.test.ts",
@@ -1445,7 +1468,9 @@ describe("test-projects build admission", () => {
         env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "1" }),
       });
     }
-    expect(commands.uiAssets).toHaveBeenCalledTimes(build ? 1 : 0);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(
+      build || flag === "OPENCLAW_E2E_USE_PREBUILT_DIST" ? 1 : 0,
+    );
     expect(
       commands.prepare.mock.calls.some(([command]) => command.args[0] === "scripts/ui.js"),
     ).toBe(false);
@@ -1533,6 +1558,81 @@ describe("test-projects build admission", () => {
           expect(fs.existsSync(readerInclude)).toBe(false);
         }
       }
+    },
+  );
+
+  it.each(["direct", "projects"])(
+    "honors cancellation after cache preparation before the %s reader starts",
+    async (route) => {
+      const existingListeners = new Set(process.listeners("SIGTERM"));
+      const cacheOwner = await import("../../scripts/lib/vitest-cache-slots.mts");
+      const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
+      const selection = await import("../../scripts/lib/vitest-runtime-selection.mts");
+      const runtime = await import("../../scripts/lib/vitest-test-runtime.mts");
+      vi.spyOn(prerequisites, "prepareVitestRuntime").mockResolvedValue(0);
+      vi.spyOn(selection, "shouldPrepareVitestCoreWorkers").mockReturnValue(false);
+      const launch = vi.spyOn(runtime, "resolveVitestTestCommand").mockImplementation(() => {
+        throw new Error("Cancelled reader reached process launch");
+      });
+      vi.spyOn(cacheOwner, "createVitestCacheSlots").mockImplementation(() => async (spec, run) => {
+        await Promise.resolve();
+        const listeners = process
+          .listeners("SIGTERM")
+          .filter((listener) => !existingListeners.has(listener));
+        expect(listeners).toHaveLength(1);
+        listeners[0]!.call(process, "SIGTERM");
+        const result = await run(spec);
+        expect(result.groupJoined).toBe(true);
+        return result;
+      });
+      const exitBySignal = vi.fn(async () => {});
+      if (route === "direct") {
+        const entry = await vi.importActual<typeof import("../../scripts/run-vitest.mts")>(
+          "../../scripts/run-vitest.mts",
+        );
+        await entry.runVitest(exitBySignal, runConfig("tooling"), process.env);
+      } else {
+        const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+        await runTestProjects(exitBySignal, [configPath("tooling")]);
+      }
+      expect(commands.reader).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(exitBySignal).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+      expect(process.listeners("SIGTERM")).toEqual([...existingListeners]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["related", "bench"])(
+    "keeps %s on native Vite cache with scheduled transforms",
+    async (command) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-subcommand-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", command]);
+      await expectPassed();
+      expect(commands.reader).toHaveBeenCalledOnce();
+      const env = commands.reader.mock.calls[0]![0].env;
+      expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();
+      expect(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH).toContain(`${path.sep}slots${path.sep}`);
+    },
+  );
+
+  it.for([[], ["--experimental.recordDependencies=true"]])(
+    "keeps native cache clearing outside scheduler capture state: %j",
+    async (recordingArgs) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-cache-control-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", "--clearCache", ...recordingArgs]);
+      await terminal.promise;
+      expect(commands.reader).toHaveBeenCalledOnce();
+      expect(
+        commands.reader.mock.calls[0]![0].env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR,
+      ).toBeUndefined();
     },
   );
 

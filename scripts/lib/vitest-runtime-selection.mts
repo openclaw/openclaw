@@ -104,7 +104,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
   "src/plugins/update.test.ts",
-  "src/state/dreaming-startup-admission.test.ts",
+  "src/state/memory-startup-admission.test.ts",
   "src/status/status-text.test.ts",
   "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
@@ -166,7 +166,10 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
   "test/scripts/database-worker-compat.test.ts",
+  "test/scripts/deepseek-profile-defaults.test.ts",
   "test/scripts/eager-import-closure.test.ts",
+  "test/scripts/installed-profile-defaults.test.ts",
+  "test/scripts/lint-suppressions.test.ts",
   "test/scripts/personal-credential-writer-guard.test.ts",
   "test/scripts/pr-wrapper-source-closure.test.ts",
   "test/scripts/runtime-process-build-graph.test.ts",
@@ -269,7 +272,9 @@ export function shouldUseToolingOnlyVitestWorkers(
 ): boolean {
   const boundary = config === "test/vitest/vitest.boundary.config.ts";
   return (
-    (boundary || config === "test/vitest/vitest.tooling.config.ts") &&
+    (boundary ||
+      config === "test/vitest/vitest.tooling.config.ts" ||
+      config === "test/vitest/vitest.unit-fast-isolated.config.ts") &&
     areToolingOnlyVitestUnitFiles(
       selectedFiles(args, env, includePatterns, boundary ? boundaryTestFiles : []),
     )

@@ -62,6 +62,7 @@ export function installSessionActorMemoryEntry(
     delete next.operatorSources;
   }
   delete next.publicShare;
+  delete next.participantToolGrants;
   delete next.pendingShellCalls;
   if (previous && !sameWindow) {
     if (options.preserveVisibility && previous.visibility !== undefined) {

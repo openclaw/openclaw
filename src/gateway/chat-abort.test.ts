@@ -842,6 +842,29 @@ describe("abortChatRunById", () => {
   );
 });
 
+describe("stopped reply presentation", () => {
+  it("shows only text the run has not saved yet", async () => {
+    const now = new Date("2026-01-02T03:04:05.000Z");
+    const { runId, ops } = await createAbortRunFixture({ now });
+    const chatRunState = createChatRunState();
+    chatRunState.retireBuffer(runId, ["saved"]);
+    chatRunState.updateBuffer(runId, { itemId: "saved", text: "Saved." });
+    chatRunState.updateBuffer(runId, { itemId: "tail", text: "Tail." });
+    const result = abortChatRunById({ ...ops, chatRunState }, { diagnosticReason: "rpc", runId });
+
+    expect(result).toEqual({ aborted: true });
+    expect(firstBroadcastPayload(ops)).toMatchObject({
+      state: "aborted",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Saved.\n\nTail." }],
+        openclawDisplayContent: [{ type: "text", text: "Tail." }],
+        timestamp: now.getTime(),
+      },
+    });
+  });
+});
+
 describe("abortChatRunsForProvider", () => {
   it("uses updated provider metadata after model fallback", async () => {
     const runId = "run-1";

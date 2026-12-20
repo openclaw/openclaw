@@ -100,7 +100,7 @@ const refusalCauses = {
     nextStep: "Ask the session owner to invite you again.",
   },
   "github-not-linked": {
-    why: "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours.",
+    why: "Your Gateway profile has no linked GitHub account, so OpenClaw can’t verify that the PR is yours.",
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
@@ -123,6 +123,18 @@ const refusalCauses = {
   "automation-command-admin-only": {
     why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-host-command-admin-only": {
+    why: "Running, enabling, or changing a host command requires administrator access.",
+    nextStep: "Ask an administrator with operator.admin to perform this action.",
+  },
+  "automation-shared-owner-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
+    nextStep: "Select an available personal profile instead.",
+  },
+  "automation-shared-acceptance-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer.",
+    nextStep: "Ask that administrator to open this automation and accept the transfer.",
   },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
@@ -163,11 +175,22 @@ const refusalCauses = {
   },
   "creator-read-shared-audience": {
     why: "Other people can read this conversation, and your other sessions may be private to you.",
-    nextStep: "Ask me again in a Draft session, which only you can read.",
+    nextStep: "Ask again in a Draft session, which only you can read.",
   },
 } as const satisfies Record<string, { why: string; nextStep: string }>;
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
+
+const operatorRefusalPrefix = "OpenClaw did not ";
+const legacyOperatorRefusalPrefix = "I did not ";
+
+// Cron stores refusal text. Match the original full guidance where the wording changed.
+const legacyRefusalGuidance: Partial<Record<OperatorRefusalCause, string>> = {
+  "github-not-linked":
+    "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  "creator-read-shared-audience":
+    "Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
+};
 
 export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   const { why, nextStep } = refusalCauses[cause];
@@ -175,19 +198,54 @@ export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
 }
 
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
-  return `I did not ${action}. ${operatorRefusalGuidance(cause)}`;
+  return `${operatorRefusalPrefix}${action}. ${operatorRefusalGuidance(cause)}`;
 }
 
 export function readOperatorRefusalCause(
   error: string | undefined,
 ): OperatorRefusalCause | undefined {
   const text = error?.split(" | ")[0]?.trim();
-  return text?.startsWith("I did not ")
-    ? Object.keys(refusalCauses).find(
-        (cause): cause is OperatorRefusalCause =>
-          isOperatorRefusalCause(cause) && text.endsWith(`. ${operatorRefusalGuidance(cause)}`),
-      )
-    : undefined;
+  if (!text) {
+    return undefined;
+  }
+  const isLegacy = text.startsWith(legacyOperatorRefusalPrefix);
+  if (!isLegacy && !text.startsWith(operatorRefusalPrefix)) {
+    return undefined;
+  }
+  return Object.keys(refusalCauses).find((cause): cause is OperatorRefusalCause => {
+    if (!isOperatorRefusalCause(cause)) {
+      return false;
+    }
+    const guidance =
+      (isLegacy ? legacyRefusalGuidance[cause] : undefined) ?? operatorRefusalGuidance(cause);
+    return text.endsWith(`. ${guidance}`);
+  });
+}
+
+// Cron incident and streak hashes persisted the original wording. Keep their preimage without
+// changing the stored error or losing the action and any appended diagnostic detail.
+export function operatorRefusalHashInput(error: string | undefined): string | undefined {
+  const text = error?.trim();
+  if (!text?.startsWith(operatorRefusalPrefix)) {
+    return text;
+  }
+  const cause = readOperatorRefusalCause(text);
+  if (!cause) {
+    return text;
+  }
+  const legacyGuidance = legacyRefusalGuidance[cause];
+  if (!legacyGuidance) {
+    return legacyOperatorRefusalPrefix + text.slice(operatorRefusalPrefix.length);
+  }
+  const separator = text.indexOf(" | ");
+  const primary = separator < 0 ? text : text.slice(0, separator).trimEnd();
+  const guidanceStart = primary.length - operatorRefusalGuidance(cause).length;
+  return (
+    legacyOperatorRefusalPrefix +
+    primary.slice(operatorRefusalPrefix.length, guidanceStart) +
+    legacyGuidance +
+    text.slice(primary.length)
+  );
 }
 
 function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
@@ -226,6 +284,8 @@ export class OperatorRefusalError extends Error {
     this.name = "OperatorRefusalError";
   }
 }
+
+export class CronPermissionRefusal extends OperatorRefusalError {}
 
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {

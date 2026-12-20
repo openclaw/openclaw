@@ -492,6 +492,34 @@ struct GatewayErrorsTests {
         #expect(!problem(.gateway, command: nil).commandIsTheFix)
     }
 
+    @Test(arguments: [
+        ("_openclaw-gw._tcp|local.|studio", "studio.local", true),
+        ("_openclaw-gw._tcp|gw.example.com.|studio", "Studio.GW.example.com.", true),
+        ("_openclaw-gw._tcp|local.|studio", "gateway.example.com", false),
+        ("_openclaw-gw._tcp|gw.example.com.|studio", "gw.example.com.evil.test", false),
+    ])
+    func `discovered pin offers rotation only for a host in its discovery domain`(
+        storeKey: String, host: String, offersRotation: Bool)
+    {
+        let error = GatewayTLSValidationError(
+            failure: GatewayTLSValidationFailure(
+                kind: .pinMismatch,
+                host: host,
+                storeKey: storeKey,
+                expectedFingerprint: "old",
+                observedFingerprint: "new",
+                systemTrustOk: true),
+            context: "connect to gateway")
+
+        let problem = GatewayConnectionProblemMapper.map(error: error)
+
+        #expect(problem?.kind == .tlsPinMismatch)
+        #expect(problem?.canTrustRotatedCertificate == offersRotation)
+        #expect(problem?.tlsStoreKey == storeKey)
+        #expect(problem?.message.contains(
+            offersRotation ? "commonly caused by certificate rotation" : "could not verify") == true)
+    }
+
     @Test func `untrusted TLS mismatch cannot be recovered in app`() {
         let error = GatewayTLSValidationError(
             failure: GatewayTLSValidationFailure(

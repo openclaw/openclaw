@@ -1,6 +1,12 @@
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { supportsResponsesAudioInput } from "../provider-transcript-transform.js";
+import {
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+} from "../provider-types.js";
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
 import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
@@ -52,6 +58,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
   const stream = new AssistantMessageEventStream();
   const output = createResponsesAssistantOutput(model);
 
+  let requestContext: ProviderContext | undefined;
   void runResponsesStreamLifecycle({
     stream,
     model,
@@ -88,8 +95,12 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
         { formatJsonSseData: formatResponsesJsonSseData },
       );
     },
-    buildParams: (_requestModel, replayMode) => {
-      const messages = convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
+    buildParams: async (_requestModel, replayMode) => {
+      requestContext ??= supportsResponsesAudioInput(model.api, options?.[PROVIDER_MODEL_INPUT])
+        ? await resolveProviderContext(context, options)
+        : context;
+      const messages = convertResponsesMessages(model, requestContext, OPENAI_TOOL_CALL_PROVIDERS, {
+        providerInput: options?.[PROVIDER_MODEL_INPUT],
         replayResponsesItemIds: options?.replayResponsesItemIds ?? false,
         sessionId: options?.sessionId,
         mutableInput: Boolean(options?.onPayload),

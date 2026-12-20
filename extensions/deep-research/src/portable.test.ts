@@ -227,6 +227,12 @@ describe("portable research", () => {
     const { io, evidence, verdict } = fixture();
     const extra = (prefix: string, count: number) =>
       Array.from({ length: count }, (_, index) => `${prefix} ${index}`);
+    const detailedQuestion =
+      "open question: " +
+      "The sources do not show whether this is the current measurement or an older survey. ".repeat(
+        7,
+      ) +
+      "The current value remains unverified.";
     const responses = [
       { questions: extra("river question", 6) },
       {
@@ -234,7 +240,7 @@ describe("portable research", () => {
         gaps: [],
         queries: extra("follow-up", 6),
       },
-      { verdicts: [verdict], unanswered: extra("open question", 10) },
+      { verdicts: [verdict], unanswered: [detailedQuestion, ...extra("open question", 9)] },
     ];
     io.complete = vi.fn(async () => ({ text: JSON.stringify(responses.shift()) }));
     const result = await runPortableResearch(
@@ -247,6 +253,7 @@ describe("portable research", () => {
     );
     expect(vi.mocked(io.search).mock.calls.length).toBeLessThanOrEqual(4);
     expect(result.gaps.filter((gap) => gap.startsWith("open question"))).toHaveLength(8);
+    expect(result.gaps).toContain(detailedQuestion);
   });
   it("rejects an audit that repeats a verdict instead of trimming away its contradiction", async () => {
     const { io, evidence } = fixture();

@@ -53,7 +53,10 @@ describe("openclaw.chat concurrency", () => {
       ["s2", makeSession(secondHandle)],
     ]);
     const activeAtResponse: number[] = [];
-    const context = { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
+    const context = {
+      getRuntimeConfig: () => ({}),
+      systemAgentSessions: sessions,
+    } as unknown as GatewayRequestContext;
     const handleChat = (sessionId: string) => {
       const params = { sessionId, message: "yes" };
       return systemAgentHandlers["openclaw.chat"]!({

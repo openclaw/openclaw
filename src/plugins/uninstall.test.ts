@@ -10,8 +10,8 @@ import {
   resolvePluginNpmGenerationProjectDir,
   resolvePluginNpmGenerationProjectDirPrefix,
   resolvePluginNpmProjectDir,
+  resolvePluginInstallDir,
 } from "./install-paths.js";
-import { resolvePluginInstallDir } from "./install.js";
 import {
   cleanupTrackedTempDirsAsync,
   makeTrackedTempDirAsync,
@@ -62,52 +62,16 @@ async function uninstallPlugin(params: TestUninstallParams) {
   };
 }
 
-async function createInstalledNpmPluginFixture(params: { baseDir: string }): Promise<{
-  pluginId: string;
-  extensionsDir: string;
-  pluginDir: string;
-  config: OpenClawConfig;
-}> {
+async function createInstalledNpmPluginFixture(baseDir: string) {
   const pluginId = "my-plugin";
-  const extensionsDir = path.join(params.baseDir, "extensions");
+  const extensionsDir = path.join(baseDir, "extensions");
   const pluginDir = resolvePluginInstallDir(pluginId, extensionsDir);
-  await fs.mkdir(pluginDir, { recursive: true });
-  await fs.writeFile(path.join(pluginDir, "index.js"), "// plugin");
-
-  return {
-    pluginId,
-    extensionsDir,
-    pluginDir,
-    config: {
-      plugins: {
-        entries: {
-          [pluginId]: { enabled: true },
-        },
-        installs: {
-          [pluginId]: {
-            source: "npm",
-            spec: `${pluginId}@1.0.0`,
-            installPath: pluginDir,
-          },
-        },
-      },
-    },
-  };
+  await writePluginDir(pluginDir);
+  const config = createSingleNpmInstallConfig(pluginDir);
+  return { pluginDir, params: { config, pluginId, deleteFiles: true, extensionsDir } };
 }
 
 type UninstallResult = Awaited<ReturnType<typeof uninstallPlugin>>;
-
-async function runDeleteInstalledNpmPluginFixture(baseDir: string): Promise<UninstallResult> {
-  const { pluginId, extensionsDir, config } = await createInstalledNpmPluginFixture({
-    baseDir,
-  });
-  return uninstallPlugin({
-    config,
-    pluginId,
-    deleteFiles: true,
-    extensionsDir,
-  });
-}
 
 function expectSuccessfulUninstall(result: UninstallResult) {
   expect(result.ok).toBe(true);
@@ -150,14 +114,15 @@ function createNpmInstallRecord(pluginId = "my-plugin", installPath?: string): P
   };
 }
 
-function createGitInstallRecord(pluginId = "my-plugin", installPath?: string): PluginInstallRecord {
-  return {
+function createGitInstallConfig(installPath: string) {
+  const pluginId = "my-plugin";
+  return createInstalledPluginConfig(pluginId, {
     source: "git",
     spec: `git:https://github.com/acme/${pluginId}.git`,
     gitUrl: `https://github.com/acme/${pluginId}.git`,
     gitCommit: "abc123",
-    ...(installPath ? { installPath } : {}),
-  };
+    installPath,
+  });
 }
 
 function createMarketplaceInstallRecord(installPath: string): PluginInstallRecord {
@@ -218,13 +183,20 @@ function createPluginConfig(params: {
   };
 }
 
-function createSingleNpmInstallConfig(installPath: string): OpenClawConfig {
+function createInstalledPluginConfig(
+  pluginId: string,
+  record: PluginInstallRecord,
+  loadPaths?: string[],
+) {
   return createPluginConfig({
-    entries: createSinglePluginEntries(),
-    installs: {
-      "my-plugin": createNpmInstallRecord("my-plugin", installPath),
-    },
+    entries: createSinglePluginEntries(pluginId),
+    installs: { [pluginId]: record },
+    loadPaths,
   });
+}
+
+function createSingleNpmInstallConfig(installPath?: string, pluginId = "my-plugin") {
+  return createInstalledPluginConfig(pluginId, createNpmInstallRecord(pluginId, installPath));
 }
 
 function createKitchenSinkInstallConfig(
@@ -256,11 +228,9 @@ function planKitchenSinkUninstall(
   });
 }
 
-async function createPluginDirFixture(baseDir: string, pluginId = "my-plugin") {
-  const pluginDir = path.join(baseDir, pluginId);
+async function writePluginDir(pluginDir: string, content = "// plugin") {
   await fs.mkdir(pluginDir, { recursive: true });
-  await fs.writeFile(path.join(pluginDir, "index.js"), "// plugin");
-  return pluginDir;
+  await fs.writeFile(path.join(pluginDir, "index.js"), content);
 }
 
 async function writePackageJson(directory: string, manifest: Record<string, unknown>) {
@@ -371,23 +341,19 @@ describe("planPluginUninstall package ownership", () => {
 });
 
 describe("removePluginFromConfig", () => {
-  it.each([
-    {
-      name: "installs" as const,
-      action: "install" as const,
-      config: createPluginConfig({
-        installs: {
-          "my-plugin": createNpmInstallRecord(),
-          "other-plugin": createNpmInstallRecord("other-plugin"),
-        },
-      }),
-      remaining: { "other-plugin": createNpmInstallRecord("other-plugin") },
-    },
-  ])("removes plugin from $name", ({ name, config, remaining, action }) => {
+  it("removes plugin from installs", () => {
+    const config = createPluginConfig({
+      installs: {
+        "my-plugin": createNpmInstallRecord(),
+        "other-plugin": createNpmInstallRecord("other-plugin"),
+      },
+    });
     const { config: result, actions } = removePluginFromConfig(config, "my-plugin");
 
-    expect(result.plugins?.[name]).toEqual(remaining);
-    expect(actions[action]).toBe(true);
+    expect(result.plugins?.installs).toEqual({
+      "other-plugin": createNpmInstallRecord("other-plugin"),
+    });
+    expect(actions.install).toBe(true);
   });
 
   it.each([
@@ -679,14 +645,7 @@ describe("uninstallPlugin", () => {
 
   it("uninstalls own prototype-named plugin records", async () => {
     const result = await uninstallPlugin({
-      config: createPluginConfig({
-        entries: {
-          constructor: { enabled: true },
-        },
-        installs: {
-          constructor: createNpmInstallRecord("constructor"),
-        },
-      }),
+      config: createSingleNpmInstallConfig(undefined, "constructor"),
       pluginId: "constructor",
       deleteFiles: false,
     });
@@ -708,17 +667,7 @@ describe("uninstallPlugin", () => {
           "missing-entry-plugin": { enabled: true },
         },
       }),
-      expectedActions: {
-        entry: true,
-        install: false,
-        allowlist: false,
-        denylist: false,
-        loadPath: false,
-        memorySlot: false,
-        contextEngineSlot: false,
-        channelConfig: false,
-        directory: false,
-      },
+      expectedActions: { entry: true },
       expectedConfig: {},
     },
     {
@@ -733,17 +682,7 @@ describe("uninstallPlugin", () => {
           discord: { enabled: true },
         },
       }),
-      expectedActions: {
-        entry: false,
-        install: true,
-        allowlist: false,
-        denylist: false,
-        loadPath: false,
-        memorySlot: false,
-        contextEngineSlot: false,
-        channelConfig: true,
-        directory: false,
-      },
+      expectedActions: { install: true, channelConfig: true },
       expectedConfig: {
         plugins: {
           entries: {
@@ -767,17 +706,7 @@ describe("uninstallPlugin", () => {
         },
         loadPaths: ["/missing/openclaw/plugin", "/keep/this/plugin"],
       }),
-      expectedActions: {
-        entry: false,
-        install: true,
-        allowlist: false,
-        denylist: false,
-        loadPath: true,
-        memorySlot: false,
-        contextEngineSlot: false,
-        channelConfig: false,
-        directory: false,
-      },
+      expectedActions: { install: true, loadPath: true },
       expectedConfig: {
         plugins: {
           entries: {
@@ -801,15 +730,10 @@ describe("uninstallPlugin", () => {
         },
       }),
       expectedActions: {
-        entry: false,
-        install: false,
         allowlist: true,
         denylist: true,
-        loadPath: false,
         memorySlot: true,
         contextEngineSlot: true,
-        channelConfig: false,
-        directory: false,
       },
       expectedConfig: {
         plugins: {
@@ -828,7 +752,18 @@ describe("uninstallPlugin", () => {
       });
 
       const successfulResult = expectSuccessfulUninstall(result);
-      expect(successfulResult.actions).toEqual(expectedActions);
+      expect(successfulResult.actions).toEqual({
+        entry: false,
+        install: false,
+        allowlist: false,
+        denylist: false,
+        loadPath: false,
+        memorySlot: false,
+        contextEngineSlot: false,
+        channelConfig: false,
+        directory: false,
+        ...expectedActions,
+      });
       expect(successfulResult.config).toEqual(expectedConfig);
       expect(successfulResult.warnings).toStrictEqual([]);
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
@@ -836,15 +771,8 @@ describe("uninstallPlugin", () => {
   );
 
   it("removes entry settings and keeps an explicit disabled tombstone", async () => {
-    const config = createPluginConfig({
-      entries: createSinglePluginEntries(),
-      installs: {
-        "my-plugin": createNpmInstallRecord(),
-      },
-    });
-
     const result = await uninstallPlugin({
-      config,
+      config: createSingleNpmInstallConfig(),
       pluginId: "my-plugin",
       deleteFiles: false,
     });
@@ -859,11 +787,8 @@ describe("uninstallPlugin", () => {
   });
 
   it("plans directory removal without deleting before commit", async () => {
-    const { pluginId, extensionsDir, pluginDir, config } = await createInstalledNpmPluginFixture({
-      baseDir: tempDir,
-    });
-
-    const plan = planTestUninstall({ config, pluginId, deleteFiles: true, extensionsDir });
+    const { pluginDir, params } = await createInstalledNpmPluginFixture(tempDir);
+    const plan = planTestUninstall(params);
 
     expect(plan.ok).toBe(true);
     if (!plan.ok) {
@@ -1449,12 +1374,7 @@ describe("uninstallPlugin", () => {
     const pluginDir = path.join(npmRoot, "node_modules", "missing-plugin");
 
     const result = await uninstallPlugin({
-      config: createPluginConfig({
-        entries: createSinglePluginEntries("missing-plugin"),
-        installs: {
-          "missing-plugin": createNpmInstallRecord("missing-plugin", pluginDir),
-        },
-      }),
+      config: createSingleNpmInstallConfig(pluginDir, "missing-plugin"),
       pluginId: "missing-plugin",
       deleteFiles: true,
       extensionsDir: stateExtensionsDir,
@@ -1486,16 +1406,7 @@ describe("uninstallPlugin", () => {
     });
 
     const result = await uninstallPlugin({
-      config: createPluginConfig({
-        entries: createSinglePluginEntries("demo-plugin"),
-        installs: {
-          "demo-plugin": {
-            source: "npm",
-            spec: "demo-plugin@1.0.0",
-            installPath: pluginDir,
-          },
-        },
-      }),
+      config: createSingleNpmInstallConfig(pluginDir, "demo-plugin"),
       pluginId: "demo-plugin",
       deleteFiles: true,
       extensionsDir: stateExtensionsDir,
@@ -1510,103 +1421,70 @@ describe("uninstallPlugin", () => {
     await expectPathAccessState(pluginDir, "missing");
   });
 
-  it.each([
-    {
-      name: "preserves directory for linked plugins",
-      setup: async (baseDir: string) => {
-        const pluginDir = await createPluginDirFixture(baseDir);
-        return {
-          config: createPluginConfig({
-            entries: createSinglePluginEntries(),
-            installs: {
-              "my-plugin": createPathInstallRecord(pluginDir),
-            },
-            loadPaths: [pluginDir],
-          }),
-          deleteFiles: true,
-          accessPath: pluginDir,
-          expectedAccess: "exists" as const,
-          expectedActions: {
-            directory: false,
-            loadPath: true,
-          },
-        };
-      },
-    },
-    {
-      name: "deletes managed directory for copied path installs",
-      setup: async (baseDir: string) => {
-        const sourceDir = await createPluginDirFixture(path.join(baseDir, "source"));
-        const extensionsDir = path.join(baseDir, "extensions");
-        const installDir = resolvePluginInstallDir("my-plugin", extensionsDir);
-        await fs.mkdir(installDir, { recursive: true });
-        await fs.writeFile(path.join(installDir, "index.js"), "// copied plugin");
-        return {
-          config: createPluginConfig({
-            entries: createSinglePluginEntries(),
-            installs: {
-              "my-plugin": createPathInstallRecord(installDir, sourceDir),
-            },
-          }),
-          deleteFiles: true,
-          extensionsDir,
-          accessPath: installDir,
-          preservedPath: sourceDir,
-          expectedAccess: "missing" as const,
-          expectedActions: {
-            directory: true,
-          },
-        };
-      },
-    },
-    {
-      name: "does not delete directory when deleteFiles is false",
-      setup: async (baseDir: string) => {
-        const pluginDir = await createPluginDirFixture(baseDir);
-        return {
-          config: createSingleNpmInstallConfig(pluginDir),
-          deleteFiles: false,
-          accessPath: pluginDir,
-          expectedAccess: "exists" as const,
-          expectedActions: {
-            directory: false,
-          },
-        };
-      },
-    },
-    {
-      name: "succeeds even if directory does not exist",
-      setup: async () => ({
-        config: createSingleNpmInstallConfig("/nonexistent/path"),
-        deleteFiles: true,
-        expectedActions: {
-          directory: false,
-          warnings: [],
-        },
-      }),
-    },
-  ] as const)("$name", async ({ setup }) => {
-    const params = await setup(tempDir);
+  it("preserves directory for linked plugins", async () => {
+    const pluginDir = path.join(tempDir, "my-plugin");
+    await writePluginDir(pluginDir);
+    const record = createPathInstallRecord(pluginDir);
     const result = await uninstallPlugin({
-      config: params.config,
+      config: createInstalledPluginConfig("my-plugin", record, [pluginDir]),
       pluginId: "my-plugin",
-      deleteFiles: params.deleteFiles,
-      extensionsDir: "extensionsDir" in params ? params.extensionsDir : undefined,
+      deleteFiles: true,
+      extensionsDir: undefined,
     });
 
-    expectSuccessfulUninstallActions(result, params.expectedActions);
-    if ("accessPath" in params && "expectedAccess" in params) {
-      await expectPathAccessState(params.accessPath, params.expectedAccess);
-    }
-    if ("preservedPath" in params) {
-      await expectPathAccessState(params.preservedPath, "exists");
-    }
+    expectSuccessfulUninstallActions(result, { directory: false, loadPath: true });
+    await expectPathAccessState(pluginDir, "exists");
+  });
+
+  it("deletes managed directory for copied path installs", async () => {
+    const sourceDir = path.join(tempDir, "source", "my-plugin");
+    await writePluginDir(sourceDir);
+    const extensionsDir = path.join(tempDir, "extensions");
+    const installDir = resolvePluginInstallDir("my-plugin", extensionsDir);
+    await writePluginDir(installDir, "// copied plugin");
+    const record = createPathInstallRecord(installDir, sourceDir);
+    const result = await uninstallPlugin({
+      config: createInstalledPluginConfig("my-plugin", record),
+      pluginId: "my-plugin",
+      deleteFiles: true,
+      extensionsDir,
+    });
+
+    expectSuccessfulUninstallActions(result, { directory: true });
+    await expectPathAccessState(installDir, "missing");
+    await expectPathAccessState(sourceDir, "exists");
+  });
+
+  it("does not delete directory when deleteFiles is false", async () => {
+    const pluginDir = path.join(tempDir, "my-plugin");
+    await writePluginDir(pluginDir);
+    const result = await uninstallPlugin({
+      config: createSingleNpmInstallConfig(pluginDir),
+      pluginId: "my-plugin",
+      deleteFiles: false,
+      extensionsDir: undefined,
+    });
+
+    expectSuccessfulUninstallActions(result, { directory: false });
+    await expectPathAccessState(pluginDir, "exists");
+  });
+
+  it("succeeds even if directory does not exist", async () => {
+    const result = await uninstallPlugin({
+      config: createSingleNpmInstallConfig("/nonexistent/path"),
+      pluginId: "my-plugin",
+      deleteFiles: true,
+      extensionsDir: undefined,
+    });
+
+    expectSuccessfulUninstallActions(result, { directory: false, warnings: [] });
   });
 
   it("returns a warning when directory deletion fails unexpectedly", async () => {
     const unlinkSpy = vi.spyOn(fs, "unlink").mockRejectedValueOnce(new Error("permission denied"));
     try {
-      const result = await runDeleteInstalledNpmPluginFixture(tempDir);
+      const { params } = await createInstalledNpmPluginFixture(tempDir);
+      const result = await uninstallPlugin(params);
 
       const successfulResult = expectSuccessfulUninstallActions(result, {
         directory: false,
@@ -1640,8 +1518,7 @@ describe("uninstallPlugin", () => {
   ])("$name", async ({ installParts, currentParts, removed }) => {
     const installPath = path.join(tempDir, ...installParts);
     const extensionsDir = path.join(tempDir, ...currentParts);
-    await fs.mkdir(installPath, { recursive: true });
-    await fs.writeFile(path.join(installPath, "index.js"), "// plugin");
+    await writePluginDir(installPath);
 
     const result = await uninstallPlugin({
       config: createSingleNpmInstallConfig(installPath),
@@ -1654,10 +1531,53 @@ describe("uninstallPlugin", () => {
     await expectPathAccessState(installPath, removed ? "missing" : "exists");
   });
 
+  it("never deletes the extensions root directory when installPath points to extensionsDir", async () => {
+    const extensionsDir = path.join(tempDir, "extensions");
+    const siblingDir = path.join(extensionsDir, "other-plugin");
+    const siblingFile = path.join(siblingDir, "important.txt");
+    const symlinkToExtensions = path.join(tempDir, "extensions-link");
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.writeFile(siblingFile, "preserve me\n");
+    await fs.symlink(extensionsDir, symlinkToExtensions, "dir");
+
+    for (const badInstallPath of [
+      extensionsDir,
+      `${extensionsDir}${path.sep}.`,
+      symlinkToExtensions,
+    ]) {
+      const result = await uninstallPlugin({
+        config: createSingleNpmInstallConfig(badInstallPath),
+        pluginId: "my-plugin",
+        deleteFiles: true,
+        extensionsDir,
+      });
+
+      expectSuccessfulUninstallActions(result, { directory: false });
+      await expectPathAccessState(extensionsDir, "exists");
+      await expectPathAccessState(siblingFile, "exists");
+    }
+  });
+
+  it("keeps the shared root out of the recorded managed path fallback", () => {
+    const pluginId = "extensions";
+    const extensionsDir = path.join(tempDir, "extensions", "extensions");
+    const plan = planTestUninstall({
+      config: createPluginConfig({
+        installs: { [pluginId]: createNpmInstallRecord(pluginId, extensionsDir) },
+      }),
+      pluginId,
+      extensionsDir,
+    });
+
+    expect(plan).toMatchObject({
+      ok: true,
+      directoryRemoval: { target: path.join(extensionsDir, pluginId) },
+    });
+  });
+
   it("deletes managed ClawHub install directories", async () => {
     const installPath = resolvePluginInstallDir("clawpack-demo", stateExtensionsDir);
-    await fs.mkdir(installPath, { recursive: true });
-    await fs.writeFile(path.join(installPath, "index.js"), "// clawhub plugin");
+    await writePluginDir(installPath, "// clawhub plugin");
 
     const result = await uninstallPlugin({
       config: createPluginConfig({
@@ -1708,17 +1628,13 @@ describe("uninstallPlugin", () => {
     const installParent = path.join(stateDir, "git", "git-abc123");
     const installPath = path.join(installParent, "repo");
     const siblingPath = path.join(installParent, "keep.txt");
-    await fs.mkdir(installPath, { recursive: true });
-    await fs.writeFile(path.join(installPath, "index.js"), "// git plugin");
+    await writePluginDir(installPath, "// git plugin");
     if (keepSibling) {
       await fs.writeFile(siblingPath, "keep");
     }
 
     const result = await uninstallPlugin({
-      config: createPluginConfig({
-        entries: createSinglePluginEntries(),
-        installs: { "my-plugin": createGitInstallRecord("my-plugin", installPath) },
-      }),
+      config: createGitInstallConfig(installPath),
       pluginId: "my-plugin",
       deleteFiles: true,
       extensionsDir: stateExtensionsDir,
@@ -1737,17 +1653,11 @@ describe("uninstallPlugin", () => {
     const installPath = path.join(linkParentDir, "repo");
     const outsideDir = path.join(tempDir, "outside");
     await fs.mkdir(linkParentDir, { recursive: true });
-    await fs.mkdir(outsideDir, { recursive: true });
-    await fs.writeFile(path.join(outsideDir, "index.js"), "// keep me");
+    await writePluginDir(outsideDir, "// keep me");
     await fs.symlink(outsideDir, installPath, "dir");
 
     const result = await uninstallPlugin({
-      config: createPluginConfig({
-        entries: createSinglePluginEntries(),
-        installs: {
-          "my-plugin": createGitInstallRecord("my-plugin", installPath),
-        },
-      }),
+      config: createGitInstallConfig(installPath),
       pluginId: "my-plugin",
       deleteFiles: true,
       extensionsDir: stateExtensionsDir,

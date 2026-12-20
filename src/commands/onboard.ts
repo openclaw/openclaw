@@ -533,7 +533,7 @@ export async function setupWizardCommand(
     reject(
       [
         "Non-interactive setup requires explicit risk acknowledgement.",
-        "Read: https://docs.openclaw.ai/security",
+        "Read: https://docs.openclaw.ai/gateway/security",
         `Re-run with: ${formatCliCommand("openclaw onboard --non-interactive --accept-risk ...")}`,
       ].join("\n"),
     );
@@ -551,7 +551,7 @@ export async function setupWizardCommand(
         "Windows detected - OpenClaw runs great on WSL2!",
         "Native Windows might be trickier.",
         "Quick setup: wsl --install (one command, one reboot)",
-        "Guide: https://docs.openclaw.ai/windows",
+        "Guide: https://docs.openclaw.ai/platforms/windows",
       ].join("\n"),
     );
   }

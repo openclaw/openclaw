@@ -500,6 +500,13 @@ export function captureOwnedTranscriptWriteAssertion(
   );
 }
 
+export function captureOwnedTranscriptSenderAssertion(sessionKey: string) {
+  const target = ownedTranscriptWriteContext.getStore()?.sessionTarget;
+  return target?.sessionKey === sessionKey
+    ? captureOwnedTranscriptWriteAssertion(target)
+    : undefined;
+}
+
 export function withOwnedSessionTranscriptWriterFence<T extends SessionTranscriptWriteTarget>(
   scope: T,
 ): T {

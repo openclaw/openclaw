@@ -50,6 +50,7 @@ export function createQaGatewayChild() {
       }
       started = true;
       lifetime.repoRoot = params.repoRoot;
+      lifetime.onProcessSpawn = params.onProcessSpawn;
       return lifetime.run(() => startOwnedGatewayChild(params, lifetime));
     },
     stop: (opts?: QaGatewayStopOptions) => lifetime.stop(opts),
@@ -334,6 +335,7 @@ async function startOwnedGatewayChild(
       token: gatewayToken,
       password: params.rpcPassword,
       logs,
+      onEvent: params.onGatewayEvent,
     });
     await lifetime.rpcClient.request("config.get", {}, { timeoutMs: 30_000 });
     throwActiveChildFailure();

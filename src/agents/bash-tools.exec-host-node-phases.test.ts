@@ -302,13 +302,11 @@ function createDirectNodeRun(signal?: AbortSignal): DirectNodeRun {
       warnings: [],
       ...(signal ? { signal } : {}),
     },
+    invokeWaitMs: 35_000,
     target: {
       nodeId: "node-1",
       argv: ["tool", "--version"],
       env: undefined,
-      invokeDeadlineMs: 30_000,
-      invokeWaitMs: 35_000,
-      runTimeoutMs: 30_000,
       supportsSystemRunPrepare: true,
     },
   };
@@ -334,7 +332,11 @@ describe("direct node run", () => {
       callGatewayToolMock.mockResolvedValueOnce({ payload: { stdout: "partial" } });
     }
     const result = await dispatchNodeSystemRun(createDirectNodeRun());
-    expect(result.details).toMatchObject({ status: "failed", reason: "outcome-unknown" });
+    expect(result.details).toMatchObject({
+      status: "failed",
+      reason: "outcome-unknown",
+      nodeId: "node-1",
+    });
     expect(result.content).toEqual([
       expect.objectContaining({
         text: expect.stringContaining(

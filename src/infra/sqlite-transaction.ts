@@ -189,6 +189,7 @@ type SqliteTransactionDiagnostics = {
   transactionId: string;
   prepareCommitMs: number;
   nativeCommitMs: number;
+  lockHolderOperation?: string;
 };
 
 function execTimedTransactionStep(params: {
@@ -206,6 +207,7 @@ function execTimedTransactionStep(params: {
   const holderAtWaitStart = beginAdmission
     ? readSqliteTransactionWriter(params.db, startedAt)
     : undefined;
+  params.diagnostics.lockHolderOperation ??= holderAtWaitStart?.operation;
   let failure: { error: unknown } | undefined;
   let elapsedMs: number;
   try {
@@ -472,6 +474,15 @@ function settleSqliteTransactionSync<T>(
         0,
         elapsedMs - hostAdmissionWaitMs - databaseAdmissionWaitMs - commitMs,
       );
+      if (timing) {
+        const totals = timing.transactions;
+        totals.admissionWaitMs =
+          (totals.admissionWaitMs ?? 0) + hostAdmissionWaitMs + databaseAdmissionWaitMs;
+        totals.lockWaitMs = (totals.lockWaitMs ?? 0) + beginMs;
+        totals.commitMs = (totals.commitMs ?? 0) + commitMs;
+        totals.nativeCommitMs = (totals.nativeCommitMs ?? 0) + diagnostics.nativeCommitMs;
+        totals.lockHolderOperation ??= diagnostics.lockHolderOperation;
+      }
       if (!(elapsedMs < (options?.slowTransactionHoldMs ?? DEFAULT_SLOW_TRANSACTION_HOLD_MS))) {
         (options?.logger ?? transactionLog).warn("slow SQLite transaction hold", {
           async: false,

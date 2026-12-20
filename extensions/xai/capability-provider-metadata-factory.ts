@@ -110,7 +110,12 @@ const XAI_CLASSIC_VIDEO_GENERATION_MODE = {
   supportsAspectRatio: true,
   aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
 };
-const XAI_FIRST_FRAME_MODE = { enabled: true, supportsAspectRatio: false, aspectRatios: [] };
+const XAI_FIRST_FRAME_MODE = {
+  enabled: true,
+  supportsAspectRatio: false,
+  aspectRatios: [],
+  supportedImageRoles: ["first_frame"],
+};
 
 export function isXaiReferenceImageRole(role: string | undefined): boolean {
   return normalizeOptionalString(role)?.toLowerCase() === "reference_image";
@@ -167,6 +172,7 @@ export function createXaiVideoGenerationProviderMetadata(
         ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
         enabled: true,
         maxInputImages: 7,
+        supportedImageRoles: ["first_frame", "reference_image"],
       },
       videoToVideo: {
         enabled: true,
@@ -190,6 +196,11 @@ export function createXaiVideoGenerationProviderMetadata(
 
 export type XaiRealtimeTranscriptionEncoding = "pcm" | "mulaw" | "alaw";
 
+export const XAI_TRANSCRIPTION_ENCODINGS = {
+  g711_ulaw: "mulaw",
+  g711_alaw: "alaw",
+} as const satisfies Record<string, XaiRealtimeTranscriptionEncoding>;
+
 function normalizeRealtimeTranscriptionEncoding(
   value: unknown,
 ): XaiRealtimeTranscriptionEncoding | undefined {
@@ -197,10 +208,13 @@ function normalizeRealtimeTranscriptionEncoding(
   if (!normalized) {
     return undefined;
   }
-  if (normalized === "ulaw" || normalized === "g711_ulaw" || normalized === "g711-mulaw") {
+  if (normalized === "g711_ulaw" || normalized === "g711_alaw") {
+    return XAI_TRANSCRIPTION_ENCODINGS[normalized];
+  }
+  if (normalized === "ulaw" || normalized === "g711-mulaw") {
     return "mulaw";
   }
-  if (normalized === "g711_alaw" || normalized === "g711-alaw") {
+  if (normalized === "g711-alaw") {
     return "alaw";
   }
   if (normalized === "pcm" || normalized === "mulaw" || normalized === "alaw") {
@@ -228,6 +242,10 @@ export function normalizeXaiRealtimeTranscriptionProviderConfig(
     endpointingMs: parseFiniteNumber(xai.endpointingMs ?? xai.endpointing ?? xai.silenceDurationMs),
     language: normalizeOptionalString(xai.language),
   };
+}
+
+export function resolveXaiTranscriptionLocality(): false | undefined {
+  return normalizeOptionalString(process.env.XAI_BASE_URL) ? undefined : false;
 }
 
 export function createXaiRealtimeTranscriptionProviderMetadata(

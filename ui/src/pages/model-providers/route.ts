@@ -12,6 +12,7 @@ export type ModelProvidersRouteData = {
   agentId: string | null;
   selectionIntentRevision: number;
   connect?: boolean;
+  connectProfile?: string;
   firstRun?: boolean;
   provider?: string;
   pluginId?: string;
@@ -40,16 +41,21 @@ async function loadModelProvidersRouteData(
   const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;
   const selectionIntentRevision = selection.intentRevision;
-  const owner = {
+  const connectProfile = connect ? search.get("connectProfile") : null;
+  let agentId = selection.state.selectedId;
+  const owner = () => ({
     gateway,
     gatewaySnapshot,
     selectionIntentRevision,
-    connect,
+    connect:
+      connect &&
+      (connectProfile === null || (agentId !== null && search.get("connectAgent") === agentId)),
+    connectProfile: connectProfile ?? undefined,
     firstRun,
     provider,
     ...(pluginId ? { pluginId } : {}),
-  };
-  let agentId = selection.state.selectedId;
+    agentId,
+  });
   const { EMPTY_MODEL_PROVIDERS_DATA, startModelProvidersData } = await import("./load.ts");
   const client = gatewaySnapshot.phase === "connected" ? gatewaySnapshot.client : null;
   const isCurrent = () => {
@@ -75,19 +81,17 @@ async function loadModelProvidersRouteData(
         signal: AbortSignal.any([options.signal, controller.signal]),
       });
       return {
-        ...owner,
+        ...owner(),
         data: { ...EMPTY_MODEL_PROVIDERS_DATA, ...(await read.auth) },
         catalog: { promise: read.catalog, controller },
         client,
-        agentId,
       };
     }
   }
   return {
-    ...owner,
+    ...owner(),
     data: EMPTY_MODEL_PROVIDERS_DATA,
     client: null,
-    agentId,
   };
 }
 

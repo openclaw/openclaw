@@ -594,7 +594,7 @@ export function readModelProviderConfig(config: Record<string, unknown> | null):
   };
 }
 
-export type ProviderOption = { id: string; displayName: string };
+type ProviderOption = { id: string; displayName: string };
 
 export function buildUnconfiguredProviderOptions(
   capabilities: NonNullable<ModelAuthStatusResult["providerCapabilities"]>[number][] | undefined,

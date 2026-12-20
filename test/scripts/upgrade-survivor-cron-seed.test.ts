@@ -202,6 +202,12 @@ if (args[0] === "config") {
     try { jobs = db.prepare("SELECT job_json FROM cron_jobs ORDER BY rowid").all().map(row => JSON.parse(row.job_json)); }
     finally { db.close(); }
     assert.deepEqual(jobs.map((job) => job.id), ["cron-pre-cap", "cron-ownerless-cap", "cron-owner-session", "cron-encoded-account", "cron-agent-mismatch", "cron-paused-one-shot"]);
+    assert.equal(process.env.OPENCLAW_SKIP_CRON, "1");
+    for (const job of jobs.slice(0, 5)) {
+      assert.equal(job.enabled, true);
+      assert.equal(job.state.nextRunAtMs, job.schedule.anchorMs + 86_400_000);
+      assert.ok(job.state.nextRunAtMs > Date.now());
+    }
     assert.equal(jobs[5].enabled, false);
     assert.deepEqual(jobs[5].schedule, { kind: "at", at: "2026-07-02T10:00:00.000Z" });
     assert.equal(jobs.every((job) => job.scheduledToolPolicy === undefined), true);
@@ -276,6 +282,7 @@ repair_fixture_plugin_consent
         OPENCLAW_TEST_STATE_FUNCTION_B64: stateFunction.toString("base64"),
         OPENCLAW_UPGRADE_SURVIVOR_BASELINE: `openclaw@${baselineVersion}`,
         OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: scenario,
+        OPENCLAW_SKIP_CRON: "0",
         OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: mode,
         OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: path.join(root, "runtime"),
         OPENCLAW_UPGRADE_SURVIVOR_STATE_HOME_ROOT: accountHome,
