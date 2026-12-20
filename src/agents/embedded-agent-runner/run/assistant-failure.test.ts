@@ -1074,13 +1074,14 @@ describe("assistant failure fallback guards", () => {
       }>({ pluginId: "nvidia", artifactBasename: "index.js" });
       const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
       plugin.register?.(api);
+      let responseBody: Record<string, unknown> = body;
       const server = http.createServer((request, response) => {
         request.resume();
         response.writeHead(400, {
           "content-type": "application/problem+json",
           ...(simple ? { "retry-after": "1" } : {}),
         });
-        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
+        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...responseBody }));
       });
       try {
         const model = makeProviderModelFixture<"openai-completions">({
@@ -1167,6 +1168,19 @@ describe("assistant failure fallback guards", () => {
               errorMessage: assistant.errorMessage ?? "",
             }),
           ).toBeUndefined();
+          if (!simple) {
+            responseBody = { error: { code: assistant.errorCode, message: "Unknown parameter" } };
+            const rejected = await (
+              await stream(
+                model,
+                { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+                { apiKey: "synthetic-key" },
+              )
+            ).result();
+            expect(classifyAssistantFailoverReason(rejected, { providerOwner: owner })).toBe(
+              "format",
+            );
+          }
         } else {
           expect(result).toBeInstanceOf(FailoverError);
           expect(result).toMatchObject({

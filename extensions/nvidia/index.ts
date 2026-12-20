@@ -24,23 +24,27 @@ const PROVIDER_ID = "nvidia";
 const DEGRADED_FUNCTION_ERROR_CODE = "OPENCLAW_NVIDIA_DEGRADED_FUNCTION";
 
 function normalizeNvidiaFailure(message: AssistantMessage): void {
-  if (
-    message.stopReason !== "error" ||
-    message.provider !== PROVIDER_ID ||
-    (message.errorCode !== undefined && message.errorCode !== "400") ||
-    message.errorType?.trim().toLowerCase() === "invalid_request_error"
-  ) {
+  if (message.stopReason !== "error" || message.provider !== PROVIDER_ID) {
     return;
   }
-  const body = message.errorMessage?.match(
-    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
-  )?.[1];
+  const eligible =
+    (message.errorCode === undefined ||
+      message.errorCode === "400" ||
+      message.errorCode === DEGRADED_FUNCTION_ERROR_CODE) &&
+    message.errorType?.trim().toLowerCase() !== "invalid_request_error";
+  const body = eligible
+    ? message.errorMessage?.match(
+        /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
+      )?.[1]
+    : undefined;
   const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
   if (
     typeof detail === "string" &&
     /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
   ) {
     message.errorCode = DEGRADED_FUNCTION_ERROR_CODE;
+  } else if (message.errorCode === DEGRADED_FUNCTION_ERROR_CODE) {
+    message.errorCode = "provider_error";
   }
 }
 
