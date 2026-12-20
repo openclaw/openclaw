@@ -1,5 +1,6 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.app.GatewayCredentials
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
@@ -109,6 +110,69 @@ class BrowserSessionLifecycleTest {
       ReverseProxyBrowserSessions(prefs, backend)
       assertFalse(login.profileName in backend.names())
     }
+
+  @Test
+  fun replacementSetupStaysProvisionalAndCannotRestoreASpentBootstrap() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val runtime = NodeRuntime(RuntimeEnvironment.getApplication(), prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner)
+    val previous = GatewayCredentials(token = "synthetic-original")
+    val pin = "aa".repeat(32)
+    val replacement = GatewayCredentials(bootstrapToken = "synthetic-replacement", setupTlsFingerprint = pin)
+    try {
+      prefs.saveGatewayCredentials(endpoint.stableId, previous)
+      val dismissed = owner.begin(target, endpoint, replacement)
+      val stale = checkNotNull(runtime.resolveGatewayConnectAuth(endpoint).bootstrapHandoff)
+      owner.cancel(dismissed)
+      assertFalse(stale.complete())
+      assertEquals(previous.token, runtime.resolveGatewayConnectAuth(endpoint).token)
+      val login = owner.begin(target, endpoint, replacement)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val staged = runtime.resolveGatewayConnectAuth(endpoint)
+      assertEquals(replacement.bootstrapToken, staged.bootstrapToken)
+      assertEquals(null, staged.token)
+      assertFalse(checkNotNull(staged.bootstrapHandoff).allowStoredTokenRecovery)
+      val grant = checkNotNull(owner.authorization(endpoint))
+      runBlocking {
+        grant.authorizeUpgrade(request)
+        assertTrue(grant.admitGatewayRole("node") { true })
+        assertTrue(checkNotNull(staged.bootstrapHandoff).complete())
+        assertEquals(previous, prefs.loadGatewayCredentials(endpoint.stableId))
+        assertEquals(null, runtime.resolveGatewayConnectAuth(endpoint).bootstrapToken)
+        assertTrue(grant.admitGatewayRole("operator") { true })
+      }
+      assertEquals(GatewayCredentials(), prefs.loadGatewayCredentials(endpoint.stableId))
+      assertEquals(pin, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
+      owner.cancel(login)
+    } finally {
+      closeNodeRuntimeTestFixture(runtime)
+    }
+  }
+
+  @Test
+  fun choosingNoneDuringPairingInvalidatesThePendingGrant() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val runtime = NodeRuntime(RuntimeEnvironment.getApplication(), prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner)
+    try {
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      val login = owner.begin(target)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      drainWithMainLooper {
+        grant.authorizeUpgrade(request)
+        grant.onBootstrapPairing { true }
+        assertTrue(login.pairing.isCompleted)
+        assertEquals(GatewayProxySaveResult.SAVED, runtime.updateGatewayProxyCredentials(endpoint, null))
+        assertFalse(grant.admitGatewayRole("operator") { true })
+      }
+      assertFalse(owner.isCurrent(login))
+      assertEquals(null, owner.authorization(endpoint))
+      assertFalse(login.profileName in backend.names())
+    } finally {
+      closeNodeRuntimeTestFixture(runtime)
+    }
+  }
 
   @Test
   fun choosingNoneOptsOnlyTheReviewedMountOutOfSharedBrowserAuthentication() {

@@ -61,6 +61,8 @@ import ai.openclaw.app.gateway.buildNativeControlUiConnectAuth
 import ai.openclaw.app.gateway.decideGatewayTlsTrust
 import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.gateway.gatewayNetworkConnectError
+import ai.openclaw.app.gateway.gatewayProxyDestination
+import ai.openclaw.app.gateway.gatewaySetupTlsMismatchError
 import ai.openclaw.app.gateway.isGatewayTlsSystemTrustCandidate
 import ai.openclaw.app.gateway.isTailscaleGatewayHost
 import ai.openclaw.app.gateway.normalizeGatewayApprovalRequestId
@@ -822,6 +824,7 @@ class NodeRuntime internal constructor(
     val operatorReady = MutableStateFlow<GatewaySession.RequestLease?>(null)
     var operation: GatewayConnectionOperation? = null
     var chatRestoration: Job? = null
+    var browserTrust: CompletableDeferred<Boolean>? = null
   }
 
   private val acceptedConnectAttempt = MutableStateFlow<GatewayConnectAttempt?>(null)
@@ -1108,6 +1111,7 @@ class NodeRuntime internal constructor(
       advertisedCommands = invokeDispatcher::buildInvokeCommands,
       inlineWidgetsAvailable = { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) },
       permissionSnapshot = permissionSnapshot,
+      credentials = { stableId -> browserSessions?.pending(stableId)?.replacement ?: prefs.loadGatewayCredentials(stableId) },
       manualTls = { endpoint ->
         prefs.gatewayRegistry.entries.value
           .firstOrNull { it.stableId == endpoint.stableId }
@@ -1412,11 +1416,14 @@ class NodeRuntime internal constructor(
 
   internal class GatewayConnectionOperation(
     private val isCurrent: () -> Boolean,
+    val callerIsCurrent: () -> Boolean,
   ) : () -> Boolean {
     var deadline: Job? = null
     var handedOff = false
     var waitingForAdmission = true
     var deadlineExpired = false
+    var browserTarget: okhttp3.HttpUrl? = null
+    var awaitBrowserTrust: suspend () -> Boolean = { false }
 
     // Set by the timeout recovery action: open manual pin entry instead of re-probing a handshake that stalls.
     var manualTlsTrust = false
@@ -3545,11 +3552,15 @@ class NodeRuntime internal constructor(
         if (!intent()) return@connectGateway false
       }
       // Reject a failed proxy write before retiring paired auth, cached chats, or drafts.
+      val leavingBrowser = persistProxyAuth != null && hasBrowserAccount(endpoint)
       val proxySaved =
         synchronized(gatewayLifecycleIntentLock) {
           operation() && (persistProxyAuth == null || persistGatewayConfigOrReportFailure(persistProxyAuth))
         }
       if (!proxySaved) return@connectGateway false
+      if (persistProxyAuth != null) {
+        finishBrowserModeChange(endpoint, leavingBrowser, replaceAuth) { clearComposer() }
+      }
       if (replaceAuth) {
         if (!resetGatewaySetupAuthLocked(endpoint.stableId, operation)) return@connectGateway false
         clearComposer()
@@ -4626,7 +4637,7 @@ class NodeRuntime internal constructor(
         return@synchronized isCurrent.takeIf { gatewayConnectionOperation === it }
       }
       val previousFailure = gatewayConnectionDisplay.value.problem?.isNetworkFailure == true
-      createGatewayConnectionOperation(gatewayLifecycleIntent(advanceGatewayRequestIntent(), isCurrent), previousFailure)
+      createGatewayConnectionOperation(gatewayLifecycleIntent(advanceGatewayRequestIntent(), isCurrent), previousFailure, callerIsCurrent = isCurrent)
     }
 
   private fun beginGatewayReplacementOperation(isCurrent: () -> Boolean): GatewayConnectionOperation? =
@@ -4642,8 +4653,9 @@ class NodeRuntime internal constructor(
   private fun createGatewayConnectionOperation(
     isCurrent: () -> Boolean,
     waitingForCleanup: Boolean = false,
+    callerIsCurrent: () -> Boolean = isCurrent,
   ): GatewayConnectionOperation {
-    val operation = GatewayConnectionOperation(isCurrent)
+    val operation = GatewayConnectionOperation(isCurrent, callerIsCurrent)
     gatewayConnectionOperation = operation
     publishGatewayAdmission(operation, waitingForCleanup)
     operation.deadline =
@@ -4831,7 +4843,7 @@ class NodeRuntime internal constructor(
       tls,
       bootstrapHandoff = auth.bootstrapHandoff,
       onReady =
-        tls?.takeIf { it.expectedFromSetupCode }?.expectedFingerprint?.let { fingerprint ->
+        tls?.takeIf { it.expectedFromSetupCode && browserSessions?.pending(endpoint.stableId)?.replacement == null }?.expectedFingerprint?.let { fingerprint ->
           { scope.launch(Dispatchers.IO) { prefs.promoteGatewaySetupTlsFingerprint(endpoint.stableId, fingerprint) } }
         },
     )
@@ -4899,13 +4911,23 @@ class NodeRuntime internal constructor(
   ) {
     _pendingGatewayTrust.value = null
     val tls = connectionManager.resolveTlsParams(endpoint)
+    val browserTarget = intent.browserTarget
+    if (browserTarget != null) {
+      if (tls == null || runCatching { gatewayProxyDestination(endpoint) }.getOrNull() != browserTarget) {
+        clearAcceptedConnectAttempt()
+        return
+      }
+      val trust = if (tls.expectedFingerprint.isNullOrBlank()) null else CompletableDeferred<Boolean>()
+      checkNotNull(acceptedConnectAttempt.value).browserTrust = trust
+      intent.awaitBrowserTrust = { trust?.await() != false && intent.callerIsCurrent() && isCurrentConnectAttempt(connectAttemptId) }
+    }
     // Basic auth requires platform trust, but an existing pin still needs explicit replacement.
     if (tls?.requireSystemTrust == true && tls.expectedFingerprint.isNullOrBlank()) {
       registerGateway(endpoint)
       connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
       return
     }
-    if (tls != null && !tls.expectedFromSetupCode) {
+    if (tls != null && (!tls.expectedFromSetupCode || browserTarget != null)) {
       val storedFingerprint = tls.expectedFingerprint
       intent.handedOff = true
       if (intent.manualTlsTrust && storedFingerprint == null) {
@@ -4954,8 +4976,10 @@ class NodeRuntime internal constructor(
           launchGatewayLifecycle({ isCurrentConnectAttempt(connectAttemptId) }) {
             finishGatewayConnectionOperation(intent)
             if (!isCurrentConnectAttempt(connectAttemptId)) return@launchGatewayLifecycle
-            when (
-              val decision =
+            val decision =
+              if (browserTarget != null && storedFingerprint != null && tlsProbe.fingerprintSha256 == null) {
+                GatewayTlsTrustDecision.Failed(tlsProbe.failure ?: GatewayTlsProbeFailure.TLS_UNAVAILABLE)
+              } else {
                 decideGatewayTlsTrust(
                   storedFingerprint = storedFingerprint,
                   systemTrustCandidate = isGatewayTlsSystemTrustCandidate(endpoint.host),
@@ -4964,7 +4988,8 @@ class NodeRuntime internal constructor(
                     prefs.gatewayRegistry.entries.value
                       .any { it.stableId == endpoint.stableId && it.lastConnectedAtMs > 0L },
                 )
-            ) {
+              }
+            when (decision) {
               GatewayTlsTrustDecision.SystemTrusted -> {
                 // Automatic platform trust only applies where no user-accepted pin exists.
                 // Replacing a pin always requires explicit confirmation in the trust prompt.
@@ -4977,6 +5002,12 @@ class NodeRuntime internal constructor(
               }
 
               is GatewayTlsTrustDecision.PromptRequired -> {
+                if (tls.expectedFromSetupCode) {
+                  clearAcceptedConnectAttempt()
+                  val problem = gatewayConnectionProblem(gatewaySetupTlsMismatchError(), true, endpoint)
+                  setStandaloneGatewayStatus(problem.message, problem, operation = intent)
+                  return@launchGatewayLifecycle
+                }
                 setStandaloneGatewayStatus(
                   decision.probeFailure?.let(::gatewayTlsProbeFailureMessage) ?: "Verify gateway TLS fingerprint…",
                   operation = intent,
@@ -5033,6 +5064,7 @@ class NodeRuntime internal constructor(
     synchronized(gatewayLifecycleIntentLock) {
       val attempt = acceptedConnectAttempt.value
       acceptedConnectAttempt.value = null
+      attempt?.browserTrust?.complete(false)
       attempt?.chatRestoration?.cancel()
       // Retiring the target also retires its TLS presentation, even if replacement disappears while queued.
       if (attempt != null) synchronized(gatewayStatusLock) { gatewayStandaloneDisplay = null }
@@ -5145,6 +5177,7 @@ class NodeRuntime internal constructor(
     // Trust approval continues the accepted attempt instead of retiring its waiting callers.
     if (!isCurrentConnectAttempt(connectAttemptId)) return
     connectWithAuth(endpoint = endpoint, auth = auth) {
+      acceptedConnectAttempt.value?.browserTrust?.complete(true)
       connectedEndpoint = endpoint
       connectingEndpoint = null
       updateStatus {
@@ -5176,6 +5209,19 @@ class NodeRuntime internal constructor(
     endpoint: GatewayEndpoint,
     explicitAuth: GatewayConnectAuth? = null,
   ): GatewayConnectAuth {
+    val pending = browserSessions?.pending(endpoint.stableId)
+    val staged = pending?.replacement
+    if (staged != null) {
+      val handoff =
+        staged.bootstrapToken?.let {
+          ai.openclaw.app.gateway.GatewayBootstrapHandoff {
+            if (pending.replacement !== staged) return@GatewayBootstrapHandoff false
+            pending.replacement = staged.copy(bootstrapToken = null)
+            true
+          }
+        }
+      return GatewayConnectAuth(staged.token, staged.bootstrapToken, staged.password, handoff)
+    }
     val auth =
       explicitAuth
         ?: prefs.loadGatewayCredentials(endpoint.stableId).let { credentials ->
@@ -5350,13 +5396,41 @@ class NodeRuntime internal constructor(
     for (entry in prefs.gatewayRegistry.entries.value) {
       val stableId = entry.stableId
       if (entry.browserOrigin() != origin || !usesBrowserIdentity(stableId)) continue
-      clearComposer(stableId)
-      chat.clearGatewayCache(stableId) {
-        clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
-        externalTranscriptCache?.clearGateway(stableId)
-      }
-      deviceAuthStore.clearGateway(stableId, keepScope)
+      clearBrowserGatewayData(stableId, keepScope, clearComposer)
     }
+  }
+
+  private suspend fun clearBrowserGatewayData(
+    stableId: String,
+    keepScope: String?,
+    clearComposer: suspend (String) -> Unit,
+  ) {
+    clearComposer(stableId)
+    chat.clearGatewayCache(stableId) {
+      clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
+      externalTranscriptCache?.clearGateway(stableId)
+    }
+    deviceAuthStore.clearGateway(stableId, keepScope)
+  }
+
+  private fun hasBrowserAccount(endpoint: GatewayEndpoint): Boolean {
+    val owner = browserSessions ?: return false
+    val origin = gatewayRegistryEntry(endpoint, null).browserOrigin() ?: return false
+    return origin in owner.signedInOrigins.value && usesBrowserIdentity(endpoint.stableId)
+  }
+
+  private suspend fun finishBrowserModeChange(
+    endpoint: GatewayEndpoint,
+    leavingBrowser: Boolean,
+    resettingAuth: Boolean,
+    clearComposer: suspend (String) -> Unit,
+  ) {
+    val owner = browserSessions ?: return
+    val stableId = endpoint.stableId
+    withContext(Dispatchers.Main.immediate) { owner.pending(stableId)?.let { owner.cancel(it) } }
+    if (!leavingBrowser) return
+    if (!resettingAuth) clearBrowserGatewayData(stableId, null, clearComposer)
+    owner.forgetGateway(stableId, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
   }
 
   fun disconnect() = disconnectGatewayLifecycle(retireRunState = false)
@@ -5421,6 +5495,7 @@ class NodeRuntime internal constructor(
   internal suspend fun updateGatewayProxyCredentials(
     endpoint: GatewayEndpoint,
     credentials: GatewayProxyCredentials?,
+    clearComposer: suspend (String) -> Unit = {},
     isCurrent: () -> Boolean = { true },
   ): GatewayProxySaveResult {
     val stableId = endpoint.stableId
@@ -5441,9 +5516,15 @@ class NodeRuntime internal constructor(
       val active = connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId
       disconnectSecondaryGatewayConnection(stableId)?.disconnectAndJoin()
       if (active) drainPrimaryGatewaySessions()
+      val leavingBrowser = hasBrowserAccount(endpoint)
+      val saved =
+        synchronized(gatewayLifecycleIntentLock) {
+          if (!intent() || !matchesGatewayProxyEditDestination(endpoint)) return@withLock GatewayProxySaveResult.FAILED
+          runCatching { prefs.saveGatewayProxyCredentials(endpoint, credentials) }.getOrDefault(GatewayProxySaveResult.FAILED)
+        }
+      if (saved == GatewayProxySaveResult.SAVED) finishBrowserModeChange(endpoint, leavingBrowser, false, clearComposer)
       synchronized(gatewayLifecycleIntentLock) {
         if (!intent() || !matchesGatewayProxyEditDestination(endpoint)) return@synchronized GatewayProxySaveResult.FAILED
-        val saved = runCatching { prefs.saveGatewayProxyCredentials(endpoint, credentials) }.getOrDefault(GatewayProxySaveResult.FAILED)
         if (saved == GatewayProxySaveResult.SAVED) resumeSecondaryProxyConnectionLocked(stableId)
         if (active) {
           // Even failed durable writes must resume the old record, never a staged password.
@@ -5492,7 +5573,7 @@ class NodeRuntime internal constructor(
         runCatching {
           // The pending binding must be durable before the tokens that otherwise establish the lock go.
           check(prefs.retireGatewayProxyPassword(normalized)) { "Could not remove saved proxy login" }
-          browserSessions?.forgetGateway(normalized, prefs.gatewayRegistry.entries.value)
+          browserSessions?.forgetGateway(normalized, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
           deviceAuthStore.clearGateway(normalized)
           prefs.clearGatewayCredentials(normalized)
           clearAppearancePreferenceOwner(normalized)

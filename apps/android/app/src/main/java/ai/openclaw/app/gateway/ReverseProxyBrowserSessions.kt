@@ -1,5 +1,6 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.app.GatewayCredentials
 import ai.openclaw.app.SecurePrefs
 import android.os.Looper
 import android.util.Log
@@ -87,6 +88,7 @@ internal class ReverseProxyBrowserSessions(
     val profileName: String,
     val cookies: CookieManager,
     val previouslyConfigured: Boolean,
+    @Volatile internal var replacement: GatewayCredentials?,
     internal var beforeAdmission: (suspend (String) -> Unit)?,
   ) {
     val pairing = CompletableDeferred<Unit>()
@@ -146,11 +148,15 @@ internal class ReverseProxyBrowserSessions(
 
   fun hasSession(target: HttpUrl): Boolean = sessions.containsKey(target.browserSessionOrigin())
 
-  fun isPending(stableId: String): Boolean = pendingByOrigin.values.any { it.endpoint.stableId == stableId }
+  fun pending(stableId: String): Attempt? = pendingByOrigin.values.firstOrNull { it.endpoint.stableId == stableId }
+
+  fun isPending(stableId: String): Boolean = pending(stableId) != null
 
   fun begin(
     target: HttpUrl,
     endpoint: GatewayEndpoint = GatewayEndpoint.manual(target.host, target.port, true, target.encodedPath),
+    replacement: GatewayCredentials? = null,
+    existingGateways: List<GatewayRegistryEntry> = emptyList(),
     beforeAdmission: (suspend (String) -> Unit)? = null,
   ): Attempt {
     checkMainThread()
@@ -160,12 +166,18 @@ internal class ReverseProxyBrowserSessions(
     val origin = target.browserSessionOrigin()
     pendingByOrigin[origin]?.let { cancel(it) }
     val previouslyConfigured = origin in configuredOrigins
-    check(prefs.saveBrowserSessionProfile(origin, "")) { "Could not start browser sign-in securely." }
+    val direct =
+      if (previouslyConfigured) {
+        emptySet()
+      } else {
+        existingGateways.filter { it.stableId != endpoint.stableId && it.browserOrigin() == origin }.mapTo(mutableSetOf()) { it.stableId }
+      }
+    check(prefs.saveBrowserSessionProfile(origin, "", directGateways = direct)) { "Could not start browser sign-in securely." }
     sessions.remove(origin)?.let(::retire)
     publishSessions()
     configuredOrigins.add(origin)
     val name = "openclaw-proxy-" + UUID.randomUUID().toString()
-    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, beforeAdmission)
+    val attempt = Attempt(target, endpoint, name, checkNotNull(profiles.cookies(name, true)), previouslyConfigured, replacement, beforeAdmission)
     attempts[name] = attempt
     pendingByOrigin[origin] = attempt
     return attempt
@@ -202,6 +214,12 @@ internal class ReverseProxyBrowserSessions(
       attempt.beforeAdmission = null
     }
     attempt.cookies.flush()
+    attempt.replacement?.let { credentials ->
+      val stableId = attempt.endpoint.stableId
+      prefs.saveGatewayCredentials(stableId, credentials)
+      credentials.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
+      attempt.replacement = null
+    }
     check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, attempt.endpoint.stableId)) { "Could not save the browser session securely." }
     pendingByOrigin.remove(origin, attempt)
     sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
@@ -222,6 +240,7 @@ internal class ReverseProxyBrowserSessions(
     checkMainThread()
     attempts.remove(attempt.profileName, attempt)
     attempt.beforeAdmission = null
+    attempt.replacement = null
     val origin = attempt.target.browserSessionOrigin()
     if (pendingByOrigin.remove(origin, attempt) && restoreDirect && !attempt.previouslyConfigured && prefs.saveBrowserSessionProfile(origin, null)) {
       configuredOrigins.remove(origin)
@@ -237,15 +256,13 @@ internal class ReverseProxyBrowserSessions(
   suspend fun forgetGateway(
     stableId: String,
     entries: List<GatewayRegistryEntry>,
+    participates: (String) -> Boolean = { !prefs.usesDirectGatewayLogin(it) && prefs.gatewayProxyPrincipal(it) == null },
   ) {
     if (configuredOrigins.isEmpty()) return
     val forgotten = entries.firstOrNull { it.stableId == stableId } ?: return
     val origin = forgotten.copy(tls = true).browserOrigin() ?: return
     if (origin !in configuredOrigins) return
-    val shared =
-      entries.any {
-        it.stableId != stableId && it.browserOrigin() == origin && !prefs.usesDirectGatewayLogin(it.stableId) && prefs.gatewayProxyPrincipal(it.stableId) == null
-      }
+    val shared = entries.any { it.stableId != stableId && it.browserOrigin() == origin && participates(it.stableId) }
     if (shared) return
     withContext(Dispatchers.Main.immediate) { retireOrigin(origin, forget = true) }
   }

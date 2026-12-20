@@ -48,6 +48,7 @@ import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.isReady
 import ai.openclaw.app.loadAndroidLicenseNotices
 import ai.openclaw.app.locationModeAfterBackgroundSettings
+import ai.openclaw.app.manualGatewayEndpoint
 import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.photoReadPermissionsForRequest
 import ai.openclaw.app.reconcileRestoredAction
@@ -1632,9 +1633,13 @@ private fun GatewaySettingsScreen(
   val gatewayDefaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val instanceId by viewModel.instanceId.collectAsState()
   var setupCode by remember { mutableStateOf("") }
-  var hostInput by remember(manualHost, manualPort, manualTls) {
-    mutableStateOf(gatewayManualAddressForEditing(manualHost.ifBlank { "127.0.0.1" }, manualPort.toString(), manualTls))
-  }
+  val savedAddress =
+    pairedGateways
+      .firstOrNull { it.stableId == activeGatewayStableId }
+      ?.let(::manualGatewayEndpoint)
+      ?.let { gatewayManualAddressForEditing(it.host, it.port.toString(), it.tlsEnabled) + it.contextPath }
+      ?: gatewayManualAddressForEditing(manualHost.ifBlank { "127.0.0.1" }, manualPort.toString(), manualTls)
+  var hostInput by remember(savedAddress) { mutableStateOf(savedAddress) }
   var portInput by remember(manualPort) { mutableStateOf(manualPort.toString()) }
   var tlsInput by remember(manualTls) { mutableStateOf(manualTls) }
   var tokenInput by remember { mutableStateOf("") }
@@ -1834,7 +1839,7 @@ private fun GatewaySettingsScreen(
       resolveGatewayConnectPlan(
         useSetupCode = useSetupCode,
         setupCode = if (useSetupCode) setupCode else "",
-        savedManualHost = manualHost,
+        savedManualHost = savedAddress,
         savedManualPort = manualPort.toString(),
         savedManualTls = manualTls,
         manualHostInput = hostInput,

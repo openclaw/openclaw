@@ -2537,10 +2537,7 @@ class GatewaySession(
                   generateSequence<Throwable>(err) { it.cause }.any {
                     it is CertificateException && it.message == GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE
                   } -> {
-                  ErrorShape(
-                    GATEWAY_TLS_FINGERPRINT_MISMATCH,
-                    nativeString("The Gateway’s certificate doesn’t match the setup code. Check that you’re on the right network and connecting to the correct Gateway, then get a fresh setup code."),
-                  )
+                  gatewaySetupTlsMismatchError()
                 }
 
                 else -> {
@@ -2713,6 +2710,12 @@ class GatewaySession(
     return tls?.expectedFingerprint?.trim()?.isNotEmpty() == true
   }
 }
+
+internal fun gatewaySetupTlsMismatchError(): ErrorShape =
+  ErrorShape(
+    GATEWAY_TLS_FINGERPRINT_MISMATCH,
+    nativeString("The Gateway’s certificate doesn’t match the setup code. Check that you’re on the right network and connecting to the correct Gateway, then get a fresh setup code."),
+  )
 
 internal fun gatewayNetworkConnectError(
   timedOut: Boolean = false,

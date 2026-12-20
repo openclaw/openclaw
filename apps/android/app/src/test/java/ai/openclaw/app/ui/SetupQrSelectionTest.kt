@@ -20,11 +20,15 @@ import ai.openclaw.app.gateway.BrowserProfileAccess
 import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
+import ai.openclaw.app.gateway.GATEWAY_TLS_FINGERPRINT_MISMATCH
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.GatewayTlsProbeFailure
+import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Activity
 import android.content.Context
@@ -81,12 +85,15 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.common.internal.BarcodeSource
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,6 +111,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
+import java.io.IOException
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalDestination
@@ -122,6 +130,7 @@ class SetupQrSelectionTest {
   private val store = ViewModelStore()
   private val results = ArrayDeque<TaskCompletionSource<List<Barcode>>>()
   private val tlsAttempt = CompletableDeferred<Pair<String, Int>>()
+  private val tlsResult = CompletableDeferred<GatewayTlsProbeResult>()
   private lateinit var app: NodeApp
   private lateinit var prefs: SecurePrefs
   private lateinit var runtime: NodeRuntime
@@ -145,7 +154,7 @@ class SetupQrSelectionTest {
         // ScreenshotFixture isolates storage but does not suppress explicit connections.
         // Hold the existing external TLS boundary; no DNS, socket, or gateway is contacted.
         tlsAttempt.complete(host to port)
-        awaitCancellation()
+        tlsResult.await()
       })
     originalRuntime = app.peekRuntime()
     bindNodeRuntimeTestFixture(app, runtime)
@@ -367,6 +376,72 @@ class SetupQrSelectionTest {
   }
 
   @Test
+  fun enrollingOneMountDoesNotReplaceAnExistingDirectSibling() {
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val other = GatewayEndpoint.manual(endpoint.host, endpoint.port, true, "/direct")
+    for (saved in listOf(endpoint, other)) {
+      prefs.gatewayRegistry.upsert(GatewayRegistryEntry(saved.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", saved.host, saved.port, true, lastConnectedAtMs = 1, contextPath = saved.contextPath))
+    }
+    val draft = ChatComposerOwner(other.stableId, "main", "main")
+    model.chatComposerState.textDrafts[draft] = "Unrelated draft"
+    val tokens = DeviceAuthStore(prefs)
+    assertTrue(tokens.saveToken(other.stableId, "device", "operator", "synthetic-other"))
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    try {
+      ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+      val launched = CompletableDeferred<String>()
+      model.signInToGateway(endpoint) { launched.complete(it) }
+      var profile: String? = null
+      drainWithMainLooper { profile = withTimeout(5_000) { launched.await() } }
+      val login = checkNotNull(owner.attempt(profile))
+      login.cookies.setCookie(login.target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      drainWithMainLooper {
+        grant.authorizeUpgrade(Request.Builder().url(login.target).build())
+        assertTrue(grant.admitGatewayRole("operator") { true })
+      }
+      owner.cancel(login)
+      assertEquals("Unrelated draft", model.chatComposerState.textDrafts[draft])
+      assertEquals("synthetic-other", tokens.loadToken(other.stableId, "device", "operator"))
+      assertEquals(null, owner.authorization(other))
+    } finally {
+      owner.signOut(canonicalDestination(endpoint))
+      ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
+  fun cancelledReplacementBeforeBrowserAdmissionKeepsSavedCredentialsAndDrafts() {
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val stableId = endpoint.stableId
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+    prefs.gatewayRegistry.setActive(stableId)
+    val original = GatewayCredentials(token = "original")
+    prefs.saveGatewayCredentials(stableId, original)
+    val draft = ChatComposerOwner(stableId, "main", "main")
+    model.chatComposerState.textDrafts[draft] = "Original draft"
+    val store = DeviceAuthStore(prefs)
+    assertTrue(store.saveToken(stableId, "device", "operator", "synthetic-original"))
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    try {
+      ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+      val launched = CompletableDeferred<String>()
+      val config = GatewayConnectConfig(endpoint.host, endpoint.port, true, "synthetic-setup", "", "", endpoint.contextPath)
+      model.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP), launchBrowser = { launched.complete(it) })
+      var profile: String? = null
+      drainWithMainLooper { profile = withTimeout(5_000) { launched.await() } }
+      owner.cancel(checkNotNull(owner.attempt(profile)))
+      assertEquals(original, prefs.loadGatewayCredentials(stableId))
+      assertEquals("Original draft", model.chatComposerState.textDrafts[draft])
+      assertEquals("synthetic-original", store.loadToken(stableId, "device", "operator"))
+    } finally {
+      ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
   fun firstBrowserSignInKeepsDirectDraftAndDeviceGrantUntilOperatorAdmission() {
     val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
     val stableId = endpoint.stableId
@@ -389,6 +464,95 @@ class SetupQrSelectionTest {
       assertEquals("synthetic-direct", store.loadToken(stableId, "device", "operator"))
       assertEquals(null, owner.authorization(endpoint))
     } finally {
+      ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
+  fun browserWaitsForStoredPinReplacementAndCancelsOnDecline() {
+    checkBrowserPin(GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true)) {
+      drainWithMainLooper { withTimeout(5_000) { runtime.pendingGatewayTrust.first { it != null } } }
+      val prompt = checkNotNull(runtime.pendingGatewayTrust.value)
+      assertEquals("aa".repeat(32), prompt.previousFingerprintSha256)
+      assertTrue(prompt.systemTrustAvailable)
+      model.declineGatewayTrustPrompt(prompt)
+    }
+  }
+
+  @Test
+  fun browserCannotUseNativePinFallbackWithoutAnObservedCertificate() {
+    checkBrowserPin(GatewayTlsProbeResult(failure = GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)) {
+      drainWithMainLooper { withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.problem?.isNetworkFailure == true } } }
+    }
+  }
+
+  @Test
+  fun browserCannotReplaceASetupPinWithPlatformTrust() {
+    checkBrowserPin(GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true), setup = true) {
+      drainWithMainLooper { withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.problem?.code == GATEWAY_TLS_FINGERPRINT_MISMATCH } } }
+      assertEquals(null, runtime.pendingGatewayTrust.value)
+    }
+  }
+
+  @Test
+  fun browserOpensAfterMatchingTheSetupPin() {
+    checkBrowserPin(GatewayTlsProbeResult(fingerprintSha256 = "aa".repeat(32), systemTrusted = true), setup = true, opens = true)
+  }
+
+  @Test
+  fun browserOpensAfterExplicitStoredPinReplacement() {
+    checkBrowserPin(GatewayTlsProbeResult(fingerprintSha256 = "bb".repeat(32), systemTrusted = true), opens = true) {
+      drainWithMainLooper { withTimeout(5_000) { runtime.pendingGatewayTrust.first { it != null } } }
+      model.acceptGatewayTrustPrompt(checkNotNull(runtime.pendingGatewayTrust.value))
+    }
+  }
+
+  private fun checkBrowserPin(
+    result: GatewayTlsProbeResult,
+    setup: Boolean = false,
+    opens: Boolean = false,
+    checkDecision: () -> Unit = {},
+  ) {
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val profiles = BrowserSessionLifecycleTest.Profiles()
+    val launched = CompletableDeferred<String>()
+    val noSocket: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { _, _, _ -> throw IOException("Offline fixture") }
+    for (role in listOf("operatorSession", "nodeSession")) {
+      ReflectionHelpers.setField(ReflectionHelpers.getField<GatewaySession>(runtime, role), "webSocketFactory", noSocket)
+    }
+    try {
+      ReflectionHelpers.setField(owner, "profiles", profiles)
+      if (setup) {
+        val config = GatewayConnectConfig(endpoint.host, endpoint.port, true, "synthetic-setup", "", "", endpoint.contextPath, "aa".repeat(32))
+        model.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP), launchBrowser = { launched.complete(it) })
+      } else {
+        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+        prefs.saveGatewayTlsFingerprint(endpoint.stableId, "aa".repeat(32))
+        model.signInToGateway(endpoint) { launched.complete(it) }
+      }
+      drainWithMainLooper {
+        withTimeout(5_000) {
+          select<Unit> {
+            tlsAttempt.onAwait { assertEquals(endpoint.host to endpoint.port, it) }
+            launched.onAwait { error("Browser opened before the TLS probe") }
+          }
+        }
+      }
+      val login = checkNotNull(owner.attempt(profiles.names().single()))
+      assertFalse(launched.isCompleted)
+      tlsResult.complete(result)
+      checkDecision()
+      if (opens) {
+        drainWithMainLooper { withTimeout(5_000) { assertEquals(login.profileName, launched.await()) } }
+      } else {
+        assertFalse(launched.isCompleted)
+        drainWithMainLooper { withTimeout(5_000) { assertFalse(login.admission.await()) } }
+        assertTrue(profiles.names().isEmpty())
+      }
+    } finally {
+      profiles.names().forEach { owner.attempt(it)?.let { login -> owner.cancel(login) } }
       ReflectionHelpers.setField(owner, "profiles", platform)
     }
   }

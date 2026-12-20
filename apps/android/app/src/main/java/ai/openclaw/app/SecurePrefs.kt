@@ -511,10 +511,12 @@ class SecurePrefs(
     profileName: String?,
     credentialEpoch: String? = null,
     admittedGateway: String? = null,
+    directGateways: Set<String> = emptySet(),
   ): Boolean {
     val key = "gateway.browserProfile.$origin"
     val previous = plainPrefs.getString(key, null)
     val updates = mutableMapOf(key to profileName)
+    for (id in directGateways) updates[directGatewayKey(id)] = "direct"
     if (!previous.isNullOrEmpty() && previous != profileName) updates["gateway.browserCredentialEpoch.$previous"] = null
     if (admittedGateway != null) updates[directGatewayKey(admittedGateway)] = null
     if (!profileName.isNullOrEmpty()) updates["gateway.browserCredentialEpoch.$profileName"] = credentialEpoch ?: profileName

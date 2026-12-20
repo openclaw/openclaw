@@ -847,7 +847,7 @@ class MainViewModel internal constructor(
     withContext(Dispatchers.Default) {
       val sequence = gatewayConfigOperationSeq.incrementAndGet()
       gatewayConfigOperationMutex.withLock {
-        ensureRuntime().updateGatewayProxyCredentials(endpoint, credentials) {
+        ensureRuntime().updateGatewayProxyCredentials(endpoint, credentials, clearComposer = ::clearChatComposerGateway) {
           sequence == gatewayConfigOperationSeq.get()
         }
       }
@@ -888,6 +888,7 @@ class MainViewModel internal constructor(
     operation: NodeRuntime.GatewayConnectionOperation,
     endpoint: GatewayEndpoint,
     launchBrowser: LaunchBrowserSignIn?,
+    replacement: GatewayCredentials? = null,
     connect: suspend () -> Boolean,
   ) {
     if (launchBrowser == null) {
@@ -897,31 +898,45 @@ class MainViewModel internal constructor(
     withContext(Dispatchers.Main.immediate) {
       if (!operation()) return@withContext
       val sessions = nodeApp.browserSessions
+
+      fun reportFailure() = Toast.makeText(nodeApp, nativeString("Could not open browser sign-in."), Toast.LENGTH_LONG).show()
+
       try {
         check(prefs.gatewayProxyPrincipal(endpoint.stableId) == null)
         val target = gatewayProxyDestination(endpoint)
         val login =
-          sessions.begin(target, endpoint) { keepScope ->
+          sessions.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value) { keepScope ->
             runtime.clearBrowserAccount(target, keepScope, ::clearChatComposerGateway)
           }
-        var launched = false
-        try {
-          val admitted =
+        operation.browserTarget = target
+        val admitted =
+          try {
             withContext(Dispatchers.Default) {
               runtime.drainBrowserConnections(target, operation)
               operation() && connect()
             }
-          if (admitted && operation() && sessions.isCurrent(login)) {
+          } catch (error: Throwable) {
+            sessions.cancel(login)
+            throw error
+          }
+        viewModelScope.launch(Dispatchers.Main, start = CoroutineStart.UNDISPATCHED) {
+          var launched = false
+          try {
+            if (!admitted || !operation.awaitBrowserTrust() || !sessions.isCurrent(login)) return@launch
             launchBrowser(login.profileName)
             launched = true
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            reportFailure()
+          } finally {
+            if (!launched) sessions.cancel(login)
           }
-        } finally {
-          if (!launched) sessions.cancel(login)
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
-        Toast.makeText(nodeApp, nativeString("Could not open browser sign-in."), Toast.LENGTH_LONG).show()
+        reportFailure()
       }
     }
   }
@@ -954,14 +969,18 @@ class MainViewModel internal constructor(
         }
         return@launchGatewayConnectionOperation
       }
-      withBrowserSignIn(runtime, operation, endpoint, launchBrowser) connect@{
-        val targetAlreadyPaired =
-          prefs.gatewayRegistry.entries.value
-            .any { it.stableId == endpoint.stableId }
+      val targetAlreadyPaired =
+        prefs.gatewayRegistry.entries.value
+          .any { it.stableId == endpoint.stableId }
+      val provided = GatewayCredentials(config.token, config.bootstrapToken, config.password, config.tlsFingerprintSha256).normalized()
+      val preservesPairedTarget = targetAlreadyPaired && provided == GatewayCredentials() && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
+      val replacesSavedAuth = plan.savedAuthAction != GatewaySavedAuthAction.PRESERVE && !preservesPairedTarget
+      val staged = provided.takeIf { launchBrowser != null && addition == null && targetAlreadyPaired && replacesSavedAuth }
+      withBrowserSignIn(runtime, operation, endpoint, launchBrowser, staged) connect@{
         if (addition != null && targetAlreadyPaired) {
           // Keep the confirmed form and its staged login until persistence succeeds.
           if (plan.proxyAuthAction != GatewayProxyAuthAction.Keep) {
-            val result = runtime.updateGatewayProxyCredentials(endpoint, proxyCredentials, operation)
+            val result = runtime.updateGatewayProxyCredentials(endpoint, proxyCredentials, ::clearChatComposerGateway, operation)
             if (result != GatewayProxySaveResult.SAVED) {
               if (operation() && gatewayAdditionRequestState.value === addition) addition.proxySaveFailure.value = result
               return@connect false
@@ -972,11 +991,7 @@ class MainViewModel internal constructor(
           return@connect selectGateway(endpoint.stableId, runtime, operation)
         }
         addition?.let(::dismissGatewayAddition)
-        val blankCredentials = config.token.isEmpty() && config.bootstrapToken.isEmpty() && config.password.isEmpty()
         withContext(Dispatchers.Main) { if (operation()) onTargetAdmitted(endpoint.stableId) }
-        val preservesPairedTarget =
-          targetAlreadyPaired && blankCredentials && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
-        val replacesSavedAuth = plan.savedAuthAction != GatewaySavedAuthAction.PRESERVE && !preservesPairedTarget
         runtime.configureGatewayAndConnect(
           endpoint = endpoint,
           explicitAuth =
@@ -990,7 +1005,7 @@ class MainViewModel internal constructor(
               null
             },
           operation = operation,
-          replaceAuth = replacesSavedAuth,
+          replaceAuth = replacesSavedAuth && staged == null,
           persistProxyAuth =
             if (plan.proxyAuthAction == GatewayProxyAuthAction.Keep) {
               null
@@ -1006,15 +1021,7 @@ class MainViewModel internal constructor(
 
           // A blank same-endpoint save means "keep access". Secrets remain runtime-owned,
           // including password-only setups that Compose deliberately cannot read back.
-          if (replacesSavedAuth) {
-            prefs.saveGatewayCredentials(
-              stableId = endpoint.stableId,
-              token = config.token,
-              bootstrapToken = config.bootstrapToken,
-              password = config.password,
-              setupTlsFingerprint = config.tlsFingerprintSha256,
-            )
-          }
+          if (replacesSavedAuth && staged == null) prefs.saveGatewayCredentials(endpoint.stableId, provided)
           prefs.gatewayRegistry.upsert(
             GatewayRegistryEntry(
               stableId = endpoint.stableId,

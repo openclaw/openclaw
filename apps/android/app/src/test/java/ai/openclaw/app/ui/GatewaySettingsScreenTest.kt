@@ -13,6 +13,8 @@ import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.BrowserProfileAccess
 import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.browserSessionOrigin
@@ -346,6 +348,69 @@ class GatewaySettingsScreenTest {
     }
     code.performTextReplacement("correcting the code")
     error.assertDoesNotExist()
+  }
+
+  @Test
+  fun leavingBrowserAuthenticationClearsOnlyTheChangedMountBeforeReconnect() {
+    showGateway()
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val first = GatewayEndpoint.manual("gateway.example.test", 443, true, "/one")
+    val second = GatewayEndpoint.manual(first.host, first.port, true, "/two")
+    val target = "https://gateway.example.test/one".toHttpUrl()
+    val a = ChatComposerOwner(first.stableId, "main", "main")
+    val b = ChatComposerOwner(second.stableId, "main", "main")
+    try {
+      ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+      for (item in listOf(first, second)) {
+        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(item.stableId, GatewayRegistryEntryKind.MANUAL, "Shared", item.host, item.port, true, contextPath = item.contextPath))
+      }
+      val login = owner.begin(target, first)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(first))
+      runBlocking {
+        grant.authorizeUpgrade(Request.Builder().url(target).build())
+        assertTrue(grant.admitGatewayRole("operator") { true })
+      }
+      owner.cancel(login)
+      model.chatComposerState.textDrafts[a] = "First account"
+      model.chatComposerState.textDrafts[b] = "Second account"
+      drainWithMainLooper { assertEquals(GatewayProxySaveResult.SAVED, model.saveGatewayProxyCredentials(first, null)) }
+      assertEquals("", model.chatComposerState.textDrafts[a])
+      assertEquals("Second account", model.chatComposerState.textDrafts[b])
+      assertTrue(owner.hasSession(target))
+      drainWithMainLooper { assertEquals(GatewayProxySaveResult.SAVED, model.saveGatewayProxyCredentials(second, GatewayProxyCredentials("synthetic", "synthetic"))) }
+      assertEquals("", model.chatComposerState.textDrafts[b])
+      assertFalse(owner.hasSession(target))
+      assertTrue(prefs.hasGatewayProxyCredentials(second.stableId))
+    } finally {
+      owner.signOut(target)
+      ReflectionHelpers.setField(owner, "profiles", platform)
+    }
+  }
+
+  @Test
+  fun manualEditorPreservesTheActiveGatewayMountWhenTwoPathsShareOneServer() {
+    showGateway()
+    val mounted = GatewayEndpoint.manual("gateway.example.test", 8443, true, "/team%20space")
+    composeRule.runOnIdle {
+      prefs.setManualHost(mounted.host)
+      prefs.setManualPort(mounted.port)
+      prefs.setManualTls(true)
+      for (endpoint in listOf(GatewayEndpoint.manual(mounted.host, mounted.port, true, "/other"), mounted)) {
+        prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, endpoint.name, endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+      }
+      prefs.gatewayRegistry.setActive(mounted.stableId)
+    }
+    openManualSettings()
+    composeRule.onNodeWithContentDescription("Gateway URL").performScrollTo()
+    capture("mounted-manual-gateway")
+    val expected = "https://gateway.example.test:8443/team%20space"
+    composeRule.onNode(hasSetTextAction() and hasText(expected)).assertIsDisplayed()
+    composeRule.onNodeWithText("Save & Connect").performScrollTo().performClick()
+    composeRule.onNode(hasText(expected) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    composeRule.onNodeWithText("Cancel").performClick()
+    assertEquals(mounted.stableId, prefs.gatewayRegistry.activeStableId.value)
   }
 
   @Test
