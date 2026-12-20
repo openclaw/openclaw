@@ -19,8 +19,8 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
-import { isPathInside } from "../infra/path-guards.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -207,9 +207,6 @@ export type AgentSystemPromptParams = {
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
-  /** Effective file-tool containment root when it differs from runtimeCwd
-   * (session or participation root). Reference reachability is judged
-   * against this root, never the agent workspace. */
   fsReadRoot?: string;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
@@ -419,16 +416,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     if (!trimmed || sandboxedRuntime || params.fsWorkspaceOnly !== true || hasExec) {
       return referencePath;
     }
-    // The read tool is bound to one containment root: the session or
-    // participation root when set, else the working directory. The agent
-    // workspace is not another read root, so a reference inside it but
-    // outside the bound root would still be refused.
     const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
-    // The bound root may be canonicalized while discovery returns a
-    // symlinked spelling of the same directory (or the reverse). The read
-    // guard admits that alias, so compare canonical spellings. This also
-    // drops a reference that only lexically sits inside the root but
-    // canonicalizes outside it through a symlink.
     return isPathInside(
       resolveIdentityPathViaExistingAncestorSync(readRoot),
       resolveIdentityPathViaExistingAncestorSync(trimmed),

@@ -460,8 +460,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,
-      // Match tool assembly's containment root: participation or session
-      // root when bound, else the working directory (system-prompt default).
       fsReadRoot:
         readRunOperatorAuthority(attempt)?.participationCeiling?.source?.root ??
         params.setup.sessionPermissionPolicy?.root,
