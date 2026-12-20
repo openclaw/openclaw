@@ -20,6 +20,8 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
@@ -28,6 +30,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test-support.js";
 import {
+  buildAssistantDisplayRewrite,
   enrichAssistantTranscriptMediaForRun,
   rewriteAssistantTranscriptMessageByIdempotencyKey as rewriteByKey,
   rewriteAssistantTranscriptMessageByTurnIndexAndMedia as rewriteByTurn,
@@ -561,6 +564,481 @@ describe("generated-media transcript enrichment", () => {
         const before = snapshot();
         await expect(enrich()).rejects.toBeInstanceOf(SessionTranscriptWriterClaimReboundError);
         expect(snapshot()).toEqual(before);
+      });
+    },
+  );
+});
+
+describe("assistant display rewrite with hook-edited captions", () => {
+  const localMediaPath = "/tmp/a.png";
+  const normalizedLocalMedia = normalizeMediaReferenceForComparison(localMediaPath);
+  const toolMediaPath = "/tmp/tool.png";
+  const normalizedToolMedia = normalizeMediaReferenceForComparison(toolMediaPath);
+  const managedImage = {
+    type: "image",
+    artifactId: "artifact_managed_image_hook",
+    url: "/api/chat/media/outgoing/agent%3Amain/hook/full",
+    alt: "a.png",
+    mimeType: "image/png",
+  };
+  const attachmentError = {
+    type: "attachment_error",
+    attachment: { code: "file-not-found", kind: "image", label: "missing.png" },
+  };
+  const statusNotice = {
+    type: "text",
+    text: "Model Fallback: backup",
+    openclawStatusNotice: true,
+  };
+  const resizeWarning = {
+    type: "text",
+    text: "Synthetic warning.",
+  };
+  const cliAssistant = (
+    persistedContent: unknown,
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    role: "assistant",
+    api: "cli",
+    provider: "claude-cli",
+    stopReason: "stop",
+    idempotencyKey: "cli-assistant:run-hook",
+    content: persistedContent,
+    ...extra,
+  });
+
+  type MatrixCase = {
+    name: string;
+    message: Record<string, unknown>;
+    displayContent: Content;
+    mediaBySource?: ReadonlyMap<string, readonly Record<string, unknown>[]>;
+    managedMediaUrls?: readonly string[];
+    responseUsageLine?: string;
+    retainOriginalText?: true;
+    expectedDisplay: Content;
+    checkReplay?: boolean;
+  };
+
+  const singleMediaMap = new Map([[normalizedLocalMedia, [managedImage]]]);
+  const toolMediaMap = new Map([[normalizedToolMedia, [managedImage]]]);
+  const warningMediaMap = new Map([[normalizedLocalMedia, [managedImage, resizeWarning]]]);
+
+  const cases: MatrixCase[] = [
+    {
+      name: "M1: footer appended on keyed path (retainOriginalText undefined)",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("Caption.\n"), managedImage, text("FOOTER LINE")],
+      checkReplay: true,
+    },
+    {
+      name: "M2: footer appended on retain-text path (retainOriginalText true)",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [text("Caption.\n"), managedImage, text("FOOTER LINE")],
+      checkReplay: true,
+    },
+    {
+      name: "M3a: full caption redaction on keyed path drops pre-hook text",
+      message: cliAssistant([text(`[Redacted]\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("Sensitive original."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("[Redacted]\n"), managedImage],
+    },
+    {
+      name: "M3b: full caption redaction on retain-text path drops pre-hook text",
+      message: cliAssistant([text(`[Redacted]\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("Sensitive original."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [text("[Redacted]\n"), managedImage],
+    },
+    {
+      name: "M4a: hook removes caption on keyed path without resurrecting pre-hook caption",
+      message: cliAssistant([text(`MEDIA:${localMediaPath}`)]),
+      displayContent: [text("Removed pre-hook caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M4b: hook removes caption on retain-text path without resurrecting pre-hook caption",
+      message: cliAssistant([text(`MEDIA:${localMediaPath}`)]),
+      displayContent: [text("Removed pre-hook caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M5a: multi-block signed text + thinking + trailing hook block on keyed path",
+      message: cliAssistant([
+        { type: "thinking", thinking: "plan" },
+        text("Caption.", "s1"),
+        text(`MEDIA:${localMediaPath}`, "s2"),
+        text("\nAfter.", "s3"),
+        text("FOOTER LINE"),
+      ]),
+      displayContent: [text("Caption.\n\nAfter."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [
+        { type: "thinking", thinking: "plan" },
+        text("Caption.", "s1"),
+        managedImage,
+        text("\nAfter.", "s3"),
+        text("FOOTER LINE"),
+      ],
+    },
+    {
+      name: "M5b: multi-block signed text + thinking + trailing hook block on retain-text path",
+      message: cliAssistant([
+        { type: "thinking", thinking: "plan" },
+        text("Caption.", "s1"),
+        text(`MEDIA:${localMediaPath}`, "s2"),
+        text("\nAfter.", "s3"),
+        text("FOOTER LINE"),
+      ]),
+      displayContent: [text("Caption.\n\nAfter."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [
+        { type: "thinking", thinking: "plan" },
+        text("Caption.", "s1"),
+        managedImage,
+        text("\nAfter.", "s3"),
+        text("FOOTER LINE"),
+      ],
+    },
+    {
+      name: "M6a: responseUsageLine preserved once with hook footer on keyed path",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [text("Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "Usage: 12 in / 3 out",
+      expectedDisplay: [
+        text("Caption.\n"),
+        managedImage,
+        text("FOOTER LINE\nUsage: 12 in / 3 out"),
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M6b: responseUsageLine preserved once with hook footer on retain-text path",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [text("Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "Usage: 12 in / 3 out",
+      retainOriginalText: true,
+      expectedDisplay: [
+        text("Caption.\n"),
+        managedImage,
+        text("FOOTER LINE\nUsage: 12 in / 3 out"),
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M7a: tool-produced media without MEDIA token keeps hook footer on keyed path",
+      message: cliAssistant([text("Done.\n\nFOOTER LINE")]),
+      displayContent: [text("Done."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      expectedDisplay: [text("Done.\n\nFOOTER LINE"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M7b: tool-produced media without MEDIA token avoids duplicate caption on retain-text path",
+      message: cliAssistant([text("Done.\n\nFOOTER LINE")]),
+      displayContent: [text("Done."), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [text("Done.\n\nFOOTER LINE"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M8a: native mirror untouched narration control",
+      message: cliAssistant([text(`Caption.\nMEDIA:${localMediaPath}`)], {
+        __openclaw: { externalId: "ext-1" },
+      }),
+      displayContent: [text("Earlier narration.\nCaption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("Caption."), managedImage],
+    },
+    {
+      name: "M8b: native mirror with hook footer drops narration and keeps footer once",
+      message: cliAssistant([text(`Caption.\nMEDIA:${localMediaPath}\nFOOTER LINE`)], {
+        __openclaw: { externalId: "ext-1" },
+      }),
+      displayContent: [text("Earlier narration.\nCaption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("Caption."), managedImage, text("FOOTER LINE")],
+    },
+    {
+      name: "M9: non-hook untouched caption control",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("Caption.\n"), managedImage],
+    },
+    {
+      name: "M10a: media-only reply without caption",
+      message: cliAssistant([text(`MEDIA:${localMediaPath}`)]),
+      displayContent: [managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [managedImage],
+    },
+    {
+      name: "M10b: media-only delivery with hook-appended footer keeps footer on keyed path",
+      message: cliAssistant([text(`MEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [managedImage, text("FOOTER LINE")],
+      checkReplay: true,
+    },
+    {
+      name: "M11: intentional delivery-mirror replacement negative control",
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        content: [text(`Original delivery.\nMEDIA:${mediaUrl}`)],
+      },
+      displayContent: [text("Corrected delivery.")],
+      expectedDisplay: [text("Corrected delivery.")],
+    },
+    {
+      name: "M12: status notice and media warning preserved beside hook footer and usage line",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [
+        statusNotice,
+        text("Caption.\nUsage: 12 in / 3 out"),
+        managedImage,
+        resizeWarning,
+      ],
+      mediaBySource: warningMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "Usage: 12 in / 3 out",
+      expectedDisplay: [
+        text("Caption.\n"),
+        managedImage,
+        resizeWarning,
+        text("FOOTER LINE\nUsage: 12 in / 3 out"),
+        statusNotice,
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M13a: commentary + thinking + toolCall + usage line idempotent on replay without mutating commentary",
+      message: cliAssistant([
+        { type: "thinking", thinking: "plan" },
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        { type: "toolCall", id: "call-1", name: "render", arguments: {} },
+        text(
+          `Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+      ]),
+      displayContent: [text("Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "Usage: 12 in / 3 out",
+      expectedDisplay: [
+        { type: "thinking", thinking: "plan" },
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        { type: "toolCall", id: "call-1", name: "render", arguments: {} },
+        text("Caption.\n"),
+        managedImage,
+        text("FOOTER LINE\nUsage: 12 in / 3 out"),
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M13b: plain-string message.content preserves hook footer and replays idempotently",
+      message: cliAssistant(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("Caption.\n"), managedImage, text("FOOTER LINE")],
+      checkReplay: true,
+    },
+    {
+      name: "M13c: malformed non-text content entries do not throw and retain media",
+      message: cliAssistant([
+        null,
+        42,
+        { type: "text", text: 123 },
+        { type: "text" },
+        { type: "unknown" },
+      ]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      expectedDisplay: [text("Caption."), managedImage],
+    },
+    {
+      name: "M14a: rejected media attachment_error keeps hook footer on keyed path",
+      message: cliAssistant([text("Caption.\nMEDIA:/tmp/missing.png\nFOOTER LINE")]),
+      displayContent: [text("Caption."), attachmentError],
+      expectedDisplay: [text("Caption.\nFOOTER LINE"), attachmentError],
+      checkReplay: true,
+    },
+    {
+      name: "M14b: rejected media attachment_error avoids duplicate caption on retain-text path",
+      message: cliAssistant([text("Caption.\nMEDIA:/tmp/missing.png\nFOOTER LINE")]),
+      displayContent: [text("Caption."), attachmentError],
+      retainOriginalText: true,
+      expectedDisplay: [text("Caption.\nFOOTER LINE"), attachmentError],
+      checkReplay: true,
+    },
+    {
+      name: "M15: empty assistant turn enriched by message-tool source media keeps delivery text",
+      message: cliAssistant([text("")]),
+      displayContent: [text("File ready"), managedImage],
+      mediaBySource: toolMediaMap,
+      managedMediaUrls: [toolMediaPath],
+      retainOriginalText: true,
+      expectedDisplay: [text("File ready"), managedImage],
+      checkReplay: true,
+    },
+  ];
+
+  it.each(cases)("$name", (testCase) => {
+    const rewritten = buildAssistantDisplayRewrite({
+      message: testCase.message,
+      displayContent: testCase.displayContent,
+      mediaBySource: testCase.mediaBySource,
+      managedMediaUrls: testCase.managedMediaUrls,
+      responseUsageLine: testCase.responseUsageLine,
+      retainOriginalText: testCase.retainOriginalText,
+    });
+    expect(rewritten.content).toEqual(testCase.message.content);
+    const display = readAssistantDisplayContent(rewritten);
+    expect(display).toEqual(testCase.expectedDisplay);
+    if (testCase.checkReplay) {
+      const replayed = buildAssistantDisplayRewrite({
+        message: rewritten,
+        displayContent: testCase.displayContent,
+        mediaBySource: testCase.mediaBySource,
+        managedMediaUrls: testCase.managedMediaUrls,
+        responseUsageLine: testCase.responseUsageLine,
+        retainOriginalText: testCase.retainOriginalText,
+      });
+      expect(readAssistantDisplayContent(replayed)).toEqual(testCase.expectedDisplay);
+    }
+  });
+
+  it("does not append responseUsageLine to commentary or synthetic media warning blocks", () => {
+    const rewritten = buildAssistantDisplayRewrite({
+      message: cliAssistant([
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text(`MEDIA:${localMediaPath}`, JSON.stringify({ v: 1, id: "f1", phase: "final_answer" })),
+      ]),
+      displayContent: [text("Caption.\nUsage: 12 in / 3 out"), managedImage, resizeWarning],
+      mediaBySource: warningMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responseUsageLine: "Usage: 12 in / 3 out",
+    });
+    expect(readAssistantDisplayContent(rewritten)).toEqual([
+      text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+      managedImage,
+      resizeWarning,
+      text("Usage: 12 in / 3 out"),
+    ]);
+  });
+
+  it.each(["keyed", "indexed", "enrich"] as const)(
+    "preserves hook-appended footer once in SQLite across %s rewrite and replay",
+    async (mode) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+        setRuntimeConfigSnapshot({});
+        const identity = {
+          agentId: "main",
+          sessionId: `hook-footer-${mode}`,
+          sessionKey: `agent:main:hook-footer-${mode}`,
+          env,
+        };
+        await replaceSessionEntry(identity, {
+          sessionId: identity.sessionId,
+          updatedAt: 1,
+          lifecycleRevision: "rev-1",
+        });
+        const scope = { ...identity, storePath: openOpenClawAgentDatabase(identity).path };
+        const persistedContent = [text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)];
+        expect(
+          appendTranscriptMessageSync(scope, {
+            eventId: "hook-msg",
+            message: cliAssistant(persistedContent, {
+              idempotencyKey: "cli-assistant:hook-run",
+              __openclaw: { runId: "hook-run" },
+            }),
+          }),
+        ).toMatchObject({ ok: true });
+        const displayPayload = [text("Caption."), managedImage];
+        const mediaBySource = new Map([[normalizedLocalMedia, [managedImage]]]);
+        const runRewrite = async () => {
+          if (mode === "keyed") {
+            return await rewriteByKey({
+              scope,
+              content: displayPayload,
+              mediaBySource,
+              managedMediaUrls: [localMediaPath],
+              idempotencyKey: "cli-assistant:hook-run",
+            });
+          }
+          if (mode === "indexed") {
+            const generation = readSessionTranscriptWatermark(scope).generation;
+            return await rewriteByTurn({
+              scope,
+              content: displayPayload,
+              mediaBySource,
+              afterSeq: 0,
+              assistantMessageIndex: 1,
+              expectedGeneration: generation,
+              mediaUrls: [localMediaPath],
+              rejectedMediaCount: 0,
+            });
+          }
+          return await enrichAssistantTranscriptMediaForRun({
+            scope,
+            content: displayPayload,
+            mediaBySource,
+            mediaUrls: [localMediaPath],
+            runId: "hook-run",
+            expectedLifecycleRevision: "rev-1",
+          });
+        };
+
+        await expect(runRewrite()).resolves.toMatchObject({ messageId: "hook-msg" });
+        const afterFirst = loadTranscriptEventsSync(scope);
+        const firstEvent = afterFirst.find((event) => isRecord(event) && event.id === "hook-msg");
+        assert(isRecord(firstEvent) && isRecord(firstEvent.message));
+        expect(firstEvent.message.content).toEqual(persistedContent);
+        expect(firstEvent.message.openclawDisplayContent).toEqual([
+          text("Caption.\n"),
+          managedImage,
+          text("FOOTER LINE"),
+        ]);
+
+        await expect(runRewrite()).resolves.toMatchObject({ messageId: "hook-msg" });
+        expect(loadTranscriptEventsSync(scope)).toEqual(afterFirst);
       });
     },
   );

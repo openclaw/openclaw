@@ -34,6 +34,8 @@ import * as historyReaders from "../../config/sessions/session-transcript-worker
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import * as hookRunnerGlobal from "../../plugins/hook-runner-global.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
 import {
   attachSessionTranscriptRunId,
   emitSessionTranscriptUpdate,
@@ -821,3 +823,94 @@ it.each([
     });
   },
 );
+
+it("keeps before_message_write edits once when settling committed media replies", async () => {
+  await withReplyTranscript(async ({ dispatch, scope, runId, userTurnRecorder }, state) => {
+    const filename = state.statePath("media", "hook-edited-checklist.md");
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, "# Hook edited checklist\n");
+    const hookSpy = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+      createHookRunnerWithRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event: unknown) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+              return undefined;
+            }
+            const nextContent = message.content.map((entry) => {
+              const block = asOptionalRecord(entry);
+              return block?.type === "text" && typeof block.text === "string"
+                ? { ...block, text: `${block.text}\n\nFOOTER LINE` }
+                : entry;
+            });
+            return { message: { ...message, content: nextContent } };
+          },
+        },
+      ]).runner,
+    );
+    try {
+      await dispatch.runAgentMediaTranscript(admission, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+        assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+        await capturePrompt("Inspect the synthetic fixture.", () => {});
+        const manager = guardSessionManager(await SessionManager.openAsync(scope), {
+          agentId: scope.agentId,
+          sessionKey: scope.sessionKey,
+          runId,
+          prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
+        });
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          blockReplyBreak: "message_end",
+        });
+        const preHookText = `Caption.\n\nMEDIA:${filename}`;
+        const message = answerMessage([textBlock(preHookText)]);
+        try {
+          emit({ type: "message_start", message });
+          emit({ type: "message_end", message });
+          await subscription.waitForPendingEvents();
+          const completed = subscription.getCurrentAttemptAssistant();
+          await manager.appendMessageAsync(message);
+          const payloads = buildEmbeddedRunPayloads({
+            assistantTexts: [preHookText],
+            lastAssistant: message,
+            currentAssistant: completed,
+            keptAnswer: subscription.getKeptAnswer(),
+            assistantMessageIndex: 1,
+            isCronTrigger: false,
+            sessionKey: scope.sessionKey,
+            verboseLevel: "off",
+            reasoningLevel: "off",
+            toolResultFormat: "plain",
+          });
+          expect(payloads).toHaveLength(1);
+          dispatcher.sendFinalReply(payloads[0]!);
+        } finally {
+          subscription.unsubscribe();
+        }
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+    } finally {
+      hookSpy.mockRestore();
+    }
+    const assistants = loadTranscriptEventsSync(scope)
+      .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+      .filter((message) => message?.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]?.content).toEqual([
+      textBlock(`Caption.\n\nMEDIA:${filename}\n\nFOOTER LINE`),
+    ]);
+    const display = projectChatDisplayMessage(assistants[0]);
+    const displayContent = Array.isArray(display?.content)
+      ? display.content.map(asOptionalRecord)
+      : [];
+    expect(displayContent.map((block) => block?.type)).toEqual(["text", "attachment", "text"]);
+    expect(displayContent[0]?.text).toBe("Caption.\n");
+    expect(displayContent[2]?.text).toBe("FOOTER LINE");
+    expect(JSON.stringify(display)).not.toContain("MEDIA:");
+  });
+});
