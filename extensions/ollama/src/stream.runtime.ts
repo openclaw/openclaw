@@ -33,6 +33,7 @@ import {
   recordSuppressedReasoning,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { getModelRequestPolicyGuard } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
@@ -551,7 +552,10 @@ function createRawOllamaStreamFn(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
         );
-        const serializedBody = JSON.stringify(applyOllamaThinkingFloor(requestBody, model));
+        const guard = getModelRequestPolicyGuard(options);
+        const serializedBody = guard
+          ? guard(() => JSON.stringify(applyOllamaThinkingFloor(requestBody, model)))
+          : JSON.stringify(applyOllamaThinkingFloor(requestBody, model));
 
         const acquisitionDeadline = localService
           ? buildTimeoutAbortSignal({

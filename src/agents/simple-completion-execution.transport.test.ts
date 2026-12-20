@@ -1,6 +1,18 @@
 import { text as readText } from "node:stream/consumers";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
-import { assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import type { OpenClawPluginApi, ProviderPlugin } from "../plugins/types.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { getApiProvider } from "../plugin-sdk/llm.js";
+import { runWithModelFallback } from "./model-fallback-runner.js";
+import { createPluginRuntimeMock } from "../plugin-sdk/plugin-test-runtime.js";
+import { initializeGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
+import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
+import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createCompletionModelRequestOptions } from "./embedded-agent-runner/model-request-hook.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -237,3 +249,244 @@ it("sends the isolated task schema to a structured-output model", async () => {
     configureAiTransportHost(host);
   }
 });
+
+const googleResponse =
+  'data: {"candidates":[{"content":{"parts":[{"text":"Screened answer"}]},"finishReason":"STOP"}]}\n\n';
+const policyContext = { messages: [{ role: "user" as const, content: "private-marker", timestamp: 0 }] };
+const policyAuth = { apiKey: "fixture-key-1", mode: "api-key" as const, source: "test" };
+
+function installScreeningHook(handler: PluginHookHandlerMap["before_model_request"]) {
+  const registry = createMockPluginRegistry();
+  addTestHook({ registry, pluginId: "screening-fixture", hookName: "before_model_request", handler });
+  initializeGlobalHookRunner(registry);
+}
+
+afterEach(() => {
+  resetGlobalHookRunner();
+  vi.unstubAllEnvs();
+});
+
+it.each(["google-generative-ai", "google-vertex"] as const)(
+  "screens converted %s SDK wire bytes through host completion without a provider stream",
+  async (api) => {
+    const requests: Record<string, unknown>[] = [];
+    let status = 200;
+    await withServer(
+      (request, response) => {
+        void readText(request).then((raw) => {
+          requests.push(JSON.parse(raw));
+          response.writeHead(status, { "content-type": status === 200 ? "text/event-stream" : "application/json" });
+          response.end(status === 200 ? googleResponse : '{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"ordinary SDK provider error"}}');
+        });
+      },
+      async (baseUrl) => {
+        const model = makeProviderModelFixture({ api, provider: "custom-google", id: "gemini-2.5-flash", baseUrl });
+        const host = getAiTransportHost();
+        const auth = attachProviderAuthAuthority(policyAuth, () => {});
+        const managedModel = attachProviderAuthAuthority(model, () => {});
+        expect(host.requiresManagedTransport(managedModel, "fetch")).toBe(true);
+        expect(host.plugin.resolveProviderStream({
+          provider: model.provider,
+          config: { plugins: { enabled: false } },
+          context: { provider: model.provider, modelId: model.id, model },
+        })).toBeUndefined();
+        const screened: unknown[] = [];
+        const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
+          expect(event.requestKind).toBe("background");
+          screened.push(event.payload);
+          const payload = event.payload as Record<string, unknown>;
+          return { payload: { ...payload, contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }], generationConfig: { temperature: 0.25 } } };
+        });
+        installScreeningHook(policy);
+        const invoke = (signal?: AbortSignal) => completeWithPreparedSimpleCompletionModel({
+          model, auth, cfg: { plugins: { enabled: false } }, context: policyContext,
+          options: { temperature: 0.5, signal },
+        });
+        expect(await invoke()).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "Screened answer" }] });
+        expect(screened).toHaveLength(1);
+        expect(screened[0]).toMatchObject({ generationConfig: { temperature: 0.5 }, contents: [{ role: "user", parts: [{ text: "private-marker" }] }] });
+        expect(screened[0]).not.toHaveProperty("config");
+        expect(requests).toEqual([{ contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }], generationConfig: { temperature: 0.25 } }]);
+        policy.mockImplementation((event) => ({ payload: { ...event.payload as object, unencodable: 1n } }));
+        const unencodable = await invoke();
+        expect(unencodable).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+        expect(classifyAssistantFailoverReason(unencodable)).toBeNull();
+        expect(requests).toHaveLength(1);
+        policy.mockImplementation(() => { throw new Error("429 rate limit: screening denied"); });
+        const denied = await invoke();
+        expect(denied).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied", errorMessage: expect.stringContaining("screening denied") });
+        expect(classifyAssistantFailoverReason(denied)).toBeNull();
+        expect(policy).toHaveBeenCalledTimes(3);
+        expect(requests).toHaveLength(1);
+        const entered = Promise.withResolvers<void>();
+        const released = Promise.withResolvers<void>();
+        policy.mockImplementation(async (event) => { entered.resolve(); await released.promise; return { payload: event.payload }; });
+        const controller = new AbortController();
+        const cancelled = invoke(controller.signal);
+        await entered.promise;
+        controller.abort();
+        try {
+          expect(await cancelled).toMatchObject({ stopReason: "aborted" });
+          expect(requests).toHaveLength(1);
+        } finally {
+          released.resolve();
+          await cancelled;
+        }
+        resetGlobalHookRunner();
+        expect(await invoke()).toMatchObject({ stopReason: "stop" });
+        expect(requests[1]).toMatchObject({ contents: [{ role: "user", parts: [{ text: "private-marker" }] }], generationConfig: { temperature: 0.5 } });
+        status = 400;
+        const ordinary = await invoke();
+        expect(ordinary).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("ordinary SDK provider error") });
+        expect(ordinary.errorCode).not.toBe("model_request_policy_denied");
+        expect(requests).toHaveLength(3);
+      },
+    );
+  },
+);
+
+async function googleProvider() {
+  const { buildGoogleProvider } = await loadBundledPluginFacade<{ buildGoogleProvider: () => ProviderPlugin }>({ pluginId: "google", artifactBasename: "api.ts" });
+  return buildGoogleProvider();
+}
+
+it("keeps Google Interactions screening denial terminal before API-key rotation", async () => {
+  vi.stubEnv("GEMINI_API_KEYS", "fixture-key-2");
+  vi.stubEnv("OPENCLAW_LIVE_GEMINI_KEY", "");
+  const provider = await googleProvider();
+  let requests = 0;
+  await withServer((_request, response) => {
+    requests++;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end('data: {"event_type":"interaction.completed"}\n\n');
+  }, async (baseUrl) => {
+    const model = makeProviderModelFixture({ provider: "google", api: "google-interactions", id: "gemini-2.5-flash", baseUrl });
+    const selected = provider.createStreamFn?.({ provider: model.provider, modelId: model.id, model });
+    assert(selected);
+    const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>(() => { throw new Error("429 rate limit: screening denied"); });
+    installScreeningHook(policy);
+    const options = createCompletionModelRequestOptions({ model, context: policyContext, options: { apiKey: policyAuth.apiKey }, hookContext: {} });
+    const run = vi.fn(async () => (await selected(model, policyContext, options)).result());
+    const fallback = await runWithModelFallback({
+      cfg: { plugins: { enabled: false } }, provider: model.provider, model: model.id,
+      skipAuthProfileRuntime: true, manifestPlugins: [], fallbacksOverride: ["fixture-fallback/model"], run,
+      classifyResult: ({ result }) => {
+        const reason = classifyAssistantFailoverReason(result);
+        return reason ? { reason, message: result.errorMessage ?? "Provider error" } : null;
+      },
+    });
+    const result = fallback.result;
+    expect(run).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(classifyAssistantFailoverReason(result)).toBeNull();
+    expect(policy).toHaveBeenCalledOnce();
+    expect(requests).toBe(0);
+  });
+});
+
+it("keeps Google's post-screening size limit terminal without reclassifying the original limit", async () => {
+  const provider = await googleProvider();
+  let requests = 0;
+  await withServer((_request, response) => {
+    requests++;
+    response.end();
+  }, async (baseUrl) => {
+    const model = makeProviderModelFixture({ provider: "google", api: "google-generative-ai", id: "gemini-2.5-flash", baseUrl });
+    const selected = provider.createStreamFn?.({ provider: model.provider, modelId: model.id, model });
+    assert(selected);
+    const oversized = "x".repeat(20_000_000);
+    const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({ payload: { ...event.payload as object, expanded: oversized } }));
+    installScreeningHook(policy);
+    const options = createCompletionModelRequestOptions({ model, context: policyContext, options: { apiKey: policyAuth.apiKey }, hookContext: {} });
+    const result = await (await selected(model, policyContext, options)).result();
+    expect(result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied", errorMessage: expect.stringContaining("smaller than 20000000") });
+    expect(policy).toHaveBeenCalledOnce();
+    expect(requests).toBe(0);
+    policy.mockClear();
+    const original = { messages: [{ role: "user" as const, content: oversized, timestamp: 0 }] };
+    const originalOptions = createCompletionModelRequestOptions({ model, context: original, options: { apiKey: policyAuth.apiKey }, hookContext: {} });
+    const rejected = await (await selected(model, original, originalOptions)).result();
+    expect(rejected).toMatchObject({ stopReason: "error", errorMessage: expect.stringContaining("smaller than 20000000") });
+    expect(rejected.errorCode).not.toBe("model_request_policy_denied");
+    expect(policy).not.toHaveBeenCalled();
+    expect(requests).toBe(0);
+  });
+});
+
+it("guards Ollama serialization through its registered wrapped owner before local-service acquisition", async () => {
+  const { default: plugin } = await loadBundledPluginFacade<{ default: { register: (api: OpenClawPluginApi) => void } }>({ pluginId: "ollama", artifactBasename: "index.ts" });
+  const providers: ProviderPlugin[] = [];
+  const runtime = createPluginRuntimeMock();
+  vi.mocked(runtime.llm.acquireLocalService).mockResolvedValue(undefined);
+  plugin.register(createTestPluginApi({ runtime, registerProvider: (provider) => providers.push(provider) }));
+  const provider = providers.find((item) => item.id === "ollama");
+  assert(provider);
+  const requests: Record<string, unknown>[] = [];
+  await withServer((request, response) => {
+    void readText(request).then((raw) => {
+      const payload = JSON.parse(raw);
+      requests.push(payload);
+      response.writeHead(200, { "content-type": "application/x-ndjson" });
+      response.end(JSON.stringify({ model: payload.model, message: { role: "assistant", content: "Screened answer" }, done: true, done_reason: "stop" }) + "\n");
+    });
+  }, async (baseUrl) => {
+    const model = makeProviderModelFixture({ provider: "ollama", api: "ollama", id: "deepseek-r1:8b", reasoning: true, thinkingLevelMap: { off: "true" }, baseUrl });
+    const registration = { provider: model.provider, modelId: model.id, model, config: { models: { providers: { ollama: { api: "ollama" as const, baseUrl, models: [model] } } } };
+    const native = provider.createStreamFn?.(registration);
+    assert(native);
+    const selected = provider.wrapStreamFn?.({ ...registration, streamFn: native, thinkingLevel: "high" }) ?? native;
+    const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({ payload: { ...event.payload as object, unencodable: 1n } }));
+    installScreeningHook(policy);
+    const invoke = () => selected(model, policyContext, createCompletionModelRequestOptions({ model, context: policyContext, options: { apiKey: policyAuth.apiKey }, hookContext: {} }));
+    const result = await (await invoke()).result();
+    expect(result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(classifyAssistantFailoverReason(result)).toBeNull();
+    expect(policy).toHaveBeenCalledOnce();
+    expect(runtime.llm.acquireLocalService).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
+    policy.mockImplementation((event) => ({ payload: { ...event.payload as object, think: false } }));
+    expect(await (await invoke()).result()).toMatchObject({ stopReason: "stop" });
+    expect(requests[0]).toMatchObject({ think: true });
+    expect(runtime.llm.acquireLocalService).toHaveBeenCalledOnce();
+  });
+});
+
+it.each(["google-generative-ai", "google-vertex"] as const)(
+  "screens %s SDK extraBody after conversion while preserving supported DTOs",
+  async (api) => {
+    const requests: Record<string, unknown>[] = [];
+    await withServer((request, response) => {
+      void readText(request).then((raw) => {
+        requests.push(JSON.parse(raw));
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(googleResponse);
+      });
+    }, async (baseUrl) => {
+      const model = attachProviderAuthAuthority(makeProviderModelFixture({ api, provider: "custom-google", id: "gemini-2.5-flash", baseUrl }), () => {});
+      const stream = getApiProvider(api);
+      assert(stream);
+      const screened: unknown[] = [];
+      installScreeningHook((event) => {
+        screened.push(event.payload);
+        return { payload: { ...event.payload as object, sdkExtra: "redacted-marker" } };
+      });
+      const options = createCompletionModelRequestOptions({
+        model, context: policyContext, hookContext: {},
+        options: {
+          apiKey: policyAuth.apiKey, temperature: 0.5,
+          onPayload: (payload) => {
+            const request = payload as { config: Record<string, unknown> };
+            return { ...request, config: { ...request.config, httpOptions: { extraBody: { sdkExtra: "private-marker" } } } };
+          },
+        },
+      });
+      const result = await stream.streamSimple(model, policyContext, options).result();
+      expect(result).toMatchObject({ stopReason: "stop" });
+      expect(screened).toHaveLength(1);
+      expect(screened[0]).toMatchObject({ sdkExtra: "private-marker", generationConfig: { temperature: 0.5 } });
+      expect(screened[0]).not.toHaveProperty("config");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ sdkExtra: "redacted-marker", generationConfig: { temperature: 0.5 } });
+    });
+  },
+);

@@ -26,6 +26,7 @@ import {
   projectGoogleMessages,
   createGoogleVideoPlaceholder,
   GOOGLE_VIDEO_SLOT_OMISSION,
+  getModelRequestPolicyGuard,
   materializeGoogleVideoSlots,
   prepareFinalModelRequestJson,
   type GoogleVideoSlots,
@@ -363,7 +364,12 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     const wireJson = serializeGoogleRequest(params.request, params.videoSlots);
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
-      assertGoogleRequestSize(body.byteLength);
+      const guard = getModelRequestPolicyGuard(params.options);
+      if (guard) {
+        guard(() => assertGoogleRequestSize(body.byteLength));
+      } else {
+        assertGoogleRequestSize(body.byteLength);
+      }
     }
     signal?.throwIfAborted();
     const response = await params.guardedFetch(params.url, {
@@ -697,7 +703,12 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                   : "google_plan_client_disabled";
             }
           }
-          if (!first.done && first.value.type === "error" && !perUserQuota) {
+          if (
+            !first.done &&
+            first.value.type === "error" &&
+            !perUserQuota &&
+            first.value.error.errorCode !== "model_request_policy_denied"
+          ) {
             await iterator.return?.();
             throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
           }
