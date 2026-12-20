@@ -145,10 +145,11 @@ thread selection without calling the action handler.
 
 Without a reply declaration, the hook also selects the action. For a
 native `thread-reply`, an unaliased `messageId` or `message_id` from the
-hook names the root. If the hook supplies both fields, declare the quote's
-spelling as a resource so only the other ID appears as the root.
-Keep leading zeros in IDs. OpenClaw trims whitespace
-around the root from `resolveTarget` for both preview and delivery.
+hook names the root. The SDK reads both spellings as one ID. If a hook
+returns both, their values must match after trimming. OpenClaw rejects
+conflicting values before preview or delivery. Use `replyTo` for a separate
+quote. Keep leading zeros in IDs. OpenClaw trims whitespace around the
+root from `resolveTarget` for both preview and delivery.
 
 For creation, `operations.create` selects the advertised action after the hook
 has translated the options.

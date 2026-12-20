@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { readToolStringParam } from "../agents/tools/common.js";
 import { resolveCliThreadAction } from "../channels/plugins/thread-actions.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
@@ -137,14 +138,13 @@ it.each(["messageId", "message_id"] as const)(
   async (field) => {
     pinConfig({ profile: "full" });
     const dispatch = registerPreviewChannel();
-    const other = field === "messageId" ? "message_id" : "messageId";
-    for (const resource of [field, undefined, other]) {
-      const ids = { [field]: "007", ...(resource === other ? { [other]: "005" } : {}) };
+    for (const resource of [field, undefined]) {
+      const ids = { [field]: "007" };
       const plugin = {
         actions: {
           describeMessageTool: () => ({ actions: [] }),
           messageActionTargetAliases: resource
-            ? { "thread-reply": { aliases: [resource] } }
+            ? { "thread-reply": { aliases: [resource], deliveryTargetAliases: [] } }
             : undefined,
           resolveCliActionRequest: () => ({
             action: "thread-reply" as const,
@@ -170,6 +170,67 @@ it.each(["messageId", "message_id"] as const)(
     expect(dispatch).not.toHaveBeenCalled();
   },
 );
+
+it.each(["messageId", "message_id"] as const)(
+  "rejects conflicting native thread IDs when %s names the quote",
+  (quote) => {
+    const root = quote === "messageId" ? "message_id" : "messageId";
+    for (const value of ["005", " ", 5]) {
+      const plugin = {
+        actions: {
+          describeMessageTool: () => ({ actions: [] }),
+          messageActionTargetAliases: {
+            "thread-reply": { aliases: [quote], deliveryTargetAliases: [] },
+          },
+          resolveCliActionRequest: () => ({
+            action: "thread-reply" as const,
+            args: { target: opts.target, [quote]: value, [root]: "007" },
+          }),
+        },
+      };
+      for (const dryRun of [true, false]) {
+        expect(() => resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun })).toThrow(
+          "Use one message ID for the thread root and replyTo for a separate quote.",
+        );
+      }
+    }
+  },
+);
+
+it("previews the root the SDK handler reads with both ID spellings", async () => {
+  pinConfig({ profile: "full" });
+  const dispatch = registerPreviewChannel();
+  const plugin = {
+    actions: {
+      describeMessageTool: () => ({ actions: [] }),
+      resolveCliActionRequest: () => ({
+        action: "thread-reply" as const,
+        args: { target: opts.target, messageId: " 007 ", message_id: "007", replyTo: "005" },
+      }),
+    },
+  };
+  const invoke = async (dryRun: boolean) => {
+    const { action, args } = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun });
+    const output = createThrowingTestRuntime();
+    await messageCommand(
+      { ...opts, action, dryRun, cliThreadAction: "thread-reply", ...args },
+      {},
+      output,
+    );
+    return JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
+  };
+  const { threadPreview } = await invoke(true);
+  expect(threadPreview).toStrictEqual({ target: opts.target, rootMessageId: "007" });
+  expect(dispatch).not.toHaveBeenCalled();
+  dispatch.mockImplementationOnce(async ({ params }) => {
+    expect(readToolStringParam(params, "messageId")).toBe(threadPreview.rootMessageId);
+    expect(readToolStringParam(params, "replyTo")).toBe("005");
+    expect(params).not.toHaveProperty("cliThreadRootMessageId");
+    return { content: [], details: { ok: true } };
+  });
+  await invoke(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
 
 it("keeps a quoted message resource out of the thread preview", async () => {
   pinConfig({ profile: "full" });

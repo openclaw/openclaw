@@ -107,17 +107,17 @@ export function resolveCliThreadAction(
   if (
     action === "thread-reply" &&
     request.action === "thread-reply" &&
-    args.dryRun === true &&
     plugin?.actions?.resolveCliActionRequest
   ) {
-    // Aliases are spelling-specific. A hook can use one ID for the quote
-    // and the other for the root. Prefer camel case only among unclaimed keys.
-    const aliases = plugin.actions.messageActionTargetAliases?.[request.action];
-    const field = messageIdKeys.find(
-      (key) => Object.hasOwn(request.args, key) && !aliases?.aliases.includes(key),
-    );
+    // SDK readers treat these spellings as one ID. Conflicting values can
+    // make a handler reply to the quote instead of the previewed root.
+    const [field, other] = messageIdKeys.filter((key) => Object.hasOwn(request.args, key));
     const root = field && normalizeOptionalString(request.args[field]);
-    if (root) {
+    if (other && (!root || root !== normalizeOptionalString(request.args[other]))) {
+      throw new Error("Use one message ID for the thread root and replyTo for a separate quote.");
+    }
+    const aliases = plugin.actions.messageActionTargetAliases?.[request.action];
+    if (args.dryRun === true && field && root && !aliases?.aliases.includes(field)) {
       return { ...request, args: { ...request.args, cliThreadRootMessageId: root } };
     }
   }
