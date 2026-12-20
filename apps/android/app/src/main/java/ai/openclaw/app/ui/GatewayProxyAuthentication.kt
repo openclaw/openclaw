@@ -64,7 +64,8 @@ internal fun GatewayProxyConnectionReview(
       if (action == GatewayProxyAuthAction.Browser) {
         BrowserSignInButton(viewModel, endpoint) { onConnect(plan, it) }
       } else {
-        TextButton(onClick = { onConnect(plan.copy(proxyAuthAction = action), null) }) { Text(nativeString("Connect")) }
+        val connect = confirmBrowserExit(viewModel.leavesBrowserLogin(endpoint, action)) { onConnect(plan.copy(proxyAuthAction = action), null) }
+        TextButton(onClick = connect) { Text(nativeString("Connect")) }
       }
     },
   )
@@ -187,6 +188,7 @@ internal fun GatewayProxyCredentialDialog(
   saving: Boolean = false,
   error: String? = null,
   usernameLocked: Boolean = false,
+  leavingBrowser: Boolean = false,
 ) {
   // Draft secrets deliberately never enter saved instance state or read back stored passwords.
   var usernameInput by remember(endpoint) { mutableStateOf(username) }
@@ -213,7 +215,7 @@ internal fun GatewayProxyCredentialDialog(
         ClawPrimaryButton(
           text = saveLabel,
           enabled = !saving && destinationSupported && credentials != null,
-          onClick = { credentials?.let(onSave) },
+          onClick = confirmBrowserExit(leavingBrowser) { credentials?.let(onSave) },
           modifier = Modifier.fillMaxWidth().testTag("proxy-save"),
         )
       }

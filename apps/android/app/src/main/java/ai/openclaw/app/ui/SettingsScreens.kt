@@ -1695,6 +1695,7 @@ private fun GatewaySettingsScreen(
       onCancel = { pendingProxyStableId = null },
       onSave = ::saveProxyLogin,
       onRemove = { saveProxyLogin(null) },
+      leavingBrowser = viewModel.usesBrowserLogin(entry.stableId, entry.browserOrigin()),
       saveLabel = nativeString("Save"),
       saving = proxySaving,
       error =

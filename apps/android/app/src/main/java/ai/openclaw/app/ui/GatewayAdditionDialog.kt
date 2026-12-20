@@ -316,7 +316,7 @@ internal fun GatewayAdditionDialog(
               ClawPrimaryButton(
                 text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),
                 enabled = !handoff.pending,
-                onClick = { connect(proxyAction) },
+                onClick = confirmBrowserExit(proxyAction != GatewayProxyAuthAction.Keep && viewModel.leavesBrowserLogin(endpoint, proxyAction)) { connect(proxyAction) },
                 modifier = Modifier.fillMaxWidth().testTag("gateway-add-connect"),
               )
             }

@@ -381,6 +381,37 @@ class SetupQrSelectionTest {
   }
 
   @Test
+  fun leavingSavedBrowserModeRequiresConfirmationBeforeClearingDrafts() {
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    val target = canonicalDestination(endpoint)
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+    app.browserSessions.signOut(target)
+    val draft = ChatComposerOwner(endpoint.stableId, "main", "main")
+    model.chatComposerState.textDrafts[draft] = "Unsent"
+    val config = GatewayConnectConfig(endpoint.host, endpoint.port, true, "", "", "", endpoint.contextPath)
+    var selected: GatewayProxyAuthAction? = null
+    composeRule.setContent {
+      if (mounted.value) {
+        ClawDesignTheme(dark = true) {
+          GatewayProxyConnectionReview(model, GatewayConnectPlan(config, GatewaySavedAuthAction.PRESERVE), onCancel = {}) { plan, _ -> selected = plan.proxyAuthAction }
+        }
+      }
+    }
+    composeRule.onNodeWithText("None").performClick()
+    capture("leave-browser-review")
+    composeRule.onNodeWithText("Connect").performClick()
+    assertEquals(null, selected)
+    capture("leave-browser-confirm", dialogAction = "Change login")
+    composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
+    composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Change login")))).performClick()
+    assertEquals(null, selected)
+    assertEquals("Unsent", model.chatComposerState.textDrafts[draft])
+    composeRule.onNodeWithText("Connect").performClick()
+    composeRule.onNodeWithText("Change login").performClick()
+    assertEquals(GatewayProxyAuthAction.Remove, selected)
+  }
+
+  @Test
   fun firstBrowserEnrollmentOnAPairedGatewayExplainsDraftRemovalBeforeLaunching() {
     val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
     prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
@@ -815,7 +846,10 @@ class SetupQrSelectionTest {
     composeRule.waitForIdle()
   }
 
-  private fun capture(name: String) {
+  private fun capture(
+    name: String,
+    dialogAction: String? = null,
+  ) {
     val directory = System.getenv("OPENCLAW_QR_PROOF_DIR") ?: return
     if (name.startsWith("gallery-")) composeRule.onNodeWithText("Add Gateway").performScrollTo()
     val target = File(directory, "$name.png")
@@ -823,7 +857,7 @@ class SetupQrSelectionTest {
     target.outputStream().use { output ->
       val targetNode =
         if (composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()) {
-          composeRule.onNode(isDialog())
+          composeRule.onNode(if (dialogAction == null) isDialog() else isDialog() and hasAnyDescendant(hasText(dialogAction)))
         } else {
           composeRule.onNodeWithTag("onboarding-qr-proof")
         }

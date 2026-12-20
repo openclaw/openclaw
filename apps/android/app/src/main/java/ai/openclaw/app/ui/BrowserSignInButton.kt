@@ -31,6 +31,64 @@ private enum class BrowserConfirmation {
   Enroll,
   Replace,
   SignOut,
+  Leave,
+}
+
+@Composable
+private fun BrowserConfirmationPrompt(
+  action: BrowserConfirmation,
+  onCancel: () -> Unit,
+  onConfirm: () -> Unit,
+) {
+  FoldAwarePrompt(
+    onDismissRequest = onCancel,
+    title =
+      when (action) {
+        BrowserConfirmation.Enroll -> nativeString("Use browser sign-in?")
+        BrowserConfirmation.Replace -> nativeString("Replace browser sign-in?")
+        BrowserConfirmation.SignOut -> nativeString("Sign out of browser session?")
+        BrowserConfirmation.Leave -> nativeString("Change proxy login?")
+      },
+    text = {
+      Text(
+        when (action) {
+          BrowserConfirmation.Enroll -> nativeString("Signing in clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
+          BrowserConfirmation.Replace -> nativeString("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
+          BrowserConfirmation.Leave -> nativeString("Changing login clears this Gateway’s local chats, unsent drafts, queued messages, and device access. Server history stays intact.")
+          BrowserConfirmation.SignOut -> nativeString("Signing out clears local chats, unsent drafts, and device access for all Gateways sharing this login. Server history stays intact.")
+        },
+      )
+    },
+    actions = {
+      TextButton(onClick = onCancel) { Text(nativeString("Cancel")) }
+      TextButton(onClick = onConfirm) {
+        Text(
+          when (action) {
+            BrowserConfirmation.Enroll -> nativeString("Sign in")
+            BrowserConfirmation.Replace -> nativeString("Replace sign-in")
+            BrowserConfirmation.SignOut -> nativeString("Sign out")
+            BrowserConfirmation.Leave -> nativeString("Change login")
+          },
+        )
+      }
+    },
+  )
+}
+
+@Composable
+internal fun confirmBrowserExit(
+  required: Boolean,
+  onConfirm: () -> Unit,
+): () -> Unit {
+  if (!required) return onConfirm
+  var asking by remember { mutableStateOf(false) }
+  if (asking) {
+    BrowserConfirmationPrompt(BrowserConfirmation.Leave, onCancel = { asking = false }) {
+      asking = false
+      onConfirm()
+    }
+  }
+  return { asking = true }
 }
 
 @Composable
@@ -73,39 +131,10 @@ internal fun BrowserSignInButton(
   }
 
   confirmation?.let { action ->
-    FoldAwarePrompt(
-      onDismissRequest = { confirmation = null },
-      title =
-        when (action) {
-          BrowserConfirmation.Enroll -> nativeString("Use browser sign-in?")
-          BrowserConfirmation.Replace -> nativeString("Replace browser sign-in?")
-          BrowserConfirmation.SignOut -> nativeString("Sign out of browser session?")
-        },
-      text = {
-        Text(
-          when (action) {
-            BrowserConfirmation.Enroll -> nativeString("Signing in clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
-            BrowserConfirmation.Replace -> nativeString("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
-            BrowserConfirmation.SignOut -> nativeString("Signing out clears local chats, unsent drafts, and device access for all Gateways sharing this login. Server history stays intact.")
-          },
-        )
-      },
-      actions = {
-        TextButton(onClick = { confirmation = null }) { Text(nativeString("Cancel")) }
-        TextButton(onClick = {
-          confirmation = null
-          if (action == BrowserConfirmation.SignOut) signOut() else launch()
-        }) {
-          Text(
-            when (action) {
-              BrowserConfirmation.Enroll -> nativeString("Sign in")
-              BrowserConfirmation.Replace -> nativeString("Replace sign-in")
-              BrowserConfirmation.SignOut -> nativeString("Sign out")
-            },
-          )
-        }
-      },
-    )
+    BrowserConfirmationPrompt(action, onCancel = { confirmation = null }) {
+      confirmation = null
+      if (action == BrowserConfirmation.SignOut) signOut() else launch()
+    }
   }
   Column {
     error?.let { Text(it, color = ClawTheme.colors.warning) }

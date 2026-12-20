@@ -37,6 +37,7 @@ import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
+import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
@@ -839,6 +840,15 @@ class MainViewModel internal constructor(
     origin: String?,
   ): Boolean = origin != null && nodeApp.browserSessions.ownsAccountData(origin) && !prefs.usesDirectGatewayLogin(stableId) && prefs.gatewayProxyPrincipal(stableId) == null
 
+  internal fun leavesBrowserLogin(
+    endpoint: GatewayEndpoint,
+    action: GatewayProxyAuthAction,
+  ): Boolean {
+    if (action == GatewayProxyAuthAction.Keep && endpoint.tlsEnabled) return false
+    val saved = pairedGateways.value.firstOrNull { it.stableId == endpoint.stableId } ?: return false
+    return usesBrowserLogin(saved.stableId, saved.browserOrigin())
+  }
+
   internal fun hasGatewayProxyCredentials(stableId: String): Boolean = prefs.hasGatewayProxyCredentials(stableId)
 
   internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? = prefs.gatewayProxyPrincipal(stableId)
@@ -858,9 +868,8 @@ class MainViewModel internal constructor(
 
   internal suspend fun signOutBrowserSession(target: HttpUrl) {
     gatewayConfigOperationMutex.withLock {
-      withContext(Dispatchers.Main.immediate) { nodeApp.browserSessions.revoke(target) }
-      ensureRuntime().retireBrowserConnections(target.host, target.port, clearComposer = ::clearChatComposerGateway)
       withContext(Dispatchers.Main.immediate) { nodeApp.browserSessions.signOut(target) }
+      ensureRuntime().retireBrowserConnections(target.host, target.port, clearComposer = ::clearChatComposerGateway)
     }
   }
 
@@ -1009,12 +1018,8 @@ class MainViewModel internal constructor(
             },
           operation = operation,
           replaceAuth = replacesSavedAuth && staged == null,
-          persistProxyAuth =
-            if (plan.proxyAuthAction == GatewayProxyAuthAction.Keep) {
-              null
-            } else {
-              { check(prefs.saveGatewayProxyCredentials(endpoint, proxyCredentials) == GatewayProxySaveResult.SAVED) }
-            },
+          changeProxy = plan.proxyAuthAction != GatewayProxyAuthAction.Keep,
+          proxyCredentials = proxyCredentials,
           clearComposer = { clearChatComposerGateway(endpoint.stableId) },
         ) {
           prefs.setManualEnabled(true)

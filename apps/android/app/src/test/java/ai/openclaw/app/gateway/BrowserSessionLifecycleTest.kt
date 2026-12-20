@@ -11,7 +11,9 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -88,17 +90,69 @@ class BrowserSessionLifecycleTest {
     val (prefs, backend) = fixture()
     val owner = ReverseProxyBrowserSessions(prefs, backend)
     assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, null))
-    val login = owner.begin(target) { error("Cleanup interrupted") }
+    var restoredDuringCleanup: Boolean? = null
+    val login =
+      owner.begin(target) {
+        withContext(Dispatchers.Main.immediate) {
+          restoredDuringCleanup = ReverseProxyBrowserSessions(prefs, backend).hasSession(target)
+        }
+        error("Cleanup interrupted")
+      }
     login.cookies.setCookie(target.toString(), "session=synthetic")
     val grant = checkNotNull(owner.authorization(endpoint))
     drainWithMainLooper {
       grant.authorizeUpgrade(request)
       assertEquals("Cleanup interrupted", runCatching { grant.admitGatewayRole("operator") { true } }.exceptionOrNull()?.message)
     }
+    assertEquals(false, restoredDuringCleanup)
     assertFalse(owner.isAdmitted(login))
     val restarted = ReverseProxyBrowserSessions(prefs, backend)
     assertFalse(restarted.hasSession(target))
     assertEquals(null, restarted.authorization(endpoint))
+  }
+
+  @Test fun failedCleanupCannotEnableDirectLogin() = checkInterruptedProxyEdit(null)
+
+  @Test fun failedCleanupCannotEnableBasicLogin() = checkInterruptedProxyEdit(GatewayProxyCredentials("synthetic", "synthetic"))
+
+  private fun checkInterruptedProxyEdit(credentials: GatewayProxyCredentials?) {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    val runtime = NodeRuntime(RuntimeEnvironment.getApplication(), prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner)
+    try {
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      val login = owner.begin(target)
+      login.cookies.setCookie(target.toString(), "session=synthetic")
+      val grant = checkNotNull(owner.authorization(endpoint))
+      runBlocking {
+        grant.authorizeUpgrade(request)
+        assertTrue(grant.admitGatewayRole("operator") { true })
+      }
+      owner.cancel(login)
+      var attempts = 0
+      drainWithMainLooper {
+        val result =
+          runCatching {
+            runtime.updateGatewayProxyCredentials(endpoint, credentials, clearComposer = {
+              attempts++
+              error("Cleanup interrupted")
+            })
+          }
+        assertFalse(prefs.usesDirectGatewayLogin(endpoint.stableId))
+        assertFalse(prefs.hasGatewayProxyCredentials(endpoint.stableId))
+        assertEquals(GatewayProxySaveResult.FAILED, result.getOrThrow())
+      }
+      val restarted = ReverseProxyBrowserSessions(prefs, backend)
+      assertTrue(restarted.hasSession(target))
+      assertEquals("session=synthetic", checkNotNull(restarted.authorization(endpoint)).authorizeHttp(request).header("Cookie"))
+      drainWithMainLooper {
+        assertEquals(GatewayProxySaveResult.SAVED, runtime.updateGatewayProxyCredentials(endpoint, credentials, clearComposer = { attempts++ }))
+      }
+      assertEquals(2, attempts)
+      assertFalse(owner.hasSession(target))
+    } finally {
+      closeNodeRuntimeTestFixture(runtime)
+    }
   }
 
   @Test fun basicOnlySiblingCannotKeepTheLastBrowserProfile() =

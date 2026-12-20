@@ -2107,7 +2107,7 @@ class NodeRuntime internal constructor(
 
   private fun chatCacheScope(): ChatCacheScope? =
     chatCacheGatewayId()?.let { gatewayId ->
-      if (browserSessions?.isPending(gatewayId) == true) return null
+      if (browserSessions?.isPending(gatewayId) == true || hasBrowserAccount(gatewayId, signedOutOnly = true)) return null
       ChatCacheScope(gatewayId = gatewayId, connectionGeneration = connectAttemptSeq.get())
     }
 
@@ -3541,29 +3541,38 @@ class NodeRuntime internal constructor(
     explicitAuth: GatewayConnectAuth?,
     operation: GatewayConnectionOperation,
     replaceAuth: Boolean,
-    persistProxyAuth: (() -> Unit)? = null,
+    changeProxy: Boolean = false,
+    proxyCredentials: GatewayProxyCredentials? = null,
     clearComposer: suspend () -> Unit,
     persistConfig: () -> Unit,
   ): Boolean {
     val intent = beginGatewayReplacementOperation(operation) ?: return false
     return connectGateway(endpoint, explicitAuth, intent) {
       val stableId = endpoint.stableId
-      val leavingBrowser = (persistProxyAuth != null || !endpoint.tlsEnabled) && hasBrowserAccount(stableId)
-      val changingProxy = persistProxyAuth != null || leavingBrowser || (!endpoint.tlsEnabled && browserSessions?.isPending(stableId) == true)
+      val leavingBrowser = (changeProxy || !endpoint.tlsEnabled) && hasBrowserAccount(stableId)
+      val changingProxy = changeProxy || leavingBrowser || (!endpoint.tlsEnabled && browserSessions?.isPending(stableId) == true)
       if (changingProxy && (connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId)) {
         drainPrimaryGatewaySessions()
         if (!intent()) return@connectGateway false
       }
-      // Reject a failed proxy write before retiring paired auth, cached chats, or drafts.
-      val proxySaved =
+
+      fun saveProxy(): Boolean =
         synchronized(gatewayLifecycleIntentLock) {
-          operation() && (persistProxyAuth == null || persistGatewayConfigOrReportFailure(persistProxyAuth))
+          if (!operation()) return@synchronized false
+          if (!changeProxy) return@synchronized true
+          persistGatewayConfigOrReportFailure {
+            check(prefs.saveGatewayProxyCredentials(endpoint, proxyCredentials) == GatewayProxySaveResult.SAVED)
+          }
         }
-      if (!proxySaved) return@connectGateway false
-      if (changingProxy) finishBrowserModeChange(endpoint, leavingBrowser, replaceAuth) { clearComposer() }
+      if (!intent() || (!leavingBrowser && !saveProxy())) return@connectGateway false
+      if (changingProxy && !prepareBrowserModeChange(endpoint, proxyCredentials, leavingBrowser, replaceAuth) { clearComposer() }) return@connectGateway false
       if (replaceAuth) {
-        if (!resetGatewaySetupAuthLocked(endpoint.stableId, operation)) return@connectGateway false
+        if (!resetGatewaySetupAuthLocked(stableId, operation)) return@connectGateway false
         clearComposer()
+      }
+      if (leavingBrowser) {
+        if (!saveProxy()) return@connectGateway false
+        browserSessions?.forgetGateway(stableId, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
       }
       synchronized(gatewayLifecycleIntentLock) {
         if (!operation()) return@synchronized false
@@ -5413,27 +5422,41 @@ class NodeRuntime internal constructor(
     deviceAuthStore.clearGateway(stableId, keepScope)
   }
 
-  private fun hasBrowserAccount(stableId: String): Boolean {
+  private fun hasBrowserAccount(
+    stableId: String,
+    signedOutOnly: Boolean = false,
+  ): Boolean {
     val owner = browserSessions ?: return false
+    if (!owner.hasConfiguredOrigins()) return false
     val saved =
       prefs.gatewayRegistry.entries.value
         .firstOrNull { it.stableId == stableId } ?: return false
     val origin = saved.browserOrigin() ?: return false
+    if (signedOutOnly && origin in owner.signedInOrigins.value) return false
     return owner.ownsAccountData(origin) && usesBrowserIdentity(stableId)
   }
 
-  private suspend fun finishBrowserModeChange(
+  private suspend fun prepareBrowserModeChange(
     endpoint: GatewayEndpoint,
+    credentials: GatewayProxyCredentials?,
     leavingBrowser: Boolean,
     resettingAuth: Boolean,
     clearComposer: suspend (String) -> Unit,
-  ) {
-    val owner = browserSessions ?: return
+  ): Boolean {
+    val owner = browserSessions ?: return true
     val stableId = endpoint.stableId
+    if (leavingBrowser && credentials != null && !persistGatewayConfigOrReportFailure { prefs.proxySaveDestination(endpoint) }) return false
     withContext(Dispatchers.Main.immediate) { owner.pending(stableId)?.let { owner.cancel(it) } }
-    if (!leavingBrowser) return
-    if (!resettingAuth) clearBrowserGatewayData(stableId, null, clearComposer)
-    owner.forgetGateway(stableId, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
+    if (!leavingBrowser || resettingAuth) return true
+    return try {
+      clearBrowserGatewayData(stableId, null, clearComposer)
+      true
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      setStandaloneGatewayStatus("Failed: couldn't clear offline gateway data. Retry the login change.")
+      false
+    }
   }
 
   fun disconnect() = disconnectGatewayLifecycle(retireRunState = false)
@@ -5519,13 +5542,17 @@ class NodeRuntime internal constructor(
       val active = connectedEndpoint?.stableId == stableId || connectingEndpoint?.stableId == stableId
       disconnectSecondaryGatewayConnection(stableId)?.disconnectAndJoin()
       if (active) drainPrimaryGatewaySessions()
+      if (!intent() || !matchesGatewayProxyEditDestination(endpoint)) return@withLock GatewayProxySaveResult.FAILED
       val leavingBrowser = hasBrowserAccount(stableId)
+      if (!prepareBrowserModeChange(endpoint, credentials, leavingBrowser, false, clearComposer)) return@withLock GatewayProxySaveResult.FAILED
       val saved =
         synchronized(gatewayLifecycleIntentLock) {
           if (!intent() || !matchesGatewayProxyEditDestination(endpoint)) return@withLock GatewayProxySaveResult.FAILED
           runCatching { prefs.saveGatewayProxyCredentials(endpoint, credentials) }.getOrDefault(GatewayProxySaveResult.FAILED)
         }
-      if (saved == GatewayProxySaveResult.SAVED) finishBrowserModeChange(endpoint, leavingBrowser, false, clearComposer)
+      if (saved == GatewayProxySaveResult.SAVED && leavingBrowser) {
+        browserSessions?.forgetGateway(stableId, prefs.gatewayRegistry.entries.value, ::usesBrowserIdentity)
+      }
       synchronized(gatewayLifecycleIntentLock) {
         if (!intent() || !matchesGatewayProxyEditDestination(endpoint)) return@synchronized GatewayProxySaveResult.FAILED
         if (saved == GatewayProxySaveResult.SAVED) resumeSecondaryProxyConnectionLocked(stableId)

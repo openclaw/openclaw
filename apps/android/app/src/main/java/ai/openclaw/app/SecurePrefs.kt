@@ -608,6 +608,13 @@ class SecurePrefs(
       GatewayProxyPrincipal(record?.username, locked)
     }
 
+  internal fun proxySaveDestination(endpoint: GatewayEndpoint): String {
+    check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
+      "Proxy login conflicts with an existing Authorization header."
+    }
+    return gatewayProxyDestination(endpoint).toString()
+  }
+
   internal fun saveGatewayProxyCredentials(
     endpoint: GatewayEndpoint,
     credentials: GatewayProxyCredentials?,
@@ -616,11 +623,8 @@ class SecurePrefs(
       if (gatewayProxyPrincipal(endpoint.stableId)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       val record =
         if (credentials != null) {
-          check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
-            "Proxy login conflicts with an existing Authorization header."
-          }
           val forgetPending = gatewayProxyRecord(endpoint.stableId)?.forgetPending == true
-          StoredGatewayProxyCredentials(gatewayProxyDestination(endpoint).toString(), credentials.username, credentials.password, forgetPending = forgetPending)
+          StoredGatewayProxyCredentials(proxySaveDestination(endpoint), credentials.username, credentials.password, forgetPending = forgetPending)
         } else {
           // Remove keeps the account binding so switching accounts still requires Forget Gateway.
           gatewayProxyAccountBinding(endpoint.stableId)

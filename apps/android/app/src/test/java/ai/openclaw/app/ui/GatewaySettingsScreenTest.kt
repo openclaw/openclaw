@@ -54,6 +54,7 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -209,10 +210,25 @@ class GatewaySettingsScreenTest {
       assertTrue(owner.hasSession(target))
       assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
       composeRule.onNodeWithText("Sign out of saved browser session").performClick()
-      composeRule.onNodeWithText("Sign out").performClick()
+      val cleanup = ReflectionHelpers.getField<Mutex>(model, "shareLaunchMutex")
+      val grant = checkNotNull(owner.authorization(GatewayEndpoint.manual(target.host, target.port, true)))
+      val request = Request.Builder().url(target).build()
+      grant.requireCurrent(request)
+      assertTrue(cleanup.tryLock())
+      try {
+        composeRule.onNodeWithText("Sign out").performClick()
+        drainWithMainLooper {
+          withTimeout(5_000) {
+            while (runCatching { grant.requireCurrent(request) }.isSuccess) delay(10)
+          }
+        }
+        assertEquals("", app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
+      } finally {
+        cleanup.unlock()
+      }
       drainWithMainLooper {
         withTimeout(10_000) {
-          while (owner.hasSession(target) || app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()] != "") delay(10)
+          while (owner.hasSession(target) || app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()] != "" || app.chatShareDraftQueue.ownerOf(104L) != null) delay(10)
         }
       }
       composeRule.waitUntil { composeRule.onAllNodesWithText("Sign out of saved browser session").fetchSemanticsNodes().isEmpty() }

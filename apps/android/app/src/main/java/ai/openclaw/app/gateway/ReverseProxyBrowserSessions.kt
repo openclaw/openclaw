@@ -20,6 +20,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+private const val PENDING_BROWSER_EPOCH = ""
+
 internal interface BrowserProfileAccess {
   fun supported(): Boolean
 
@@ -137,7 +139,9 @@ internal class ReverseProxyBrowserSessions(
     if (isSupported()) {
       for ((origin, profileName) in saved) {
         if (profileName.isNotEmpty()) {
-          profiles.cookies(profileName, false)?.let { sessions[origin] = Session(profileName, it, prefs.loadBrowserCredentialEpoch(profileName)) }
+          val epoch = prefs.loadBrowserCredentialEpoch(profileName)
+          if (epoch == PENDING_BROWSER_EPOCH) continue
+          profiles.cookies(profileName, false)?.let { sessions[origin] = Session(profileName, it, epoch) }
         }
       }
       removeAbandonedProfiles()
@@ -148,6 +152,8 @@ internal class ReverseProxyBrowserSessions(
   fun isSupported(): Boolean = profiles.supported()
 
   fun hasSession(target: HttpUrl): Boolean = sessions.containsKey(target.browserSessionOrigin())
+
+  fun hasConfiguredOrigins(): Boolean = configuredOrigins.isNotEmpty()
 
   fun ownsAccountData(origin: String): Boolean = pendingByOrigin[origin]?.previouslyConfigured ?: (origin in configuredOrigins)
 
@@ -195,11 +201,6 @@ internal class ReverseProxyBrowserSessions(
     pendingByOrigin[attempt.target.browserSessionOrigin()] === attempt ||
       sessions[attempt.target.browserSessionOrigin()]?.let { it.profileName == attempt.profileName && it.live.get() } == true
 
-  fun revoke(target: HttpUrl) {
-    sessions[target.browserSessionOrigin()]?.live?.set(false)
-    publishSessions()
-  }
-
   private suspend fun acceptVerified(
     attempt: Attempt,
     epoch: CookieEpoch,
@@ -212,29 +213,23 @@ internal class ReverseProxyBrowserSessions(
     fun current() = pendingByOrigin[origin] === attempt && attempt.credentialEpoch === epoch && proofIsCurrent()
     if (!current()) return false
     val stableId = attempt.endpoint.stableId
-    val direct = prefs.usesDirectGatewayLogin(stableId)
     attempt.cookies.flush()
-    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, stableId)) { "Could not save the browser session securely." }
-    try {
-      attempt.beforeAdmission?.let { prepare ->
-        val keepScope = stableId + ".browser." + attempt.profileName + "." + epoch.id
-        withContext(Dispatchers.Default) { prepare(keepScope) }
-        if (!current()) return false
-        attempt.beforeAdmission = null
-      }
-      attempt.replacement?.let { credentials ->
-        prefs.saveGatewayCredentials(stableId, credentials)
-        credentials.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
-        attempt.replacement = null
-      }
-      pendingByOrigin.remove(origin, attempt)
-      attempt.onCancelled = null
-      sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
-    } finally {
-      if (!isAdmitted(attempt) && prefs.loadBrowserSessionProfiles()[origin] == attempt.profileName) {
-        check(prefs.saveBrowserSessionProfile(origin, "", directGateways = if (direct) setOf(stableId) else emptySet())) { "Could not retire the interrupted browser session." }
-      }
+    attempt.beforeAdmission?.let { prepare ->
+      check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, credentialEpoch = PENDING_BROWSER_EPOCH)) { "Could not prepare the browser session securely." }
+      val keepScope = stableId + ".browser." + attempt.profileName + "." + epoch.id
+      withContext(Dispatchers.Default) { prepare(keepScope) }
+      if (!current()) return false
+      attempt.beforeAdmission = null
     }
+    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, stableId)) { "Could not save the browser session securely." }
+    attempt.replacement?.let { credentials ->
+      prefs.saveGatewayCredentials(stableId, credentials)
+      credentials.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
+      attempt.replacement = null
+    }
+    pendingByOrigin.remove(origin, attempt)
+    attempt.onCancelled = null
+    sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
     synchronized(epoch.responseCookies) {
       for ((url, headers) in epoch.responseCookies) for (header in headers) attempt.cookies.setCookie(url.toString(), header)
       epoch.responseCookies.clear()
