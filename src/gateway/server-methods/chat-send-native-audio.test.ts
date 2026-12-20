@@ -1183,6 +1183,131 @@ it.each([
   },
 );
 
+it.each(["voice", "plain"])(
+  "keeps a matching originless automatic %s choice ahead of an opposite parent",
+  async (primary) => {
+    await withOpenClawTestState({ label: "matching-automatic" }, async (state) => {
+      const other = primary === "voice" ? "plain" : "voice";
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `fixture/${primary}`,
+          modelPolicy: { allow: ["fixture/voice", "fixture/plain"] },
+        },
+      };
+      const sessionKey = "agent:main:matching-auto",
+        parentSessionKey = "agent:main:parent-auto";
+      const entry = makeEntry({
+        parentSessionKey,
+        providerOverride: "fixture",
+        modelOverride: primary,
+        modelOverrideSource: "auto",
+      });
+      const parent = makeEntry({
+        providerOverride: "fixture",
+        modelOverride: other,
+        modelOverrideSource: "user",
+      });
+      const store = { [sessionKey]: entry, [parentSessionKey]: parent };
+      const copy = { ...entry };
+      const reply = await createInitialState(cfg, "fixture", primary, {
+        sessionEntry: copy,
+        sessionStore: { ...store, [sessionKey]: copy },
+        sessionKey,
+        parentSessionKey,
+      });
+      expect(reply.model).toBe(primary);
+      const row = buildGatewaySessionRow({
+        cfg,
+        agentId: "main",
+        key: sessionKey,
+        entry,
+        store,
+        storePath: "",
+        skipTranscriptUsageFallback: true,
+        lightweightListRow: true,
+      });
+      expect(row.model).toBe(reply.model);
+      expect(entry.modelOverride).toBe(primary);
+    });
+  },
+);
+
+it.each(["voice", "plain"])(
+  "uses the permitted %s primary for an absent denied pin only",
+  async (primary) => {
+    await withOpenClawTestState({ label: "absent-denied" }, async (state) => {
+      for (const kind of ["denied", "allowed", "locked"]) {
+        const cfg = enabledConfig(state, { mode: "off" });
+        cfg.agents = {
+          ...cfg.agents,
+          defaults: {
+            ...cfg.agents?.defaults,
+            model: `fixture/${primary}`,
+            modelPolicy: {
+              allow: [`fixture/${primary}`, ...(kind === "allowed" ? ["fixture/removed"] : [])],
+            },
+          },
+        };
+        const sessionKey = `agent:main:missing-${kind}`;
+        const entry = makeEntry({
+          providerOverride: "fixture",
+          modelOverride: "removed",
+          modelOverrideSource: "user",
+          modelSelectionLocked: kind === "locked",
+        });
+        const row = buildGatewaySessionRow({
+          cfg,
+          agentId: "main",
+          key: sessionKey,
+          entry,
+          store: { [sessionKey]: entry },
+          storePath: "",
+          skipTranscriptUsageFallback: true,
+          lightweightListRow: true,
+        });
+        const turn = await resolveGatewaySessionTurnModelRef({
+          cfg,
+          agentId: "main",
+          sessionKey,
+          entry,
+        });
+        const expected = kind === "denied" ? primary : "removed";
+        expect.soft([row.model, turn?.model]).toEqual([expected, expected]);
+        const params = attachmentParams(`absent-${kind}`, "clip.wav", wav, {
+          sessionKey,
+          message: "",
+        });
+        assert(params.attachments[0]);
+        Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+        const { result } = await prepareAttachmentFixture({
+          params,
+          session: { cfg, entry, resolvedSessionModel: turn },
+          abortCleanup: () => {},
+          context: {
+            getRuntimeConfig: () => cfg,
+            logGateway: createSubsystemLogger("test/native-audio"),
+            readPreparedModelsList: async () => ({
+              models: [
+                {
+                  id: primary,
+                  name: primary,
+                  provider: "fixture",
+                  input: primary === "voice" ? ["text", "audio"] : ["text"],
+                },
+              ],
+            }),
+          },
+        });
+        expect(result.ok).toBe(expected === "voice");
+        expect(entry.modelOverride).toBe("removed");
+      }
+    });
+  },
+);
+
 it.each(["plain", "voice"])(
   "uses the first reply attempt for a due or suppressed retry of %s",
   async (primary) => {

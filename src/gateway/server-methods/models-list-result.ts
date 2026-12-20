@@ -196,16 +196,18 @@ export async function prepareModelsListResult({
       snapshot: metadataSnapshot,
       catalog: snapshot.entries,
     });
-    const selectedModel =
-      scope?.turnModel ??
-      resolveSessionModelRef(cfg, scope?.sessionEntry, agentId, {
-        allowPluginNormalization: false,
-      });
+    const savedModel =
+      !scope?.turnModel || scope.turnModel.replacedOverride
+        ? resolveSessionModelRef(cfg, scope?.sessionEntry, agentId, {
+            allowPluginNormalization: false,
+          })
+        : undefined;
+    const selectedModel = scope?.turnModel ?? savedModel;
     const retainedModel =
       params.includeManualSelection &&
       view === "configured" &&
       (scope?.sessionEntry || scope?.turnModel)
-        ? selectedModel
+        ? (savedModel ?? selectedModel)
         : undefined;
     const preparedCatalog = prepareModelCatalogView({
       cfg,
@@ -215,6 +217,7 @@ export async function prepareModelsListResult({
       snapshot,
       view,
       retainedModel,
+      selectedModel,
       metadataSnapshot,
       pluginRegistry: preparedPluginRegistry,
       isCurrent,

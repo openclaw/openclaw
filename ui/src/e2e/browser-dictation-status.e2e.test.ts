@@ -318,12 +318,14 @@ async function exercisePhoneRecording(
 
 suite.define(() => {
   it.each([
-    { initial: "inherited", from: "voice" },
-    { initial: null, from: "voice" },
-    { initial: null, from: "plain" },
+    { initial: "inherited", from: "voice", placement: undefined },
+    { initial: "inherited", from: "voice", placement: "root" },
+    { initial: "inherited", from: "plain", placement: "moved" },
+    { initial: null, from: "voice", placement: undefined },
+    { initial: null, from: "plain", placement: undefined },
   ] as const)(
-    "refreshes an open inherited recording target on a parent-only model change (initial: $initial, from: $from)",
-    ({ initial, from }) =>
+    "refreshes an open inherited recording target on a parent-only model change (initial: $initial, from: $from, placement: $placement)",
+    ({ initial, from, placement }) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
         const to = from === "voice" ? "plain" : "voice";
         const parent = {
@@ -341,6 +343,11 @@ suite.define(() => {
           sessionId: "child",
           agentId: "main",
           parentSessionKey: parent.key,
+          ...(placement === "root"
+            ? { sidebarRoot: true }
+            : placement === "moved"
+              ? { sidebarParentKey: "agent:main:destination" }
+              : {}),
           modelProvider: "demo",
           model: from,
           modelOverrideSource: initial,

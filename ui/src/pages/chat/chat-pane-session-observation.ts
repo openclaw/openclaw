@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
@@ -365,6 +366,51 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       : null;
   }
 
+  private modelParentRevision?: string;
+
+  protected refreshInheritedModel(payload: unknown) {
+    const state = this.state;
+    const selected = this.resourceSessionObservation()?.row;
+    const key = selected?.parentSessionKey;
+    if (
+      !state?.connected ||
+      !state.client ||
+      !key ||
+      (selected.modelOverrideSource != null && selected.modelOverrideSource !== "inherited")
+    ) {
+      return;
+    }
+    const changed = readSessionChangedEvent(payload);
+    if (
+      !changed ||
+      !uiConversationMatches(
+        state,
+        key,
+        changed.key,
+        changed.agentId,
+        parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state),
+      )
+    ) {
+      return;
+    }
+    const session = asNullableRecord(asNullableRecord(payload)?.session);
+    const revision =
+      typeof session?.sessionModelRevision === "string"
+        ? JSON.stringify([state.sessionKey, key, session.sessionModelRevision])
+        : undefined;
+    if (revision && revision === this.modelParentRevision) {
+      return;
+    }
+    this.modelParentRevision = revision;
+    invalidateChatMetadataStore(
+      state.client,
+      { sessionKey: state.sessionKey, agentId: resolveChatAgentId(state) ?? undefined },
+      undefined,
+      "refresh",
+      { commandsChanged: false, refreshSessionFacts: true },
+    );
+  }
+
   private retireParentSessionObservation() {
     const previous = this.parentSessionObservation;
     this.parentSessionObservation = null;
@@ -418,32 +464,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       () => binding.observation,
       true,
     );
-    let previousParent: GatewaySessionRow | null | undefined;
     this.parentSessionObservation = binding;
     binding.observation = sessions.observeRow(
       { key, agentId },
-      (row, notification) => {
+      (_row, notification) => {
         if (!current()) {
           return;
-        }
-        const prior = previousParent;
-        previousParent = row;
-        if (
-          selected.row &&
-          (selected.row.modelOverrideSource == null ||
-            selected.row.modelOverrideSource === "inherited") &&
-          (prior?.modelProvider !== row?.modelProvider ||
-            prior?.model !== row?.model ||
-            prior?.modelOverrideSource !== row?.modelOverrideSource ||
-            prior?.sessionModelRevision !== row?.sessionModelRevision)
-        ) {
-          invalidateChatMetadataStore(
-            client,
-            { sessionKey: state.sessionKey, agentId: resolveChatAgentId(state) ?? undefined },
-            undefined,
-            "refresh",
-            { commandsChanged: false, refreshSessionFacts: true },
-          );
         }
         this.cacheSessionState();
         this.publishParentRow?.();
@@ -464,7 +490,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         },
       },
     );
-    previousParent = binding.observation.row;
     if (!current()) {
       binding.observation.dispose();
     } else {
@@ -480,6 +505,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   }
 
   protected retireSessionObservation() {
+    this.modelParentRevision = undefined;
     this.retireParentSessionObservation();
     const previous = this.sessionObservation;
     this.sessionObservation = null;

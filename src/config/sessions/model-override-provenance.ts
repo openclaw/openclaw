@@ -28,6 +28,17 @@ export function hasLegacyAutoFallbackWithoutOrigin(
   );
 }
 
+export function isStaleLegacyAutoFallback(
+  entry: Parameters<typeof hasLegacyAutoFallbackWithoutOrigin>[0],
+  stored: { provider: string; model: string },
+  incoming: { provider: string; model?: string } | undefined,
+): boolean {
+  return (
+    hasLegacyAutoFallbackWithoutOrigin(entry) &&
+    (incoming?.provider !== stored.provider || incoming?.model !== stored.model)
+  );
+}
+
 export function hasSessionAutoModelFallbackProvenance(
   entry:
     | Pick<

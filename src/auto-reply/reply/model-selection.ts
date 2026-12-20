@@ -5,11 +5,7 @@ import {
   assertOperatorModelAllowed,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  resolveAgentConfig,
-  resolveAgentDir,
-} from "../../agents/agent-scope.js";
+import { resolveAgentConfig, resolveAgentDir } from "../../agents/agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
 import { clearSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
 import { assertModelSupportsChat } from "../../agents/failover/error.js";
@@ -41,7 +37,10 @@ import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
-import { hasSessionAutoModelSelection } from "../../config/sessions/model-override-provenance.js";
+import {
+  hasSessionAutoModelSelection,
+  isStaleLegacyAutoFallback,
+} from "../../config/sessions/model-override-provenance.js";
 import {
   adoptPersistedSessionSnapshot,
   sessionModelOverrideChangesApplied,
@@ -297,9 +296,11 @@ export async function createModelSelectionState(params: {
         normalizeModelRef(OPENAI_PROVIDER_ID, primaryModel, runtimeModelNormalization).model;
     const staleLegacyAutoFallbackWithoutOrigin =
       override?.source === "session" &&
-      hasLegacyAutoFallbackWithoutOrigin(entry) &&
-      (params.provider !== (override.provider ?? defaultProvider) ||
-        params.model !== override.model);
+      isStaleLegacyAutoFallback(
+        entry,
+        { provider: override.provider ?? defaultProvider, model: override.model },
+        { provider: params.provider, model: params.model },
+      );
     return staleLegacyOpenAICodexAutoOverride || staleLegacyAutoFallbackWithoutOrigin;
   };
   const staleDirectStoredOverride = isStaleStoredOverride(sessionEntry, directStoredModelOverride);

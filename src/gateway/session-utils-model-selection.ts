@@ -17,7 +17,7 @@ import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepare
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
-import { hasLegacyAutoFallbackWithoutOrigin } from "../config/sessions/model-override-provenance.js";
+import { isStaleLegacyAutoFallback } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
@@ -78,8 +78,19 @@ export function resolveGatewayStoredDecision(params: {
 }) {
   const { cfg, agentId, entry, primary, stored } = params;
   const direct = stored.source === "session" ? entry : undefined;
-  const stale = hasLegacyAutoFallbackWithoutOrigin(direct);
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
+  const model = { provider: stored.provider ?? defaultProvider, model: stored.model };
+  const incoming =
+    direct?.modelOverrideSource === "auto" && cfg.channels?.modelByChannel
+      ? (resolveSessionChannelModelRef({
+          cfg,
+          agentId,
+          entry: direct,
+          defaultProvider,
+          allowPluginNormalization: false,
+        }) ?? primary)
+      : primary;
+  const stale = isStaleLegacyAutoFallback(direct, model, incoming);
   const visibility = createModelVisibilityPolicy({
     cfg,
     agentId,
@@ -96,7 +107,7 @@ export function resolveGatewayStoredDecision(params: {
     : undefined;
   const reset = resolveStoredModelReset({
     visibility,
-    model: { provider: stored.provider ?? defaultProvider, model: stored.model },
+    model,
     entry: direct,
     locked: entry?.modelSelectionLocked,
     stale,
@@ -197,7 +208,7 @@ export function resolveSessionSelectedModelRef(
   }
   const hasParent =
     direct && (entry?.parentSessionKey || resolveSessionParentSessionKey(params.sessionKey));
-  if (channelModel || hasParent || (direct && hasLegacyAutoFallbackWithoutOrigin(entry))) {
+  if (channelModel || direct) {
     const { reset, visibility } = resolveGatewayStoredDecision({
       cfg: params.cfg,
       agentId: params.agentId,
