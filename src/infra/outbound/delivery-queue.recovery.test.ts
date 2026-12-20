@@ -811,7 +811,14 @@ describe("delivery-queue recovery", () => {
       expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
     },
   );
-  it.each(["startup", "drain", "resume"] as const)(
+  it.each([
+    "startup",
+    "drain",
+    "resume",
+    "pinned-public",
+    "pinned-dispatch",
+    "pinned-resume",
+  ] as const)(
     "records a rejected retained completion when settling recovery on %s",
     async (phase) => {
       const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
@@ -822,26 +829,41 @@ describe("delivery-queue recovery", () => {
         accountId: "work",
         threadId: "89",
       } as const;
+      const pinned = phase.startsWith("pinned-");
+      const ownerId = phase === "pinned-public" ? null : "endpoint";
+      const noticeThread = pinned ? { ...deliveryContext, ownerId } : undefined;
       const run = createUpdateRun(
-        { trigger: "chat", origin: { deliveryContext, sessionKey } },
+        { trigger: "chat", origin: { deliveryContext, sessionKey, noticeThread } },
         options,
       );
       finishUpdateRun(run.runId, { status: "succeeded" }, options);
       const id = "update-run-finished:" + run.runId;
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+      if (pinned) {
+        preparedBatch.deliveryThreadOwnerId = ownerId;
+      }
       await enqueueOnce(id, {
         ...deliveryContext,
+        preparedBatch,
         session: { key: sessionKey, agentId: "main" },
         completionRetention: "permanent",
       });
+      const dispatched = phase === "pinned-dispatch" || phase === "pinned-resume";
       resolveOutboundChannelMessageAdapterMock.mockReturnValue({
         durableFinal: {
-          admitDeferredDelivery: () => ({
-            status: "permanent_rejection",
-            reason: "owner unavailable",
-          }),
+          admitDeferredDelivery: () =>
+            dispatched
+              ? { status: "allowed" }
+              : {
+                  status: "permanent_rejection",
+                  reason: "owner unavailable",
+                },
         },
       });
-      if (phase === "resume") {
+      if (dispatched) {
+        deliver.mockRejectedValueOnce(permanentRejection);
+      }
+      if (phase === "resume" || phase === "pinned-resume") {
         using finalize = vi
           .spyOn(deliveryQueueStorage, "finalizeDeliveryFailureSettlement")
           .mockRejectedValueOnce(new Error("interrupted before commit"));
@@ -869,7 +891,7 @@ describe("delivery-queue recovery", () => {
       );
       expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
       expect(getUpdateRun(run.runId, options)).toEqual(saved);
-      expect(deliver).not.toHaveBeenCalled();
+      expect(deliver).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     },
   );
   it.each([
@@ -877,6 +899,7 @@ describe("delivery-queue recovery", () => {
     "account",
     "recipient",
     "topic",
+    "owner",
     "session",
     "unknown",
     "delivered",
@@ -896,7 +919,11 @@ describe("delivery-queue recovery", () => {
       const { runId } = createUpdateRun(
         {
           trigger: mode === "cli" ? "cli" : "chat",
-          origin: { deliveryContext: route, sessionKey },
+          origin: {
+            deliveryContext: route,
+            sessionKey,
+            noticeThread: mode === "owner" ? { ...route, ownerId: null } : undefined,
+          },
         },
         options,
       );
@@ -908,8 +935,13 @@ describe("delivery-queue recovery", () => {
       }
       const saved = getUpdateRun(runId, options);
       const id = (mode === "ack" ? "update-run-ack:" : "update-run-finished:") + runId;
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+      if (mode === "owner" || mode === "unknown") {
+        preparedBatch.deliveryThreadOwnerId = "other";
+      }
       await enqueueOnce(id, {
         ...route,
+        preparedBatch,
         accountId: mode === "account" ? "other" : route.accountId,
         to: mode === "recipient" ? "other" : route.to,
         threadId: mode === "topic" ? "90" : route.threadId,

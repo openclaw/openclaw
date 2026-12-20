@@ -58,7 +58,7 @@ import {
   decodeOutboundDeliverySnapshot,
   encodeOutboundDeliverySnapshot,
   projectOutboundDelivery,
-  resolveUnownedLifecycleNotice,
+  resolveLifecycleNotice,
 } from "./outbound/delivery-queue-projection.js";
 import type { AckDeliveryOptions } from "./outbound/delivery-queue-settlement.types.js";
 import {
@@ -432,9 +432,15 @@ export const deliveryQueueOperations = {
         !failure.unknownSendCleanup &&
         !entry.deliveryCompletion
       ) {
-        const notice = resolveUnownedLifecycleNotice(entry);
+        const notice = resolveLifecycleNotice(entry);
         if (notice?.kind === "update" && notice.milestone === "finished") {
-          recordRejectedUpdateNoticeInTransaction(database.db, notice.runId, entry, options);
+          recordRejectedUpdateNoticeInTransaction(
+            database.db,
+            notice.runId,
+            entry,
+            notice.ownerId,
+            options,
+          );
         }
       }
       return terminalized;

@@ -393,7 +393,7 @@ describe("confirmed visible message ownership", () => {
     cfg: OpenClawConfig,
     target: { channel: string; to: string; threadId?: number },
     id: string,
-    threadOwnerId?: string | null,
+    owners: { threadOwnerId?: string | null; deliveryThreadOwnerId?: string | null } = {},
   ) {
     const payloads = [{ text: id }];
     const warnings: string[] = [];
@@ -410,7 +410,7 @@ describe("confirmed visible message ownership", () => {
           preparedBatch: {
             ...createUnmodifiedPreparedOutboundBatch(payloads),
             channelNormalized: true,
-            threadOwnerId,
+            ...owners,
           },
           renderedBatchPlan: createRenderedMessageBatchPlan(payloads),
         },
@@ -544,9 +544,14 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
-  it.each(["endpoint", null] as const)(
-    "checks the queued thread owner %s before writing recovered history",
-    async (threadOwnerId) => {
+  it.each([
+    ["endpoint", "threadOwnerId"],
+    [null, "threadOwnerId"],
+    ["endpoint", "deliveryThreadOwnerId"],
+    [null, "deliveryThreadOwnerId"],
+  ] as const)(
+    "checks the queued thread owner %s before writing recovered history via %s",
+    async (threadOwnerId, field) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
         const { params, storePath } = setup();
         const active = { ...route, threadOwnerId };
@@ -569,15 +574,106 @@ describe("confirmed visible message ownership", () => {
           }),
         ).toMatchObject({ ok: true });
         const target = { channel: params.channel, to: route.to, threadId: 42 };
-        expect(await recoverText(params.config, target, "other", other)).toEqual([
+        expect(await recoverText(params.config, target, "other", { [field]: other })).toEqual([
           expect.stringContaining("thread owner"),
         ]);
-        expect(await recoverText(params.config, target, "same", threadOwnerId)).toEqual([]);
+        expect(
+          await recoverText(params.config, target, "same", { [field]: threadOwnerId }),
+        ).toEqual([]);
         await expectHistory(
           { sessionKey: route.sessionKey, storePath },
           params.payload.text,
           "same",
         );
+      });
+    },
+  );
+
+  it("does not claim a private topic from a dispatch-only owner on a bare reply", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath } };
+      const target = { channel: "telegram", to: "telegram:123", threadId: 42 };
+      expect(await recoverText(cfg, target, "private", { deliveryThreadOwnerId: "bot" })).toEqual([
+        expect.stringContaining("thread owner"),
+      ]);
+      expect(
+        await listConversations({ agentId: "main", storePath }, { channel: target.channel }),
+      ).toEqual([]);
+    });
+  });
+
+  it.each(["endpoint", null] as const)(
+    "keeps a separate thread owner %s across confirmed delivery and recovery",
+    async (ownerId) => {
+      const replacement = ownerId === null ? "endpoint" : null;
+      let changeOwner: (() => Promise<void>) | undefined;
+      const sent: unknown[] = [];
+      const plugin = createOutboundTestPlugin({
+        id: "telegram",
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ threadOwnerId }) => {
+            sent.push(threadOwnerId);
+            await changeOwner?.();
+            return { channel: "telegram", messageId: "accepted" };
+          },
+        },
+      });
+      await withRecoveryChannel(plugin, async (storePath) => {
+        const cfg = { session: { store: storePath } };
+        const scope = { agentId: "main", sessionKey: route.sessionKey, storePath };
+        const target = { channel: "telegram", to: route.to, threadId: 42 };
+        const bind = async (threadOwnerId: string | null) => {
+          await bindOutboundSessionEntry({
+            cfg,
+            channel: target.channel,
+            route: { ...route, threadOwnerId },
+          });
+        };
+        const send = async (text: string) => {
+          const payloads = [{ text }];
+          const diagnostics: string[] = [];
+          const results = await deliverOutboundPayloads({
+            ...target,
+            cfg,
+            payloads,
+            preparedBatch: {
+              ...createUnmodifiedPreparedOutboundBatch(payloads),
+              channelNormalized: true,
+              deliveryThreadOwnerId: ownerId,
+            },
+            session: { key: "agent:main:background-job", agentId: "main" },
+            onTranscriptDiagnostic: (reason) => diagnostics.push(reason),
+          });
+          expect(results).toHaveLength(1);
+          return diagnostics;
+        };
+        await bind(ownerId);
+        changeOwner = () => bind(replacement);
+        const mismatch = [expect.stringContaining("thread owner")];
+        expect(await send("old immediate")).toEqual(mismatch);
+        expect(sent).toEqual([ownerId]);
+        expect(
+          await recoverText(cfg, target, "old recovered", { deliveryThreadOwnerId: ownerId }),
+        ).toEqual(mismatch);
+        await expectHistory(scope);
+        const current = (await listConversations(scope, { channel: target.channel })).find(
+          (row) => row.sessionKey === route.sessionKey && row.role === "primary",
+        );
+        expect(current?.target).toBe(target.to);
+        expect(current?.threadOwnerId ?? null).toBe(replacement);
+        changeOwner = undefined;
+        await bind(ownerId);
+        expect(await send("same immediate")).toEqual([]);
+        expect(sent).toEqual([ownerId, ownerId]);
+        expect(
+          await recoverText(cfg, target, "same recovered", { deliveryThreadOwnerId: ownerId }),
+        ).toEqual([]);
+        await expectHistory(scope, "same immediate", "same recovered");
       });
     },
   );

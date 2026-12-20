@@ -1,32 +1,35 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { sleepWithAbort } from "@openclaw/retry";
-import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
+import {
+  durableMessageBatchMayHaveReachedRecipient,
+  sendDurableMessageBatchCore,
+} from "../channels/message/runtime.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
-import {
-  findPlatformMessageRejectedError,
-  isProvenDeliveryNotSentError,
-} from "../infra/delivery-recovery.shared.js";
+import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { admitLiveOutboundDelivery } from "../infra/outbound/deferred-delivery-admission.js";
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "../infra/outbound/deliver-log.js";
 import { prepareOutboundPayloadBatch } from "../infra/outbound/deliver-prepare.js";
 import { stageAndEnqueueOutboundDelivery } from "../infra/outbound/deliver-queue-admission.js";
-import { createQueuedDeliveryOwner } from "../infra/outbound/deliver-queue-state.js";
+import {
+  createQueuedDeliveryOwner,
+  findTerminalBatchRejection,
+} from "../infra/outbound/deliver-queue-state.js";
 import type { OutboundDeliveryResult } from "../infra/outbound/deliver-types.js";
 import { deliverOutboundPayloadsInternal } from "../infra/outbound/deliver.js";
 import { runOutboundDeliveryCommitHooks } from "../infra/outbound/delivery-commit-hooks.js";
-import { failPendingDelivery } from "../infra/outbound/delivery-queue-ack.js";
 import {
   withStableDeliveryPreparation,
   type StableDeliveryPreparationOwner,
 } from "../infra/outbound/delivery-queue-preparation.js";
 import {
   drainPendingDeliveriesCore,
+  settleQueuedFailure,
   withActiveDeliveryClaim,
 } from "../infra/outbound/delivery-queue-recovery.js";
 import {
@@ -392,7 +395,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
       to: params.to,
       sessionKey: params.sessionKey,
     });
-  const messageSentEvents: MessageSentEvent[] = [];
+  const messageSentEvents: { sourceIndex: number; event: MessageSentEvent }[] = [];
   const flushTerminalObservers = async (
     results: readonly OutboundDeliveryResult[],
     runId?: string,
@@ -406,7 +409,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
       runId,
       logPrefix: OUTBOUND_DELIVERY_LOG_SCOPE,
     });
-    for (const event of messageSentEvents) {
+    for (const { event } of messageSentEvents) {
       emitMessageSent(event);
     }
     messageSentEvents.length = 0;
@@ -461,13 +464,44 @@ async function deliverGatewayLifecycleNoticeAttempt(
           deliveryQueueId: params.queueId,
           deliveryQueueOwner: owner,
           deferCommitHooks: true,
-          onMessageSentEvent: (event) => messageSentEvents.push(event),
+          onMessageSentEvent: (event, sourceIndex) =>
+            messageSentEvents.push({ event, sourceIndex }),
         },
         undefined,
         context,
       );
       if (send.status === "failed" || send.status === "partial_failed") {
-        throw send.error;
+        const error = formatErrorMessage(send.error);
+        if (durableMessageBatchMayHaveReachedRecipient(send)) {
+          await owner.fail(failDeliveryAfterPlatformSend, error).catch(() => undefined);
+          warn(`${params.summary}: delivery may have reached the chat: ${error}`);
+          return false;
+        }
+        const rejection = findTerminalBatchRejection([
+          send.error,
+          ...(send.payloadOutcomes ?? []).flatMap((outcome) =>
+            outcome.status === "failed" ? [outcome.error] : [],
+          ),
+        ]);
+        if (!rejection) {
+          throw send.error;
+        }
+        // Keep the pre-attempt snapshot. Only a proven rejection of this
+        // entire batch can settle the notice and update status together.
+        const settled = await settleQueuedFailure(
+          {
+            entry: pending,
+            cfg: params.cfg,
+            log,
+            stateDir: context.stateDir,
+            error,
+            rejectionError: rejection.message,
+            events: messageSentEvents,
+          },
+          context,
+        );
+        warn(`${params.summary}: outbound delivery permanently rejected: ${error}`);
+        return settled !== "failed";
       }
       const results = send.status === "sent" ? send.results : [];
       if (send.status === "sent" && results.length === 0) {
@@ -490,32 +524,6 @@ async function deliverGatewayLifecycleNoticeAttempt(
       }
     } catch (err) {
       const error = formatErrorMessage(err);
-      const permanentRejection = findPlatformMessageRejectedError(err);
-      if (permanentRejection) {
-        try {
-          const pending = await loadPendingDelivery(params.queueId, undefined, context);
-          if (pending) {
-            const settled = await failPendingDelivery(
-              {
-                id: params.queueId,
-                entry: pending,
-              },
-              undefined,
-              context,
-            );
-            if (settled.status === "failed") {
-              await flushTerminalObservers([], pending.preparedBatch.runId);
-            }
-          }
-        } catch (persistError) {
-          warn(
-            `${params.summary}: permanent rejection persistence failed; queued for recovery: ${formatErrorMessage(persistError)}`,
-          );
-          return false;
-        }
-        warn(`${params.summary}: outbound delivery permanently rejected: ${error}`);
-        return true;
-      }
       const recordFailure = isProvenDeliveryNotSentError(err)
         ? failDeliveryBeforePlatformSend
         : failDelivery;

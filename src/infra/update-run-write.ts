@@ -161,6 +161,7 @@ export function recordRejectedUpdateNoticeInTransaction(
     threadId?: string | number | null;
     session?: { key?: string };
   },
+  threadOwnerId: string | null | undefined,
   options: UpdateRunLedgerOptions,
 ): void {
   if (!tableExists(db, "update_runs")) {
@@ -175,13 +176,18 @@ export function recordRejectedUpdateNoticeInTransaction(
   ) {
     return;
   }
-  const { deliveryContext: route, sessionKey } = record.origin;
+  const { deliveryContext, noticeThread, sessionKey } = record.origin;
+  // The captured transport route can differ from the original chat alias.
+  // Never resolve it against the account active at recovery time.
+  const route = noticeThread ?? deliveryContext;
   if (
+    (noticeThread && noticeThread.ownerId !== threadOwnerId) ||
     (sessionKey !== undefined && sessionKey !== delivery.session?.key) ||
     (route?.channel !== undefined && route.channel !== delivery.channel) ||
     (route?.to !== undefined && route.to !== delivery.to) ||
     (route?.accountId !== undefined && route.accountId !== delivery.accountId) ||
-    (route?.threadId !== undefined && route.threadId !== delivery.threadId?.toString()) ||
+    ((noticeThread || route?.threadId !== undefined) &&
+      route?.threadId !== delivery.threadId?.toString()) ||
     (!sessionKey && !route?.to)
   ) {
     return;

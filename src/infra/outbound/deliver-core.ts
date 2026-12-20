@@ -50,6 +50,7 @@ import type { NormalizedOutboundPayload } from "./payloads.js";
 import {
   acceptedPreparedOutboundEntries,
   preparedOutboundSuppressionOutcomes,
+  preparedThreadOwnerId,
 } from "./prepared-batch.js";
 import { createReplyToDeliveryPolicy } from "./reply-policy.js";
 
@@ -67,6 +68,7 @@ export async function deliverOutboundPayloadsCore(
   if (!preparedBatch) {
     throw new Error("Outbound delivery requires a prepared payload batch");
   }
+  const threadOwnerId = preparedThreadOwnerId(preparedBatch);
   const accountId = params.accountId;
   const reply = params.reply;
   const deps = params.deps;
@@ -206,10 +208,7 @@ export async function deliverOutboundPayloadsCore(
   const createHandler = (mediaSources: readonly string[]) =>
     createChannelHandler({
       ...resolveChannelHandlerParams(params, reply, mediaSources),
-      threadOwnerId:
-        preparedBatch.threadOwnerId !== undefined
-          ? preparedBatch.threadOwnerId
-          : preparedBatch.deliveryThreadOwnerId,
+      threadOwnerId,
       cfg,
       channel,
       to,
@@ -332,6 +331,7 @@ export async function deliverOutboundPayloadsCore(
       payloadIndex,
       deliveryId: transcriptDeliveryId,
       threadId: preparedTarget.threadId,
+      threadOwnerId,
     });
   };
   const diagnosticSessionKey = params.session?.key ?? params.session?.policyKey;
@@ -643,6 +643,7 @@ async function recordConfirmedTranscript(input: {
   payloadIndex: number;
   deliveryId: string;
   threadId: string | number | null | undefined;
+  threadOwnerId: string | null | undefined;
 }): Promise<void> {
   const { params } = input;
   const threadChanged =
@@ -657,7 +658,7 @@ async function recordConfirmedTranscript(input: {
       accountId: params.accountId ?? undefined,
       threadId: input.threadId ?? undefined,
       route: threadChanged ? undefined : params.transcriptRoute,
-      expectedThreadOwnerId: params.preparedBatch?.threadOwnerId,
+      expectedThreadOwnerId: input.threadOwnerId,
       producer: params.session,
       payload: input.payload,
       deliveryId: input.deliveryId,
