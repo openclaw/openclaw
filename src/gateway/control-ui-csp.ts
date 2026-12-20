@@ -83,6 +83,8 @@ export function buildControlUiCspHeader(opts?: {
     "data:",
     "blob:",
     "https://api.openai.com",
+    // The Google WebRTC SDK exchanges SDP at an interaction-scoped HTTPS endpoint.
+    "https://generativelanguage.googleapis.com/v1beta/interactions/",
     "https://tweakcn.com",
   ];
   if (opts?.portalHost) {

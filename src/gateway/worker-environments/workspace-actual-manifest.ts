@@ -204,6 +204,12 @@ type ActualWorkspaceManifestOptions = {
 
 type ActualWorkspaceNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
 
+export class WorkspaceInventoryByteLimitError extends Error {
+  constructor() {
+    super("Gateway workspace manifest exceeds its eligible byte limit");
+  }
+}
+
 export async function scanActualWorkspaceManifest(
   params: ActualWorkspaceManifestOptions & {
     onEntry: (entry: ActualWorkspaceNode, identity?: string, reusable?: boolean) => void;
@@ -267,7 +273,7 @@ export async function scanActualWorkspaceManifest(
   const addBytes = (bytes: number): void => {
     totalBytes += bytes;
     if (totalBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-      throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+      throw new WorkspaceInventoryByteLimitError();
     }
   };
   const addEntry = (
@@ -373,7 +379,7 @@ export async function scanActualWorkspaceManifest(
       addEntry({ path: relative, ...snapshot }, 0, identity, reusable);
       return;
     }
-    throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+    throw new WorkspaceInventoryByteLimitError();
   };
   const addLeaf = async (
     relative: string,

@@ -63,9 +63,7 @@ function createRequiredWorkerSessionPreparation(
   > & {
     getConfig: () => OpenClawConfig;
     warn: (message: string) => void;
-    dispatch: Pick<WorkerPlacementDispatchService, "dispatch"> & {
-      waitForInitialPlacement?: unknown;
-    };
+    dispatch: Pick<WorkerPlacementDispatchService, "dispatch">;
   },
 ) {
   const dispatch = coordinateWorkerPlacementDispatch(
@@ -341,7 +339,7 @@ test.each(["channel", "incognito", "shared"] as const)(
       warn,
       environments: { get: () => undefined } as never,
       redispatchPlacement: vi.fn(),
-      dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch } as never,
     });
     try {
       let retainedAssertion: (() => void) | undefined;
@@ -571,7 +569,7 @@ test("required preparation awaits rejection of a missing repository workspace be
     environments: { get: () => undefined } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toThrow(
     "The session workspace owner is unavailable",
@@ -622,7 +620,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
       environments: { get: () => undefined } as never,
       warn: vi.fn(),
       redispatchPlacement: vi.fn(),
-      dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch } as never,
     });
     const uninstall = installSessionPlacementAdmissionProvider({
       withRequiredSession: prepare,
@@ -751,7 +749,7 @@ test("required worker-inference profiles are refused before dispatch", async () 
     environments: { get: () => undefined } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   const task = vi.fn();
   await expect(
@@ -785,7 +783,7 @@ test("required profiles on a native Windows target are refused before provisioni
     environments: { get: () => undefined, sandboxExecTargetError } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   const task = vi.fn();
   await expect(
@@ -828,7 +826,7 @@ test("required preparation asks for the Doctor fix on an unmigrated placement", 
     environments: { get: () => undefined } as never,
     warn: vi.fn(),
     redispatchPlacement: vi.fn(),
-    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+    dispatch: { dispatch } as never,
   });
   const task = vi.fn();
   await expect(prepare(identity, task)).rejects.toThrow("openclaw doctor --fix");
@@ -896,7 +894,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       } as never,
       warn: vi.fn(),
       redispatchPlacement: vi.fn(),
-      dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch } as never,
     });
     try {
       if (record === "matching" || record === "unallocated") {
@@ -1032,7 +1030,7 @@ test.each(["failed", "reclaimed"] as const)(
           consumesWorkerSlot: true,
         }),
       }),
-      dispatch: { dispatch: freshDispatch, waitForInitialPlacement: vi.fn() } as never,
+      dispatch: { dispatch: freshDispatch } as never,
     });
     {
       await expect(prepare(identity, async (assertCurrent) => assertCurrent())).rejects.toBe(

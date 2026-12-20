@@ -3,10 +3,12 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
@@ -139,6 +141,13 @@ export function applyHistoryRun(
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
+      retainReconnectReply(
+        state,
+        terminalRunId,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+        state.sessionKey,
+        sessionInfo.sessionId,
+      );
       const failureNotice = getChatSessionProjection(state).entries.findLast(
         (entry) =>
           entry.identity?.runId === terminalRunId &&

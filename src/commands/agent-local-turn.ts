@@ -120,26 +120,34 @@ export async function runLocalAgentCliTurn(
   };
   const stopped: string[] = [];
   const stopRunWork = async () => {
-    const [{ killSubagentRunAdmin }, { getRuntimeConfig }, { abortAndDrainEmbeddedAgentRun }] =
-      await Promise.all([
-        import("../agents/subagents/registry/subagent-control.js"),
-        import("../config/config.js"),
-        import("../agents/embedded-agent-runner/runs.js"),
-      ]);
-    const turn =
-      spawned && sessionId ? await abortAndDrainEmbeddedAgentRun({ sessionId }) : undefined;
-    if (turn?.aborted) {
-      stopped.push(`the follow-up turn (${turn.drained ? "cancelled" : "still running"})`);
-    }
-    for (const child of await ownChildren(true)) {
-      const kill = await killSubagentRunAdmin({
-        cfg: getRuntimeConfig(),
-        sessionKey: child.childSessionKey,
-        expectedRunId: child.runId,
-        expectedOwnerKey: sessionKey,
-      });
-      if (kill.found && kill.killed && !kill.error) {
-        stopped.push(`${sanitizeTerminalText(child.label ?? child.runId)} (cancelled)`);
+    const [
+      { killSubagentRunAdmin },
+      { getRuntimeConfig },
+      { abortEmbeddedAgentRun, abortAndDrainEmbeddedAgentRun },
+    ] = await Promise.all([
+      import("../agents/subagents/registry/subagent-control.js"),
+      import("../config/config.js"),
+      import("../agents/embedded-agent-runner/runs.js"),
+    ]);
+    const parentAborted = spawned && sessionId ? abortEmbeddedAgentRun(sessionId) : false;
+    try {
+      for (const child of await ownChildren(true)) {
+        const kill = await killSubagentRunAdmin({
+          cfg: getRuntimeConfig(),
+          sessionKey: child.childSessionKey,
+          expectedRunId: child.runId,
+          expectedOwnerKey: sessionKey,
+          suppressTaskDelivery: true,
+        });
+        if (kill.found && (kill.killed || kill.continuationRetired) && !kill.error) {
+          stopped.push(`${sanitizeTerminalText(child.label ?? child.runId)} (cancelled)`);
+        }
+      }
+    } finally {
+      const turn =
+        spawned && sessionId ? await abortAndDrainEmbeddedAgentRun({ sessionId }) : undefined;
+      if (parentAborted || turn?.aborted) {
+        stopped.push(`the follow-up turn (${turn?.drained ? "cancelled" : "still running"})`);
       }
     }
     for (const child of await ownChildren(true)) {

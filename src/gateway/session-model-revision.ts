@@ -4,6 +4,7 @@ import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session
 import {
   chatMetadataSessionFields,
   type ChatMetadataSessionEntry,
+  readChatMetadataSessionField,
 } from "./server-methods/chat-metadata-contract.js";
 import type { GatewayTurnModel } from "./session-turn-model.types.js";
 
@@ -22,7 +23,7 @@ export function sessionModelRevision(
   return createHash("sha256")
     .update(
       JSON.stringify([
-        ...selectionFields.map((field) => entry?.[field]),
+        ...selectionFields.map((field) => readChatMetadataSessionField(entry, field)),
         workerInference,
         runtimeOwnership?.auth,
         runtimeOwnership?.modelRef?.provider,

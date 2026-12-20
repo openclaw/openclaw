@@ -416,6 +416,53 @@ const deliveredSend = (automation?: object) => ({
   __openclaw: { id: "a4", idempotencyKey: "outbound-delivery:delivery-1:0" },
   ...(automation ? { openclawAutomation: automation } : {}),
 });
+
+it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
+  const run = { runId: "run-a" };
+  const messages = [
+    turn("p1", "user", "Earlier", bob),
+    prompt,
+    { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
+    {
+      ...turn("a4", "assistant", "", {
+        ...run,
+        contextHandoff: { previousModel: "fixture/old", omitted: 12 },
+      }),
+      ...openAIModel,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "check", name: "exec", arguments: { command: "pwd" } }],
+    },
+    {
+      ...turn("a5", "assistant", "Checking the controls", run),
+      ...openAIModel,
+      phase: "commentary",
+    },
+  ];
+  const props = threadProps("handoff", "agent:main:dashboard:handoff", messages, {
+    showToolCalls: true,
+  });
+  const { container, start, rerender } = threadView(props);
+  await start();
+  expect(container.textContent).toContain("Context handoff");
+  expectEntryText(container, "a3", "Checking the layout");
+  expectEntryText(container, "a5", "Checking the controls");
+  const names = () =>
+    [...container.querySelectorAll(replyName)].map((el) => el.textContent?.trim());
+  expect(names()).toEqual(["Alice"]);
+
+  props.messages = [
+    ...messages,
+    { ...turn("a6", "assistant", "All checks passed", run), ...openAIModel, stopReason: "stop" },
+  ];
+  rerender();
+  await flushDeferredRowPrune();
+  expectEntryText(container, "a6", "All checks passed");
+  expect(requireElement(container, ".chat-work-group button").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(names()).toEqual(["Alice"]);
+});
+
 type ContextSession = Pick<GatewaySessionRow, "owner" | "participants">;
 type ReplyContext = [string, ChatThreadProps["messages"], string[], ContextSession?];
 const outsideParticipant: ContextSession = {

@@ -19,6 +19,7 @@ import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcri
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { persistInboundImagesForTranscript } from "../chat-attachments.js";
 import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { retainPublishedModelsList } from "./chat-metadata-model-list.js";
@@ -67,10 +68,7 @@ it.each(
       client: null,
       params: { ...params, attachments },
     });
-    expect(result).toMatchObject({
-      ok: false,
-      error: expect.stringMatching(/remove.*record.*again/i),
-    });
+    expectRpcFailure(result, expect.stringMatching(/remove.*record.*again/i));
   },
 );
 

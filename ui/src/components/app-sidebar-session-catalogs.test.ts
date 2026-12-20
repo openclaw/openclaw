@@ -5,12 +5,13 @@ import type {
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import { formatSidebarTimestamp } from "./app-sidebar-session-catalog-row.ts";
 import {
   findCatalogSessionHovercardRow,
   projectSidebarSessionCatalogs,
 } from "./app-sidebar-session-catalogs.ts";
+import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
 import { SessionDataOwner } from "./session-data.ts";
 
@@ -101,18 +102,27 @@ it.each([
 ] as const)("applies shared %s visibility to adopted rows only", (statusFilter, expected) => {
   const row: GatewaySessionRow = { key: "agent:main:adopted", kind: "direct", snoozedUntil: 200 };
   const local = catalog([session("native"), session("adopted", { sessionKey: row.key })]);
-  const visibility = projectSidebarAgentVisibility(
-    {
-      sessionData: new SessionDataOwner(createSessionDataHost(), () => undefined),
-      sessionDataContext: undefined,
-      sessionsStatusFilter: statusFilter,
-      sessionsShowSystem: false,
-      gatewayTimeForSavedPin: () => 100,
-    },
-    "main",
-    [],
-  );
-  const projected = projectSidebarSessionCatalogs([local], null, [row], visibility.isSessionHidden);
+  const sessionData = new SessionDataOwner(createSessionDataHost(), () => undefined);
+  sessionData.sessionCatalogs = [local];
+  sessionData.sessionsResult = sessionsResult([row]);
+  sessionData.childSessionRowsByParent = { [row.key]: [{ ...row, key: "agent:main:child" }] };
+  const host = {
+    sessionData,
+    sessionDataContext: undefined,
+    sessionsStatusFilter: statusFilter,
+    sessionsShowSystem: false,
+    gatewayTimeForSavedPin: vi.fn(() => 100),
+    expandedAgentId: vi.fn(() => "main"),
+    sessionInvolvingMeFilterActive: false,
+    hiddenSessionCatalogIds: new Set([local.id]),
+  };
+
+  expect(projectSidebarSnoozeCatalogs(host, null)).toEqual([]);
+  expect(host.expandedAgentId).not.toHaveBeenCalled();
+
+  host.hiddenSessionCatalogIds.clear();
+  const projected = projectSidebarSnoozeCatalogs(host, null);
+  expect(host.gatewayTimeForSavedPin).toHaveBeenCalledTimes(statusFilter === "active" ? 1 : 0);
   expect(
     projected.flatMap((entry) =>
       entry.visibleHosts.flatMap((visibleHost) =>
@@ -120,6 +130,32 @@ it.each([
       ),
     ),
   ).toEqual(expected);
+});
+
+it("indexes live rows only for eligible adopted threads and prefers the first match", () => {
+  const key = "agent:main:adopted";
+  const readKey = vi.fn(() => key);
+  const primary: GatewaySessionRow = {
+    kind: "direct",
+    get key() {
+      return readKey();
+    },
+  };
+  const rows: GatewaySessionRow[] = [primary, { key, kind: "direct", archived: true }];
+  const native = catalog([session("native")]);
+  const adopted = catalog([
+    session("first", { sessionKey: key }),
+    session("second", { sessionKey: "agent:main:other" }),
+  ]);
+
+  const [result] = projectSidebarSessionCatalogs([native], null, rows);
+  expect(result?.visibleHosts).toEqual(native.hosts);
+  expect(projectSidebarSessionCatalogs([adopted], null, rows, undefined, new Set())).toEqual([]);
+  expect(readKey).not.toHaveBeenCalled();
+
+  const [view] = projectSidebarSessionCatalogs([adopted], null, rows, (r) => Boolean(r.archived));
+  expect(view?.visibleHosts).toEqual(adopted.hosts);
+  expect(readKey).toHaveBeenCalledTimes(1);
 });
 
 it.each(["mine", "adopted"])("filters by effective %s owner", (id) => {
