@@ -9,10 +9,10 @@ index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e
 +      observeBeforeClose?.();
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f25b324dde
+index 0000000000000000000000000000000000000000..63d11f77d5803fcc977d373554b63ef746000da6
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,786 @@
+@@ -0,0 +1,809 @@
 +import { arch } from "node:os";
 +import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 +import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
@@ -183,6 +183,7 @@ index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f2
 +  for (const [i,r] of [a,b].entries()) {
 +    const ns = commits[i]!, rs = receipts.filter((v) => v.run === r.run);
 +    if (ns.length !== 1) { return "occurrence_count"; }
++    if (ns[0]!.id !== r.id) { return "input_binding"; }
 +    if (hash(ns[0]!.text) !== hash(r.text) || !ns[0]!.text) { return "approved_bytes"; }
 +    if (rs.length !== 1 || rs[0]!.state !== "consumed" || rs[0]!.consumed !== ns[0]!.id) { return "receipt_binding"; }
 +    const row = final.rows.filter((v) => v.run === r.run);
@@ -198,14 +199,22 @@ index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f2
 +  return retainedA && first.id !== retainedA ? "a_replaced" : "exact";
 +}
 +function choose(receipt: string) {
-+  const input: DecisionInput = { seed, step: 0, remaining: 1, state: "two-accepted", history: [], witnesses: [],
++  // The prior clean-restart study reached the mixed cut but did not settle.
++  // Count the attempted passage, never a successful transition or an outcome.
++  const prior = { id: "finish-predecessor", group: "schedule", state: "two-accepted" };
++  const input: DecisionInput = { seed, step: 1, remaining: 1, state: prior.state, history: [prior], witnesses: [],
 +    supports: [{ fact: "checkpoint", members: ["prefix"], receipt }],
 +    menu: armIds.map((id) => ({ id, group: "schedule", cost: 1, safe: true, observes: "checkpoint" })) };
 +  const live = rankForward(input);
 +  const without = rankForward({ ...input, supports: [] });
-+  const ties = armIds.map((id) => ({ id, tie: seal([seed,0,input.state,id]) })).sort((a,b) => a.tie.localeCompare(b.tie));
-+  need(live.chosen === ties[0]!.id && live.chosen === without.chosen, "decision_check");
-+  return { chosen: ties[0]!.id, ranks: live.ranks, receipt, eligibleArms: 2, qualifiedArmsWithoutPrefix: 0,
++  const expected = armIds.map((id) => ({
++    id, tries: Number(id === prior.id), tie: seal([seed,input.step,input.state,id]),
++  })).sort((a,b) => a.tries - b.tries || a.tie.localeCompare(b.tie));
++  need(live.chosen === expected[0]!.id && live.chosen === without.chosen &&
++    live.ranks.every((r,i) => r.id === expected[i]?.id && r.operandTries === expected[i]?.tries &&
++      r.classTries === 1 && r.transitions === 0 && r.tie === expected[i]?.tie), "decision_check");
++  return { chosen: expected[0]!.id, ranks: live.ranks, receipt, priorAttempt: prior.id,
++    eligibleArms: 2, qualifiedArmsWithoutPrefix: 0,
 +    frozenMenuWinnerChanged: false };
 +}
 +
@@ -435,6 +444,10 @@ index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f2
 +function controls(pre: Snap, s: Snap, r: Receipt[], p: Inputs, anchor: string, ds: readonly InputDisposition[]) {
 +  const ar = r.find((v) => v.run === p.runs[0])!, br = r.find((v) => v.run === p.runs[1])!;
 +  const a = occurrences(s,p.runs[0]!)[0]!;
++  // Alter only the accepted ID; a consistent event and receipt are not enough.
++  const replaced = check({ ...pre, rows: pre.rows.map((row,i) =>
++    i === 0 ? { ...row, id: "checker-substituted" } : row) },s,r,p,anchor,ds);
++  need(replaced === "input_binding","checker_controls");
 +  const missing = check(pre,s,r.filter((v) => v !== br),p,anchor,ds);
 +  const swapped = check(pre,s,r.map((v) => v === ar ? { ...v, consumed: br.consumed } :
 +    v === br ? { ...v, consumed: ar.consumed } : v),p,anchor,ds);
@@ -445,7 +458,7 @@ index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f2
 +  const pendingB = check(pre,s,r,p,anchor,replaceBWait("pending"));
 +  const bareTimeoutB = check(pre,s,r,p,anchor,replaceBWait("timeout"));
 +  need(pendingB === "not_settled" && bareTimeoutB === "not_settled","wait_controls");
-+  return { missing, swapped, duplicate, pendingB, bareTimeoutB };
++  return { missing, swapped, duplicate, pendingB, bareTimeoutB, replaced };
 +}
 +export async function queueCleanCase(signal: AbortSignal) {
 +  const output = process.env.CC_QUEUE_REPORT;
@@ -683,11 +696,21 @@ index 0000000000000000000000000000000000000000..366c7ddc2cf8f4b127c2038368a842f2
 +              cause:row ? causeOf(row) : "none", consumed:Boolean(row?.consumed) };
 +          });
 +          result.dispositions = dispositions;
++          // Diagnostic only. Never infer a terminal run from a transcript commit.
++          result.lastRead = p.runs.map((id,i) => {
++            const committed = occurrences(s,id), rs = receipts.filter((r) => r.run === id);
++            return { alias: aliases[i], count: committed.length, receipts: rs.length,
++              inputMatches: committed.length === 1 && committed[0]!.id === pre!.rows[i]!.id &&
++                committed[0]!.text === pre!.rows[i]!.text,
++              receiptMatches: rs.length === 1 && rs[0]!.state === "consumed" &&
++                rs[0]!.consumed === pre!.rows[i]!.id };
++          });
 +          if (dispositions.some((r)=>r.cause !== "none")) { throw new Gate("terminal_cause"); }
 +          const inactive = obj(h.sessionInfo).hasActiveRun === false && !h.inFlightRun;
 +          const accounted = settled(dispositions);
 +          const fingerprint = seal([s.nodes,receipts,s.rows,dispositions]);
 +          if (inactive && accounted && fingerprint === previous) {
++            delete result.lastRead;
 +            const verdict=check(pre,s,receipts,p,retainedA,dispositions);
 +            result.final=p.runs.map((id,i)=>({alias:aliases[i], events:occurrences(s,id).map((n)=>({
 +              id:hash(n.id),parent:hash(n.parent),seq:n.seq,content:hash(n.text) })),
