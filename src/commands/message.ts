@@ -32,7 +32,10 @@ import {
   resolveMessageActionOutcome,
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
-import { projectMessageActionPartialDelivery } from "../infra/outbound/message-action-execution.js";
+import {
+  projectGatewayQueuedDeliveryResult,
+  projectMessageActionPartialDelivery,
+} from "../infra/outbound/message-action-execution.js";
 import { runMessageAction } from "../infra/outbound/message-action-runner.js";
 import { resolveGatewayIdempotencyKey } from "../infra/outbound/message-gateway-options.js";
 import type { MessageSendResult } from "../infra/outbound/message.js";
@@ -255,16 +258,38 @@ async function reportMessageCommandResult(
   const dryRun = opts.dryRun === true;
   const needsSpinner = !json && !dryRun && (action === "send" || action === "poll");
 
-  const result = needsSpinner
-    ? await withProgress(
-        {
-          label: action === "poll" ? "Sending poll..." : "Sending...",
-          indeterminate: true,
-          enabled: true,
-        },
-        run,
-      )
-    : await run();
+  let result: MessageActionResult;
+  try {
+    result = needsSpinner
+      ? await withProgress(
+          {
+            label: action === "poll" ? "Sending poll..." : "Sending...",
+            indeterminate: true,
+            enabled: true,
+          },
+          run,
+        )
+      : await run();
+  } catch (error) {
+    const queued = projectGatewayQueuedDeliveryResult(
+      error instanceof Error ? (error.cause ?? error) : error,
+    );
+    if (!queued) {
+      throw error;
+    }
+    if (json) {
+      writeRuntimeJson(runtime, {
+        action,
+        channel: resolveMessageSecretScope(opts).channel,
+        dryRun,
+        handledBy: "core",
+        payload: queued,
+      });
+    } else {
+      runtime.log(queued.message);
+    }
+    return undefined;
+  }
 
   if (json) {
     const messageId = resolveMessageActionMessageId(result.payload);

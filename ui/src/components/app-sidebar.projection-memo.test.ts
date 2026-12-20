@@ -163,6 +163,68 @@ it("skips live row scans until a linked catalog thread is visible", async () => 
   expect(memoizedSidebarCatalogRows(memo, owner, filtered).size).toBe(0);
 });
 
+it("shares visibility for consecutive linked threads within one catalog projection", async () => {
+  const linked = [
+    session("first"),
+    session("second"),
+    session("third", { key: "agent:work:third" }),
+    session("fourth", { key: "agent:work:fourth" }),
+    session("last"),
+  ];
+  const other = session("unlinked");
+  const { sidebar, sessions } = await mount([...linked, other]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const { catalogs } = catalogPage(
+    linked.map(({ key: sessionKey }) => ({ threadId: sessionKey, name: sessionKey, sessionKey })),
+  );
+  const visible = projectSidebarSessionCatalogs(catalogs, null, linked);
+  const memo = new SidebarProjectionMemo<ReturnType<typeof owner.catalogSessionRows>>();
+  owner.getSessionNavigationState();
+  const checks = vi.spyOn(sessions.sessions, "deletionState");
+  const agents = () =>
+    checks.mock.calls.flatMap(([id, agent]) => (id === other.key ? [agent] : []));
+
+  const rows = memoizedSidebarCatalogRows(memo, owner, visible);
+  expect([...rows.keys()]).toEqual(linked.map((row) => row.key));
+  expect(memoizedSidebarCatalogRows(memo, owner, visible)).toBe(rows);
+  expect(agents()).toEqual(["main", "work", "main"]);
+
+  checks.mockClear();
+  const refreshed = memoizedSidebarCatalogRows(memo, owner, [...visible]);
+  expect([...refreshed.keys()]).toEqual([...rows.keys()]);
+  expect(agents()).toEqual(["main", "work", "main"]);
+});
+
+it("filters main aliases without comparing each chat to every agent", async () => {
+  const chat = session("visible");
+  const work = session("other", { key: "agent:work:other" });
+  const { sidebar } = await mount([
+    session("home", { key: "main" }),
+    chat,
+    session("work-home", { key: "agent:WORK:MAIN" }),
+    work,
+  ]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const navigationState = owner.getSessionNavigationState();
+  const compare = vi.spyOn(sessionKeys, "areUiSessionKeysEquivalent");
+  try {
+    const projected = sidebarAgentSessionRows.projectSidebarAgentSessionRows({
+      host: owner,
+      navigationState,
+      selected: "main",
+      agentIds: ["main", "work"],
+      result: owner.sessionData.sessionsResult,
+      compareSessions: () => 0,
+      resolveAttention: owner.resolveSessionAttention,
+    });
+    expect(projected.map((item) => item.key)).toEqual([chat.key, work.key]);
+    expect(compare).not.toHaveBeenCalledWith(work.key, key("main"));
+  } finally {
+    compare.mockRestore();
+  }
+});
+
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
   const visible = session("visible");
   const worker = session("subagent:unreachable", {
