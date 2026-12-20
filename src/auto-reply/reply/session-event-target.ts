@@ -30,6 +30,7 @@ import { readChannelContextGatewayContextResolver } from "../../channels/message
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -933,8 +934,7 @@ export function combineSessionEventTargetsForHost(
       target.agentId !== first.agentId ||
       target.sessionKey !== first.sessionKey ||
       target.storePath !== first.storePath ||
-      target.sessionId !== first.sessionId ||
-      target.lifecycleRevision !== first.lifecycleRevision ||
+      !isSameSessionOccurrence(target, first) ||
       target.chatType !== first.chatType ||
       targetScopes.get(target)?.interaction !== targetScopes.get(first)?.interaction ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
