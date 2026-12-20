@@ -55,7 +55,10 @@ import { startBrowserTelemetryWhenEnabled } from "./browser-telemetry.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
-import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectReply,
+} from "./connection-bootstrap.ts";
 import type { MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
@@ -302,6 +305,7 @@ export function bootstrapApplication(
         : null;
     },
     subscribe: config.subscribe,
+    scheduleBackground: (task) => connectionBootstrap.run(task, task, { background: true }),
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
@@ -412,8 +416,10 @@ export function bootstrapApplication(
       const ifNeeded = firstConfigConnection;
       firstConfigConnection = false;
       void config.refresh({ ifNeeded, signal: startupLifecycle.signal });
-      void connectionBootstrap.run("session-observer", () =>
-        sendSessionObserverVisibility(gateway.snapshot),
+      void connectionBootstrap.run(
+        "session-observer",
+        () => sendSessionObserverVisibility(gateway.snapshot),
+        { background: Boolean(pendingReconnectReply(client)) },
       );
     }
     if (!client.recoveryScopeReady || lastRecoveryClient === client) {
