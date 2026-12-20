@@ -488,6 +488,15 @@ export function TemplatesExplore(
                       ? failure.message
                       : undefined;
                   };
+                  const EmptyState = () => (
+                    <Show when={gateway.connected && !unavailable()}>
+                      <p class="muted agents-home__template-empty">
+                        {t(
+                          overview ? "templatesCatalog.emptyUnfiltered" : "templatesCatalog.empty",
+                        )}
+                      </p>
+                    </Show>
+                  );
                   return (
                     <Errored
                       fallback={(error) => (
@@ -502,20 +511,13 @@ export function TemplatesExplore(
                       <Loading fallback={<TemplateCatalogSkeleton overview={overview} />}>
                         <Show
                           when={
-                            gateway.connected &&
-                            !unavailable() &&
+                            !current.category &&
                             result().entries.length === 0 &&
                             result().featured.length === 0 &&
                             result().sections.length === 0
                           }
                         >
-                          <p class="muted agents-home__template-empty">
-                            {t(
-                              props.selection.query.trim() || props.selection.category
-                                ? "templatesCatalog.empty"
-                                : "templatesCatalog.emptyUnfiltered",
-                            )}
-                          </p>
+                          <EmptyState />
                         </Show>
                         <Show when={overview && result().featured.length > 0}>
                           <CatalogDiscoverySection
@@ -583,7 +585,7 @@ export function TemplatesExplore(
                             )}
                           </For>
                         </Show>
-                        <Show when={!overview && result().entries.length > 0}>
+                        <Show when={!overview && (current.category || result().entries.length > 0)}>
                           <CatalogDiscoverySection
                             id={current.category || "results"}
                             title={
@@ -596,20 +598,22 @@ export function TemplatesExplore(
                                 : t("templatesCatalog.results")
                             }
                           >
-                            <div class="plugin-catalog-grid" data-templates-results>
-                              <For each={result().entries} keyed={(entry) => entry.packageName}>
-                                {(entry) => (
-                                  <TemplateCard
-                                    entry={entry()}
-                                    onSelect={props.onSelect}
-                                    onAdd={(item) => props.onAdd(item, "results")}
-                                    addingPackageName={props.addingPackageName}
-                                    addDisabled={props.addDisabled}
-                                    addError={addError(entry(), "results")}
-                                  />
-                                )}
-                              </For>
-                            </div>
+                            <Show when={result().entries.length > 0} fallback={<EmptyState />}>
+                              <div class="plugin-catalog-grid" data-templates-results>
+                                <For each={result().entries} keyed={(entry) => entry.packageName}>
+                                  {(entry) => (
+                                    <TemplateCard
+                                      entry={entry()}
+                                      onSelect={props.onSelect}
+                                      onAdd={(item) => props.onAdd(item, "results")}
+                                      addingPackageName={props.addingPackageName}
+                                      addDisabled={props.addDisabled}
+                                      addError={addError(entry(), "results")}
+                                    />
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
                           </CatalogDiscoverySection>
                         </Show>
                       </Loading>

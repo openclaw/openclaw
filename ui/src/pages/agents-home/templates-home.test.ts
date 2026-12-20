@@ -312,7 +312,7 @@ describe("Templates discovery", () => {
     );
   });
 
-  it("updates Explore results when the search changes", async () => {
+  it("updates Explore results and keeps the category heading when a search has no matches", async () => {
     const { page, request } = createPage({ templatesEnabled: true });
     await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
 
@@ -328,6 +328,14 @@ describe("Templates discovery", () => {
     search!.value = "workflow";
     search!.dispatchEvent(new Event("input", { bubbles: true }));
     await vi.waitFor(() => expect(page.querySelectorAll("[data-templates-entry]")).toHaveLength(1));
+
+    const catalog = within(page);
+    catalog.getByRole("button", { name: "Research" }).click();
+    await catalog.findByText("No templates match your search.");
+    expect(catalog.getByRole("heading", { name: "Research" })).toBeTruthy();
+    catalog.getByRole("button", { name: "All" }).click();
+    await catalog.findByRole("heading", { name: "Workflow Operator" });
+    expect(catalog.queryByRole("heading", { name: "Research" })).toBeNull();
   });
 
   it.each([false, true])(
