@@ -11,6 +11,7 @@ import {
 } from "../infra/update-automatic-cleanup-result.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
 import { getUpdateRunAsync as getUpdateRun } from "../infra/update-run-reader.js";
+import { hasUpdateChatOrigin } from "../infra/update-run-record.js";
 import { projectUpdateRunResultSteps } from "../infra/update-run-step.js";
 import {
   finishUpdateRunAsync as finishUpdateRun,
@@ -20,7 +21,6 @@ import {
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
-import { hasUpdateChatOrigin } from "./update-run-notice-target.js";
 
 export async function finalizeRestartUpdateRun(
   payload: RestartSentinelPayload,

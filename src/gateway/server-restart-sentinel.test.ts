@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   loadTranscriptEvents,
@@ -888,6 +888,116 @@ describe("scheduleRestartSentinelWake", () => {
       rowProjection.dispose();
     }
   });
+
+  it.each([
+    "restored",
+    "replaced",
+    "superseded",
+    "stopped",
+    "exhausted",
+    "acknowledged",
+    "legacy",
+  ] as const)(
+    "keeps the original restart notice while verifying the thread owner (%s)",
+    async (mode) => {
+      const admission = await import("../infra/outbound/deferred-delivery-admission.js");
+      const delivery = {
+        channel: "whatsapp",
+        to: "+15550002",
+        accountId: "acct-2",
+        threadId: "89",
+      };
+      const sessionKey = "agent:main:main";
+      const noticeThread = mode === "legacy" ? undefined : { ...delivery, ownerId: "original" };
+      let restored = false;
+      const prepare = vi.fn(async () => {
+        if (mode === "exhausted" || !restored) {
+          throw new Error("owner unavailable");
+        }
+        return mode === "replaced" ? "other" : "original";
+      });
+      vi.spyOn(admission, "admitLiveOutboundDelivery").mockResolvedValue({
+        status: "allowed",
+        prepareDeliveryThreadOwner: prepare,
+      });
+      const run =
+        mode === "acknowledged" || mode === "legacy"
+          ? createUpdateRun({ trigger: "chat", origin: { sessionKey, deliveryContext: delivery } })
+          : undefined;
+      if (run) {
+        if (mode === "acknowledged") {
+          recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+        }
+        finishUpdateRun(run.runId, { status: "succeeded" });
+      }
+      const saved = sentinelFixture({
+        kind: run ? "update" : "restart",
+        status: "ok",
+        ts: 123,
+        sessionKey,
+        deliveryContext: delivery,
+        threadId: delivery.threadId,
+        stats: { mode: "npm", runId: run?.runId, noticeThread },
+      });
+      mocks.readRestartSentinel.mockResolvedValue(saved);
+      const work: Promise<unknown>[] = [];
+      await scheduleRestartSentinelWake({
+        scheduler,
+        signal: scheduler.signal,
+        deps: {},
+        trackWork: (task) => work.push(task),
+      });
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      if (mode === "legacy") {
+        expect(prepare).not.toHaveBeenCalled();
+        expect(clock.armedAtMs).toBeNull();
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+        assert(run);
+        expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(false);
+        expect(mocks.logWarn).toHaveBeenCalledWith(
+          expect.stringContaining("owner was not recorded"),
+          expect.anything(),
+        );
+        return;
+      }
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(mocks.clearSentinel).not.toHaveBeenCalled();
+      expect(clock.armedAtMs).not.toBeNull();
+      restored = true;
+      if (mode === "superseded") {
+        mocks.readRestartSentinel.mockResolvedValue(sentinelFixture(saved.payload, 124));
+      } else if (mode === "stopped") {
+        await scheduler.stop();
+      }
+      for (let attempt = 0; attempt < 6 && clock.armedAtMs !== null; attempt++) {
+        await clock.advanceBy(2000);
+        await Promise.all(work);
+      }
+      expect(clock.armedAtMs).toBeNull();
+      const sent = mode === "restored" || mode === "acknowledged";
+      const interrupted = mode === "stopped" || mode === "superseded";
+      expect(prepare).toHaveBeenCalledTimes(interrupted ? 1 : mode === "exhausted" ? 6 : 2);
+      expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledTimes(sent ? 1 : 0);
+      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledTimes(sent ? 1 : 0);
+      if (sent || mode === "replaced") {
+        expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
+      } else {
+        expect(mocks.clearSentinel).not.toHaveBeenCalled();
+      }
+      if (sent) {
+        expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+          expect.objectContaining(delivery),
+        );
+        expect(mocks.enqueueDeliveryOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          run
+            ? "update-run-finished:" + run.runId
+            : "restart-sentinel-notice:" + sessionKey + ":123",
+        );
+      }
+    },
+  );
 
   it.each(["permanent", "transient"])(
     "handles a %s restart notice admission failure before clearing the revision",

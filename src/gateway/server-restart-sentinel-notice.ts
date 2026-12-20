@@ -59,6 +59,7 @@ type GatewayLifecycleNotice = LifecycleNoticeRoute & {
   cfg: OpenClawConfig;
   message: string;
   noticeThread?: LifecycleNoticeThread;
+  onThreadOwnerUnavailable?: () => void;
   sessionKey?: string;
 };
 
@@ -229,22 +230,37 @@ async function enqueueRestartSentinelNoticeClaimed(
   }
   const captured = params.noticeThread;
   const prepareOwner = liveAdmission.prepareDeliveryThreadOwner;
-  if (
-    (captured || prepareOwner) &&
-    (!captured ||
+  if (captured || prepareOwner) {
+    const rejected = {
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: !captured
+        ? "The original notice thread owner was not recorded. Check the result locally before contacting the original chat."
+        : "The original notice thread owner or destination could not be confirmed.",
+    };
+    if (
+      !captured ||
       captured.ownerId === undefined ||
       !prepareOwner ||
       captured.channel !== params.channel ||
       captured.accountId !== params.accountId ||
       captured.to !== params.to ||
-      captured.threadId !== params.threadId ||
-      captured.ownerId !== (await prepareOwner()))
-  ) {
-    return {
-      id: deliveryIntentId,
-      created: false,
-      rejectionReason: "The original notice thread owner or destination could not be confirmed.",
-    };
+      captured.threadId !== params.threadId
+    ) {
+      return rejected;
+    }
+    let current: string | null;
+    try {
+      current = await prepareOwner();
+    } catch (error) {
+      // A temporary read failure can be retried before any hooks run.
+      // Throwing releases the claim instead of settling an undelivered notice.
+      params.onThreadOwnerUnavailable?.();
+      throw error;
+    }
+    if (captured.ownerId !== current) {
+      return rejected;
+    }
   }
   const ownerId = captured?.ownerId;
   const preparedBatch = await prepareOutboundPayloadBatch(delivery, {

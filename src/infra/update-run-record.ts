@@ -104,6 +104,12 @@ export function summarizeUpdateStepFailure(
 
 export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
+export function hasUpdateChatOrigin(
+  run: Partial<Pick<UpdateRunRecord, "trigger" | "origin">>,
+): boolean {
+  return run.trigger === "chat" || Boolean(run.origin?.requester?.channel);
+}
+
 export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
 
 export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean {

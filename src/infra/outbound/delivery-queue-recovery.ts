@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   ChannelMessageSendCommitContext,
   ChannelMessageUnknownSendReconciliationResult,
@@ -1023,6 +1024,26 @@ type QueuedRecoveryContext =
       selectEntry: (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
     };
 
+// v2026.12.16 retained notices permanently under these stable IDs.
+// Null is an attested public endpoint. Only a missing owner lacks evidence.
+function isUnownedLifecycleNotice(entry: QueuedDelivery): boolean {
+  if (
+    entry.completionRetention !== "permanent" ||
+    entry.preparedBatch.threadOwnerId !== undefined ||
+    entry.preparedBatch.deliveryThreadOwnerId !== undefined
+  ) {
+    return false;
+  }
+  const key = entry.session?.key;
+  const prefix = key && "restart-sentinel-notice:" + key + ":";
+  if (prefix && entry.id.startsWith(prefix)) {
+    const revision = entry.id.slice(prefix.length);
+    return /^[1-9][0-9]*$/u.test(revision) && Number.isSafeInteger(Number(revision));
+  }
+  const run = /^update-run-(?:ack|activating|verifying|finished):(.+)$/u.exec(entry.id);
+  return run !== null && z.uuid().safeParse(run[1]).success;
+}
+
 async function processQueuedRecovery(
   opts: EntryRecoveryOptions,
   context: QueuedRecoveryContext,
@@ -1057,6 +1078,7 @@ async function processQueuedRecovery(
         sessionKey: entry.session?.key,
         conversationType: entry.session?.conversationType,
         deliveryBindingsApplied: entry.preparedBatch.deliveryBindingsApplied === true,
+        ...(isUnownedLifecycleNotice(entry) ? { unownedLifecycleNotice: true } : {}),
         hasRequester: Boolean(
           entry.session?.requesterSenderId ||
           (entry.session?.requesterAccountId &&

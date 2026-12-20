@@ -1470,23 +1470,55 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
     });
 
-    function restorePreBindingBatch(id: unknown) {
+    function restorePreBindingBatch(id: unknown, noticeId?: string) {
       assert(typeof id === "string");
       const { db } = openOpenClawStateDatabase();
       const result = db
         .prepare(
           `UPDATE delivery_queue_entries
-          SET entry_json = json_remove(entry_json,
-            '$.preparedBatch.deliveryBindingsApplied',
-            '$.preparedBatch.deliveryThreadOwnerId')
+          SET id = coalesce(?, id),
+              entry_json = json_remove(CASE WHEN ? IS NULL THEN entry_json
+                ELSE json_set(entry_json, '$.id', ?, '$.completionRetention', 'permanent') END,
+              '$.preparedBatch.deliveryBindingsApplied',
+              '$.preparedBatch.deliveryThreadOwnerId')
           WHERE id = ? AND status = 'pending'`,
         )
-        .run(id);
+        .run(noticeId ?? null, noticeId ?? null, noticeId ?? null, id);
       expect(result.changes).toBe(1);
       const saved = readQueuedDeliveryEntriesForTest(state.stateDir)[0];
       expect(saved).not.toHaveProperty("preparedBatch.deliveryBindingsApplied");
       expect(saved).not.toHaveProperty("preparedBatch.deliveryThreadOwnerId");
     }
+
+    it.each([
+      { kind: "restart", to: "-1001:topic:89", threadId: undefined },
+      { kind: "update", to: "123", threadId: "89" },
+    ])(
+      "stops an unowned $kind notice before contacting a Telegram topic",
+      async ({ kind, to, threadId }) => {
+        const key = "agent:main:main";
+        const entries = await queueForRecovery(
+          { text: "Saved result" },
+          { to, threadId, session: { key, agentId: "main" } },
+        );
+        const noticeId =
+          kind === "restart"
+            ? "restart-sentinel-notice:" + key + ":123"
+            : "update-run-finished:3aebec39-23f4-4a99-b77e-e53b8d5c4fdb";
+        restorePreBindingBatch(entries[0]?.id, noticeId);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toMatchObject([
+          {
+            id: noticeId,
+            completionRetention: "permanent",
+            session: { key },
+          },
+        ]);
+        const warn = await drainRecap();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("has no saved thread owner"));
+        expect(requests).toEqual([]);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
 
     it("recovers an older plain SDK reply with a hook footer on a forum fork", async () => {
       const registry = telegramRegistry();

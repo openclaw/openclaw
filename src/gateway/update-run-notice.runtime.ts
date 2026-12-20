@@ -16,7 +16,7 @@ import {
   renderUpdateRunNotice,
   type UpdateRunNoticeKind,
 } from "../infra/update-run-conversation-notice.js";
-import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { hasUpdateChatOrigin, type UpdateRunRecord } from "../infra/update-run-record.js";
 import {
   recordUpdateRunPhaseAsync as recordUpdateRunPhase,
   recordUpdateRunStepAsync as recordUpdateRunStep,
@@ -30,7 +30,6 @@ import {
 import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
-  hasUpdateChatOrigin,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
@@ -82,7 +81,14 @@ export async function createUpdateRunNotifier(
         env,
       })));
   const { sessionKey } = initial.origin;
-  return (run: UpdateRunRecord, kind: UpdateRunNoticeKind) =>
+  return (
+    run: UpdateRunRecord,
+    kind: UpdateRunNoticeKind,
+    startup?: Pick<
+      Parameters<typeof sendGatewayLifecycleNotice>[0],
+      "noticeThread" | "onThreadOwnerUnavailable"
+    >,
+  ) =>
     runWithoutOwnedSessionTranscriptWrites(async () => {
       const milestone = kind === "parking" ? "activating" : kind;
       const noticeStep =
@@ -164,7 +170,8 @@ export async function createUpdateRunNotifier(
             ...currentTarget.route,
             cfg,
             deps,
-            noticeThread: initial.origin.noticeThread,
+            noticeThread: initial.origin.noticeThread ?? startup?.noticeThread,
+            onThreadOwnerUnavailable: startup?.onThreadOwnerUnavailable,
             sessionKey,
             message,
             deliveryIntentId,

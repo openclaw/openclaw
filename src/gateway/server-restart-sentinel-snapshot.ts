@@ -27,6 +27,7 @@ function matchesPendingUpdateSentinel(
 export async function readRestartSentinelStartupSnapshot(params: {
   context: DeliveryQueueStateContext;
   pendingUpdate?: PendingUpdateSentinelIdentity;
+  ownerRetry?: { revision: number };
   shouldRun?: () => boolean;
   signal?: AbortSignal;
 }) {
@@ -36,7 +37,10 @@ export async function readRestartSentinelStartupSnapshot(params: {
   const env = params.context.workerContext.environment;
   assertNoRetiredRestartSentinelFiles(env.OPENCLAW_STATE_DIR);
   let sentinel = await readRestartSentinel(env);
-  if (params.shouldRun?.() === false) {
+  if (
+    params.shouldRun?.() === false ||
+    (params.ownerRetry && sentinel?.revision !== params.ownerRetry.revision)
+  ) {
     return null;
   }
   if (

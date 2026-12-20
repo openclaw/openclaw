@@ -737,6 +737,73 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
+  it.each(["startup", "drain"] as const)(
+    "identifies only unowned retained lifecycle notices during %s",
+    async (phase) => {
+      const key = "agent:main:example:group:room:topic:89";
+      const restart = "restart-sentinel-notice:" + key + ":123";
+      const uuid = "3aebec39-23f4-4a99-b77e-e53b8d5c4fdb";
+      const seen: string[] = [];
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: ({
+            to,
+            queued,
+          }: {
+            to: string;
+            queued?: { unownedLifecycleNotice?: boolean };
+          }) => {
+            if (queued?.unownedLifecycleNotice) {
+              seen.push(to);
+              return { status: "permanent_rejection", reason: "unknown lifecycle notice" };
+            }
+            return { status: "allowed" };
+          },
+        },
+      });
+      const inputs = [
+        ...["ack", "activating", "verifying", "finished"].map(
+          (kind) => "update-run-" + kind + ":" + uuid,
+        ),
+        restart,
+        "restart-sentinel-notice:another:123",
+        restart + "x",
+        restart + "0",
+        restart + "1",
+        restart + "2",
+        "update-run-finished:other",
+        "update-run-parking:" + uuid,
+        "reply:" + uuid,
+      ];
+      for (const [index, id] of inputs.entries()) {
+        const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+        if (id === restart + "1") {
+          preparedBatch.deliveryThreadOwnerId = null;
+        }
+        if (id === restart + "2") {
+          preparedBatch.threadOwnerId = "selected";
+        }
+        await enqueueOnce(id, {
+          session: { key, agentId: "main" },
+          threadId: "89",
+          to: "room-" + index,
+          preparedBatch,
+          completionRetention: id === restart + "0" ? undefined : "permanent",
+        });
+      }
+      if (phase === "startup") {
+        expect((await recover({ deliver })).result).toMatchObject({
+          failed: 5,
+          recovered: inputs.length - 5,
+        });
+      } else {
+        await drainForOwnerCheck();
+      }
+      expect(seen.toSorted()).toEqual(["room-0", "room-1", "room-2", "room-3", "room-4"]);
+      expect(deliver).toHaveBeenCalledTimes(inputs.length - 5);
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+    },
+  );
   it("rejects blocked rows before backoff or reconciliation", async () => {
     const { auditEvents } = captureAuditEvents();
     const id = await enqueue({

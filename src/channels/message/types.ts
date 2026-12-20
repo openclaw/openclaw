@@ -306,6 +306,8 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
     readonly sessionKey?: string;
     readonly conversationType?: SilentReplyConversationType;
     readonly deliveryBindingsApplied: boolean;
+    /** A retained restart or update notice with no proof of the original thread owner. */
+    readonly unownedLifecycleNotice?: boolean;
     /** The original send recorded a requester on the outbound session. */
     readonly hasRequester: boolean;
     /** Whether the producer enabled ambiguous-send retries for a single plain text reply. */

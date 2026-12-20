@@ -155,10 +155,6 @@ export function authorizeUpdateRunNoticeTarget(
     : target;
 }
 
-export function hasUpdateChatOrigin(run: UpdateRunRecord): boolean {
-  return run.trigger === "chat" || Boolean(run.origin.requester?.channel);
-}
-
 export async function recordUpdateRunNoticeSkipped(
   runId: string | undefined,
   reason: string,

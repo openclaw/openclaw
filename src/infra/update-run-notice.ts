@@ -5,6 +5,7 @@ import {
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
 import {
+  hasUpdateChatOrigin,
   isAcknowledgedAbandonedUpdateRun,
   isUpdateRepairRun,
   updateStepDiagnostics,
@@ -13,7 +14,10 @@ import {
 
 export type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
   Partial<
-    Pick<UpdateRunRecord, "phase" | "before" | "after" | "verification" | "steps" | "origin">
+    Pick<
+      UpdateRunRecord,
+      "phase" | "before" | "after" | "verification" | "steps" | "origin" | "trigger"
+    >
   >;
 
 export function resolveUpdateRunVerifiedServingVersion(
@@ -98,6 +102,13 @@ export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
 ): string {
+  const summary = renderUpdateOutcome(run, options);
+  return run.verification?.noticeDelivered === false && hasUpdateChatOrigin(run)
+    ? `${summary}\nThe completion notice was not delivered to chat. Check the Gateway log before replying.`
+    : summary;
+}
+
+function renderUpdateOutcome(run: NoticeRun, options: { manualCommand?: string }): string {
   if (
     run.steps &&
     isAcknowledgedAbandonedUpdateRun({

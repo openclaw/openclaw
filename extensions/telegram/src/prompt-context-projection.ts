@@ -271,10 +271,17 @@ function isUnattributedForkRecap(
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
   admitDeferredDelivery: ({ cfg, to, accountId, phase, threadId, queued }) => {
-    if (phase === "live") {
+    if (phase === "live" || queued?.unownedLifecycleNotice) {
       const target = parseTelegramTarget(to);
       const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
       if (thread.scope === "dm" || thread.scope === "forum") {
+        if (phase === "recovery") {
+          return {
+            status: "permanent_rejection",
+            reason:
+              "A queued Telegram restart or update notice has no saved thread owner. Check the result locally before contacting the original chat.",
+          };
+        }
         return {
           status: "allowed",
           prepareDeliveryThreadOwner: async () => {
