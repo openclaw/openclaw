@@ -61,14 +61,15 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
     updatedAt: 1,
     ...(options.titleSource ? { pendingWorktree: { titleSource: options.titleSource } } : {}),
   });
-  const pending = createDeferredCore();
+  const waiting = createDeferredCore();
   const dispose = sessionChanges.subscribe((change) => {
     if (
       "sessionKey" in change &&
       change.sessionKey === scope.sessionKey &&
-      sessionTitleRequests.isPending(scope)
+      sessionTitleRequests.get(scope) &&
+      !sessionTitleRequests.isPending(scope)
     ) {
-      pending.resolve();
+      waiting.resolve();
     }
   });
   const started = createDeferredCore();
@@ -84,7 +85,10 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
     cfg,
     scope,
     context,
-    pending: pending.promise,
+    waiting: () => {
+      sessionTitleRequests.holdCreation(scope);
+      return waiting.promise;
+    },
     dispose,
     reply: async (
       text = "The release needs a staged rollout with monitoring.",
@@ -301,13 +305,14 @@ it.each([
   { message: "Review https://example.test/release", deferred: false },
   { message: "请总结这篇论文", deferred: false },
 ])("names $message at the opening turn's expected boundary", async ({ message, deferred }) => {
-  await withTitle({}, async ({ scope, pending, append, reply, start, finish }) => {
+  await withTitle({}, async ({ scope, waiting, append, reply, start, finish }) => {
     await append(message);
     const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const ready = deferred ? waiting() : undefined;
     const started = start(message, turn.promise);
     try {
       if (deferred) {
-        await pending;
+        await ready;
         expect(generate).not.toHaveBeenCalled();
         const replies = await reply();
         expect(generate).not.toHaveBeenCalled();
@@ -331,11 +336,12 @@ it.each([
 });
 
 it("names a thin opening from its message when the turn only delivers an error", async () => {
-  await withTitle({}, async ({ pending, append, reply, start }) => {
+  await withTitle({}, async ({ waiting, append, reply, start }) => {
     await append("Review this");
     const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const ready = waiting();
     const started = start("Review this", turn.promise);
-    await pending;
+    await ready;
     turn.resolve(await reply("Agent failed before reply generation.", true));
     await started;
     expect(generate).toHaveBeenCalledExactlyOnceWith(
@@ -345,11 +351,12 @@ it("names a thin opening from its message when the turn only delivers an error",
 });
 
 it("retries an identical later short input immediately and again after its turn", async () => {
-  await withTitle({}, async ({ cfg, scope, context, pending, append, reply, start, fail }) => {
+  await withTitle({}, async ({ cfg, scope, context, waiting, append, reply, start, fail }) => {
     await append("Review this");
     const opening = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const ready = waiting();
     const first = start("Review this", opening.promise);
-    await pending;
+    await ready;
     expect(generate).not.toHaveBeenCalled();
     opening.resolve(await reply());
     await first;
@@ -393,12 +400,13 @@ it("keeps a deferred worktree title bounded and preserves a manual rename during
   const replyText = `Use staged deployment with monitoring. ${"More details. ".repeat(3_000)}`;
   await withTitle(
     { titleSource: source },
-    async ({ cfg, scope, pending, append, reply, start, finish }) => {
+    async ({ cfg, scope, waiting, append, reply, start, finish }) => {
       await append("Review this");
       const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+      const ready = waiting();
       const started = start("Review this", turn.promise);
       try {
-        await pending;
+        await ready;
         await expect(
           generateWorktreeSessionTitle({
             ...scope,

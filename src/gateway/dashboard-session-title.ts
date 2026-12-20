@@ -530,12 +530,12 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       : await persist();
   };
 
-  const run = async (markStarted: () => void) => {
+  const run = async (markStarted: (started?: boolean) => void) => {
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
     if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
       return false;
     }
-    markStarted();
+    markStarted(!params.openingReply);
     const skillCommands = await prepareTitleSkillCommands({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -569,10 +569,12 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     let titleSource = sourceText;
     if (deferred) {
       const reply = await params.openingReply;
-      const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-      if (current?.sessionId !== params.sessionId || hasExplicitSessionName(current)) {
+      if (
+        hasExplicitSessionName(await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent))
+      ) {
         return false;
       }
+      markStarted();
       titleSource = resolveSessionTitleSource(params.userMessage, skillCommands) ?? sourceText;
       if (entry.pendingWorktree?.titleSource) {
         titleSource = sourceText;
