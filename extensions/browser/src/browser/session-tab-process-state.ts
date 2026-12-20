@@ -14,6 +14,7 @@ export type VolatileSessionTab = SessionTabInteractionIdentity & {
   kind: "volatile";
   registration: object;
   ownership?: BrowserTabOwnership;
+  aliases?: string[];
   trackedAt: number;
   lastUsedAt: number;
 };

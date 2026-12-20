@@ -98,14 +98,32 @@ describe("browser tool tab persistence", () => {
     sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
     browserClientMocks.browserTabs.mockResolvedValueOnce({
       running: true,
-      tabs: [{ targetId: "REPLACEMENT-D" }],
+      tabs: [{ targetId: "SIBLING-B" }, { targetId: "REPLACEMENT-D" }],
+    });
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await expect(
+      tool.execute("call-1", { action: "navigate", url: "https://example.com/" }),
+    ).rejects.toThrow("action=tabs");
+    expect(browserActionsMocks.browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it("follows the session's stable alias to a replacement tab while a sibling holds the profile default", async () => {
+    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("REPLACED-A");
+    sessionTabRegistryMocks.sessionBrowserTabAliases.mockReturnValueOnce(["REPLACED-A", "t1"]);
+    browserClientMocks.browserTabs.mockResolvedValueOnce({
+      running: true,
+      tabs: [
+        { targetId: "SIBLING-B", tabId: "t2" },
+        { targetId: "REPLACEMENT-D", tabId: "t1" },
+      ],
     });
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
 
     await tool.execute("call-1", { action: "navigate", url: "https://example.com/" });
 
     expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
-      targetId: undefined,
+      targetId: "REPLACEMENT-D",
     });
   });
 
@@ -150,11 +168,12 @@ describe("browser tool tab persistence", () => {
     expect(browserClientMocks.browserCloseTab.mock.calls[0]?.[1]).toBe("OWN-TAB");
   });
 
-  it("does not guess a tab for a node call that omits the profile", async () => {
+  it("does not guess a tab for a node call with an explicit profile", async () => {
     const latestSessionBrowserTabTargetId = vi.fn(async () => "WRONG-PROFILE-TAB");
     const sessionTabs = createBrowserToolSessionTabs({
       sessionKey: "agent:main:main",
       defaultProfile: "openclaw",
+      requestedProfile: "openclaw",
       nodeRoute: { kind: "node-proxy", nodeId: "node-1", closeTarget: vi.fn() },
       routeProfile: () => undefined,
       registry: {

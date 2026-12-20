@@ -53,6 +53,7 @@ import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js
 import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
   latestSessionBrowserTabTargetId,
+  sessionBrowserTabAliases,
   touchSessionBrowserTab,
   trackSessionBrowserTab,
   untrackSessionBrowserTab,
@@ -370,6 +371,7 @@ export function createBrowserTool(
             opts,
             sessionTabs: {
               latest: async () => undefined,
+              aliases: () => [],
               touch: async () => {},
               untrack: async () => {},
               trackOpened: async () => {
@@ -509,6 +511,7 @@ export function createBrowserTool(
           trackSessionBrowserTab,
           untrackSessionBrowserTab,
           latestSessionBrowserTabTargetId,
+          sessionBrowserTabAliases,
         },
       });
       if (isBrowserLifecycleAction(action)) {

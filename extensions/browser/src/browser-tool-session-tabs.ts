@@ -14,6 +14,7 @@ type SessionTabRegistry = Pick<
   | "touchSessionBrowserTab"
   | "untrackSessionBrowserTab"
   | "latestSessionBrowserTabTargetId"
+  | "sessionBrowserTabAliases"
 >;
 
 function readOpenedTab(result: unknown) {
@@ -83,7 +84,7 @@ export function createBrowserToolSessionTabs(params: {
       }
       const route = trackedRoute();
       const profile = trackedProfile(route);
-      if (route.kind === "node-proxy" && !profile) {
+      if (route.kind === "node-proxy") {
         return undefined;
       }
       return await params.registry.latestSessionBrowserTabTargetId({
@@ -92,6 +93,18 @@ export function createBrowserToolSessionTabs(params: {
         profile,
         includeDurable: params.durableTargetIdIsActionId === true,
         ...(params.authority ? { authority: params.authority } : {}),
+      });
+    },
+    aliases: (targetId: string): string[] => {
+      if (!sessionKey) {
+        return [];
+      }
+      const route = trackedRoute();
+      return params.registry.sessionBrowserTabAliases({
+        sessionKey,
+        route,
+        profile: trackedProfile(route),
+        targetId,
       });
     },
     touch: async (targetId: string | undefined): Promise<void> => {

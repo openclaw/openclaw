@@ -1,4 +1,7 @@
-import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeTrimmedStringList,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   assertBrowserSessionTabAuthority,
   captureBrowserSessionTabAuthority,
@@ -173,6 +176,21 @@ export async function readDurableTabs(
   return tabs;
 }
 
+export function sessionBrowserTabAliases(
+  params: Pick<SessionTabParams, "sessionKey" | "route" | "profile"> & { targetId: string },
+): string[] {
+  const sessionKey = resolveBrowserSessionKey(params.sessionKey);
+  if (!sessionKey) {
+    return [];
+  }
+  const tabKey = volatileSessionTabTargetKey({
+    targetId: params.targetId,
+    route: params.route ?? { kind: "browser-control" },
+    profile: normalizeOptionalLowercaseString(params.profile),
+  });
+  return volatileTabsBySession().get(sessionKey)?.get(tabKey)?.aliases ?? [];
+}
+
 export async function latestSessionBrowserTabTargetId(
   params: Pick<SessionTabParams, "sessionKey" | "route" | "profile" | "authority"> & {
     includeDurable?: boolean;
@@ -325,6 +343,7 @@ function upsertVolatile(
     kind: "volatile",
     registration: {},
     ...(ownership ? { ownership } : {}),
+    aliases: normalizeTrimmedStringList(aliases),
     trackedAt: existing?.trackedAt ?? now,
     lastUsedAt: now,
   });

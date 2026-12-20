@@ -170,6 +170,7 @@ const sessionTabRegistryMocks = vi.hoisted(() => ({
   trackSessionBrowserTab: vi.fn(),
   untrackSessionBrowserTab: vi.fn(),
   latestSessionBrowserTabTargetId: vi.fn(),
+  sessionBrowserTabAliases: vi.fn(() => []),
 }));
 vi.mock("./browser/session-tab-registry.js", () => sessionTabRegistryMocks);
 

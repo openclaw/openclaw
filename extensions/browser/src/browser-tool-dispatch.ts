@@ -57,6 +57,7 @@ import {
   DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
   DEFAULT_AI_SNAPSHOT_MAX_CHARS,
 } from "./browser/constants.js";
+import { BrowserTabNotFoundError } from "./browser/errors.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
 import { resolveTargetIdFromTabs } from "./browser/target-id.js";
@@ -209,7 +210,10 @@ async function readSessionImplicitTargetId(context: {
   isUserBrowserProfile: boolean;
   toolTimeoutMs?: number;
   signal?: AbortSignal;
-  sessionTabs: { latest: () => Promise<string | undefined> };
+  sessionTabs: {
+    latest: () => Promise<string | undefined>;
+    aliases: (targetId: string) => string[];
+  };
 }): Promise<string | undefined> {
   if (
     !SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) ||
@@ -232,7 +236,13 @@ async function readSessionImplicitTargetId(context: {
     timeoutMs: context.toolTimeoutMs,
     signal: context.signal,
   });
-  return resolveTargetIdFromTabs(sessionTargetId, live.tabs).ok ? sessionTargetId : undefined;
+  for (const candidate of [sessionTargetId, ...context.sessionTabs.aliases(sessionTargetId)]) {
+    const resolved = resolveTargetIdFromTabs(candidate, live.tabs);
+    if (resolved.ok) {
+      return resolved.targetId;
+    }
+  }
+  throw new BrowserTabNotFoundError({ input: sessionTargetId });
 }
 
 export async function executeBrowserTabAction(context: {
