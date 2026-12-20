@@ -154,6 +154,29 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect([...visibleMessages]).toEqual([[1, finalText]]);
   });
 
+  it("shows only the progress label when answer activity precedes tool progress", async () => {
+    const finalText = "The answer is ready.";
+    const messages = await runTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: "Hi" });
+        expect(sentTexts()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect.poll(http.texts, { timeout: 5_000 }).toEqual(["<b>Working</b>"]);
+      },
+      {
+        mode: "progress",
+        telegramCfg: { streaming: { mode: "progress", progress: { label: "Working" } } },
+        finalReply: { text: finalText },
+      },
+    );
+    expect(messages).toEqual([
+      ["sendMessage", null, "<b>Working</b>"],
+      ["sendMessage", null, finalText],
+    ]);
+    expect(sends()[0]?.fields.disable_notification).toBe(true);
+    expect(http.texts()).toEqual([finalText]);
+  });
+
   it("delivers hooked progress before final with message_sending in progress mode", async () => {
     const mode = "progress";
     installHook({

@@ -308,7 +308,7 @@ function updateTelegramDraftFromPartial(
     return undefined;
   }
   const previousText = lane === turn.answerLane ? turn.lastAnswerPartialText : lane.lastPartialText;
-  if (text === previousText || (lane === turn.answerLane && turn.streamMode === "progress")) {
+  if (text === previousText) {
     return undefined;
   }
   if (lane === turn.answerLane) {
@@ -335,14 +335,19 @@ export async function ingestDraftLaneSegments(
     if (!stream) {
       return;
     }
-    const rotationPending =
-      turn.streamMode !== "progress" &&
-      (turn.activeAnswerDraftIsToolProgressOnly ||
-        turn.answerLane.finalized ||
-        (turn.rotateAnswerLaneWhenQueuedBlocksSettle &&
-          turn.queuedAnswerBlockRotations.length === 0 &&
-          turn.answerLane.hasStreamedMessage));
-    if (rotationPending) {
+    if (turn.streamMode === "progress") {
+      if (!turn.progressCompositor.hasStarted && update.text) {
+        await turn.progressCompositor.noteActivity();
+      }
+      return;
+    }
+    if (
+      turn.activeAnswerDraftIsToolProgressOnly ||
+      turn.answerLane.finalized ||
+      (turn.rotateAnswerLaneWhenQueuedBlocksSettle &&
+        turn.queuedAnswerBlockRotations.length === 0 &&
+        turn.answerLane.hasStreamedMessage)
+    ) {
       const text = update.text;
       if (!text) {
         return;
