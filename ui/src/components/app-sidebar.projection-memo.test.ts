@@ -251,6 +251,32 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
 });
 
+it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const identities = vi.spyOn(owner.sessionDataContext.agentIdentity, "entries");
+  const replay = (reads: number) => {
+    owner.shouldPublishSessionData();
+    display.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(display).toHaveBeenCalledTimes(reads);
+  };
+
+  replay(1);
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  replay(0);
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  replay(1);
+  identities.mockReturnValue([{ agentId: "work", name: "Work" }]);
+  expect(owner.shouldPublishSessionData()).toBe(true);
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  sidebar.sidebarAgentsMode = "chip";
+  replay(1);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
+});
+
 it("shares one navigation read across roster Homes per publication", async () => {
   const { sidebar } = await mountRoster(undefined, [
     rosterHome("main", 1),
@@ -397,6 +423,81 @@ describe("sidebar projection memo", () => {
     } finally {
       classify.mockRestore();
     }
+  });
+
+  it("skips unpinned publication indexes while keeping hidden owner changes live", async () => {
+    const target = session("ordinary");
+    const { sidebar } = await mount([target]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const reconcile = vi.spyOn(owner, "reconciledSidebarZone");
+    owner.shouldPublishSessionData();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    await update(sidebar, { navigationView: "online" });
+    owner.shouldPublishSessionData();
+    sidebar.sidebarEntries = [`session-rail:${target.key}`];
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    sidebar.sidebarEntries = [];
+    reconcile.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    owner.sessionData.sessionsResult = { ...owner.sessionData.sessionsResult!, owners: [ada] };
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  it("skips pin reconciliation for live rows without session shortcuts", async () => {
+    const target = session("ordinary");
+    const { sidebar } = await mount([target]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const reconcile = vi.spyOn(owner, "reconciledSidebarZone");
+    const rows = owner.visibleSessionRowsInOrder();
+    expect(rows.map((row) => row.key)).toEqual([target.key]);
+    rows.pop();
+    expect(owner.visibleSessionRowsInOrder()).toHaveLength(1);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    const pin = owner.getSessionNavigationState().toSidebarSession(target);
+    owner.sidebarSnapshot = {
+      ...sidebarBootSnapshot(null),
+      entries: [`session:${target.key}`],
+      pinnedSessions: snapshotSessions([pin]),
+    };
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([target.key]);
+    owner.sidebarSnapshot = null;
+  });
+
+  it("indexes each visible row once before merging saved pins", async () => {
+    const pin = session("visible");
+    const other = session("ordinary");
+    const offPage = session("off-page");
+    const { sidebar } = await mount([pin, other, offPage]);
+    await update(sidebar, {
+      sidebarEntries: [`session:${pin.key}`, `session-rail:${pin.key}`, `session:${offPage.key}`],
+    });
+    const navigation = sidebar.getSessionNavigationState();
+    const first = navigation.toSidebarSession(pin);
+    const last = { ...first, label: "latest" };
+    const read = vi.fn(() => other.key);
+    const ordinary = {
+      ...navigation.toSidebarSession(other),
+      get key() {
+        return read();
+      },
+    };
+    const zone = sidebar.reconciledSidebarZone([first, ordinary, last]);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect([...zone.sessionRows.keys()]).toEqual([pin.key, other.key, offPage.key]);
+    expect(zone.sessionRows.get(pin.key)).toBe(last);
+    expect(zone.entries).toEqual([
+      { type: "session", key: pin.key },
+      { type: "session", key: pin.key, rail: true },
+      { type: "session", key: offPage.key },
+    ]);
   });
 
   it("shares roster visibility across repeated saved-pin consumers", async () => {

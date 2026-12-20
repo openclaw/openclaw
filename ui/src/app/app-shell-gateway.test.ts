@@ -16,6 +16,7 @@ import {
 } from "../lib/config/config-test-harness.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
+import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   createProfileAppearanceGateway,
@@ -23,6 +24,7 @@ import {
   holdProfileAppearanceRead,
   profileAppearanceReply,
 } from "./app-shell-gateway.test-support.ts";
+import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import { createGatewayMetadataObserver } from "./gateway-observers.ts";
 import { UI_NAVIGATION_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { pushServerUiPrefs, resetServerUiPrefsSync } from "./server-prefs.ts";
@@ -40,6 +42,45 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  it.each([false, true])(
+    "holds automatic config during a foreground retry (explicit refresh: %s)",
+    async (explicit) => {
+      const { context, owner, snapshot } = createProfileAppearanceGateway(null);
+      const request = vi.fn(async () => configSnapshot({}));
+      const auth = { role: "operator", scopes: ["operator.read"] };
+      const client = {
+        gatewayUrl: "ws://profile.test",
+        request,
+        auth,
+      } as unknown as GatewayBrowserClient;
+      const { gateway, publish } = createGatewayHarness(client);
+      publish(false);
+      const coordinator = createConnectionBootstrapCoordinator();
+      const release = holdReconnectReply(client, coordinator);
+      const runtimeConfig = createRuntimeConfigCapability(gateway, {
+        current: () => null,
+        subscribe: () => () => undefined,
+        scheduleBackground: (task) => coordinator.run(task, task, { background: true }),
+      });
+      Object.assign(context, { runtimeConfig });
+      try {
+        publish(true);
+        Object.assign(snapshot, gateway.snapshot);
+        const ready = owner.ensureRuntimeConfig(snapshot, runtimeConfig);
+        expect(request).not.toHaveBeenCalled();
+        if (explicit) {
+          await runtimeConfig.refreshDisplay();
+          expect(request).toHaveBeenCalledTimes(1);
+        }
+        release();
+        await ready;
+        await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+      } finally {
+        runtimeConfig.dispose();
+      }
+    },
+  );
 
   it("replays offline preferences when hello precedes the config owner's connection publication", async () => {
     let config = { ui: { prefs: { accent: "#112233" } } };
@@ -243,6 +284,20 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     });
     await reconciliation;
     expect(loadSettings()).toMatchObject({ accent: "#22c55e", themeMode: "light" });
+  });
+
+  it("releases runtime bootstrap while delaying automatic appearance reads until the reconnect reply", async () => {
+    const { context, owner, snapshot, request } = createProfileAppearanceGateway("profile-owner");
+    const release = holdReconnectReply(snapshot.client!);
+    request.mockResolvedValue(profileAppearanceReply("#445566"));
+    await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
+    owner.handleGatewayEvent({ type: "event", event: "users.prefs.changed" });
+    owner.handleGatewayEvent({ type: "event", event: "users.prefs.changed" });
+    expect(request).not.toHaveBeenCalled();
+    release();
+    await vi.dynamicImportSettled();
+    expect(request).toHaveBeenCalledOnce();
+    expect(loadSettings().accent).toBe("#445566");
   });
 
   it("reads fresh profile appearance after reconnecting with the same client", async () => {

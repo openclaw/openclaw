@@ -129,12 +129,12 @@ type SidebarPresentationHost = Pick<
     identities: ReadonlyMap<string, ReturnType<ApplicationContext["agentIdentity"]["get"]>>;
   };
   pluginNavigation(): readonly ControlUiRegistration<ControlUiNavigationItem>[];
-  reconciledSidebarZone(): SidebarPinZone;
+  sessionPinZone(): SidebarPinZone | undefined;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
   agentUnreadCount(agentId: string): number;
-  otherAgentsHaveUnread(): boolean;
+  otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
 };
@@ -196,14 +196,21 @@ export class SidebarSessionProjection {
   ): boolean {
     const data = host.sessionData;
     const context = host.sessionDataContext;
-    const zone = host.reconciledSidebarZone();
-    const railRows = zone.entries.flatMap((entry) => {
-      const row =
-        entry.type === "session" && entry.rail ? zone.sessionRows.get(entry.key) : undefined;
-      return row ? [row] : [];
-    });
+    const zone = host.sessionPinZone();
+    const railRows: Omit<SidebarRecentSession, "children">[] = [];
+    if (zone) {
+      for (const entry of zone.entries) {
+        const session =
+          entry.type === "session" && entry.rail ? zone.sessionRows.get(entry.key) : undefined;
+        if (session) {
+          const { children: _children, ...row } = session;
+          railRows.push(row);
+        }
+      }
+    }
     const sessionsVisible = host.navigationView === "sessions" && !host.contextualSidebar;
-    const chip = host.activeChipAgent();
+    const chip = host.sidebarAgentsMode === "chip" ? host.activeChipAgent() : null;
+    const menu = host.sidebarMenus.agentMenuPosition ? (chip ?? host.activeChipAgent()) : null;
     const replacement =
       sessionsVisible && host.sessionDataContext?.plugins.selectedReplacement("session-list");
     const sections = sessionsVisible ? readers.sections() : [];
@@ -226,11 +233,13 @@ export class SidebarSessionProjection {
     }
     const presentation = [
       host.navigationView,
-      railRows.map(({ children: _children, ...row }) => row),
+      railRows,
       sessionsVisible &&
         host.collapsedSessionSections.has("pinned") &&
-        sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
-          .length,
+        (zone
+          ? sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
+              .length
+          : 0),
       host.connected,
       this.#helloPresentation.readRevision(
         () => [context?.gateway.snapshot.hello, context?.gateway.snapshot.pluginCapabilities],
@@ -238,11 +247,11 @@ export class SidebarSessionProjection {
         sameSidebarPresentation,
       ),
       host.sessionDataContext?.agents.state.agentsList,
-      host.sidebarAgentsMode === "chip" ? chip.identity : null,
-      host.sidebarAgentsMode === "chip" && host.otherAgentsHaveUnread(),
-      host.sidebarMenus.agentMenuPosition !== null
-        ? chip.agents.map(({ id }) => [
-            chip.identities.get(normalizeAgentId(id)),
+      chip?.identity ?? null,
+      chip !== null && host.otherAgentsHaveUnread(chip.agents),
+      menu
+        ? menu.agents.map(({ id }) => [
+            menu.identities.get(normalizeAgentId(id)),
             host.agentUnreadCount(id),
           ])
         : null,
@@ -483,13 +492,6 @@ export class SidebarSessionProjection {
     return rows.filter(
       (row) => row.unread && !row.archived && host.sessionNavigationAgentId(row) === agentId,
     ).length;
-  }
-
-  otherAgentsHaveUnread(host: SidebarPresentationHost): boolean {
-    const active = host.expandedAgentId();
-    return host
-      .activeChipAgent()
-      .agents.some(({ id }) => normalizeAgentId(id) !== active && host.agentUnreadCount(id) > 0);
   }
 
   revision = 0;

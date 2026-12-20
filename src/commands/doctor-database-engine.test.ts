@@ -7,6 +7,7 @@ import { ensureSqliteLibrarySelected } from "../infra/bun-sqlite-library.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import * as engineInspection from "./doctor-database-engine-inspection.js";
 import {
   collectDoctorDatabaseEngineHealthFindings,
@@ -79,15 +80,11 @@ describe("Doctor database engines", () => {
     };
     const findings = await noteDatabaseEngines(cfg);
     const output = String(vi.mocked(note).mock.calls[0]?.[0]);
-    expect(output).toContain(
+    expectText(output, [
       "Workboard: default=sqlite, override=postgres, effective=postgres (configured)",
-    );
-    expect(output).toContain(
       "Agent data: default=sqlite, override=sqlite, effective=sqlite (configured)",
-    );
-    expect(output).toContain(
       "Database quarantine: default=sqlite, override=fixed local, effective=sqlite (configured)",
-    );
+    ]);
     expect(findings).toEqual([]);
   });
 

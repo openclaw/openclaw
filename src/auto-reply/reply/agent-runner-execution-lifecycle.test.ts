@@ -36,6 +36,8 @@ import type {
   FallbackRunnerParams,
   EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
+import { createTypingSignaler } from "./typing-mode.js";
+import { createTypingController } from "./typing.js";
 
 useBundledProviderPolicyArtifactsForTest(["openai", "anthropic"]);
 const {
@@ -595,6 +597,36 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
     expect(typingSignals.signalExecutionActivity).toHaveBeenCalledOnce();
     expect(typingSignals.signalRunStart).not.toHaveBeenCalled();
     expect(onAgentRunStart).toHaveBeenCalledOnce();
+  });
+
+  it("starts typing in message mode when a harness emits turn_accepted before assistant text", async () => {
+    const onReplyStart = vi.fn(async () => {});
+    const typing = createTypingController({ onReplyStart, keepalive: false });
+    onTestFinished(() => typing.cleanup());
+    const typingSignals = createTypingSignaler({ typing, mode: "message" });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      params.onExecutionPhase?.({
+        phase: "context_assembled",
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+      });
+      await Promise.resolve();
+      expect(onReplyStart).not.toHaveBeenCalled();
+      params.onExecutionPhase?.({
+        phase: "turn_accepted",
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+        backend: "acpx",
+      });
+      await Promise.resolve();
+      expect(onReplyStart).toHaveBeenCalledOnce();
+      return createRunResult("final");
+    });
+
+    const result = await execute({ typingSignals });
+    expect(result.kind).toBe("success");
+    expect(onReplyStart).toHaveBeenCalledOnce();
   });
 
   it("registers run ownership before asynchronous image preflight", async () => {
