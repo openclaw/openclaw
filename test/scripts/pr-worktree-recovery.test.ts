@@ -997,6 +997,7 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     "scripts/pr-lib/owner.mjs",
     "scripts/dependency-hook.mjs",
     "scripts/generate-control-ui-validators.mts",
+    "scripts/protocol-gen-swift.js",
     ".pr-dependency-check",
     ".PR-BIN",
     "ui/node_modules",

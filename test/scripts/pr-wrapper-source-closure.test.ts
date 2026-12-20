@@ -59,6 +59,9 @@ it("includes the source install hooks and protocol generators in frozen PR input
   const files = new Set([
     ...sources,
     ...native.files,
+    "scripts/protocol-gen-swift.js",
+    "scripts/protocol-gen-kotlin.js",
+    "scripts/lib/protocol-codegen-schema.js",
     ...native.directories.map((directory) => `${directory}/schema.ts`),
     ".oxfmtrc.jsonc",
     "ui/tsconfig.json",
@@ -94,6 +97,7 @@ it("includes the source install hooks and protocol generators in frozen PR input
       ...rows,
       "100644 blob fixture\t.pr-dependency-check-sibling",
       "100644 blob fixture\tui/node_modules-extra",
+      "100644 blob fixture\tscripts/protocol-gen-swift.extra.js",
       "100644 blob fixture\tpackages/gateway-protocol/src/schema.test.ts",
       "100644 blob fixture\tsrc/gateway/methods/native.spec.ts",
     ],

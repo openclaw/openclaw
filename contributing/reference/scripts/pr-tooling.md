@@ -153,7 +153,9 @@ installation. `scripts/pr-lib/dependency-inputs.json` covers manifests, lockfile
 workspace and package manager configuration, patches, lifecycle hooks (including
 `pnpm:devPreinstall`), their imports, and both SQL schemas. Preparation also reads
 the native protocol and validator generators, the TypeScript loader, UI metadata,
-formatter settings, and TypeScript configurations. Git-hook setup checks whether
+formatter settings, and TypeScript configurations. Adding a JavaScript file
+beside a TypeScript generator can change which source a `.js` import loads.
+Both names participate in the audit. Git-hook setup checks whether
 the hooks directory exists. The export must start without generated outputs,
 stamps, the lifecycle marker, or the temporary Git launcher and dependency
 validation directories (`.pr-bin` and `.pr-dependency-check`). A tracked file or

@@ -23,7 +23,14 @@ import { isDeepStrictEqual } from "node:util";
 export function projectDependencyInputs(rows, audit) {
   const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
   const directory = (path) => `${path.toLowerCase()}/`;
-  const files = new Set(audit.files.map((path) => path.toLowerCase()));
+  const files = new Set();
+  for (const path of audit.files) {
+    const name = path.toLowerCase();
+    files.add(name);
+    if (name.endsWith(".ts")) {
+      files.add(`${name.slice(0, -3)}.js`);
+    }
+  }
   const directories = audit.directories.map(directory);
   const validators = (audit.validatorDirectories ?? []).map(directory);
   const codeInputs = [...files, ...directories, ...validators];
