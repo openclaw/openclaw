@@ -248,19 +248,24 @@ describe("Claude CLI assistant snapshots", () => {
 
   it("does not bind text after a tool in a mixed native snapshot", () => {
     const starts: Array<true | undefined> = [];
+    const phases: Array<string | undefined> = [];
     const parser = createClaudeParser({
       onToolUseStart: (tool) => starts.push(tool.followsAssistantText),
+      onNativeReply: ({ phase }) => phases.push(phase),
     });
     parser.push(
-      joinJsonlFrames(
-        claudePartialSnapshot("msg", [
+      joinJsonlFrames({
+        ...claudePartialSnapshot("msg", [
           { type: "tool_use", id: "tool-1", name: "Read", input: {} },
           { type: "text", text: "New answer." },
         ]),
-      ),
+        session_id: "native",
+        uuid: "mixed",
+      }),
     );
     parser.finish();
     expect(starts).toEqual([undefined]);
+    expect(phases).toEqual([undefined]);
   });
 
   it("keeps nested tool-result text out of the visible snapshot", () => {

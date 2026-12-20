@@ -72,9 +72,13 @@ export function createClaudeNativeReplies(
         start(record.message.id);
       }
       const { content, id } = record.message;
-      const toolUse =
-        Array.isArray(content) &&
-        content.some((block) => isRecord(block) && isClaudeToolUseBlockType(block.type));
+      const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
+      const toolUse = blocks.some((block) => isClaudeToolUseBlockType(block.type));
+      const endsAtTool = isClaudeToolUseBlockType(
+        blocks.findLast(
+          (block) => isClaudeToolUseBlockType(block.type) || (block.type === "text" && block.text),
+        )?.type,
+      );
       if (toolUse && responseIds.length) {
         callbacks.onNativeReplyPhase?.(responseIds.splice(0), "commentary");
       }
@@ -102,14 +106,14 @@ export function createClaudeNativeReplies(
         cliSessionId: sessionId,
         externalId,
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
-        ...(toolUse && { phase: "commentary" as const }),
+        ...(endsAtTool && { phase: "commentary" as const }),
         ...(line !== undefined && {
           line,
           sourceText: text + raw.slice(raw.trimEnd().length),
           ...(typeof id === "string" && { messageId: id }),
         }),
       });
-      if (!toolUse) {
+      if (!endsAtTool) {
         responseIds.push(externalId);
       }
       if (callbacks.onNativeReplyRejected) {
