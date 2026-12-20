@@ -861,11 +861,11 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check reply point read limits
+    name: Qualify the PR-native source increment
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
-      needs.authorize_actor.outputs.authorized == 'true'
+      needs.authorize_actor.outputs.authorized == 'true' && inputs.allow_failures != true
     runs-on: ubuntu-24.04
     timeout-minutes: 29
     permissions:
@@ -876,7 +876,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify approved harness and save only the fixture delta
+      - name: Verify signed-harness inputs and stage the bounded PR patch
         env:
           REQUESTED: ${{ inputs.ref }}
           EXPECTED: ${{ inputs.expected_sha }}
@@ -886,8 +886,8 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 803e0deb85e8dbaa5779cc8c30015e888733ad68 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
-          out="$RUNNER_TEMP/cc-viewer"
+          [[ "$PARENT" == 3e6d5ce37ef381afb3f51cdbed692fa6e81ae466 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-pr-qualification"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
@@ -896,29 +896,33 @@ jobs:
           test "$GITHUB_TRIGGERING_ACTOR" = roboclaw-bot
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
-          for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'd73fa48b626aed93307aacc0515f5c0aaf87a6827c44900da4206432f775686e  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
-          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
-          cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
-          cp scripts/qa/chaos-claw/lineage-planner.ts "$box/planner.ts"
+          file=scripts/qa/chaos-claw/queue-restart.patch
+          test -f "$file" && test ! -L "$file"
+          test -z "$(git ls-files --unmerged)"
+          git diff --exit-code --quiet HEAD
+          test "$(git ls-files -s -- "$file" | cut -d' ' -f1)" = 100644
+          printf '%s  %s\n' 'e325fc7cda5b98448aa6c9efd298fe864547a601352bc2645c9f603d4e2d8ab6' "$file" | sha256sum -c - >/dev/null
+          sha256sum .github/workflows/qa-profile-evidence.yml "$file" > "$out/harness.sha256"
+          cp -- "$file" "$box/candidate.patch"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 652780671000868b20ed4fb29b73f62d42c5a38f
+          ref: abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5
           fetch-depth: 1
           persist-credentials: false
       - name: Verify public upstream input
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == 652780671000868b20ed4fb29b73f62d42c5a38f ]]
-          [[ "$(git rev-parse 'HEAD^{tree}')" == 48d29444ac6404fb37123ebdb5dc5bffeb7c5853 ]]
-          git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
-          echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
+          [[ "$(git rev-parse HEAD)" == abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == 94b728ece77fc02a61440ef1cfe147d0a811dfd7 ]]
+          git rev-parse HEAD > "$RUNNER_TEMP/cc-pr-qualification/product"
+          echo '295f7048f08323653002d5de898f944dd83fd25b167ae6793a3372296aff32f1  pnpm-lock.yaml' | sha256sum -c -
           git diff --exit-code --quiet HEAD
       - uses: ./.github/actions/setup-node-env
         with:
           node-version: "24.24.0"
           frozen-lockfile: "true"
+          semantic-checks: "false"
+          native-secret-service: "false"
           install-bun: "false"
           cache-mode: "off"
       - uses: ./.github/actions/setup-test-bun
@@ -962,85 +966,469 @@ jobs:
           assert.match(img.Digest,/^sha256:[a-f0-9]{64}$/);
           fs.writeFileSync(box+"/setup.json",JSON.stringify({pnpm,imageID,digest,resolved:img.Digest}),{flag:"wx",mode:0o600});
           PREP
-      - name: Bind reviewed test and stock planner to disposable product
+      - name: Bind exactly the reviewed PR-native tree before candidate execution
+        shell: bash
         run: |
           set -euo pipefail
+          umask 077
           box="$RUNNER_TEMP/cc-stage"
+          out="$RUNNER_TEMP/cc-pr-qualification"
+          test "$(git rev-parse HEAD)" = abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5
           git diff --exit-code --quiet HEAD
-          echo "d73fa48b626aed93307aacc0515f5c0aaf87a6827c44900da4206432f775686e  $box/fixture.patch" | sha256sum -c -
-          echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
-          git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
-          test ! -e scripts/qa/chaos-claw/lineage-planner.ts && test ! -L scripts/qa/chaos-claw/lineage-planner.ts || exit 1
-          install -D -m 0644 "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          git add -- scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == 41cefa5639bde7300fc069307c71ff337aaa41cb ]]
+          printf '%s  %s\n' 'e325fc7cda5b98448aa6c9efd298fe864547a601352bc2645c9f603d4e2d8ab6' "$box/candidate.patch" | sha256sum -c - >/dev/null
+          git apply --index --unidiff-zero --binary --whitespace=error "$box/candidate.patch" >/dev/null 2>&1
+          tree=$(git write-tree)
+          test "$tree" = 'ddb81f308bf219cc5c5e4343e0a93237b77879c2'
           git diff --exit-code --quiet
-          git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
-          cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"41cefa5639bde7300fc069307c71ff337aaa41cb","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"38d20747b2cf5e224edea6b320c432f4495e2420faaec3f5e1f0d10cae727382","src/gateway/server-methods/chat-message-get.reply-cap.test-support.ts":"b34925f31395a7029fbdf06dc1c14e9f2a179a6aa1a7d71f0b79806415f6a7a4","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"recovers a committed plain-text reply on both sides of the default point-read cap","seed":"reply-cap-inspection-v1","report":"CC_REPLY_CAP_REPORT","patch":"d73fa48b626aed93307aacc0515f5c0aaf87a6827c44900da4206432f775686e","capture":"be6644763aa287fa09318097925a38518057807f0bc9ef6c2d590645e9fafccb"}
-          SPEC
-      - name: Run one offline selector in a private network
+          git diff --cached --check HEAD >/dev/null
+          git diff --no-renames --cached --name-only HEAD > "$box/paths"
+          printf '%s  %s\n' 'fba1b3df43a62e96f666e99a3b714336fb37ce849371a7a79d373aa0b3a4a412' "$box/paths" | sha256sum -c - >/dev/null
+          test "$(wc -l < "$box/paths")" = 52
+          test "$(git rev-parse :.github/workflows/qa-profile-evidence.yml)" = 02eeb082128b467902f195a5b97633f6c037f09b
+          printf '%s\n' "$tree" > "$out/tree"
+          cat > "$box/qualify.mjs" <<'END_QUALIFY_MJS'
+          // Hosted-only, invoked after the image, namespaces, limits and input pins are verified.
+          import assert from "node:assert/strict";
+          import { spawnSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import fs from "node:fs";
+          import { createRequire } from "node:module";
+          import path from "node:path";
+
+          const root = "/workspace", tools = "/opt/cc";
+          const req = createRequire(root + "/package.json");
+          const json = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+          const s = json(tools + "/selectors.json"), spec = json(tools + "/spec.json");
+          const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+          const env = json(tools + "/environment.json");
+          const t0 = performance.now(), end = t0 + s.caps.overall * 1000;
+          const scratch = fs.mkdtempSync("/tmp/cc-qualification-");
+          const q = {schema:1, target:spec.tree, selectors:sha(fs.readFileSync(tools + "/selectors.json")), stages:[], observed:{}, ok:false};
+          function flush() {
+            const dest="/results/qualification.json";
+            const fd=fs.openSync(dest+".new","wx",0o600);
+            try {fs.writeFileSync(fd,JSON.stringify(q)+"\n");fs.fsyncSync(fd);} finally {fs.closeSync(fd);}
+            fs.renameSync(dest+".new",dest);
+          }
+          let current;
+          const stage = (id, fn) => {
+            assert.equal(s.stages[q.stages.length],id);
+            current={id,status:"running",exit:null,verified:0,ms:0,diagnostics:[]};
+            q.stages.push(current); flush();
+            const start=performance.now();
+            try { current.verified=fn(); current.status="pass"; }
+            finally {current.ms=Math.floor(performance.now()-start);flush();}
+          };
+          const textMatchers = [
+            [/(?:^|\s)(?:\/workspace\/)?([a-zA-Z0-9_./-]+)\((\d+),\d+\): error (TS\d{4,5})\b/gm,"ts"],
+          ];
+          function numericLocations(output) {
+            let out=[];
+            for(const [rx] of textMatchers) for(const m of output.matchAll(rx)) {
+              if(s.typeFiles.includes(m[1]) && +m[2]>0 && +m[2]<=100000) out.push({file:m[1],line:+m[2],code:m[3]});
+              if(out.length===8) return out;
+            }
+            return out;
+          }
+          function lintLocations(output) {
+            try {
+              const found=[];
+              for(const d of JSON.parse(output).diagnostics) {
+                const file=String(d.filename ?? "").replace(/^\/workspace\//,"");
+                const code=d.code;
+                if(s.lintFiles.includes(file) && typeof code==="string" && /^[a-z][a-z0-9-]{0,30}(?:\([a-z][a-z0-9-]{0,50}\)|\/[a-z][a-z0-9-]{0,50})$/.test(code)){
+                  const line=d.labels?.[0]?.span?.line;
+                  if(Number.isSafeInteger(line) && line>0 && line<=100000)found.push({file,line,code});
+                }
+                if(found.length===8)break;
+              }
+              return found;
+            } catch {return [];}
+          }
+          function run(bin,args,seconds) {
+            const limit=Math.min(seconds*1000,Math.floor(end-performance.now()));
+            if(limit<=0){current.status="deadline";throw Error();}
+            const p=spawnSync(bin,args,{cwd:root,env,stdio:["ignore","pipe","pipe"],
+              timeout:limit,killSignal:"SIGKILL",maxBuffer:8*1024*1024,encoding:"utf8"});
+            current.exit=Number.isSafeInteger(p.status)?p.status:null;
+            if(p.error||p.signal||p.status!==0) {
+              current.status=p.error?.code==="ETIMEDOUT"?"timeout":p.error?"launcher":p.signal?"signal":"nonzero";
+              if(current.id==="types") current.diagnostics=numericLocations(String(p.stdout)+String(p.stderr));
+              if(current.id==="lint") current.diagnostics=lintLocations(p.stdout);
+              if(current.id==="format"){
+                const lines=(String(p.stdout)+"\n"+String(p.stderr)).split(/\r?\n/);
+                current.diagnostics=s.formatFiles.filter(f=>lines.includes(f)).slice(0,8).map(file=>({file,code:"format"}));
+              }
+              throw Error();
+            }
+            return p.stdout;
+          }
+          const binaryNode=process.execPath;
+          const tested = { ...spec.files };
+          function identities() {
+            for(const [name,digest] of Object.entries(tested)){
+              assert.equal(fs.realpathSync(name),path.join(root,name));
+              assert.equal(sha(fs.readFileSync(name)),digest);
+            }
+            for (const [name,digest] of Object.entries(spec.toolbox)) assert.equal(sha(fs.readFileSync(path.join(tools,name))),digest);
+            return Object.keys(spec.files).length;
+          }
+          const same=(a,b)=>assert.deepEqual(a,b);
+          let addedProbe=false;
+          try {
+            stage("identity",()=>{
+              assert.equal(process.cwd(),root); assert.equal(process.version,"v24.24.0");
+              assert.equal(process.getuid()>0,true);
+              assert(!Object.keys(env).some(k=>/^(?:FWA_|OPENCLAW_FWA_|CC_.*_REPORT$)/.test(k)));
+              return identities();
+            });
+            stage("prepare-hook-inputs",()=>{
+              // Disposable source snapshot only. Keep the sealed worker repair bytes unchanged.
+              const mutable = s.formatFiles.filter(f=>!s.preserve.includes(f));
+              assert.equal(mutable.length,34);
+              run(binaryNode,["scripts/run-format.mts","--write","--threads=1","--no-error-on-unmatched-pattern",...mutable],s.caps.format);
+              const hashes={};
+              for(const f of s.formatFiles){
+                assert(Object.hasOwn(spec.files,f));
+                assert.equal(fs.realpathSync(f),path.join(root,f));
+                hashes[f]=sha(fs.readFileSync(f));
+                if(s.preserve.includes(f))assert.equal(hashes[f],spec.files[f]);
+                else tested[f]=hashes[f];
+              }
+              identities();
+              q.observed.formatted=hashes;
+              return s.formatFiles.length;
+            });
+            stage("node-verifier",()=>{
+              const stdout=run(binaryNode,["--test","--test-concurrency=1","--test-reporter=tap",s.nodeFile],s.caps.node);
+              const lines=stdout.split(/\r?\n/), n=s.nodeTitles.length;
+              const cases=lines.filter(l=>/^(?:not )?ok \d+(?: |$)/.test(l));
+              same(cases,s.nodeTitles.map((v,i)=>"ok "+(i+1)+" - "+v));
+              for(const [k,v] of Object.entries({tests:n,pass:n,fail:0,cancelled:0,skipped:0,todo:0})) assert.equal(lines.filter(l=>l==="# "+k+" "+v).length,1);
+              assert.equal(lines.filter(l=>l==="1.."+n).length,1);
+              q.observed.node={titles:cases.map((v,i)=>v.slice(("ok "+(i+1)+" - ").length)),tapSha256:sha(stdout)};
+              return n;
+            });
+            stage("python-reviewed",()=>{
+              const names=JSON.parse(run("/usr/bin/python3",["-I","-S","-B",tools+"/reviewed.py"],s.caps.python));
+              same(names,s.pythonMethods.map(n=>s.pythonClass+"."+n));
+              q.observed.python={names,exit:current.exit};
+              return names.length;
+            });
+            stage("registration",()=>{
+              // Parse registrations without evaluating test modules or enabling their release flags.
+              const {parse}=req("@babel/parser");
+              for(const [file,key,title] of s.registrations){
+                const sf=parse(fs.readFileSync(file,"utf8"),{sourceType:"module",plugins:["typescript","explicitResourceManagement","decorators-legacy"]});
+                const hits=sf.program.body.filter(stmt=>{
+                  const call=stmt.expression,gate=call?.callee,ref=gate?.callee,flag=gate?.arguments?.[0],v=flag?.arguments?.[0];
+                  return stmt.type==="ExpressionStatement" && call?.type==="CallExpression" &&
+                    gate?.type==="CallExpression" && gate.arguments.length===1 && ref?.type==="MemberExpression" &&
+                    !ref.computed && ref.property.name==="runIf" && ["test","it"].includes(ref.object.name) &&
+                    flag?.type==="CallExpression" && flag.callee.name==="Boolean" && flag.arguments.length===1 &&
+                    v?.type==="MemberExpression" && !v.computed && v.property.name===key &&
+                    v.object.type==="MemberExpression" && !v.object.computed && v.object.object.name==="process" &&
+                    v.object.property.name==="env" && call.arguments[0]?.type==="StringLiteral" && call.arguments[0].value===title;
+                });
+                assert.equal(hits.length,1); assert(!Object.hasOwn(env,key));
+              }
+              return s.registrations.length;
+            });
+            stage("catalog-import",()=>{
+              const [catalog,probe]=s.vitest; const probePath=probe[0];
+              fs.copyFileSync(tools+"/probe.ts",probePath,fs.constants.COPYFILE_EXCL); addedProbe=true;
+              const report=scratch+"/results.json";
+              const esc=(v)=>v.replace(/[.*+?^$()|[\]{}\\]/g,"\\$&");
+              run(binaryNode,["scripts/run-vitest.mjs","run","--config",s.config,"--configLoader=runner","--pool=forks",
+                "--isolate","--maxWorkers=1","--no-file-parallelism","--retry=0",catalog[0],probePath,
+                "--testNamePattern=^(?:"+s.vitest.map(x=>esc(x[1])).join("|")+")$","--reporter=json",
+                "--reporter=/workspace/scripts/lib/vitest-report-capture.mts","--outputFile.json="+report],s.caps.vitest);
+              const doc=json(report),cap=json(report+".capture.json"), wanted=s.vitest.map(x=>path.join(root,x[0])).sort();
+              assert.equal(cap.root,root);assert.equal(cap.processTimedOut,false);assert.equal(cap.ignoreUnhandledErrors,false);
+              same(cap.ended,{reason:"passed",unhandledErrors:0,failedModules:0,suiteErrors:0});
+              same(cap.modules.map(x=>x.file).sort(),wanted);
+              for(const m of cap.modules){assert.equal(m.root,root);assert.equal(m.pool,"forks");assert.equal(m.config,path.join(root,s.config));assert.equal(m.name,s.project);}
+              assert.equal(doc.success,true);assert(!doc.snapshot?.failure);assert.equal(doc.numFailedTests,0);assert.equal(doc.numFailedTestSuites,0);assert.equal(doc.numPassedTests,2);
+              same(doc.testResults.map(x=>x.name).sort(),wanted);
+              const observed=[];
+              for(const [f,title] of s.vitest){
+                const suite=doc.testResults.find(x=>x.name===path.join(root,f));assert(suite.status==="passed"&&!suite.message);
+                const a=suite.assertionResults.filter(t=>t.title===title);
+                assert.equal(a.length,1);assert.equal(a[0].status,"passed");assert(!a[0].failureMessages?.length);
+                assert(suite.assertionResults.filter(t=>t.title!==title).every(t=>["pending","skipped","todo"].includes(t.status)&&!t.failureMessages?.length));
+                observed.push({file:path.relative(root,suite.name),title:a[0].title,status:a[0].status});
+
+              }
+              q.observed.vitest={observed,ended:cap.ended,jsonSha256:sha(fs.readFileSync(report)),captureSha256:sha(fs.readFileSync(report+".capture.json"))};
+              fs.unlinkSync(probePath);addedProbe=false;
+              return 2;
+            });
+            stage("types",()=>{
+              const p=scratch+"/tsconfig.json";
+              fs.writeFileSync(p, JSON.stringify({extends:path.join(root,"test/tsconfig/tsconfig.core.test.shard.json"),
+                compilerOptions:{rootDir:root,tsBuildInfoFile:scratch+"/scoped.tsbuildinfo",typeRoots:[root+"/node_modules/@types"]},
+                include:s.typeFiles.map(f=>path.join(root,f))}),{flag:"wx"});
+              run(binaryNode,["scripts/run-tsgo.mjs","--project",p,"--noEmit","--pretty","false"],s.caps.types);
+              return 1;
+            });
+            stage("lint",()=>{
+              run(binaryNode,["scripts/run-oxlint.mjs","--tsconfig","config/tsconfig/oxlint.scripts.json","--format=json",...s.lintFiles],s.caps.lint);
+              return 1;
+            });
+            stage("format",()=>{
+              run(binaryNode,["scripts/run-format.mts","--check",...s.formatFiles],s.caps.format);
+              return 1;
+            });
+            stage("postimage",identities);
+            q.ok=true;flush();
+          } catch {
+            if(current && current.status==="running") current.status="evidence";
+            q.ok=false;flush();process.exitCode=1;
+          } finally {
+            if(addedProbe) fs.unlinkSync(s.vitest[1][0]);
+            fs.rmSync(scratch,{recursive:true,force:true});
+          }
+          END_QUALIFY_MJS
+      - name: Seal qualification tools and the corrected source manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          box="$RUNNER_TEMP/cc-stage"
+          out="$RUNNER_TEMP/cc-pr-qualification"
+          tree=$(git write-tree)
+          test "$tree" = 'ddb81f308bf219cc5c5e4343e0a93237b77879c2'
+          git diff --exit-code --quiet
+          cat > "$box/selectors.json" <<'END_SELECTORS_JSON'
+          {
+            "schema": 1,
+            "base": "abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5",
+            "nodeFile": "scripts/qa/fresh-worker-answer/verify.test.mjs",
+            "nodeTitles": [
+              "selector consistency and receipt qualification are separate",
+              "caller success cannot excuse missing active B answer",
+              "caller success cannot excuse crossed A terminal bytes",
+              "caller success cannot excuse duplicate physical start",
+              "caller success cannot excuse duplicate active answer",
+              "caller success cannot excuse premature final read",
+              "caller success cannot excuse no abandoned original service",
+              "caller success cannot excuse wrong admitted epoch",
+              "second-stage review rejects synthetic examples and crossed freeze/cleanup records",
+              "consistent-looking export cannot erase a failure recorded at the freeze",
+              "a recomputed freeze digest cannot excuse a different journal prefix",
+              "the outer result needs three independently obtained exits and a final same-name absence",
+              "captured stream loss, duplicate chunks, digest changes and stale stdout remain inconclusive",
+              "only a completed exact-key empty B read is a bound missing answer",
+              "unbound journal cannot certify a row contradiction",
+              "readiness does not stand in for A's unchanged keyed terminal",
+              "the literal cannot be hidden in longer or multipart assistant content",
+              "a wrong keyed B answer is typed; an observation timeout or missing cleanup is not"
+            ],
+            "pythonClass": "test_review_repairs.ReviewedOwners",
+            "pythonMethods": [
+              "test_changed_candidate_prevents_any_post_install_planner_import",
+              "test_complete_collector_to_mapper",
+              "test_only_one_complete_stock_stderr_marker_qualifies",
+              "test_inspected_image_and_conflicting_name",
+              "test_failure_requires_frozen_typed_contradiction_and_complete_qualification"
+            ],
+            "config": "test/vitest/vitest.extension-qa.config.ts",
+            "project": "extension-qa",
+            "vitest": [
+              [
+                "extensions/qa-lab/src/scenario-catalog.test.ts",
+                "routes the settled-owner scenario only through its admitted script producer"
+              ],
+              [
+                "extensions/qa-lab/src/cc-pr-qualification-imports.test.ts",
+                "loads the PR-native observation helpers without invoking any scenario"
+              ]
+            ],
+            "registrations": [
+              [
+                "src/gateway/server.chat-command-context.test.ts",
+                "CC_REPLY_REPORT",
+                "recovers two byte-identical command replies by committed ID after a clean reconnect"
+              ],
+              [
+                "src/gateway/server.subagent-stop-followup.product.test.ts",
+                "CC_CHILD_REPORT",
+                "keeps sibling delivery distinct after a yielded child fails or is stopped"
+              ],
+              [
+                "src/gateway/session-restart-resume.queued-input.product.test.ts",
+                "CC_QUEUE_REPORT",
+                "preserves accepted followup input identity and FIFO across a selected graceful restart"
+              ],
+              [
+                "src/gateway/session-restart-resume.queued-input.product.test.ts",
+                "CC_SURFACE_REPORT",
+                "replans from witnessed payload routes before inspecting reply queue and child identities"
+              ]
+            ],
+            "typeFiles": [
+              "src/gateway/session-restart-resume.queue-pair.test-support.ts",
+              "src/gateway/session-restart-resume.queued-input.product.test.ts",
+              "src/gateway/gateway-chat-fixture.test-support.ts",
+              "scripts/qa/chaos-claw/surface-study.test-support.ts",
+              "scripts/qa/fresh-worker-answer/run-scenario.ts",
+              "extensions/qa-lab/src/scenario-catalog.test.ts"
+            ],
+            "lintFiles": [
+              "scripts/qa/fresh-worker-answer/checker.mjs",
+              "scripts/qa/fresh-worker-answer/verify.mjs",
+              "scripts/qa/fresh-worker-answer/verify.test.mjs",
+              "scripts/qa/fresh-worker-answer/run-scenario.ts",
+              "scripts/qa/chaos-claw/surface-study.test-support.ts"
+            ],
+            "formatFiles": [
+              "extensions/qa-lab/src/gateway-child-setup.ts",
+              "extensions/qa-lab/src/gateway-child.ts",
+              "extensions/qa-lab/src/scenario-catalog.test.ts",
+              "scripts/qa/chaos-claw/healthy-c-owner.mts",
+              "scripts/qa/chaos-claw/healthy-storage-nomination.test.ts",
+              "scripts/qa/chaos-claw/healthy-storage-nomination.ts",
+              "scripts/qa/chaos-claw/lineage-simulation.test.ts",
+              "scripts/qa/chaos-claw/lineage-simulation.ts",
+              "scripts/qa/chaos-claw/mounted-control-turn.ts",
+              "scripts/qa/chaos-claw/one-chat-baseline.mts",
+              "scripts/qa/chaos-claw/pressure-frontier.ts",
+              "scripts/qa/chaos-claw/prospective-storage-admission.ts",
+              "scripts/qa/chaos-claw/storage-driver.ts",
+              "scripts/qa/chaos-claw/storage-exploration-evidence.mjs",
+              "scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs",
+              "scripts/qa/chaos-claw/storage-exploration.test.ts",
+              "scripts/qa/chaos-claw/storage-gateway-link.ts",
+              "scripts/qa/chaos-claw/storage-gateway-preload.mjs",
+              "scripts/qa/chaos-claw/storage-gateway-wire.ts",
+              "scripts/qa/chaos-claw/storage-io.test.ts",
+              "scripts/qa/chaos-claw/storage-io.ts",
+              "scripts/qa/chaos-claw/storage-outcome.test.ts",
+              "scripts/qa/chaos-claw/storage-outcome.ts",
+              "scripts/qa/chaos-claw/storage-replay-boundary.ts",
+              "scripts/qa/chaos-claw/storage-replay-comparison.ts",
+              "scripts/qa/chaos-claw/surface-study.test-support.ts",
+              "scripts/qa/fresh-worker-answer/checker.mjs",
+              "scripts/qa/fresh-worker-answer/run-scenario.ts",
+              "scripts/qa/fresh-worker-answer/verify.d.mts",
+              "scripts/qa/fresh-worker-answer/verify.mjs",
+              "scripts/qa/fresh-worker-answer/verify.test.mjs",
+              "src/config/sessions/session-actor.worker.ts",
+              "src/gateway/gateway-chat-fixture.test-support.ts",
+              "src/gateway/server.chat-command-context.test.ts",
+              "src/gateway/server.subagent-stop-followup.product.test.ts",
+              "src/gateway/session-restart-resume.queue-pair.test-support.ts",
+              "src/gateway/session-restart-resume.queued-input.product.test.ts",
+              "src/infra/sqlite-append-witness.ts",
+              "src/infra/sqlite-store.worker.ts",
+              "src/infra/sqlite-worker-broker-reply.ts"
+            ],
+            "staticRegistrationCount": 4,
+            "stages": [
+              "identity",
+              "prepare-hook-inputs",
+              "node-verifier",
+              "python-reviewed",
+              "registration",
+              "catalog-import",
+              "types",
+              "lint",
+              "format",
+              "postimage"
+            ],
+            "caps": {
+              "node": 55,
+              "python": 45,
+              "vitest": 210,
+              "types": 210,
+              "lint": 120,
+              "format": 75,
+              "overall": 800
+            },
+            "preserve": [
+              "extensions/qa-lab/src/scenario-catalog.test.ts",
+              "scripts/qa/fresh-worker-answer/checker.mjs",
+              "scripts/qa/fresh-worker-answer/run-scenario.ts",
+              "scripts/qa/fresh-worker-answer/verify.d.mts",
+              "scripts/qa/fresh-worker-answer/verify.mjs",
+              "scripts/qa/fresh-worker-answer/verify.test.mjs"
+            ]
+          }
+          END_SELECTORS_JSON
+          cat > "$box/reviewed.py" <<'END_REVIEWED_PY'
+          # Hosted only. Run named in-process owner fixtures, not unittest discovery.
+          import json
+          import sys
+          import unittest
+          from pathlib import Path
+
+          root = Path("/workspace")
+          spec = json.loads(Path("/opt/cc/selectors.json").read_bytes())
+          suite_dir = root / "scripts/qa/fresh-worker-answer/tests"
+          sys.path.insert(0, str(suite_dir))
+          from test_review_repairs import ReviewedOwners
+
+          assert Path(sys.modules[ReviewedOwners.__module__].__file__).resolve() == suite_dir / "test_review_repairs.py"
+          suite = unittest.TestSuite(ReviewedOwners(name) for name in spec["pythonMethods"])
+          names = []
+          class Result(unittest.TestResult):
+              def startTest(self, test):
+                  super().startTest(test)
+                  names.append(test.id())
+
+          result = Result()
+          suite.run(result)
+          expected = [spec["pythonClass"] + "." + name for name in spec["pythonMethods"]]
+          if names != expected or result.testsRun != len(expected) or not result.wasSuccessful() or result.skipped or result.expectedFailures or result.unexpectedSuccesses:
+              raise SystemExit(1)
+          print(json.dumps(names, separators=(",", ":")))
+          END_REVIEWED_PY
+          cat > "$box/probe.ts" <<'END_PROBE_TS'
+          import { expect, it } from "vitest";
+
+          it("loads the PR-native observation helpers without invoking any scenario", async () => {
+            for (const key of ["CC_REPLY_REPORT", "CC_CHILD_REPORT", "CC_QUEUE_REPORT", "CC_SURFACE_REPORT"]) {
+              expect(Object.hasOwn(process.env, key)).toBe(false);
+            }
+            const surface = await import("../../../scripts/qa/chaos-claw/surface-study.test-support.ts");
+            const queue = await import("../../../src/gateway/session-restart-resume.queue-pair.test-support.ts");
+            const turn = await import("../../../scripts/qa/chaos-claw/mounted-control-turn.ts");
+            expect(typeof surface.inspectSurfaces).toBe("function");
+            expect(typeof queue.queueCleanCase).toBe("function");
+            expect(typeof turn.runMountedControlTurn).toBe("function");
+          });
+          END_PROBE_TS
+          cat > "$box/required.json" <<'END_REQUIRED_JSON'
+          [".github/workflows/qa-profile-evidence.yml","extensions/qa-lab/src/gateway-child-setup.ts","extensions/qa-lab/src/gateway-child.ts","extensions/qa-lab/src/scenario-catalog.test.ts","package.json","pnpm-lock.yaml","qa/scenarios/runtime/cloud-worker-settled-owner-answer.yaml","scripts/lib/openclaw-bun.json","scripts/lib/vitest-isolated-source.mts","scripts/lib/vitest-report-capture.mts","scripts/qa/chaos-claw/healthy-c-owner.mts","scripts/qa/chaos-claw/healthy-readback.py","scripts/qa/chaos-claw/healthy-storage-nomination.test.ts","scripts/qa/chaos-claw/healthy-storage-nomination.ts","scripts/qa/chaos-claw/lineage-simulation.test.ts","scripts/qa/chaos-claw/lineage-simulation.ts","scripts/qa/chaos-claw/mounted-control-turn.ts","scripts/qa/chaos-claw/one-chat-baseline.mts","scripts/qa/chaos-claw/pressure-frontier.ts","scripts/qa/chaos-claw/prospective-storage-admission.ts","scripts/qa/chaos-claw/storage-driver.ts","scripts/qa/chaos-claw/storage-exploration-evidence.mjs","scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs","scripts/qa/chaos-claw/storage-exploration.test.ts","scripts/qa/chaos-claw/storage-gateway-link.ts","scripts/qa/chaos-claw/storage-gateway-preload.mjs","scripts/qa/chaos-claw/storage-gateway-wire.ts","scripts/qa/chaos-claw/storage-io.test.ts","scripts/qa/chaos-claw/storage-io.ts","scripts/qa/chaos-claw/storage-outcome.test.ts","scripts/qa/chaos-claw/storage-outcome.ts","scripts/qa/chaos-claw/storage-replay-boundary.ts","scripts/qa/chaos-claw/storage-replay-comparison.ts","scripts/qa/chaos-claw/surface-study.test-support.ts","scripts/qa/fresh-worker-answer/bootstrap.py","scripts/qa/fresh-worker-answer/checker.mjs","scripts/qa/fresh-worker-answer/fixtures/synthetic-control.json","scripts/qa/fresh-worker-answer/fixtures/synthetic-replacement.json","scripts/qa/fresh-worker-answer/plan.json","scripts/qa/fresh-worker-answer/run-scenario.ts","scripts/qa/fresh-worker-answer/target_adapter.py","scripts/qa/fresh-worker-answer/tests/bootstrap_fixture.py","scripts/qa/fresh-worker-answer/tests/test_bootstrap_cases.py","scripts/qa/fresh-worker-answer/tests/test_review_repairs.py","scripts/qa/fresh-worker-answer/verify.d.mts","scripts/qa/fresh-worker-answer/verify.mjs","scripts/qa/fresh-worker-answer/verify.test.mjs","scripts/qa/fresh-worker-answer/worker/candidate.sha256","scripts/qa/fresh-worker-answer/worker/coordinator.py","scripts/qa/fresh-worker-answer/worker/stream_receipt.py","scripts/qa/fresh-worker-answer/worker/supervisor.py","scripts/run-format.mts","scripts/run-oxlint.mjs","scripts/run-oxlint.mts","scripts/run-tsgo.mjs","scripts/run-tsgo.mts","scripts/run-vitest.mjs","scripts/run-vitest.mts","src/config/sessions/session-actor.worker.ts","src/gateway/gateway-chat-fixture.test-support.ts","src/gateway/server.chat-command-context.test.ts","src/gateway/server.subagent-stop-followup.product.test.ts","src/gateway/session-restart-resume.queue-pair.test-support.ts","src/gateway/session-restart-resume.queued-input.product.test.ts","src/infra/sqlite-append-witness.ts","src/infra/sqlite-store.worker.ts","src/infra/sqlite-worker-broker-reply.ts","test/tsconfig/tsconfig.core.test.shard.json","test/vitest/vitest.extension-config.ts","test/vitest/vitest.extension-qa-paths.mjs","test/vitest/vitest.extension-qa.config.ts"]
+          END_REQUIRED_JSON
+          cat > "$box/toolbox.json" <<'END_TOOLBOX_JSON'
+          {"probe.ts":"bb93855fd05ec82f649ed78e483167cf1dd93f15a9c7e3233a15dd2624f31c82","qualify.mjs":"a4ac7e658f6741adb076128f8069168beaf079e73a100df31968545f3ef8d354","reviewed.py":"3a4a7696869911af4d3a87ceee87646cdf0eec95e7fdd76238fbd11cf7120b21","selectors.json":"14fa935779a61881af7fe717e5b11e8182d0c4db9287863377980677f5146f9b"}
+          END_TOOLBOX_JSON
+          python3 -I -S - "$box" "$out" "$tree" <<'MANIFEST'
+          from pathlib import Path
+          import hashlib,json,subprocess,sys
+          box,out,tree=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
+          h=lambda data:hashlib.sha256(data).hexdigest()
+          tools=json.loads((box/"toolbox.json").read_bytes())
+          for f,d in tools.items(): assert h((box/f).read_bytes())==d
+          files={}
+          for f in json.loads((box/"required.json").read_bytes()):
+              p=Path(f); assert p.is_file() and p.resolve()==Path.cwd()/p
+              blob=subprocess.check_output(["git","show",tree+":"+f]); assert p.read_bytes()==blob
+              files[f]=h(blob)
+          assert files["scripts/lib/vitest-isolated-source.mts"]=="b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d"
+          spec=dict(base="abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5",tree=tree,patch="e325fc7cda5b98448aa6c9efd298fe864547a601352bc2645c9f603d4e2d8ab6",files=files,toolbox=tools)
+          data=(json.dumps(spec,sort_keys=True,separators=(",",":"))+"\n").encode()
+          (box/"spec.json").write_bytes(data)
+          (out/"inputs.json").write_bytes(data)
+          MANIFEST
+          echo "523b7429458c9f26710bea71b3ef1089babb6ae586c6c308bcd016c13eb4c275  $box/spec.json" | sha256sum -c - >/dev/null
+      - name: Check only synthetic verifier, worker, routing, imports and statics in one isolated unit
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/capture.mjs" <<'CAP'
-          import assert from "node:assert/strict";
-          import { readFileSync,writeFileSync,writeSync } from "node:fs";
-          const spec=JSON.parse(readFileSync("/opt/cc/spec.json","utf8"));
-          const root="/workspace", file=root+"/"+spec.file;
-          export default class ScopedCapture {
-            state={processTimedOut:false,closed:false};
-            onInit(ctx) {
-              const s=this.state;
-              assert.equal(ctx.config.root,root);
-              assert.equal(ctx.vite.config.configFile,root+"/"+spec.config);
-              assert.equal(ctx.config.outputFile.json,"/results/results.json");
-              assert(!ctx.config.watch && !ctx.config.coverage.enabled && !ctx.config.dangerouslyIgnoreUnhandledErrors);
-              Object.assign(s,{root,launcher:ctx.vite.config.configFile,ignoreUnhandledErrors:false});
-              ctx.onClose(()=>{
-                // Observe the existing cached close promise. Do not call close or join it from its own hook.
-                assert(ctx.closingPromise && typeof ctx.closingPromise.then==="function");
-                void ctx.closingPromise.then(()=>{s.closed=true;},()=>{s.closed=false;});
-              });
-              process.once("exit",code=>{
-                s.exit=code;
-                s.unhandledAtExit=ctx.state.getUnhandledErrors().length;
-                writeFileSync("/results/results.json.capture.json",JSON.stringify(s),{flag:"wx",mode:0o600});
-                writeSync(2,"\nCC_CAPTURE_END_01\n");
-              });
-            }
-            onProcessTimeout(){this.state.processTimedOut=true;}
-            onTestRunEnd(modules,errors,reason){
-              const s=this.state;
-              assert(!s.ended && modules.length===1);
-              const mod=modules[0], project=mod.project, leaf=mod.toTestSpecification();
-              assert.equal(leaf.moduleId,file);
-              assert.equal(project.config.root,root);
-              assert.equal(leaf.pool,"forks");
-
-              assert.equal(project.name,"gateway-server-isolated");
-              assert(!project.isBrowserEnabled());
-              s.modules=[{file,root,pool:leaf.pool,name:project.name,prefix:project.namePrefix}];
-              s.ended={reason,unhandledErrors:errors.length,failedModules:Number(!mod.ok()),
-                suiteErrors:[mod,...mod.children.allSuites()].reduce((n,x)=>n+x.errors().length,0)};
-              const cases=[...mod.children.allTests()].filter(t=>t.name===spec.title);
-              assert.equal(cases.length,1);
-              const r=cases[0].result();
-              s.caseState=r.state;
-              if(r.state==="failed" && r.errors?.length===1){
-                const err=r.errors[0], top=err.stacks?.[0];
-                const line='    expect(disposition, "reply-cap: reproduced exact-read/recovery disagreement").toBe("consistent");';
-                const body=readFileSync(file,"utf8").split("\n");
-                const val=(v,w)=>v===w || v==='"'+w+'"' || v==="'"+w+"'";
-                s.onlyMismatch=body.indexOf(line)>=0 && body.indexOf(line)===body.lastIndexOf(line) &&
-                  err.name==="AssertionError" && val(err.actual,"recovery_limit_mismatch") && val(err.expected,"consistent") &&
-                  top?.file===file && top.line===body.indexOf(line)+1 && top.column>0;
-              }
-            }
-          }
-          CAP
           cat > "$box/isolation.mjs" <<'GATE'
           import assert from "node:assert/strict";
           import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
@@ -1052,8 +1440,8 @@ jobs:
           assert.deepEqual(readdirSync("/results"), []);
           step("environment");
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
-          assert.equal(inner.HOSTNAME,"qa-cap");
-          assert.equal(inner.CC_REPLY_CAP_REPORT,"/results/observation.json");
+          assert.equal(inner.HOSTNAME,"qa-qualification");
+          assert(!Object.keys(inner).some(k=>/^(FWA_|OPENCLAW_FWA_|CC_.*_REPORT$)/.test(k)));
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1135,29 +1523,15 @@ jobs:
           for (const dep of ["vitest/node","tsx/esm"]) assert(require.resolve(dep).startsWith("/workspace/"));
           step("pnpm");
           assert.equal(execFileSync("/opt/cc/pnpm",["--version"],{env:inner,timeout:15000,encoding:"utf8"}).trim(),"12.15.0");
-          const pattern = "^" + spec.title.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&") + "$";
+          for (const [name, digest] of Object.entries(spec.toolbox)) {
+            assert.equal(createHash("sha256").update(readFileSync("/opt/cc/"+name)).digest("hex"),digest);
+          }
           step("ready");
           writeFileSync("/results/isolation.json", JSON.stringify({
             privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:process.version,
             pnpm:"12.15.0",resourceLimits:true,inputsVerified:true
           }) + "\n",{flag:"wx",mode:0o600});
-          import { spawnSync } from "node:child_process";
-          assert.equal(createHash("sha256").update(readFileSync("/opt/cc/capture.mjs")).digest("hex"),spec.capture);
-          // Listen inside the private container only. No stdout, stderr or diagnostics are exported.
-          const run=spawnSync(process.execPath, ["scripts/run-vitest.mjs","run",
-            "--config",spec.config,"--configLoader=runner","--pool=forks","--isolate","--maxWorkers=1",
-            "--no-file-parallelism","--retry=0",spec.file,"--testNamePattern="+pattern,
-            "--reporter=json","--reporter=/opt/cc/capture.mjs",
-            "--outputFile.json=/results/results.json"],{env:inner,stdio:["ignore","pipe","pipe"],encoding:"utf8",maxBuffer:8*1024*1024,timeout:660000});
-          assert(!run.error && !run.signal && (run.status===0 || run.status===1));
-          const streams=run.stdout+"\n"+run.stderr;
-          assert.equal(streams.split("CC_CAPTURE_END_01").length,2);
-          const capture=JSON.parse(readFileSync("/results/results.json.capture.json","utf8"));
-          capture.runnerClosed=capture.closed===true && capture.exit===run.status && capture.unhandledAtExit===0 &&
-            capture.processTimedOut===false && !/error during close|close timed out|unhandled rejection|uncaught exception/i.test(streams);
-          writeFileSync("/results/results.json.capture.json",JSON.stringify(capture),{mode:0o600});
-          assert(capture.runnerClosed);
-          process.exitCode=run.status;
+          process.execve(process.execPath,[process.execPath,"/opt/cc/qualify.mjs"],inner);
           GATE
           cat > "$box/container.mjs" <<'HOST'
           import assert from "node:assert/strict";
@@ -1168,8 +1542,7 @@ jobs:
           import { pathToFileURL } from "node:url";
 
           const root=process.cwd(), tmp=process.env.RUNNER_TEMP, box=path.join(tmp,"cc-stage");
-          assert(process.argv.length===2);
-          const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
+          const out=path.join(tmp,"cc-pr-qualification"), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
           const spec=JSON.parse(fs.readFileSync(box+"/spec.json","utf8"));
@@ -1240,7 +1613,7 @@ jobs:
             const pin=JSON.parse(fs.readFileSync("scripts/lib/openclaw-bun.json","utf8")).artifacts["linux-x64"];
             assert.equal(createHash("sha256").update(bun).digest("hex"),pin.executableSha256);
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
-            for(const file of ["spec.json","isolation.mjs","capture.mjs"]) fs.copyFileSync(box+"/"+file,tools+"/"+file);
+            for(const file of ["spec.json","isolation.mjs",...Object.keys(spec.toolbox)]) fs.copyFileSync(box+"/"+file,tools+"/"+file);
             info.stage="snapshot";
             const {copyIsolatedVitestSource,prepareIsolatedVitestDependencies}=await import(pathToFileURL(root+"/scripts/lib/vitest-isolated-source.mts"));
             const tracked=execFileSync("git",["ls-files","--cached","-z"],{encoding:"utf8",maxBuffer:32*1024*1024}).split("\0").filter(Boolean);
@@ -1261,13 +1634,13 @@ jobs:
               LANG:"C.UTF-8",LC_ALL:"C.UTF-8",CI:"1",container:"podman",COREPACK_ENABLE_NETWORK:"0",
               npm_config_manage_package_manager_versions:"false",npm_config_offline:"true",OPENCLAW_BUN_PATH:"/opt/cc/bun",
               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
-              HOSTNAME:"qa-cap",CC_REPLY_CAP_REPORT:"/results/observation.json"
+              HOSTNAME:"qa-qualification",OPENCLAW_VITEST_RUNTIME:"node"
             };
-            assert.equal(spec.report,"CC_REPLY_CAP_REPORT");
+            assert(spec.tree==="ddb81f308bf219cc5c5e4343e0a93237b77879c2" && spec.patch==="e325fc7cda5b98448aa6c9efd298fe864547a601352bc2645c9f603d4e2d8ab6");
             fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
             const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const hostNS=fs.readlinkSync("/proc/self/ns/net");
-            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-cap","--uts=private","--http-proxy=false",
+            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-qualification","--uts=private","--http-proxy=false",
               "--cap-drop=all","--security-opt=no-new-privileges","--read-only","--read-only-tmpfs=false",
               "--userns=keep-id","--user="+user,"--pid=private","--init","--ipc=private","--cgroupns=private",
               "--cpus=2","--memory=6g","--memory-swap=6g","--pids-limit=512","--shm-size=512m",
@@ -1315,7 +1688,7 @@ jobs:
               assert.equal(call(["container","exists",name]).status,1);
               info.removed=true;
             }
-            if(info.removed && finished){
+            if(info.removed){
               info.stage="isolation";
               try {
                 const {stage}=plain(results+"/stage.json");
@@ -1330,13 +1703,13 @@ jobs:
                 info.gatePassed=true;
                 info.stage="reports";
                 let complete=true;
-                for(const f of ["observation.json","results.json","results.json.capture.json"]){
+                for(const f of ["qualification.json"]){
                   if(fs.existsSync(results+"/"+f)){
                     const doc=plain(results+"/"+f);
                     fs.writeFileSync(box+"/"+f,JSON.stringify(doc),{flag:"wx",mode:0o600});
                   } else complete=false;
                 }
-                assert(complete);
+                assert(finished && complete);
                 info.reportsComplete=true;
                 code=info.exit;
               } catch {process.exitCode=1;}
@@ -1348,125 +1721,94 @@ jobs:
           }
           process.exitCode=process.exitCode || code;
           HOST
-          node "$box/container.mjs" > "$box/private.log" 2>&1
-      - name: Verify named result and retain only bounded synthetic observations
+          node "$box/container.mjs" >/dev/null 2>&1
+      - name: Validate bounded receipts and retain sanitized evidence only
         if: always()
+        shell: bash
         run: |
           set -euo pipefail
+          umask 077
           box="$RUNNER_TEMP/cc-stage"
-          out="$RUNNER_TEMP/cc-viewer"
-          python3 -I -S - "$box" "$out" <<'PY'
-          import hashlib,json,re,sys
+          out="$RUNNER_TEMP/cc-pr-qualification"
+          test -d "$out"
+          if ! test -f "$box/spec.json"; then printf '%s\n' '{"schema":1,"verified":false,"reason":"setup-or-input-incomplete"}' > "$out/checks.json"; exit 1; fi
+          python3 -I -S - "$box" "$out" 2>/dev/null <<'CHECKS'
+          # Trusted hosted collector. No report text, exception, stack, or free-form string is forwarded.
+          import hashlib, json, os, re, sys
           from pathlib import Path
-          box,out=map(Path,sys.argv[1:])
-          spec=json.loads((box/'spec.json').read_bytes())
-          def retain(name,data):
-              with (out/name).open('x') as f:f.write(json.dumps(data,separators=(',',':'))+'\n')
-          def read(name):
-              f=box/name
-              assert f.is_file() and not f.is_symlink() and f.stat().st_size<1048576
-              return json.loads(f.read_bytes())
-          def compare_cap(obs):
-            def needmatch(a,b):
-              assert json.dumps(a,sort_keys=True)==json.dumps(b,sort_keys=True)
-            def digest(s):return hashlib.sha256(s.encode()).hexdigest()
-            def count(s):return dict(length=len(s),sha256=digest(s))
-            choice=min(('above-first','below-first'),key=lambda k:digest(json.dumps(['reply-cap-inspection-v1',0,'inspect',k],separators=(',',':'))))
-            assert set(obs)=={'order','version','trials','disposition'} and type(obs['version']) is int and obs['version']==1 and obs['order']==choice
-            seq=[999999,1000001] if choice=='below-first' else [1000001,999999]
-            assert obs['disposition'] in ('recovery_limit_mismatch','consistent')
-            split=obs['disposition']=='recovery_limit_mismatch'
-            assert len(obs['trials'])==4
-            for t,n in zip(obs['trials'],seq*2):
-              text=('A short sentence. '*60000)[:n-1]+'Z'
-              exact=count(text)
-              whole=dict(status='ok',identity=True,truncated=False,reason='absent',text=exact,exact=True)
-              short=dict(status='ok',identity=True,truncated=True,reason='display-cap',text=count(text[:1000000]+"\n...(truncated)..."),exact=False)
-              over=n>1000000
-              miss=split and over
-              hist=t['history']['reason']
-              assert hist in ('oversized','display-cap')
-              default=short if over else whole
-              if not miss and over and t['defaultPoint']==whole:default=whole
-              assert type(t['helperDefault']) is bool
-              if miss:assert t['helperDefault'] is True
-              if t['helperDefault'] and not miss:assert default==whole
-              recovery=dict(output=None,exact=False,callback='none',status='full-message-unavailable') if miss else dict(output=exact,exact=True,callback='expected',status='output')
-              expected=dict(length=n,disposition='display_cap_split' if miss else 'exact',stage='finished',cleanup='released',oracle=exact,
-                history=dict(physical=True,prompt=True,answer=True,truncated=True,reason=hist),helperDefault=t['helperDefault'],
-                helperPoint=short if miss else whole,defaultPoint=default,explicitPoint=whole,recovered=recovery)
-              needmatch(t,expected)
-            needmatch(obs['trials'][:2],obs['trials'][2:])
-            return dict(outcome=obs['disposition'],order=choice)
-          meta=json.loads((out/'container.json').read_bytes())
-          assert meta['removed'] and meta['scratchRemoved'] and meta['gatePassed'] and meta['stage']=='reports'
-          state={'matched':False,'observed':False,'verified':False}
+          box, out = map(Path, sys.argv[1:])
+          def must(ok):
+              if not ok:
+                  raise ValueError("unverified qualification")
+          def doc(path):
+              st = path.lstat()
+              must(path.is_file() and not path.is_symlink() and path == path.resolve()
+                   and st.st_nlink == 1 and 0 < st.st_size < 2**20)
+              return json.loads(path.read_bytes())
+          def retain(name, value):
+              with (out/name).open("x") as f:
+                  f.write(json.dumps(value, separators=(",", ":"))+"\n")
+          s = doc(box/"selectors.json")
+          spec = doc(box/"spec.json")
+          counts = [len(spec["files"]),len(s["formatFiles"]),len(s["nodeTitles"]),len(s["pythonMethods"]),s["staticRegistrationCount"],len(s["vitest"]),1,1,1,len(spec["files"])]
+          safe = dict(schema=1, target=spec["tree"], stages=[], verified=False)
           try:
-            obs=read('observation.json')
-            assert len(json.dumps(obs,separators=(',',':')))<16384 and meta['reportsComplete']
-            raw=obs.get('trials',[])
-            assert type(raw)==list and len(raw)<=4
-            state['stages']=[t.get('stage') if t.get('stage') in ('state','append','reopen','oracle','history','point','explicit','compare','finished') else 'unknown' for t in raw]
-            doc=read('results.json')
-            cap=read('results.json.capture.json')
-            assert cap['root']=='/workspace' and cap['processTimedOut'] is False and cap['ignoreUnhandledErrors'] is False
-            path='/workspace/'+spec['file']
-            assert len(cap['modules'])==1 and cap['modules'][0]['file']==path
-            mod=cap['modules'][0]
-            assert mod['root']=='/workspace' and cap['launcher']=='/workspace/'+spec['config'] and mod['pool']=='forks'
-            assert mod['name']=='gateway-server-isolated'
-            assert cap['runnerClosed'] is cap['closed'] is True and cap['unhandledAtExit']==0 and cap['exit']==meta['exit']
-            state.update(closed=True,leaf=mod['name'],launcher=spec['config'])
-            assert len(doc['testResults'])==1 and not doc['snapshot'].get('failure')
-            suite=doc['testResults'][0]
-            assert suite['name']==path and not suite.get('message')
-            single=[]
-            for test in suite['assertionResults']:
-              if test['title']==spec['title']:
-                single.append(test)
-              else:assert test['status'] in ('skipped','pending','todo') and not test.get('failureMessages')
-            assert len(single)==1 and single[0]['status'] in ('passed','failed')
-            assert cap['caseState']==single[0]['status']
-            state.update(matched=True,file=spec['file'],title=spec['title'],status=single[0]['status'])
-            end=cap['ended']
-            assert end['reason'] in ('passed','failed','interrupted')
-            assert all(type(end[k])==int and 0<=end[k]<=1024 for k in ('unhandledErrors','failedModules','suiteErrors'))
-            state.update(runner={k:end[k] for k in ('reason','unhandledErrors','failedModules','suiteErrors')})
-            summary=compare_cap(obs)
-            case=single[0]
-            if summary['outcome']=='recovery_limit_mismatch':
-              assert meta['exit']==1 and end==dict(reason='failed',unhandledErrors=0,failedModules=1,suiteErrors=0)
-              assert suite['status']==case['status']=='failed' and len(case['failureMessages'])==1
-              assert doc['success'] is False and doc['numPassedTests']==0 and doc['numFailedTests']==1
-              marker='    expect(disposition, "reply-cap: reproduced exact-read/recovery disagreement").toBe("consistent");'
-              lines=Path(spec['file']).read_text().splitlines()
-              assert lines.count(marker)==1
-              loc=spec['file']+':'+str(1+lines.index(marker))+':'
-              error=case['failureMessages'][0]
-              assert cap.get('onlyMismatch') is True and loc in error and 'AssertionError' in error
-              state['onlyMismatch']=True
-              assert not doc.get('numRuntimeErrorTestSuites')
-              retain('observation.json',obs)
-              state.update(observed=True,verified=False,summary=summary)
-              raise SystemExit(1)
-            assert summary['outcome']=='consistent'
-            assert meta['exit']==0 and end==dict(reason='passed',unhandledErrors=0,failedModules=0,suiteErrors=0)
-            assert suite['status']==case['status']=='passed' and not case.get('failureMessages')
-            assert doc['success'] is True and doc['numPassedTests']==1 and doc['numFailedTestSuites']==doc['numFailedTests']==0
-            assert not doc.get('numRuntimeErrorTestSuites')
-            retain('observation.json',obs)
-            state.update(observed=True,verified=True,summary=summary)
+              meta = doc(out/"container.json")
+              q = doc(box/"qualification.json")
+              seal = hashlib.sha256((box/"selectors.json").read_bytes()).hexdigest()
+              must(set(q)=={"schema","target","selectors","ok","stages","observed"} and q["schema"]==1 and type(q["ok"]) is bool and q["selectors"]==seal==spec["toolbox"]["selectors.json"] and q["target"]==spec["tree"])
+              stages = q["stages"]
+              must(type(stages) is list and 0<len(stages)<=len(s["stages"]))
+              for i, row in enumerate(stages):
+                  must(set(row)=={"id","status","exit","verified","ms","diagnostics"} and row["id"]==s["stages"][i])
+                  must(row["status"] in ("running","pass","timeout","deadline","signal","launcher","nonzero","evidence"))
+                  must(type(row["ms"]) is int and 0<=row["ms"]<=1_800_000 and (row["exit"] is None or type(row["exit"]) is int and 0<=row["exit"]<=255))
+                  must(type(row["verified"]) is int and row["verified"] in (0,counts[i]))
+                  must(type(row["diagnostics"]) is list and len(row["diagnostics"])<=8)
+                  for item in row["diagnostics"]:
+                      if row["id"]=="format":
+                          must(set(item)=={"file","code"} and item["file"] in s["formatFiles"] and item["code"]=="format")
+                      else:
+                          must(set(item)=={"file","line","code"} and type(item["line"]) is int and 0<item["line"]<=100000)
+                          if row["id"]=="types":
+                              must(item["file"] in s["typeFiles"] and re.fullmatch("TS[0-9]{4,5}",item["code"]))
+                          else:
+                              must(row["id"]=="lint" and item["file"] in s["lintFiles"] and re.fullmatch(r"[a-z][a-z0-9-]{0,30}(?:\([a-z][a-z0-9-]{0,50}\)|/[a-z][a-z0-9-]{0,50})",item["code"]))
+                  if row["status"]=="pass":
+                      must(row["verified"]==counts[i] and row["exit"]==(None if row["id"] in ("identity","registration","postimage") else 0))
+                  else:
+                      must(i+1==len(stages) and row["verified"]==0)
+                  safe["stages"].append(row)
+              observed=q["observed"]
+              must(isinstance(observed,dict) and set(observed)<=set(["node","python","vitest","formatted"]))
+              def hex64(v):return isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v)
+              if "formatted" in observed:
+                  m=observed["formatted"]
+                  must(type(m) is dict and len(m)==40 and set(m)==set(s["formatFiles"]) and all(hex64(v) for v in m.values()))
+                  must(len(s["preserve"])==6 and all(m[k]==spec["files"][k] for k in s["preserve"]))
+              if "node" in observed:
+                  n=observed["node"];must(set(n)=={"titles","tapSha256"} and n["titles"]==s["nodeTitles"] and hex64(n["tapSha256"]))
+              if "python" in observed:
+                  p=observed["python"];must(set(p)=={"names","exit"} and type(p["exit"]) is int and p["exit"]==0 and p["names"]==[s["pythonClass"]+"."+v for v in s["pythonMethods"]])
+              if "vitest" in observed:
+                  v=observed["vitest"];must(set(v)=={"observed","ended","jsonSha256","captureSha256"} and hex64(v["jsonSha256"]) and hex64(v["captureSha256"]))
+                  must(v["observed"]==[dict(file=f,title=n,status="passed") for f,n in s["vitest"]])
+                  must(v["ended"]==dict(reason="passed",unhandledErrors=0,failedModules=0,suiteErrors=0))
+              safe["observed"]=observed
+              must(q["ok"] and len(stages)==len(s["stages"]) and all(x["status"]=="pass" for x in stages) and set(observed)=={"node","python","vitest","formatted"})
+              must(meta["stage"]=="reports" and meta["rootless"] is True and meta["gatePassed"] is True and meta["removed"] is True and meta["scratchRemoved"] is True and meta["reportsComplete"] is True and type(meta["exit"]) is int and meta["exit"]==0)
+              must(meta["isolation"]==dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,elevated=False,node="v24.24.0",pnpm="12.15.0",resourceLimits=True,inputsVerified=True))
+              safe.update(verified=True,selectors=seal,registrations=s["registrations"])
           finally:
-            retain('assertions.json',state)
-          PY
+              retain("checks.json",safe)
+          CHECKS
           echo "$GITHUB_SHA" > "$out/checked"
-
-      - name: Retain only source bindings and assertion outcomes
+      - name: Retain only reviewed source bindings and bounded qualification receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaos-viewer-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cc-viewer/
+          path: ${{ runner.temp }}/cc-pr-qualification/
           if-no-files-found: error
           retention-days: 7
 
