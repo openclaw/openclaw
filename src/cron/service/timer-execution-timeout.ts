@@ -37,7 +37,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
   executionSettlement?: Promise<CronExecutionSettlement | void>;
-  restartEffect?: Promise<void>;
+  effectReported?: Promise<void>;
   request?: {
     executionJob: CronJob;
     preserveCadence: boolean;
