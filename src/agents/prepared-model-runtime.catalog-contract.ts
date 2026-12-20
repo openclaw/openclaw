@@ -53,6 +53,7 @@ export type PreparedModelRuntimeCatalogSource = Readonly<{
   refreshedResponseKeys?: ReadonlySet<string>;
   modelObservations?: ReadonlyMap<string, ProviderModelObservations>;
   modelsJsonContents: string | null;
+  modelsJsonSanitizedFallback?: boolean;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
   providerOutcomes?: readonly ProviderCatalogOutcome[];
 }>;
