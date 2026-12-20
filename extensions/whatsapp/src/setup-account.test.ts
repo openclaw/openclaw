@@ -93,14 +93,37 @@ it.each([
   },
 );
 
+const otherSender = "+15550101003";
+const unlisted = "+15550101004";
+
+async function expectOpenGroupCommands(cfg: OpenClawConfig) {
+  const policy = resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: ownerNumber });
+  await withRegisteredChannelIngress(
+    { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
+    async () => {
+      for (const senderId of [groupSender, otherSender, unlisted]) {
+        const access = await resolveWhatsAppIngressAccess({
+          cfg,
+          policy,
+          senderId,
+          isGroup: true,
+          conversationId: "120363424282127706@g.us",
+          includeCommand: true,
+        });
+        expect(access.senderAccess.decision).toBe("allow");
+        expect(access.commandAccess.authorized).toBe(senderId !== unlisted);
+      }
+    },
+  );
+  return policy;
+}
+
 it.each([
   { key: "work", deferDeviceLinkToClient: false },
   { key: "Work", deferDeviceLinkToClient: true },
 ])(
   "keeps open group commands when enabling Personal DMs on $key",
   async ({ key, deferDeviceLinkToClient }) => {
-    const otherSender = "+15550101003";
-    const unlisted = "+15550101004";
     const account: WhatsAppAccountConfig = {
       dmPolicy: "disabled",
       allowFrom: [groupSender],
@@ -113,28 +136,32 @@ it.each([
     });
     const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
     const cfg = await validateTestChannelConfig("whatsapp", saved);
-    const policy = resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: ownerNumber });
+    const policy = await expectOpenGroupCommands(cfg);
     expect(policy.dmPolicy).toBe("allowlist");
     expect(policy.configuredAllowFrom).toEqual(["15550101001"]);
-    await withRegisteredChannelIngress(
-      { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
-      async () => {
-        for (const senderId of [groupSender, otherSender, unlisted]) {
-          const access = await resolveWhatsAppIngressAccess({
-            cfg,
-            policy,
-            senderId,
-            isGroup: true,
-            conversationId: "120363424282127706@g.us",
-            includeCommand: true,
-          });
-          expect(access.senderAccess.decision).toBe("allow");
-          expect(access.commandAccess.authorized).toBe(senderId !== unlisted);
-        }
-      },
-    );
   },
 );
+
+it("keeps inherited open group commands when unsetting DM senders on Work", async () => {
+  const whatsapp = {
+    allowFrom: [groupSender],
+    accounts: { Work: { groupPolicy: "open" as const, groupAllowFrom: [otherSender] } },
+  };
+  const harness = createQueuedWizardPrompter({
+    selectValues: ["separate", "pairing", "unset"],
+    confirmValues: [false],
+  });
+  const result = await configurePhone({ channels: { whatsapp } }, "Work", harness, {
+    deferDeviceLinkToClient: false,
+  });
+  const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
+  expect(saved.allowFrom).toEqual([groupSender]);
+  expect(Object.keys(saved.accounts ?? {})).toEqual(["Work"]);
+  const cfg = await validateTestChannelConfig("whatsapp", saved);
+  const policy = await expectOpenGroupCommands(cfg);
+  expect(policy.dmPolicy).toBe("pairing");
+  expect(policy.configuredAllowFrom).toEqual([]);
+});
 
 it("keeps the inherited open group list when Personal retains every command sender", async () => {
   const whatsapp = {

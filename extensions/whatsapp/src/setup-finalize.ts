@@ -211,13 +211,22 @@ export async function finalizeWhatsAppSetup(params: {
   const needsOwner =
     access.selfChatMode && !access.allowFrom?.length && (wasDisabled || hasInheritedSenders());
   const unset = !access.selfChatMode && "allowFrom" in access && access.allowFrom === undefined;
+  const storedAccount =
+    accountKey === undefined
+      ? cfg.channels?.whatsapp
+      : cfg.channels?.whatsapp?.accounts?.[accountKey];
+  const unsetInherited = unset && storedAccount?.allowFrom === undefined;
 
   function applyAccess(proposed: WhatsAppDmAccess) {
     const patch =
       accountKey !== undefined && !isDefault
-        ? { ...proposed, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
+        ? { ...proposed, enabled: storedAccount?.enabled ?? true }
         : { ...proposed };
-    if (wasDisabled && account.groupPolicy === "open" && account.groupAllowFrom?.length) {
+    if (
+      (wasDisabled || unsetInherited) &&
+      account.groupPolicy === "open" &&
+      account.groupAllowFrom?.length
+    ) {
       const retained = senderSet([...account.groupAllowFrom, ...(proposed.allowFrom ?? [])]);
       const missing: string[] = [];
       for (const sender of account.allowFrom ?? []) {
