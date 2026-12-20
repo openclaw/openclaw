@@ -127,7 +127,6 @@ function createExplicitDownloadCapture(
           retire();
         } else {
           pending.claimed = false;
-          void pending.saved.catch(retire);
         }
         throw error;
       },

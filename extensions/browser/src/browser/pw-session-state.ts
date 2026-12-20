@@ -234,8 +234,7 @@ export function ensurePageState(page: Page): PageState {
     const managedSave = saveBrowserDownload(download, actionCapture);
     managedSave.catch(() => {
       const unreported = state.unreportedDownloads;
-      const index =
-        unreported?.findIndex((entry) => entry.saved === managedSave && !entry.claimed) ?? -1;
+      const index = unreported?.findIndex((entry) => entry.saved === managedSave) ?? -1;
       if (index >= 0) {
         unreported?.splice(index, 1);
       }
