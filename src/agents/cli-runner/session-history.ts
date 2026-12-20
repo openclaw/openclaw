@@ -649,8 +649,13 @@ function renderCliPreservedTurns(
     opener && renderTurn(opener, () => true)?.message.role === "user"
       ? params.liveForkRequester
       : undefined;
-  const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
   const freshOpening = copiedOpening && !binding;
+  const replayBinding =
+    binding ??
+    (freshOpening && params.cliSessionBinding?.forkNextResume
+      ? params.cliSessionBinding
+      : undefined);
+  const inherited = resolveInheritedCliForkReplay(replayBinding, requester?.opening);
   const sentImages = freshOpening || inherited ? requester?.sentImages : undefined;
   const isCurrentRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
@@ -665,14 +670,11 @@ function renderCliPreservedTurns(
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
-  const replayBinding =
-    binding ??
-    (freshOpening && params.cliSessionBinding?.forkNextResume
-      ? params.cliSessionBinding
-      : undefined);
   const replayEntries = selectCliResumeEntries(
     entries,
-    inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : replayBinding,
+    inherited && replayBinding
+      ? { ...replayBinding, sessionId: inherited.checkpointSessionId }
+      : replayBinding,
     params.sessionId,
     replies.findLast((reply) => reply.kind === "ordinary")?.index,
     eligible,

@@ -711,6 +711,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
+    await executePreparedCliRun(context, binding.sessionId, { forkImages: [] });
+    expect(execute.mock.lastCall?.[0].args).toContain("--resume");
+    expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual([]);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
     await executePreparedCliRun(context, binding.sessionId, {
       forkImages: checkpointOpening.forkImages,
     });
