@@ -6,11 +6,8 @@ import {
   createCronRegressionState,
   createDueIsolatedJob,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import {
   createUpdateRun,
@@ -149,14 +146,7 @@ it("finishes startup and writes update history while cron host callbacks are sta
       const update = createUpdateRun({ trigger: "cli" }, options);
       const startup = runMissedJobs(state, { deferAgentWork: true });
       settled = Promise.allSettled([startup]);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          fault.held,
-          startup,
-          "Startup completed without pausing its host",
-        ),
-        signal,
-      );
+      await waitForGate(fault.held, startup, "Startup completed without pausing its host", signal);
       recordUpdateRunStep(
         update.runId,
         { step: "cron-independent-history", status: "completed", endedAtMs: now },

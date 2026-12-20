@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as stateReads from "./openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -59,7 +60,7 @@ it.each(["settled", "pending"] as const)(
       }
     }
     const retained = await inspect(profiles[1]!.id);
-    const started = createDeferred();
+    const started = createTestCheckpoint();
     const release = createDeferred();
     const originalRead = stateReads.executeExistingOpenClawStateRead;
     const heldRead =
@@ -74,11 +75,7 @@ it.each(["settled", "pending"] as const)(
     const firstLoad = retained.loadBytes();
     try {
       if (phase === "pending") {
-        await awaitGateBeforeSettlement(
-          started.promise,
-          firstLoad,
-          "Avatar read settled before hold",
-        );
+        await started.waitBefore(firstLoad, "Avatar read settled before hold");
       } else {
         await firstLoad;
       }

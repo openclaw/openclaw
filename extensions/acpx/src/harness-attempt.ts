@@ -98,6 +98,9 @@ type ActiveRunInjection = NonNullable<
   Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
 
+const ACP_TOOL_NARRATION =
+  'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
+
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
@@ -1109,6 +1112,9 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      // Other runtimes get this from the core tool-call style section; ACP agents bring
+      // native tools unless contained, so ask for the same pre-tool commentary.
+      contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
       input.extraSystemPrompt,
     ]
       .filter(Boolean)

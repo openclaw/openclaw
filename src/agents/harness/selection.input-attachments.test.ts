@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
@@ -31,6 +31,7 @@ import {
 } from "../admitted-run-context.js";
 import { runEmbeddedAttemptWithBackend } from "../embedded-agent-runner/run/backend.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
+import { createEnteredGate, createTestCheckpoint } from "../entered-gate.test-support.js";
 import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import { makeEmbeddedRunnerAttempt } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
@@ -227,7 +228,7 @@ describe("registered harness input attachment preparation", () => {
     { name: "internal bootstrap", bootstrap: true, waits: true },
     { name: "heartbeat hook on a user turn", hook: "heartbeat_prompt_contribution", waits: false },
   ])("settles attribution before builtin callback-capable dispatch: $name", async (scenario) => {
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const capture = createDeferred();
     const handler = vi.fn(() => undefined);
     initializeGlobalHookRunner(
@@ -256,11 +257,7 @@ describe("registered harness input attachment preparation", () => {
     });
     try {
       if (scenario.waits) {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "Builtin callbacks bypassed attribution",
-        );
+        await entered.waitBefore(pending, "Builtin callbacks bypassed attribution");
         expect(runAttempt).not.toHaveBeenCalled();
         capture.resolve();
       }
@@ -280,7 +277,7 @@ describe("registered harness input attachment preparation", () => {
   it.each(["settled", "aborted", "retired", "failed"] as const)(
     "settles workspace attribution before native dispatch (%s)",
     async (outcome) => {
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const baseline = createDeferred();
       const controller = new AbortController();
       const failure = new Error("Workspace attribution unavailable");
@@ -308,11 +305,7 @@ describe("registered harness input attachment preparation", () => {
         },
       });
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "Native harness dispatched before workspace attribution",
-        );
+        await entered.waitBefore(pending, "Native harness dispatched before workspace attribution");
         expect(beforeWrite).not.toHaveBeenCalled();
         expect(runAttempt).not.toHaveBeenCalled();
         if (outcome === "aborted") {
@@ -345,8 +338,7 @@ describe("registered harness input attachment preparation", () => {
   it.each([true, false])(
     "settles attribution before builtin transcript hooks only when registered (%s)",
     async (registered) => {
-      const entered = createDeferred();
-      const baseline = createDeferred();
+      const enteredGate = createEnteredGate();
       const { beforeWrite, recorder } = createAttributionRecorder(registered);
       const harness = builtinOpenClaw.createOpenClawAgentHarness();
       const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => {
@@ -357,10 +349,7 @@ describe("registered harness input attachment preparation", () => {
       const factory = vi
         .spyOn(builtinOpenClaw, "createOpenClawAgentHarness")
         .mockReturnValue(harness);
-      const capture = vi.fn(async () => {
-        entered.resolve();
-        await baseline.promise;
-      });
+      const capture = vi.fn(enteredGate.wait);
       const pending = runAgentHarnessAttempt({
         ...createAttemptParams(),
         agentHarnessId: "openclaw",
@@ -369,14 +358,13 @@ describe("registered harness input attachment preparation", () => {
       });
       try {
         if (registered) {
-          await awaitGateBeforeSettlement(
-            entered.promise,
+          await enteredGate.waitForEntry(
             pending,
             "Builtin transcript hook ran before workspace attribution",
           );
           expect(beforeWrite).not.toHaveBeenCalled();
           expect(runAttempt).not.toHaveBeenCalled();
-          baseline.resolve();
+          enteredGate.release();
         }
         await expect(pending).resolves.toMatchObject({ terminal: { kind: "ok" } });
         expect(capture).toHaveBeenCalledTimes(registered ? 1 : 0);
@@ -384,7 +372,7 @@ describe("registered harness input attachment preparation", () => {
         expect(recorder.getAdmissionReceipt()).toBeDefined();
         expect(runAttempt).toHaveBeenCalledOnce();
       } finally {
-        baseline.resolve();
+        enteredGate.release();
         await pending.catch(() => undefined);
         factory.mockRestore();
       }
