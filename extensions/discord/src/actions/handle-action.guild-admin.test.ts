@@ -11,6 +11,9 @@ const { ViewChannel, SendMessages, SendMessagesInThreads, ManageThreads } = Perm
 const defaultScenario = {
   denyView: false,
   privatePage: false,
+  omitOverwrites: false,
+  partialOverwrite: false,
+  owner: false,
   guildPermissions: ViewChannel | SendMessagesInThreads,
   locked: false,
   memberStatus: 200,
@@ -76,7 +79,9 @@ beforeAll(async () => {
       }
       if (isGet && scenario.privatePage) {
         for (const thread of privatePage) {
-          if (request.path?.endsWith(Routes.channel(thread.id))) return thread;
+          if (request.path?.endsWith(Routes.channel(thread.id))) {
+            return thread;
+          }
           if (request.path?.endsWith(Routes.threadMembers(thread.id, "sender-1"))) {
             return thread.id === "1704"
               ? { code: 10007, message: "Unknown Member" }
@@ -96,16 +101,19 @@ beforeAll(async () => {
           id: sibling ? "P2" : scenario.parentId,
           type: ChannelType.GuildText,
           guild_id: scenario.parentGuild,
-          permission_overwrites:
-            sibling || scenario.denyView
-              ? [{ id: "sender-1", type: 1, deny: ViewChannel.toString() }]
-              : [],
+          permission_overwrites: scenario.omitOverwrites
+            ? undefined
+            : scenario.partialOverwrite
+              ? [{ id: "sender-1", type: 1, allow: "0" }]
+              : sibling || scenario.denyView
+                ? [{ id: "sender-1", type: 1, allow: "0", deny: ViewChannel.toString() }]
+                : [],
         };
       }
       if (isGet && request.path?.endsWith(Routes.guild("G1"))) {
         return {
           id: "G1",
-          owner_id: "owner-1",
+          owner_id: scenario.owner ? "sender-1" : "owner-1",
           roles: [{ id: "G1", permissions: scenario.guildPermissions.toString() }],
         };
       }
@@ -219,6 +227,16 @@ describe("registered Discord thread-list visibility", () => {
     ["empty membership", { membership: {} }, 1],
     ["wrong member", { membership: { id: "1701", user_id: "other" } }, 1],
     ["wrong thread", { membership: { id: "1702", user_id: "sender-1" } }, 1],
+    [
+      "missing overwrites",
+      { omitOverwrites: true, guildPermissions: ViewChannel | ManageThreads },
+      0,
+    ],
+    [
+      "partial overwrite",
+      { partialOverwrite: true, guildPermissions: ViewChannel | ManageThreads },
+      0,
+    ],
     ["missing guild", { parentGuild: undefined }, 0],
     ["different guild", { parentGuild: "G2" }, 0],
     ["different parent", { parentId: "P2" }, 0],
@@ -231,6 +249,18 @@ describe("registered Discord thread-list visibility", () => {
       await expect(listThreads()).rejects.toThrow("retry this listing");
       expect(membershipLookups()).toHaveLength(lookups);
       expect(loopback.requests.every(({ method }) => method === "GET")).toBe(true);
+    },
+  );
+
+  it.each(["owner", "administrator"])(
+    "respects the guild %s exemption from parent overwrites",
+    async (role) => {
+      scenario.type = ChannelType.PrivateThread;
+      scenario.omitOverwrites = true;
+      scenario.owner = role === "owner";
+      scenario.guildPermissions = scenario.owner ? 0n : PermissionFlagsBits.Administrator;
+      expect((await listThreads()).details).toMatchObject({ complete: true, returnedCount: 2 });
+      expect(membershipLookups()).toHaveLength(0);
     },
   );
 

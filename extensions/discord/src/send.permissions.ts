@@ -85,6 +85,7 @@ function resolveMemberChannelPermissionBits(params: {
   guild: Pick<APIGuild, "id" | "roles">;
   member: Pick<APIGuildMember, "roles">;
   channel: APIChannel;
+  requireOverwrites?: boolean;
 }) {
   let permissions = resolveMemberGuildPermissionBits({
     guildId: params.guildId,
@@ -97,7 +98,16 @@ function resolveMemberChannelPermissionBits(params: {
   }
 
   const overwrites =
-    "permission_overwrites" in params.channel ? (params.channel.permission_overwrites ?? []) : [];
+    "permission_overwrites" in params.channel ? params.channel.permission_overwrites : undefined;
+  if (
+    params.requireOverwrites &&
+    (!Array.isArray(overwrites) || overwrites.some(({ id, allow, deny }) => !id || !allow || !deny))
+  ) {
+    throw new Error("Discord omitted private thread parent permissions.");
+  }
+  if (!overwrites) {
+    return permissions;
+  }
   for (const overwrite of overwrites) {
     if (overwrite.id === params.guildId) {
       permissions = removePermissionBits(permissions, overwrite.deny);
@@ -279,6 +289,7 @@ export function createDiscordPrivateThreadVisibility(
                 guild,
                 member,
                 channel: parent,
+                requireOverwrites: true,
               });
         membership = pair;
         byParent.set(parentId, permissions);
