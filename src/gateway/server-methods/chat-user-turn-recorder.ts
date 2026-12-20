@@ -96,11 +96,14 @@ export function createGatewayChatUserTurnController(params: {
     originProvider && originModel && hasSessionActiveAutoModelFallback(entry)
       ? { provider: originProvider, model: originModel }
       : undefined;
-  const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
+  const selectedModel =
+    fallbackOrigin ?? session.resolvedSessionModel?.stickyRequested ?? session.resolvedSessionModel;
   const previousModel = resolveSessionSubmittedModelRef(entry);
   const modelSelection = {
-    ...selectedModel,
-    ...(previousModel ? { previous: previousModel } : {}),
+    ...(selectedModel ? { provider: selectedModel.provider, model: selectedModel.model } : {}),
+    ...(previousModel
+      ? { previous: { provider: previousModel.provider, model: previousModel.model } }
+      : {}),
   };
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const sender = request.goalContinuation

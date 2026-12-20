@@ -71,15 +71,16 @@ function stickyDeadline(entry: StickyEntry) {
   return Math.min(entry.lastUsedAtMs + IDLE_WINDOW_MS, entry.stuckAtMs + HARD_CAP_MS);
 }
 
-export function peekRateLimitFallback(
+export function peekStickySessionFallback(
   sessionId: string,
+  stickyRefusalFallback: boolean,
   candidates: () => ModelFallbackCandidate[],
 ) {
   const entry = stickyFallbacks.get(sessionId);
-  if (entry?.cause !== "rate_limit") {
+  if (!entry) {
     return undefined;
   }
-  return resolveStickyCandidate(entry, candidates()).stickyCandidate;
+  return resolveStickyCandidate(entry, candidates(), stickyRefusalFallback).stickyCandidate;
 }
 
 export function takeStickySessionFallback(
@@ -182,6 +183,14 @@ export function takeStickySessionFallback(
       stickyFallbacks.delete(sessionId);
       stickyFallbacks.set(sessionId, next);
       pruneMapToMaxSize(stickyFallbacks, MAX_STICKY_SESSIONS);
+      if (sessionKey && !reuseSticky) {
+        emitSessionLifecycleEvent({
+          sessionKey,
+          scope: "runtime",
+          reason: "model-retry",
+          catalogChanged: true,
+        });
+      }
     },
   };
 }

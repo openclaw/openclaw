@@ -493,6 +493,7 @@ export function readResidentSessionRow(
     preparedRuntimeOwnership: databaseFacts.runtimeOwnership,
     dynamicModel:
       materialized.source.selectedModel?.inherited ||
+      materialized.source.selectedModel?.stickyRequested ||
       materialized.source.selectedModel?.probeFallback
         ? materialized.source.selectedModel
         : undefined,
