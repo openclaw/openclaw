@@ -76,6 +76,40 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  it("restores normal alerts after clearing a webhook URL and reloading broken jobs", () =>
+    withAlerts(
+      async ({ cron, createService, addJob, sendCronFailureAlert }) => {
+        const delivery = {
+          ...createTelegramDelivery(),
+          accountId: "primary-account",
+          threadId: 42,
+          directPolicy: "block" as const,
+        };
+        const failureAlert = { mode: "webhook", accountId: "webhook-account", after: 1 } as const;
+        const edited = await addJob("Edited report", {
+          delivery,
+          failureAlert: { ...failureAlert, to: "https://alerts.example.test/cron" },
+        });
+        await cron.update(edited.id, { failureAlert: { to: null } });
+        const broken = await addJob("Saved report without a webhook URL", {
+          delivery,
+          failureAlert,
+        });
+        cron.stop();
+        const resumed = createService();
+        try {
+          await resumed.start();
+          for (const job of [edited, broken]) {
+            await resumed.run(job.id, "force");
+            expect(expectAlertFields(sendCronFailureAlert, delivery).job.id).toBe(job.id);
+          }
+        } finally {
+          resumed.stop();
+        }
+      },
+      { failureAlert: undefined },
+    ));
+
   it.each([
     ["trigger", "cron trigger evaluator is unavailable"],
     ["payload", "cron script payload executor is unavailable"],
@@ -1008,7 +1042,7 @@ describe("CronService failure alerts", () => {
         expectAlertFields(sendCronFailureAlert, {
           mode: "webhook",
           accountId: "global-account",
-          to: undefined,
+          to: "https://alerts.example.test/cron",
         });
 
         await runJob(bestEffortJob, 1);
@@ -1025,6 +1059,7 @@ describe("CronService failure alerts", () => {
           after: 1,
           mode: "webhook",
           accountId: "global-account",
+          to: "https://alerts.example.test/cron",
         },
       },
     ));

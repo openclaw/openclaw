@@ -7,6 +7,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { UpdateCheckResult } from "./update-check.js";
 import {
@@ -700,13 +701,11 @@ describe("update-startup", () => {
 
     await checkAutomatically(autoConfig("dev"));
 
-    expect(checkUpdateStatus).toHaveBeenCalledWith(
-      expect.objectContaining({
-        fetchGit: true,
-        includeRegistry: false,
-        useDetachedDevUpstream: true,
-      }),
-    );
+    expectPartialCall(checkUpdateStatus, {
+      fetchGit: true,
+      includeRegistry: false,
+      useDetachedDevUpstream: true,
+    });
     expect(resolveNpmChannelTag).not.toHaveBeenCalled();
     expect(getUpdateAvailable()).toMatchObject({
       upstreamSha: "upstream-sha",
@@ -723,12 +722,10 @@ describe("update-startup", () => {
     expect(runAutoUpdate).not.toHaveBeenCalled();
 
     await clock.advanceBy(60_000);
-    expect(runAutoUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "dev",
-        devTarget: { mode: "tracked", upstreamRef: "origin/main", upstreamSha: "upstream-sha" },
-      }),
-    );
+    expectPartialCall(runAutoUpdate, {
+      channel: "dev",
+      devTarget: { mode: "tracked", upstreamRef: "origin/main", upstreamSha: "upstream-sha" },
+    });
   });
 
   it("records an already-current dev campaign without restarting or triage", async () => {
@@ -830,12 +827,10 @@ describe("update-startup", () => {
     expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
     expect(runAutoUpdate).not.toHaveBeenCalled();
     await clock.advanceBy(60_000);
-    expect(runAutoUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: "dev",
-        devTarget: expect.objectContaining({ upstreamSha: "upstream-two" }),
-      }),
-    );
+    expectPartialCall(runAutoUpdate, {
+      channel: "dev",
+      devTarget: expect.objectContaining({ upstreamSha: "upstream-two" }),
+    });
   });
 
   it("joins failed initialization and manual discovery before start", async ({ signal }) => {
