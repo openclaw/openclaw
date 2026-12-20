@@ -62,9 +62,9 @@ const admittedFiles = resolveGlobalSingleton(
   () => new Map<string, { identity: string; version: number }>(),
   (files) => files.clear(),
 );
-class ClientCredentialBusyError extends Error {
-  constructor() {
-    super("Client credential owner is busy.");
+export class ClientCredentialBusyError extends Error {
+  constructor(message = "Client credential owner is busy.") {
+    super(message);
     this.name = "ClientCredentialBusyError";
   }
 }
