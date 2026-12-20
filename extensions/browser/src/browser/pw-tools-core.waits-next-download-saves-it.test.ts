@@ -5,6 +5,7 @@ import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
+import type { BrowserDownloadResult } from "./download-types.js";
 import { awaitStarted } from "./pw-tools-core.guard-test-support.js";
 import {
   getPwToolsCoreSessionMocks,
@@ -161,37 +162,43 @@ describe("pw-tools-core", () => {
     }),
   );
 
-  it.each(["future", "saved"])(
-    "lets only the latest overlapping waiter claim a %s download",
-    async (mode) => {
-      const harness = createDownloadEventHarness();
-      const state = sessionMocks.ensurePageState();
-      const cancel = vi.fn(async () => {});
-      const saveAs = writer("latest-content");
-      const download = downloadEvent(saveAs, "latest.bin", undefined, cancel);
-      if (mode === "saved") {
-        Object.assign(state, {
-          unreportedDownloads: [await savedDownload(download)],
-        });
-      }
-      const first = waitForDownload();
-      void first.catch(() => {});
-      const latest = waitForDownload();
+  it("lets only the latest overlapping explicit waiter save the download", async () => {
+    const harness = createDownloadEventHarness();
+    const state = sessionMocks.ensurePageState();
+    const cancel = vi.fn(async () => {});
+    const saveAs = writer("latest-content");
+    const first = waitForDownload();
+    void first.catch(() => {});
+    const latest = waitForDownload();
 
-      await Promise.resolve();
-      if (mode === "future") {
-        expect(state.downloadWaiterDepth).toBe(2);
-        await harness.deliver(download);
-      }
+    await Promise.resolve();
+    expect(state.downloadWaiterDepth).toBe(2);
+    await harness.deliver(downloadEvent(saveAs, "latest.bin", undefined, cancel));
 
-      await expect(first).rejects.toThrow("superseded by another waiter");
-      await expect(latest).resolves.toMatchObject({ suggestedFilename: "latest.bin" });
-      expect(cancel).not.toHaveBeenCalled();
-      expect(saveAs).toHaveBeenCalledTimes(mode === "future" ? 1 : 0);
-      expect(state.downloadWaiterDepth).toBe(0);
-      expect(harness.activeHandlerCount()).toBe(0);
-    },
-  );
+    await expect(first).rejects.toThrow("superseded by another waiter");
+    await expect(latest).resolves.toMatchObject({ suggestedFilename: "latest.bin" });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(saveAs).toHaveBeenCalledOnce();
+    expect(state.downloadWaiterDepth).toBe(0);
+    expect(harness.activeHandlerCount()).toBe(0);
+  });
+
+  it("keeps a claimed saved file separate from a concurrent future-download waiter", async () => {
+    const harness = createDownloadEventHarness();
+    const saved = downloadEvent(writer("saved download"), "saved.pdf");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(saved)],
+    });
+    const recovered = waitForDownload();
+    const future = waitForDownload();
+    void future.catch(() => {});
+
+    await expect(recovered).resolves.toMatchObject({ suggestedFilename: "saved.pdf" });
+    await harness.deliver(downloadEvent(writer("next download"), "next.pdf"));
+    const next = await future;
+    expect(next.suggestedFilename).toBe("next.pdf");
+    await expect(fs.readFile(next.path, "utf8")).resolves.toBe("next download");
+  });
 
   it("recovers the next saved download after rejecting a policy-denied candidate", async () => {
     createDownloadEventHarness();
@@ -209,6 +216,64 @@ describe("pw-tools-core", () => {
     await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
     expect(denied.saveAs).not.toHaveBeenCalled();
     expect(allowed.saveAs).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original export recoverable after a validation timeout", async () => {
+    createDownloadEventHarness();
+    const saving = createDeferred<BrowserDownloadResult>();
+    void saving.promise.catch(() => {});
+    const validating = createDeferred<void>();
+    const releaseValidation = createDeferred<void>();
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementationOnce(async () => {
+      validating.resolve();
+      await releaseValidation.promise;
+    });
+    const download = downloadEvent(
+      writer("saved download"),
+      "export.pdf",
+      undefined,
+      vi.fn(async () => {
+        saving.reject(new Error("Original export was cancelled"));
+      }),
+    );
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [{ download, saved: saving.promise }],
+    });
+    const pending = waitForDownload({
+      ssrfPolicy: strictPolicy,
+      timeoutMs: 20,
+    });
+    const outcome = pending.catch((error: unknown) => error);
+    await validating.promise;
+    await expect(outcome).resolves.toMatchObject({
+      message: "Timeout waiting for download",
+    });
+    releaseValidation.resolve();
+    const original = await savedDownload(download);
+    saving.resolve(await original.saved);
+
+    const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
+    expect(recovered.suggestedFilename).toBe("export.pdf");
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
+  });
+
+  it("retries a failed recovered-file write under the requested output root", async () => {
+    createDownloadEventHarness();
+    const saveAs = writer("saved download").mockRejectedValueOnce(
+      new Error("Destination write failed"),
+    );
+    const download = downloadEvent(saveAs, "export.pdf");
+    Object.assign(sessionMocks.ensurePageState(), {
+      unreportedDownloads: [await savedDownload(download)],
+    });
+    const rootDir = tempDirs.make("openclaw-recovered-output-");
+    await expect(
+      waitForDownload({ path: path.join(rootDir, "copy.pdf"), rootDir }),
+    ).rejects.toThrow("Destination write failed");
+
+    const recovered = await waitForDownload({ rootDir });
+    expect(path.dirname(recovered.path)).toBe(await fs.realpath(rootDir));
+    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
   });
 
   it(

@@ -244,13 +244,25 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const rootDir = tempDirs.make("openclaw-delayed-download-");
     const payload = Buffer.from("delayed export contents\n");
     const preparation = Promise.withResolvers<ServerResponse>();
+    const attachment = Promise.withResolvers<ServerResponse>();
     let exports = 0;
     const server = createServer((request, response) => {
       if (request.url === "/prepare") {
         preparation.resolve(response);
       } else if (request.url === "/export.txt") {
         exports += 1;
-        sendDownload(response, payload, "export.txt");
+        if (exports === 1) {
+          response.writeHead(200, {
+            "content-disposition": 'attachment; filename="export.txt"',
+            "content-length": String(payload.byteLength),
+            "content-type": "text/plain",
+          });
+          response.flushHeaders();
+          response.write(payload.subarray(0, 1));
+          attachment.resolve(response);
+        } else {
+          sendDownload(response, payload, "export.txt");
+        }
       } else {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         response.end(
@@ -287,7 +299,18 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     expect(click).not.toHaveProperty("downloads");
     const started = controlled.waitForEvent("download");
     (await preparation.promise).end("ready");
-    const savedPath = await (await started).path();
+    const saved = (await started).path();
+    void saved.catch(() => {});
+    const controller = new AbortController();
+    const recovering = waitForDownloadViaPlaywright({ ...target, signal: controller.signal });
+    const cancelled = expect(recovering).rejects.toThrow("Recovery wait cancelled");
+    await expect
+      .poll(() => ensurePageState(controlled).unreportedDownloads?.[0]?.claimed ?? true)
+      .toBe(true);
+    controller.abort(new Error("Recovery wait cancelled"));
+    await cancelled;
+    (await attachment.promise).end(payload.subarray(1));
+    const savedPath = await saved;
     if (!savedPath) {
       throw new Error("Expected the passive download to be saved");
     }

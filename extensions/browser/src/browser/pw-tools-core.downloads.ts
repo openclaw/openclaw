@@ -73,17 +73,21 @@ function createExplicitDownloadCapture(
     pendingDownload?: PendingBrowserDownload;
   },
 ) {
-  params.state.armIdDownload = bumpDownloadArmId();
+  const pending = params.pendingDownload;
+  if (!pending) {
+    params.state.armIdDownload = bumpDownloadArmId();
+  }
   const armId = params.state.armIdDownload;
-  return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
+  let rejected = false;
+  const capture = createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
     pendingDownload: params.pendingDownload,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
     cancelOnBeforeSaveError: () => params.state.armIdDownload === armId,
-    beforeSave: async (download) => {
-      if (params.state.armIdDownload !== armId) {
+    beforeSave: async (download, signal = params.signal) => {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
       try {
@@ -92,25 +96,43 @@ function createExplicitDownloadCapture(
             url: download.url,
             ssrfPolicy: params.ssrfPolicy,
             browserProxyMode: params.browserProxyMode,
-            signal: params.signal,
+            signal,
           });
         }
         await params.beforeSave?.(download);
-        if (params.state.armIdDownload !== armId) {
+        if (!pending && params.state.armIdDownload !== armId) {
           throw new Error("Download was superseded by another waiter");
         }
-      } finally {
-        if (
-          params.pendingDownload &&
-          params.state.armIdDownload === armId &&
-          !params.signal?.aborted &&
-          params.state.unreportedDownloads?.[0] === params.pendingDownload
-        ) {
-          params.state.unreportedDownloads.shift();
-        }
+      } catch (error) {
+        rejected = !signal?.aborted;
+        throw error;
       }
     },
   });
+  if (pending) {
+    const retire = () => {
+      const index = params.state.unreportedDownloads?.indexOf(pending) ?? -1;
+      if (index >= 0) {
+        params.state.unreportedDownloads?.splice(index, 1);
+      }
+    };
+    capture.promise = capture.promise.then(
+      (result) => {
+        retire();
+        return result;
+      },
+      (error: unknown) => {
+        if (rejected) {
+          retire();
+        } else {
+          pending.claimed = false;
+          void pending.saved.catch(retire);
+        }
+        throw error;
+      },
+    );
+  }
+  return capture;
 }
 
 function resolveImplicitDownloadRoot(): string {
@@ -334,6 +356,10 @@ export async function waitForDownloadViaPlaywright(
       await assertInteractionCurrent(opts);
     }
     signal.throwIfAborted();
+    const pendingDownload = state.unreportedDownloads?.find((download) => !download.claimed);
+    if (pendingDownload) {
+      pendingDownload.claimed = true;
+    }
     const capture = createExplicitDownloadCapture({
       page,
       state,
@@ -342,7 +368,7 @@ export async function waitForDownloadViaPlaywright(
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
       ...navigationPolicy,
-      pendingDownload: state.unreportedDownloads?.[0],
+      pendingDownload,
     });
     return await capture.promise;
   };
