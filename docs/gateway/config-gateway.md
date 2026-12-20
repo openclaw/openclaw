@@ -387,7 +387,7 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 | Key                                         | Default | Description                                                                 |
 | ------------------------------------------- | ------- | --------------------------------------------------------------------------- |
 | `enabled`                                   | `false` | Labs switch for remote access.                                              |
-| `protocol`                                  | `"v1"`  | `"v1"` or `"v2"`. It does not turn on remote access by itself.              |
+| `protocol`                                  | `"v1"`  | Offers `"v1"` or `"v2"` for new setups and upgrades.                        |
 | `issuerUrl`, `discoveryUrl`, `loaderDomain` | unset   | Services required for remote access.                                        |
 | `relayUrl`, `relayUrls`                     | unset   | One iroh relay, or a nonempty list that overrides it.                       |
 | `clientId`                                  | unset   | Public PKCE client that enables Sign in with OpenClaw ID in the Control UI. |
@@ -404,11 +404,13 @@ V1 changes apply without a restart. Changing the protocol or a v2 service settin
 }
 ```
 
-Use a fresh state directory or a complete v2 installation. This setting does not convert a linked v1 claw. Keep the Gateway state, `openclaw-id/gateway-v2.key` and `openclaw-id/endpoint.key` together. Keep the owner's recovery kit separate. A missing or mismatched bound key blocks remote access; restore the original files rather than generating replacements.
+A linked v1 claw keeps serving v1 until you [upgrade remote access](/cli/id#upgrade-remote-access). Once v2 is active, changing the setting cannot restore v1.
+
+Back up Gateway state and the `openclaw-id/` keys together. Store the recovery kit separately. Missing or mismatched keys block remote access. Restore the originals.
 
 Configure `issuerUrl`, `discoveryUrl`, `loaderDomain` and `relayUrl` or `relayUrls`. Local sign-in also needs `clientId`. Discovery must support v2 ceremonies and use the origin of `discoveryUrl` as its audience. The loader serves the bound claw hostname under `loaderDomain`.
 
-For first setup, use a v2-capable owner client on the Gateway computer. Sign in, choose the name, save the kit on the owner device and confirm the exact binding. Setup uses the local admin `openclawId.authority` actions `setup_key`, `setup_prepare` and `setup_commit` on the same authenticated connection. If first publication is interrupted, sign in again and use `setup_resume` with the same binding digest and a fresh enrollment code. A v1 client cannot perform this ceremony.
+For first setup, sign in on the Gateway computer with a v2 owner client. Choose a name, save the kit and confirm the binding. Use `openclawId.authority` actions `setup_key`, `setup_prepare` and `setup_commit` on one authenticated local admin connection. If first publication stops, sign in again and call `setup_resume` with the same binding digest and a fresh enrollment code.
 
 Only one Gateway can hold the registration. Discovery grants five minutes and the Gateway renews after about 100 seconds. A clean shutdown releases the registration. After a crash, another copy may need to wait up to five minutes.
 

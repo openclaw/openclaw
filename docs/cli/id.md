@@ -46,6 +46,26 @@ The Gateway keeps running for everything on this computer. Only remote access is
 no new key is created on its own: restore the original files under
 `<state dir>/openclaw-id/`, or move the claw to new keys.
 
+## Upgrade remote access
+
+`openclaw id status` shows the active protocol, the protocol the Gateway offers and
+any upgrade in progress. When v2 is available, use **Upgrade remote access** in the
+local Control UI to keep your address. **Do not unlink**: unlinking a v1 claw retires
+its name permanently.
+
+Sign in with the owner account, save the new recovery kit and compare the codes
+before you confirm the switch. Until the switch starts, v1 keeps working. Cancelling
+or restarting the Gateway before then discards the attempt.
+
+During the switch, local access still works. If the Gateway loses contact with
+Discovery, remote access pauses until the Gateway can verify the outcome. Check
+`openclaw id status` again. If the upgrade is available again, start over in the
+local Control UI. Once v2 is active, you cannot switch back to v1.
+
+The address stays the same, but old sessions and approvals do not carry over.
+Use the reconnect list to approve owner devices, invite members again and pair
+nodes again. Review and restore paused automations, then dismiss the list.
+
 ## Reset all remote access
 
 On a v2 claw, use **Reset remote access** in the local Control UI account menu or run:

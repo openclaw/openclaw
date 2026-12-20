@@ -238,12 +238,12 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
           state: params.state,
           code: params.code,
           onVerifiedAccount: async (account) => {
-            if (config.protocol !== "v2") {
+            const setup = await service.localSetup();
+            if (!setup) {
               return service.recordVerifiedAccount(account);
             }
             const connection = opts.client?.connectionSignal;
-            const setup = await service.localSetup();
-            if (connection && setup) {
+            if (connection) {
               readGatewayRequestMutationAuthority(opts).assertCurrent();
               setup.signedIn(connection, account);
             }
@@ -597,8 +597,11 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       clientId: config?.clientId ?? null,
     };
     const unavailable = await service.unavailableV2Status();
+    const { protocol, upgrade } = await service.protocolStatus();
     if (unavailable) {
       opts.respond(true, {
+        protocol,
+        upgrade: channel === "local_operator" ? upgrade : null,
         status: unavailable,
         link: { version: 2, linked: false },
         channel: channel ?? null,
@@ -628,6 +631,8 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
+      protocol,
+      upgrade: owner ? upgrade : null,
       status: service.status(),
       link,
       channel: channel ?? null,
@@ -637,6 +642,39 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       connection,
       services,
     });
+  },
+
+  "openclawId.formerPeople": async (opts) => {
+    const service = requireService(opts);
+    if (!service) {
+      return;
+    }
+    const channel = resolveOpenClawIdClientChannel(opts.client);
+    if (channel !== "local_operator") {
+      refuse(opts, { code: "not_local_operator", detail: "Reconnect people on this computer" });
+      return;
+    }
+    const params = opts.params;
+    if (
+      !isRecord(params) ||
+      Object.keys(params).some((key) => key !== "dismiss") ||
+      (params.dismiss !== undefined && typeof params.dismiss !== "boolean")
+    ) {
+      refuse(opts, { code: "malformed", detail: "Expected an optional boolean dismiss flag" });
+      return;
+    }
+    const ownerCheck = await service.prepareOwnerClientCheck(channel, undefined);
+    if (!ownerCheck()) {
+      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+      return;
+    }
+    const { assertCurrent } = readGatewayRequestMutationAuthority(opts);
+    const snapshot = await service.formerPeople(params.dismiss === true, assertCurrent);
+    if (!ownerCheck()) {
+      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+      return;
+    }
+    opts.respond(true, snapshot);
   },
 
   "openclawId.people": async (opts) => {
