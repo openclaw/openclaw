@@ -12,6 +12,7 @@ import { createModelCatalogIdentityKeyResolver } from "../../agents/openai-model
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
@@ -176,7 +177,17 @@ export async function prepareChatMetadataModelProjection(params: {
   };
 }
 
-export function resolveSessionCatalogRuntime(entry: ChatMetadataSessionEntry | undefined) {
+export function resolveSessionCatalogRuntime(
+  entry: ChatMetadataSessionEntry | undefined,
+  replacement?: { cfg: OpenClawConfig; provider: string; previousProvider: string },
+) {
+  if (replacement && replacement.provider !== replacement.previousProvider) {
+    return resolveSessionRuntimeOverrideForProvider({
+      cfg: replacement.cfg,
+      provider: replacement.provider,
+      entry,
+    });
+  }
   const pinned = resolveSessionPinnedHarnessId(entry);
   return isDefaultAgentRuntimeId(pinned)
     ? normalizeOptionalAgentRuntimeId(entry?.agentRuntimeOverride)

@@ -6,6 +6,7 @@ import type {
   ModelChoice,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
+import { isDefaultAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
@@ -40,10 +41,55 @@ import type {
   ChatMetadataResult,
   ChatMetadataReadParams,
 } from "./server-methods/chat-metadata-contract.js";
+import { resolveSessionCatalogRuntime } from "./server-methods/chat-metadata-session-projection.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { projectModelFastModeCatalog } from "./session-fast-mode-presentation.js";
 import { getSessionDefaults } from "./session-utils-model.js";
 import type { GatewaySessionRow, GatewaySessionsDefaults } from "./session-utils.types.js";
+
+function projectReplacementRuntime(row: ModelChoice, runtime: string): ModelChoice {
+  if (row.agentRuntime?.id === runtime) {
+    return row;
+  }
+  const selected = row.runtimeChoices?.find((choice) => choice.agentRuntime.id === runtime);
+  if (!selected) {
+    return { ...row, available: false, unavailableReason: "unsupported-runtime" };
+  }
+  const {
+    id,
+    name,
+    provider,
+    providerName,
+    providerIcon,
+    alias,
+    family,
+    tags,
+    apiKeySupported,
+    recommended,
+    defaultModelRuntimes,
+    runtimeChoices,
+    ...base
+  } = row;
+  const previous = {
+    ...base,
+    agentRuntime: base.agentRuntime ?? { id: "openclaw", source: "implicit" as const },
+  };
+  return {
+    id,
+    name,
+    provider,
+    providerName,
+    providerIcon,
+    alias,
+    family,
+    tags,
+    apiKeySupported,
+    recommended,
+    defaultModelRuntimes,
+    ...selected,
+    runtimeChoices: runtimeChoices?.map((choice) => (choice === selected ? previous : choice)),
+  };
+}
 
 export function modelSelectionPoliciesMatch(
   previous: OpenClawConfig,
@@ -467,6 +513,25 @@ export function prepareOperatorModelPolicyPresentation(params: {
         savedModelDenied && sessionEntry?.modelSelectionLocked
           ? undefined
           : resolveAllowedModel(savedModelDenied ? saved : configuredDefault);
+      const runtime =
+        savedModelDenied && defaultModel
+          ? resolveSessionCatalogRuntime(sessionEntry, {
+              cfg,
+              provider: defaultModel.provider,
+              previousProvider: saved.provider,
+            })
+          : undefined;
+      const sessionModels = (rows: ModelChoice[]) => {
+        const visible = filterModels(rows);
+        if (!defaultModel || !runtime || isDefaultAgentRuntimeId(runtime)) {
+          return visible;
+        }
+        return visible.map((row) =>
+          row.provider === defaultModel.provider && row.id === defaultModel.model
+            ? projectReplacementRuntime(row, runtime)
+            : row,
+        );
+      };
       const modelSelectionPolicy = {
         restricted: true as const,
         defaultModel: defaultModel ? modelKey(defaultModel.provider, defaultModel.model) : null,
@@ -509,7 +574,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
             !selectedUtilityModel?.modelRef || allowedReference(selectedUtilityModel.modelRef)
               ? projectUtilitySelection(result)
               : undefined;
-          const models = filterModels(result.models);
+          const models = sessionModels(result.models);
           const decisionModels = result.decisionModels && filterModels(result.decisionModels);
           const utilityModel = result.defaultModels?.automaticUtilityModel
             ? allowedReference(result.defaultModels.automaticUtilityModel)
@@ -570,7 +635,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
         metadata(result: ChatMetadataResult): ChatMetadataResult {
           return {
             ...result,
-            ...(result.models ? { models: filterModels(result.models) } : {}),
+            ...(result.models ? { models: sessionModels(result.models) } : {}),
             modelSelectionPolicy,
           };
         },

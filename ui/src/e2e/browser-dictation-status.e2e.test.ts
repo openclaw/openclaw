@@ -437,6 +437,75 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
+  it.each(["openclaw", "codex"])(
+    "follows the permitted replacement's %s runtime for a hidden model",
+    (runtime) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const accepts = runtime === "openclaw";
+        const voice = runtimeModel("allowed", "openai", "Allowed", [], {
+          agentRuntime: { id: runtime, source: "model" },
+          input: accepts ? ["text", "audio"] : ["text"],
+          runtimeChoices: [
+            {
+              agentRuntime: { id: accepts ? "codex" : "openclaw", source: "model" },
+              available: true,
+              input: accepts ? ["text"] : ["text", "audio"],
+            },
+          ],
+        });
+        const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+          ...recordingScenario,
+          agentModel: "openai/allowed",
+          models: [voice],
+          sessions: [
+            {
+              key: "agent:main:main",
+              sessionId: "restricted",
+              agentRuntime: { id: runtime, source: "session" },
+            },
+          ],
+          methodResponses: {
+            "models.list": {
+              models: [voice],
+              modelSelectionPolicy: { restricted: true, defaultModel: "openai/allowed" },
+            },
+          },
+        });
+        await expect
+          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+          .toContain("Allowed");
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(accepts ? "Record audio" : "Dictation");
+        await mic.click();
+        if (accepts) {
+          const send = button(page, "Send", true);
+          await expect.poll(() => send.isEnabled()).toBe(true);
+          await send.click();
+          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+            message: "",
+            attachments: [
+              {
+                type: "native-audio",
+                mimeType: "audio/wav",
+                content: expect.stringMatching(/^UklGR/u),
+              },
+            ],
+          });
+          expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+        } else {
+          await admit();
+          await button(page, "Stop and keep text").click();
+          await gateway.waitForRequest("talk.session.close");
+          await emit("spoken words", true);
+          await close();
+          await expectDraft(textarea, "spoken words");
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        }
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      }),
+  );
   it("offers recording when only the selected alternate runtime accepts audio", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const agentRuntime = { id: "agentsapi", source: "session" } as const;

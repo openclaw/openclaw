@@ -629,55 +629,144 @@ it.each([
   },
 );
 
-it("accepts a discovered Responses recording retained only by the current session picker", async () => {
-  await withOpenClawTestState({ label: "retained-responses" }, async (state) => {
-    const cfg = enabledConfig(state, { mode: "off" });
-    const provider = "clawrouter";
-    const id = "openai/fixture";
-    const model = {
-      provider,
-      id,
-      name: "Audio",
-      api: "openai-responses" as const,
-      baseUrl: "https://router.example/v1",
-      input: ["text" as const, "audio" as const],
-      inference: { chat: true, chatEvidence: "unlikely" as const },
-    };
-    const entry = { providerOverride: provider, modelOverride: id };
-    const context = createModelsListTestContext({
-      cfg,
-      catalog: [model],
-      catalogComplete: true,
-      preparedAuthStore: modelAuthStore({
-        "clawrouter:default": { type: "api_key", provider, key: "fixture" },
-      }),
+it.each(["openclaw", "codex"])(
+  "keeps the compatible %s choice on a permitted replacement in both picker and Send",
+  async (runtime) => {
+    await withOpenClawTestState({ label: "replacement-runtime" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: "openai/allowed",
+          models: { "openai/allowed": { pickerRuntimes: [runtime] } },
+        },
+      };
+      const authority = createTestOperatorAuthority({
+        profileId: "limited-operator",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/allowed"] } }),
+      });
+      const params = attachmentParams("runtime-replacement", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const entry = {
+        providerOverride: "openai",
+        modelOverride: "hidden",
+        modelOverrideSource: "user" as const,
+        agentRuntimeOverride: runtime,
+      };
+      const context = createModelsListTestContext({ cfg, catalog: [] });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const choice = (id: string) => ({
+        agentRuntime: { id, source: "model" as const },
+        available: true,
+        ...(id === "openclaw" ? { input: ["text" as const, "audio" as const] } : {}),
+      });
+      const parent = runtime === "openclaw" ? "codex" : "openclaw";
+      const row = {
+        provider: "openai",
+        id: "allowed",
+        name: "Allowed",
+        ...choice(parent),
+        runtimeChoices: [choice(runtime)],
+      };
+      context.readPreparedModelsList = async () => ({ models: [row] });
+      const readScope = {
+        agentId: "main",
+        sessionKey: params.sessionKey,
+        sessionEntry: entry,
+        turnModel: { provider: "openai", model: "hidden" },
+      };
+      const read = await prepareSessionModelsList({
+        context,
+        client: null,
+        authority,
+        request: {
+          agentId: "main",
+          params: { view: "configured", sessionKey: params.sessionKey },
+          includeManualSelection: true,
+          readScope,
+        },
+        publicationScope: readScope,
+        assertCurrent: () => {},
+      });
+      const replacement = read(cfg).catalog.models[0];
+      expect(replacement?.agentRuntime?.id).toBe(runtime);
+      expect(replacement?.input?.includes("audio") ?? false).toBe(runtime === "openclaw");
+      expect(replacement?.runtimeChoices?.[0]?.agentRuntime.id).toBe(parent);
+      expect(row.agentRuntime.id).toBe(parent);
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: readScope.turnModel },
+        admission: { operatorAuthority: authority },
+        abortCleanup: () => {},
+        context,
+      });
+      expect(result.ok).toBe(runtime === "openclaw");
     });
-    const params = attachmentParams("retained-responses", "clip.wav", wav);
-    assert(params.attachments[0]);
-    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-    const request = {
-      source: { kind: "gateway" as const, context },
-      agentId: "main",
-      params: { view: "configured" as const },
-      readScope: { agentId: "main", sessionKey: params.sessionKey, sessionEntry: entry },
-    };
-    const ordinary = await buildModelsListResult(request);
-    expect(ordinary.models.some((row) => row.id === id)).toBe(false);
-    const picker = await buildModelsListResult({ ...request, includeManualSelection: true });
-    expect(picker.models.find((row) => row.id === id)?.input).toContain("audio");
-    const { result } = await prepareAttachmentFixture({
-      params,
-      session: { cfg, entry, resolvedSessionModel: { provider, model: id } },
-      abortCleanup: () => {},
-      context: {
-        ...context,
-        logGateway: createSubsystemLogger("test/native-audio"),
-      },
+  },
+);
+
+it.each([false, true])(
+  "accepts a discovered Responses recording retained only by the current session picker (inherited: %s)",
+  async (inherited) => {
+    await withOpenClawTestState({ label: "retained-responses" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      const provider = "clawrouter";
+      const id = "openai/fixture";
+      const model = {
+        provider,
+        id,
+        name: "Audio",
+        api: "openai-responses" as const,
+        baseUrl: "https://router.example/v1",
+        input: ["text" as const, "audio" as const],
+        inference: { chat: true, chatEvidence: "unlikely" as const },
+      };
+      const entry = inherited
+        ? { parentSessionKey: "agent:main:parent" }
+        : { providerOverride: provider, modelOverride: id };
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: [model],
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "clawrouter:default": { type: "api_key", provider, key: "fixture" },
+        }),
+      });
+      const params = attachmentParams("retained-responses", "clip.wav", wav);
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const request = {
+        source: { kind: "gateway" as const, context },
+        agentId: "main",
+        params: { view: "configured" as const },
+        readScope: {
+          agentId: "main",
+          sessionKey: params.sessionKey,
+          sessionEntry: entry,
+          ...(inherited ? { turnModel: { provider, model: id } } : {}),
+        },
+      };
+      const ordinary = await buildModelsListResult(request);
+      expect(ordinary.models.some((row) => row.id === id)).toBe(false);
+      const picker = await buildModelsListResult({ ...request, includeManualSelection: true });
+      expect(picker.models.find((row) => row.id === id)?.input).toContain("audio");
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: { provider, model: id } },
+        abortCleanup: () => {},
+        context: {
+          ...context,
+          logGateway: createSubsystemLogger("test/native-audio"),
+        },
+      });
+      assert(result.ok);
+      expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
     });
-    assert(result.ok);
-    expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
-  });
-});
+  },
+);
 
 it.each([true, false])(
   "uses the discovered Responses endpoint when refreshed audio support is %s",

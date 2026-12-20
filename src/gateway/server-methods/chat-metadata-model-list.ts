@@ -25,7 +25,7 @@ type SharedModelsListRequest = Omit<
 > & {
   readScope?: Pick<
     NonNullable<PreparedModelsListRequest["readScope"]>,
-    "agentId" | "sessionKey" | "sessionEntry"
+    "agentId" | "sessionKey" | "sessionEntry" | "turnModel"
   >;
 };
 type PreparedModels = Awaited<ReturnType<typeof prepareModelsListResult>>;
@@ -130,6 +130,7 @@ export function createChatMetadataModelList(params: {
       { ...request.params, sessionKey: Boolean(request.params.sessionKey) },
       request.includeManualSelection,
       request.readScope?.sessionEntry,
+      request.readScope?.turnModel,
     ]);
     const existing = projections.get(key);
     if (existing) {
@@ -191,6 +192,7 @@ export function createChatMetadataModelList(params: {
             readScope: {
               agentId: request.agentId,
               sessionKey: readScope.sessionKey,
+              turnModel: readScope.turnModel,
               sessionEntry: entry && {
                 modelOverride: entry.modelOverride,
                 modelOverrideSource: entry.modelOverrideSource,
