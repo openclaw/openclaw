@@ -134,7 +134,6 @@ suite.define(() => {
           // Request history survives reconnect; it cannot prove the new windows are admitted.
           await gateway.waitForRequest("sessions.list", { match: { spawnedBy: mainKey } });
           await gateway.waitForRequest("sessions.list", { match: { spawnedBy: key } });
-          expect(await admittedChildren()).toEqual([false, false]);
           await Promise.all(
             [mainKey, key].map((spawnedBy, index) =>
               gateway.waitForRequest("sessions.list", {
@@ -143,6 +142,7 @@ suite.define(() => {
               }),
             ),
           );
+          expect(await admittedChildren()).toEqual([false, false]);
           await gateway.resolveDeferred("sessions.list", undefined, {
             match: { spawnedBy: mainKey },
           });
