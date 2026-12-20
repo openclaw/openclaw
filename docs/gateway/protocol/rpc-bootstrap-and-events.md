@@ -22,6 +22,13 @@ Calling with `{}` preserves the acknowledgment-only response
 List parameters select the snapshot; they do not filter the connection's session
 event subscription.
 
+When `hello-ok.features.capabilities` includes `session-list-exclude-subagent-keys`,
+send `excludeSubagentKeys: true` on `sessions.list` to skip worker keys before
+pagination while keeping ordinary spawned chats. Use `excludeCronKeys: true` to
+skip scheduled session keys while keeping named chats created by scheduled jobs.
+`excludeCron: true` also excludes those chats. Omit both key filters when the
+capability is absent. Keep the same filters for every page in a window.
+
 `sessions.subscribe` also accepts `includeMessageBodies: true` to retain complete
 roster `session.message` bodies on that connection, or `false` to release that
 preference. Omitting the option preserves the current preference. This option
@@ -342,6 +349,7 @@ or protocol-version change.
   agent text separately from cumulative chat text should not advertise it. The
   Gateway-connected TUI renders assistant text from `chat` and advertises this
   capability.
+- `agent.identity.changed`: `{ agentId }`, `operator.read`.
 - `session.message`, `session.operation`, `session.tool`: transcript, in-flight
   session operation, and event-stream updates for a subscribed session.
   `session.tool` carries the tool event's run identity, session address, sequence,
@@ -353,6 +361,7 @@ or protocol-version change.
   mirrors from `details`, keeping the existing bounded display content and
   other details. Stored transcripts and internal tool-result callbacks keep the full
   output; recipient subscription and native delivery rules are unchanged.
+- `sessions.processes.changed`: `{ sessionKey, agentId? }`, `operator.sessions.read`.
 - `session.narration`: bounded assistant-text snapshots for subscriptions with
   narration intent, paced and settled as described above.
 - `session.approval`: sanitized pending and terminal approval truth for an
@@ -542,12 +551,16 @@ or protocol-version change.
   and defer hidden views until they become visible. When the event is absent
   from the catalog, retain the older `cron`-event refresh behavior. The notice
   uses the ordinary per-connection sequence and slow-client gap recovery.
+- `worktrees.branches.changed`: `{ repoRoot }`, `operator.write`, caller only.
+- `projects.checkoutOptions.changed`: `{ projectId, agentId? }`, `operator.sessions.read`, caller only.
 - `shutdown`: Gateway shutdown notification. A tracked update restart may include
   `updateRunId` for `operator.admin` clients that advertise `shutdown-update-run-id`.
   After reconnecting, query that ID with `update.runs.get`.
 - `node.pair.requested` / `node.pair.resolved`: node pairing lifecycle.
 - `node.invoke.request`: node invoke request broadcast.
+- `node.runnerInventory.changed`: `{ nodeId }`, `operator.read`.
 - `device.pair.requested` / `device.pair.resolved`: paired-device approval lifecycle.
+- `device.pair.changed`: `{}`, `operator.pairing`.
 - `device.pair.setup.completed`: exact setup-code handoff completion, scoped to
   `operator.pairing`.
 - `device.pair.setup.deliveryUncertain`: replay-safe setup-code retirement whose

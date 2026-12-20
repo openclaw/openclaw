@@ -99,10 +99,6 @@ export function runSessionBranchSummaryWorkerRequest(
   );
 }
 
-export function isSessionHistoryWorkerCold(lane: SessionHistoryWorkerLane = historyLane): boolean {
-  return lane.pending === 0 && !lane.native;
-}
-
 export async function prewarmSessionHistoryWorker(
   options: OpenClawAgentDatabaseOptions,
   lane: SessionHistoryWorkerLane = historyLane,

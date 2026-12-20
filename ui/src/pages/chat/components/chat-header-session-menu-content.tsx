@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createProjection, createSignal, merge, onSettled, Show } from "solid-js";
 import { serializeSidebarEntry } from "../../../app-navigation.ts";
 import { isNativeLocalGateway } from "../../../app/native-editor-locality.runtime.ts";
-import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-session-parent.ts";
+import { isSidebarSessionChild } from "../../../components/app-sidebar-session-parent.ts";
 import { BoardGrantedCapabilities } from "../../../components/board/board-widget-capabilities.solid.tsx";
 import { boardWidgetMenuEntries } from "../../../components/board/board-widget-menu.tsx";
 import { activateMenuShortcut } from "../../../components/menu-shortcut-activation.ts";
@@ -28,10 +28,7 @@ import {
   canDeleteSessionRows,
   isNativeCatalogAdoptionSessionKey,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
-  parseAgentSessionKey,
   resolveUiConfiguredMainKey,
-  resolveUiConversationIdentity,
 } from "../../../lib/sessions/session-key.ts";
 import {
   canCopySessionMarkdown,
@@ -89,18 +86,11 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const snapshot = owner.context.gateway.snapshot;
     const agentsList = owner.context.agents.state.agentsList;
     const mainKey = resolveUiConfiguredMainKey({ agentsList, hello: snapshot.hello });
-    const mainSessionKey = resolveUiConversationIdentity(
-      { agentsList, hello: snapshot.hello },
-      "main",
-      parseAgentSessionKey(row.key)?.agentId ?? row.agentId,
-    ).sessionKey;
     const pinnable = isPinnableUiSessionRow(row);
     const presentation = {
       label: menu.session.label,
       placementAction: sessionMenuPlacementAction(row, agentsList),
-      isChild:
-        !isSubagentSessionKey(row.key) &&
-        Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey]))),
+      isChild: isSidebarSessionChild(row, owner.context),
       archiving: owner.context.sessions.archiveVisibility(row.key) === "pending",
       pinned: owner.context.navigation.snapshot.sidebarEntries.includes(
         serializeSidebarEntry({ type: "session", key: row.key }),

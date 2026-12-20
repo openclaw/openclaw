@@ -59,6 +59,12 @@ beforeEach(() => {
 });
 
 it.each([
+  ["usage.cost", { range: "14d" }, "invalid range"],
+  ["usage.cost", { range: 14 }, "invalid range"],
+  ["usage.cost", { range: "" }, "invalid range"],
+  ["usage.cost", { range: null }, "invalid range"],
+  ["usage.cost", { range: "14d", days: 14 }, "invalid range"],
+  ["usage.cost", { range: "14d", ...dates }, "invalid range"],
   ["usage.cost", { startDate: "2026-02-30" }, "invalid startDate"],
   ["usage.cost", { endDate: "2026-2-5" }, "invalid endDate"],
   ["usage.cost", { startDate: 0 }, "startDate"],
@@ -79,6 +85,13 @@ it.each([
   expect(loadCost).not.toHaveBeenCalled();
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
+
+it.each([undefined, "7d", "30d", "90d", "1y", "all"])(
+  "usage.cost accepts range %j",
+  async (range) => {
+    expectUsage(await request(range === undefined ? {} : { range }), { totals: usageTotals(1, 0) });
+  },
+);
 
 it("falls back to the offset when Gateway ICU does not recognize the browser timezone", async () => {
   const params = { mode: "specific", timeZone: "Newer/BrowserZone", utcOffset: "UTC+1" };

@@ -151,7 +151,14 @@ it("keeps native page cleanup outside archive admission", async () => {
   const run = () =>
     pageReclamation.withSqliteSessionPageReclamation(
       options,
-      async (reclaim, _assertCurrent, _databaseOptions, archives) => {
+      async (reclaim, _assertCurrent, prepared, archives) => {
+        const completed = await reclaimSqliteFreePages(prepared, undefined, {
+          reclaimPages: reclaim,
+          maxElapsedMs: 0,
+          maxPages: 1,
+        });
+        expect(completed).toBe(false);
+        expect(nativeReclaim).not.toHaveBeenCalled();
         expect(await reclaim(1)).toMatchObject({ checkpointCompleted: true });
         pageComplete.resolve();
         return archives.withWriter(async () => {
@@ -447,7 +454,7 @@ it.each(["reader", "writer"] as const)(
       expect(peer.isTransaction).toBe(true);
       expect(freePages(database)).toBe(before);
       if (peerKind === "reader") {
-        expect(blocked).toMatchObject({ checkpointCalls: 2, checkpointIncomplete: 1 });
+        expect(blocked).toMatchObject({ checkpointCalls: 2, checkpointIncomplete: 2 });
       } else {
         expect(database.db.isTransaction).toBe(false);
       }

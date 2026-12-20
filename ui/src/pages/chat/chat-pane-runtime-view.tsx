@@ -354,7 +354,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.questionPromptState,
         state && chatGoalOperations(state),
         runtime.activeSessionResources,
-        runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
       const retry = createMemo(() =>

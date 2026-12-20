@@ -68,6 +68,66 @@ const advanced = (root: Element) =>
   );
 const title = ".workboard-sessions-scope__filters input";
 
+it("keeps the directory with a new Sessions draft until cancelled, even before board metadata arrives", async () => {
+  const { page } = await mountSessionsBoardPage();
+  page.navigate("pending");
+  await settle();
+  const release = vi.fn();
+  const refresh = vi.fn(async () => undefined);
+  const observe = vi
+    .mocked(page.fixture.host.sessions.observe)
+    .mockImplementation((_query, listener) => {
+      listener({ result: null, loading: false, error: "Session list unavailable" });
+      return { refresh, dispose: release };
+    });
+  requireButton(page.container, "New board").click();
+  await settle();
+  const form = boardForm(page.container);
+  expect(inputField(form, 'input[name="board-kind"][value="cards"]').checked).toBe(true);
+  expect(observe).not.toHaveBeenCalled();
+  inputField(form, 'input[name="board-kind"][value="sessions"]').click();
+  await settle();
+  advanced(form).open = true;
+  mode(form, "Only selected sessions").click();
+  await settle();
+  const choices = expectDefined(picker(form, "Add session").closest("fieldset"), "session choices");
+  expect(choices.querySelector('[role="alert"]')?.textContent).toBe("Session list unavailable");
+  enter(form, ".workboard-board-draft__name input", "Retry work");
+  requireButton(choices, "Retry").click();
+  await settle();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(observe).toHaveBeenCalledOnce();
+  const publish = expectDefined(observe.mock.calls[0]?.[1], "draft window listener");
+  publish({
+    result: {
+      sessions: [{ key: retry, kind: "direct", updatedAt: 1, derivedTitle: "Fix retries" }],
+    },
+    loading: false,
+    error: null,
+  });
+  await settle();
+  expect(choices.querySelector('[role="alert"]')).toBeNull();
+  expect(boardForm(page.container)).toBe(form);
+  expect(inputField(form, ".workboard-board-draft__name input").value).toBe("Retry work");
+  choose(form, "Add session", "Fix retries");
+  await settle();
+  page.fixture.connection.connected = false;
+  page.fixture.notify();
+  await settle();
+  requireButton(form, "Remove Fix retries");
+  expect(release).not.toHaveBeenCalled();
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await settle();
+  expect(observe).toHaveBeenCalledOnce();
+  publish({ result: null, loading: false, error: null });
+  await settle();
+  requireButton(form, `Remove ${retry}`);
+  requireButton(form, "Cancel").click();
+  await settle();
+  expect(release).toHaveBeenCalledOnce();
+});
+
 it("creates a board with the filters chosen under Advanced", async () => {
   const { page } = await mountScope();
   requireButton(page.container, "New board").click();

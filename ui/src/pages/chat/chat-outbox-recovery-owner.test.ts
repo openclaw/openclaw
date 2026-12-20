@@ -10,6 +10,7 @@ import {
   readStoredOutboxStore,
   storageTargetForComposer,
   storageTargetForGateway,
+  type StoredComposerRecovery,
 } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
@@ -61,14 +62,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mountRecovery(kind: "draft" | "queue" = "draft") {
+async function mountRecovery(
+  kind: "draft" | "queue" = "draft",
+  sessionKey = "agent:main:main",
+  recovery?: StoredComposerRecovery,
+) {
   const request = vi.fn(async () => ({}));
   const host: Parameters<typeof PaneOutboxRecovery>[0]["state"] & ChatComposerPersistenceState = {
     settings: { gatewayUrl: "ws://recovery-owner.test" },
     connected: true,
     client: createTestGatewayClient(request),
     agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender" },
-    sessionKey: "agent:main:main",
+    sessionKey,
     currentSessionId: "current-session",
     connectionEpoch: 1,
     chatMessage: "",
@@ -76,33 +81,39 @@ async function mountRecovery(kind: "draft" | "queue" = "draft") {
     chatQueue: [],
     chatMessages: [],
   };
-  const preview = kind === "draft" ? "Saved input for explicit review" : "Saved queued input";
-  const target = storageTargetForGateway(host.settings.gatewayUrl);
+  const preview =
+    recovery?.session.queue?.[0]?.text ??
+    (kind === "draft" ? "Saved input for explicit review" : "Saved queued input");
+  const target = recovery
+    ? storageTargetForComposer(host)
+    : storageTargetForGateway(host.settings.gatewayUrl);
   sessionStorage.setItem(
-    kind === "draft" ? target.previousKey : target.key,
+    !recovery && kind === "draft" ? target.previousKey : target.key,
     JSON.stringify({
-      version: kind === "draft" ? 2 : 4,
+      version: !recovery && kind === "draft" ? 2 : 4,
       gatewayOwner: host.settings.gatewayUrl,
-      recovery: {},
-      sessions: {
-        [kind === "draft" ? "global\u0000agent:main" : "agent:main:main\u0000agent:main"]: {
-          ...(kind === "draft"
-            ? { draft: preview }
-            : {
-                queue: [
-                  {
-                    id: "queued-input",
-                    text: preview,
-                    createdAt: 1,
-                    sendRunId: "pending-delivery",
-                    sessionId: host.currentSessionId,
-                  },
-                ],
-              }),
-          draftRevision: 1,
-          updatedAt: 1,
-        },
-      },
+      recovery: recovery ? { fixture: recovery } : {},
+      sessions: recovery
+        ? {}
+        : {
+            [kind === "draft" ? "global\u0000agent:main" : "agent:main:main\u0000agent:main"]: {
+              ...(kind === "draft"
+                ? { draft: preview }
+                : {
+                    queue: [
+                      {
+                        id: "queued-input",
+                        text: preview,
+                        createdAt: 1,
+                        sendRunId: "pending-delivery",
+                        sessionId: host.currentSessionId,
+                      },
+                    ],
+                  }),
+              draftRevision: 1,
+              updatedAt: 1,
+            },
+          },
     }),
   );
   const restored = vi.fn();
@@ -349,3 +360,105 @@ it.each(["restore", "discard"] as const)(
     expect(fixture.request).not.toHaveBeenCalled();
   },
 );
+
+it("uses the original bare address for rendered recovery draft reads and commits", async () => {
+  const sessionKey = "MAIN:THREAD:$Ab";
+  const storedKey = `${sessionKey}\u0000agent:main`;
+  recoveryIo.confirm.mockResolvedValue(true);
+  const { host, button, restored } = await mountRecovery("draft", sessionKey);
+  button("restore").click();
+  await waitForSolid(() => expect(restored).toHaveBeenCalledOnce());
+  expect(recoveryIo.readDraft.mock.calls.map(([scope]) => scope.scopeKey)).toEqual([
+    `chat:v3:${storedKey}`,
+    `chat:v3:${storedKey}`,
+  ]);
+  const stored = readStoredOutboxStore(sessionStorage, storageTargetForComposer(host));
+  expect(stored.sessions[storedKey]?.draft).toBe("Saved input for explicit review");
+  expect(stored.sessions["main:thread:$Ab\u0000agent:main"]).toBeUndefined();
+  expect(readChatOutboxRecovery(host).entries).toEqual([]);
+});
+
+it("blocks rendered bare-address recovery on its original durable draft", async () => {
+  const sessionKey = "MAIN:THREAD:$Ab";
+  const storedKey = `${sessionKey}\u0000agent:main`;
+  const durableKey = `chat:v3:${storedKey}`;
+  recoveryIo.confirm.mockResolvedValue(true);
+  recoveryIo.readDraft.mockImplementation(async (scope) =>
+    scope.scopeKey === durableKey
+      ? {
+          status: "found",
+          draft: {
+            text: "Existing durable draft",
+            revision: 1,
+            writeId: "occupied-original",
+            attachments: [],
+          },
+        }
+      : { status: "not-found", revision: 0 },
+  );
+  const { host, button, restored, element } = await mountRecovery("draft", sessionKey);
+  const before = readChatOutboxRecovery(host);
+  button("restore").click();
+  await waitForSolid(() =>
+    expect(element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+      t("chat.outboxRecoveryConflict"),
+    ),
+  );
+  expect(recoveryIo.readDraft).toHaveBeenCalledWith(
+    expect.objectContaining({ scopeKey: durableKey }),
+  );
+  expect(recoveryIo.confirm).not.toHaveBeenCalled();
+  expect(restored).not.toHaveBeenCalled();
+  expect(readChatOutboxRecovery(host)).toEqual(before);
+  expect(
+    readStoredOutboxStore(sessionStorage, storageTargetForComposer(host)).sessions[storedKey],
+  ).toBeUndefined();
+});
+
+it.each([
+  {
+    label: "requires its original destination",
+    known: true,
+    message:
+      "This saved action belongs to another session or agent. Open its original destination to restore it. Your saved copy is unchanged.",
+  },
+  {
+    label: "has an unverifiable destination",
+    known: false,
+    message:
+      "This saved action’s original destination cannot be verified. Review its contents and recreate it in the intended session. Your saved copy is unchanged.",
+  },
+])("explains that a saved action $label", async ({ known, message }) => {
+  recoveryIo.confirm.mockResolvedValue(true);
+  const source = "agent:main:original";
+  const fixture = await mountRecovery("queue", "agent:main:review", {
+    sourceVersion: 4,
+    sourceScopeKey: known ? `${source}\u0000agent:main` : "unverifiable",
+    session: {
+      updatedAt: 1,
+      queue: [
+        {
+          id: "restricted",
+          text: "Retained saved action",
+          createdAt: 1,
+          agentId: "main",
+          ...(known ? { sessionKey: source } : {}),
+          localCommandName: "compact",
+        },
+      ],
+    },
+  });
+  const before = readChatOutboxRecovery(fixture.host);
+  fixture.button("restore").click();
+  await waitForSolid(() =>
+    expect(fixture.element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+      message,
+    ),
+  );
+  expect(readChatOutboxRecovery(fixture.host)).toEqual(before);
+  expect(
+    readStoredOutboxStore(sessionStorage, storageTargetForComposer(fixture.host)).sessions,
+  ).toEqual({});
+  expect(fixture.request).not.toHaveBeenCalled();
+  expect(fixture.restored).not.toHaveBeenCalled();
+});

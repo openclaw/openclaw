@@ -10,7 +10,10 @@ import {
   type SessionLifecyclePatchEffects,
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
-import { withSessionControlRead } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  runSessionReadWithCapacityWait,
+  withSessionControlRead,
+} from "../config/sessions/session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -53,6 +56,8 @@ type GatewaySessionLifecycleEventParams = {
   };
 };
 
+const TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS = 30_000;
+
 export async function persistGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
 ): Promise<void> {
@@ -81,19 +86,23 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     : undefined;
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
   const config = getRuntimeConfig();
-  const loadEntry = () =>
+  const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,
       key: params.sessionKey,
       excludeInternalEffects: true,
       ...(params.agentId ? { agentId: params.agentId } : {}),
     });
+  const read =
+    phase === "end" && params.event.data?.aborted === true
+      ? () => withSessionControlRead(load)
+      : load;
   const prepared = measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.read",
     () =>
-      phase === "end" && params.event.data?.aborted === true
-        ? withSessionControlRead(loadEntry)
-        : loadEntry(),
+      phase === "start"
+        ? load()
+        : runSessionReadWithCapacityWait(read, TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
   void prepared.catch(() => undefined);

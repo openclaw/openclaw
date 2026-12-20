@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { Message } from "@openclaw/llm-core";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -175,9 +174,7 @@ for (let sample = 0; sample < samples; sample++) {
     let allocatedBytes: number | undefined;
     if (values.mode === "allocation") {
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-        node.selfSize + node.children.reduce((value, child) => value + sum(child), 0);
-      allocatedBytes = sum(profile.head);
+      allocatedBytes = sumSampledHeapBytes(profile.head);
       inspector.disconnect();
     }
     assert.equal(total, expectedTokens * iterations);

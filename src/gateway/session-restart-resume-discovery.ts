@@ -9,6 +9,7 @@ import {
   completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
+  hasCompletedPendingFinalDeliveryForRun,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -36,13 +37,18 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
-export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+export type PreparedRestartSession = {
+  ready: Deferred;
+  requested: boolean;
+  predecessors?: ReadonlySet<PreparedRestartSession>;
+};
 
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
+  queuedInputDiscoveryComplete: boolean;
   outOfScope: Set<string>;
   sessions: Map<string, PreparedRestartSession>;
 };
@@ -88,9 +94,11 @@ async function prepareRestartStore(
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
   let orphaned: PreparedRestartStore["orphaned"] = [];
+  let queuedInputDiscoveryComplete = false;
   try {
     orphaned = await listOrphanedSessionPendingInputTargets(target);
     signal.throwIfAborted();
+    queuedInputDiscoveryComplete = true;
   } catch (error) {
     signal.throwIfAborted();
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
@@ -162,10 +170,11 @@ async function prepareRestartStore(
     target,
     ...selected,
     orphaned,
+    queuedInputDiscoveryComplete,
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        { ready: createDeferredCore(), requested: createDeferredCore() },
+        { ready: createDeferredCore(), requested: false },
       ]),
     ),
     windows:
@@ -236,6 +245,14 @@ export function resolveStartupRestartMarker(
     restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lastRunId)
   ) {
     return { orphanedRun, marker: undefined, reason: "marker-run-completed" };
+  }
+  if (
+    sameRunAsSnapshot &&
+    !parked &&
+    !skip &&
+    hasCompletedPendingFinalDeliveryForRun(selected, savedMarker?.sourceRunId ?? orphanedRun)
+  ) {
+    return { orphanedRun, marker: undefined, reason: "reply-completed" };
   }
   const inCrashWindow = windows?.some(
     (window) =>

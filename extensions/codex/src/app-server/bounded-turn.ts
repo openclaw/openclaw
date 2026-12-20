@@ -16,7 +16,11 @@ import type { CodexAppServerAuthRequirement, CodexAppServerPreparedAuth } from "
 import { assertCodexPrivateHookIsolation } from "./bounded-hook-policy.js";
 import { isCodexOutputSchemaUnsupported } from "./bounded-turn-output-schema.js";
 import type { CodexAppServerClient } from "./client.js";
-import { resolveCodexAppServerRuntimeOptions, type CodexPluginConfig } from "./config.js";
+import {
+  resolveCodexAppServerRuntimeOptions,
+  type CodexAppServerStartOptions,
+  type CodexPluginConfig,
+} from "./config.js";
 import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import type { CodexUsageProjection } from "./event-projector-usage.js";
@@ -122,6 +126,7 @@ type CodexBoundedTurnParams = {
   options: CodexBoundedTurnOptions;
   taskLabel: string;
   launchReason?: string;
+  launchAdmission?: CodexAppServerStartOptions["boundedTurnAdmission"];
   privateClientScope?: readonly (string | undefined)[];
   developerInstructions: string;
   input: CodexUserInput[];
@@ -237,7 +242,8 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   const clientOptions = {
     startOptions: {
       ...startOptions,
-      launchReason: params.launchReason ?? params.taskLabel,
+      launchReason: params.launchReason ?? params.taskLabel.replaceAll(" ", "-"),
+      boundedTurnAdmission: params.launchAdmission ?? "unspecified",
     },
     ...authSelection,
     authRequirement: params.authRequirement,

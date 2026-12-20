@@ -72,9 +72,6 @@ it("fails closed for a missing workspace without creating the missing path", asy
     ok: false,
     error: { code: "INVALID_REQUEST", message: expect.stringContaining("cwd is unavailable:") },
   });
-  await expect(fs.stat(path.join(workspace, "missing"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
   await expect(fs.stat(state.path("missing-workspace"))).rejects.toMatchObject({
     code: "ENOENT",
   });

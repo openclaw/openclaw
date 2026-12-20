@@ -1,5 +1,6 @@
 import { createMemo } from "solid-js";
 import type { DirectDictationControl } from "../composer-direct-dictation.ts";
+import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import {
   ComposerDictationSendAction,
   renderComposerVoiceButtonSolid as ComposerVoiceButton,
@@ -8,6 +9,7 @@ import {
 
 export function DirectDictationView(props: {
   control: DirectDictationControl;
+  recordingControls?: ChatAttachmentControlsProps;
   ownerKey: string;
   inputDeviceId?: string;
   idleLabel?: string;
@@ -23,6 +25,7 @@ export function DirectDictationView(props: {
       <ComposerVoiceButton
         {...presentation().voice}
         idleLabel={props.idleLabel}
+        recordingControls={props.recordingControls}
         microphonePicker={microphonePicker}
       />
       <ComposerDictationSendAction

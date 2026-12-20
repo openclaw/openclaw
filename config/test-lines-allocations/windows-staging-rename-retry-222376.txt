@@ -1,2 +1,0 @@
-125
-# Windows staging rename retry (#222376): preparePackage regression proving the staged npm-prefix rename retries a transient win32 EPERM (real npm install, platform flip, single injected failure), plus filesystem-helper regressions proving retries stop at the update deadline and succeed when the lock clears before it.

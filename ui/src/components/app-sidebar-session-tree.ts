@@ -73,10 +73,23 @@ function summarizeChildren(
   };
 }
 
+export function isIndependentSessionRoot(
+  row: GatewaySessionRow | undefined,
+  grouping: SidebarSessionsGrouping,
+  previewRoot?: (row: GatewaySessionRow) => boolean,
+) {
+  return (
+    row &&
+    ((grouping === "category" && row.category?.trim() && !isSubagentSessionKey(row.key)) ||
+      ((grouping === "category" || grouping === "none") && previewRoot?.(row)))
+  );
+}
+
 export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
   previewRoot?: (row: GatewaySessionRow) => boolean;
+  pendingLineage?: ReadonlySet<string>;
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
   childKeysByParent?: ReadonlyMap<string, readonly string[]>;
@@ -98,11 +111,6 @@ export function projectSessionTree(params: {
   } = params;
   let childKeysByParent = params.childKeysByParent;
 
-  const isIndependentRoot = (row: GatewaySessionRow | undefined) =>
-    row &&
-    ((grouping === "category" && row.category?.trim() && !isSubagentSessionKey(row.key)) ||
-      ((grouping === "category" || grouping === "none") && params.previewRoot?.(row)));
-
   const nestedKeys = new Set<string>();
   const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
   const build = (
@@ -119,7 +127,7 @@ export function projectSessionTree(params: {
             ) ?? []
           ).filter(
             (key) =>
-              !isIndependentRoot(rowsByKey.get(key)) &&
+              !isIndependentSessionRoot(rowsByKey.get(key), grouping, params.previewRoot) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );
     const ownsAncestor = !ancestors.has(row.key);
@@ -207,24 +215,23 @@ export function projectSessionTree(params: {
   };
 
   const rootKeys = new Set(roots.filter((row) => row.archived !== true).map((row) => row.key));
-  const reattachedRoots = new Set<string>();
   const projectedRoots = roots
     .filter((row) => {
       if (isSubagentSessionKey(row.key)) {
         return false;
       }
-      if (isIndependentRoot(row)) {
+      if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {
         return true;
+      }
+      if (params.pendingLineage?.has(row.key)) {
+        return false;
       }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
         return false;
       }
-      if (row.category?.trim() || (parentKey && isSubagentSessionKey(parentKey))) {
-        reattachedRoots.add(row.key);
-      }
       return true;
     })
     .map((row) => build(row, false, new Set()));
-  return projectedRoots.filter((row) => !reattachedRoots.has(row.key) || !nestedKeys.has(row.key));
+  return projectedRoots.filter((row) => !nestedKeys.has(row.key));
 }

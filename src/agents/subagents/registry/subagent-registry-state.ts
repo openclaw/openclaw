@@ -51,7 +51,10 @@ import {
 } from "./subagent-registry-read-snapshot.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
+import {
+  readAllSubagentRunsInWorker,
+  type SubagentRegistryPayloadMode,
+} from "./subagent-registry.store.read.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
@@ -292,9 +295,10 @@ export function clearSubagentRunsReadCacheForTest(): void {
 
 export function consumeFreshSubagentRegistryRows<T>(
   context: OpenClawStateWorkerContext,
+  mode: SubagentRegistryPayloadMode,
   consume: (runs: ReadonlyMap<string, SubagentRunRecord>) => T,
 ): Promise<T> {
-  return consumeFreshSubagentRuns(persistedSubagentRunsReadCache, context, consume);
+  return consumeFreshSubagentRuns(persistedSubagentRunsReadCache, context, mode, consume);
 }
 
 export async function prepareSubagentRegistrationRows(
@@ -304,13 +308,7 @@ export async function prepareSubagentRegistrationRows(
 ): Promise<() => ReadonlyMap<string, SubagentRunRecord>> {
   const snapshot = await prepareSubagentRunsCache(
     persistedSubagentRunsReadCache,
-    async (source) => {
-      const rows = await readAllSubagentRunsInWorker(source);
-      for (const [runId, entry] of rows) {
-        rows.set(runId, compactSubagentRunForMemory(entry));
-      }
-      return rows;
-    },
+    (source) => readAllSubagentRunsInWorker(source, "resident"),
     context,
   );
   const runIds = new Set(selectedRunIds);

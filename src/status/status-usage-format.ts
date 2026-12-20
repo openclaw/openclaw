@@ -35,8 +35,14 @@ export const formatCacheHitValue = (
   input?: number | null,
   cacheRead?: number | null,
   cacheWrite?: number | null,
+  cacheUnmeasuredInput?: number,
 ) => {
-  const stats = resolvePromptCacheStats({ inputTokens: input, cacheRead, cacheWrite });
+  const stats = resolvePromptCacheStats({
+    inputTokens: input,
+    cacheRead,
+    cacheWrite,
+    cacheUnmeasuredInput,
+  });
   if (!stats) {
     return null;
   }
@@ -48,9 +54,8 @@ export const formatCacheHitValue = (
 const formatTranscriptUsage = (snapshot: SessionTranscriptUsageSnapshot) => {
   const input = snapshot.inputTokens ?? 0;
   const output = snapshot.outputTokens ?? 0;
-  const cacheRead = snapshot.cacheRead;
-  const cacheWrite = snapshot.cacheWrite;
-  const promptTokens = snapshot.totalTokens ?? input + (cacheRead ?? 0) + (cacheWrite ?? 0);
+  const promptTokens =
+    snapshot.totalTokens ?? input + (snapshot.cacheRead ?? 0) + (snapshot.cacheWrite ?? 0);
   const total = promptTokens + output;
   if (promptTokens === 0 && total === 0 && !snapshot.usageReport) {
     return undefined;
@@ -65,8 +70,6 @@ const formatTranscriptUsage = (snapshot: SessionTranscriptUsageSnapshot) => {
     usageReport: snapshot.usageReport,
     input,
     output,
-    cacheRead,
-    cacheWrite,
     promptTokens,
     total,
     totalTokensFresh: snapshot.totalTokensFresh === true,
@@ -117,8 +120,7 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
 
   let inputTokens = entry?.inputTokens;
   let outputTokens = entry?.outputTokens;
-  let cacheRead = entry?.cacheRead;
-  let cacheWrite = entry?.cacheWrite;
+  let cacheUsage: SessionTranscriptUsageSnapshot | undefined = entry;
   let usageReport = entry?.usageReport;
   const freshTotalTokens = resolveFreshSessionTotalTokens(entry);
   const allowTranscriptContextUsage =
@@ -169,18 +171,18 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
         if (!outputTokens) {
           outputTokens = logUsage.output;
         }
-        if (cacheRead === undefined || cacheRead <= 0) {
-          cacheRead = logUsage.cacheRead ?? cacheRead;
-        }
-        if (cacheWrite === undefined || cacheWrite <= 0) {
-          cacheWrite = logUsage.cacheWrite ?? cacheWrite;
+        // Reads, writes and measured input form one sample. A committed zero
+        // must not be replaced with a positive count from an older transcript.
+        if (entry?.cacheRead === undefined && entry?.cacheWrite === undefined) {
+          cacheUsage = args.transcriptUsage;
         }
       }
     }
   }
 
   if (usageReport?.state === "unavailable") {
-    inputTokens = outputTokens = cacheRead = cacheWrite = undefined;
+    inputTokens = outputTokens = undefined;
+    cacheUsage = undefined;
   }
 
   return {
@@ -193,8 +195,10 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     contextLookupModel,
     inputTokens,
     outputTokens,
-    cacheRead,
-    cacheWrite,
+    cacheRead: cacheUsage?.cacheRead,
+    cacheWrite: cacheUsage?.cacheWrite,
+    cacheInput: cacheUsage?.inputTokens,
+    cacheUnmeasuredInput: cacheUsage?.cacheUnmeasuredInput,
     usageReport,
     totalTokens,
     estimatedCostUsd:

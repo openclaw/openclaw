@@ -91,7 +91,7 @@ export async function cronRunsHandler(
           entryFilter: visibility
             ? (entry) =>
                 visibleIds.has(entry.jobId) &&
-                (!entry.sessionKey || visibility(entry.sessionKey, p.agentId))
+                (!entry.sessionKey || visibility(entry.sessionKey, p.agentId, entry))
             : undefined,
         };
       }
@@ -122,7 +122,7 @@ export async function cronRunsHandler(
             ? { [jobId!]: matchedJob.name }
             : undefined,
         entryFilter: visibility
-          ? (entry) => !entry.sessionKey || visibility(entry.sessionKey, matchedJob?.agentId)
+          ? (entry) => !entry.sessionKey || visibility(entry.sessionKey, matchedJob?.agentId, entry)
           : undefined,
       };
     };

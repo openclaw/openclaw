@@ -36,7 +36,7 @@ explicit invalidation, and failed-catalog handling remain unchanged.
 - `plugins.entries.codex.enabled` is `true`.
 - `plugins.entries.codex.config.codexPlugins.enabled` is `true`.
 - Codex app-server reports `0.149.0` or newer. The official plugin ships
-  `@openai/codex` `0.178.0` and may select a newer installed Codex; newer
+  `@openai/codex` `0.179.0` and may select a newer installed Codex; newer
   custom, remote, and macOS desktop-owned binaries continue with a
   compatibility warning and normal runtime validation.
 - The target Codex app-server can see the expected marketplace, plugin, and
@@ -57,7 +57,7 @@ explicit invalidation, and failed-catalog handling remain unchanged.
 
 New OpenAI models can require a newer Codex version than your OpenClaw release
 bundles. GPT-6.3 Astra needs Codex `0.177.0` or newer. For upgrades, see
-[Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
+[Newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
 With a ChatGPT/Codex login, select the **Codex** runtime for your session.
 Installing Codex alone does not fix automatic routing or grant model access.
 
@@ -626,17 +626,17 @@ For an ordinary interactive Codex turn, follow these decisions in order:
 These are separate decisions. `enabled: true` does not mean automatic approval,
 and `approval_mode: "approve"` does not enable a disabled tool. OpenClaw dynamic
 tools, ordinary MCP forms, and native shell permissions have their own flows;
-see [Native permissions and MCP elicitations](/plugins/codex-harness-runtime/permissions).
+see [Native permissions and MCP elicitations](/plugins/codex-harness/permissions).
 
 ### Which configuration owns each setting
 
-| Setting                                                                         | Owner and purpose                                                                                                                                                    |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugins.entries.codex.config.codexPlugins`                                     | OpenClaw's admission and plugin elicitation policy.                                                                                                                  |
-| `codexPlugins.allow_destructive_actions`                                        | Shared OpenClaw default for configured plugins and admitted account apps.                                                                                            |
-| `codexPlugins.plugins.<key>.allow_destructive_actions`                          | Explicit override for that configured plugin.                                                                                                                        |
-| Native `apps._default`, `apps.<appId>`, and `apps.<appId>.tools`                | Codex app defaults and per-tool settings, after configuration layers and the OpenClaw thread patch are combined.                                                     |
-| `plugins.entries.codex.config.appServer.approvalPolicy` and `approvalsReviewer` | General Codex approval posture and reviewer, distinct from app/tool policy. See [Approval and sandbox modes](/plugins/codex-harness-reference/approval-and-sandbox). |
+| Setting                                                                         | Owner and purpose                                                                                                                                          |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.entries.codex.config.codexPlugins`                                     | OpenClaw's admission and plugin elicitation policy.                                                                                                        |
+| `codexPlugins.allow_destructive_actions`                                        | Shared OpenClaw default for configured plugins and admitted account apps.                                                                                  |
+| `codexPlugins.plugins.<key>.allow_destructive_actions`                          | Explicit override for that configured plugin.                                                                                                              |
+| Native `apps._default`, `apps.<appId>`, and `apps.<appId>.tools`                | Codex app defaults and per-tool settings, after configuration layers and the OpenClaw thread patch are combined.                                           |
+| `plugins.entries.codex.config.appServer.approvalPolicy` and `approvalsReviewer` | General Codex approval posture and reviewer, distinct from app/tool policy. See [Approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox). |
 
 OpenClaw resolves the destructive-action setting as:
 
@@ -856,7 +856,7 @@ unsafe elicitation schemas and ambiguous plugin identity are still rejected.
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Codex harness reference](/plugins/codex-harness-reference)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex plugin config fields](/plugins/codex-harness/config-fields)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [Configuration reference](/gateway/config-extensions#codex-harness-plugin-config)
 - [Migrate CLI](/cli/migrate)

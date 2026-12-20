@@ -15,7 +15,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { collectPackageDistImportErrors } from "../../scripts/lib/package-dist-imports.mjs";
 import { withUpdateCommandExecutor } from "../../src/cli/update-cli/update-command-executor.js";
@@ -35,6 +35,7 @@ import {
   writePrivateUpdateHandoffChildGuard,
 } from "../helpers/private-update-handoff-store.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 vi.mock(
   "../../src/infra/update-managed-service-handoff-runtime-assets.js",
@@ -149,8 +150,8 @@ it.each(
       expect(commandFacts(runCommand(command, action!))).toMatchObject({ operationId, phase });
     }
   };
-  const { bundles } = await build({ ...config, config: false, outDir, logLevel: "silent" });
-  try {
+  const buildOptions: InlineConfig = { ...config, outDir };
+  await withFixtureBuild(buildOptions, async () => {
     const runtimeWorker = await vi.importActual<
       typeof import("../../src/infra/runtime-worker-url.js")
     >("../../src/infra/runtime-worker-url.js");
@@ -358,9 +359,5 @@ it.each(
         ["retire", "complete"],
       ]);
     }
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });
