@@ -51,7 +51,8 @@ type RunwayUploadContext = {
   fetchFn: typeof fetch;
 };
 
-const VEO_MODELS = new Set(["veo3.1", "veo3.1_fast", "veo3"]);
+const VEO_31_MODELS = new Set(["veo3.1", "veo3.1_fast"]);
+const VEO_MODELS = new Set([...VEO_31_MODELS, "veo3"]);
 const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
 const TURBO_MODEL = "gen4_turbo";
 const VIDEO_EDIT_MODEL = "aleph2";
@@ -74,19 +75,22 @@ const ALEPH_CAPABILITIES = {
     supportsAspectRatio: true,
   },
 } as const;
-const VEO_GENERATE_CAPABILITIES = {
-  ...GENERATE_CAPABILITIES,
-  maxDurationSeconds: Math.max(...VEO_31_DURATION_SECONDS),
-};
-const VEO_CAPABILITIES = {
-  generate: VEO_GENERATE_CAPABILITIES,
-  imageToVideo: {
-    ...VEO_GENERATE_CAPABILITIES,
-    enabled: true,
-    maxInputImages: 1,
-    supportedImageRoles: ["first_frame"],
-  },
-};
+function resolveVeoCapabilities(model: string) {
+  const generate = {
+    ...GENERATE_CAPABILITIES,
+    maxDurationSeconds: Math.max(...VEO_31_DURATION_SECONDS),
+    supportsAudio: VEO_31_MODELS.has(model),
+  };
+  return {
+    generate,
+    imageToVideo: {
+      ...generate,
+      enabled: true,
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    },
+  };
+}
 const GEN4_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
   imageToVideo: {
@@ -274,6 +278,7 @@ async function buildCreateBody(
     model,
     promptText: req.prompt,
     ...(imageToVideo ? { promptImage } : {}),
+    ...(VEO_31_MODELS.has(model) && typeof req.audio === "boolean" ? { audio: req.audio } : {}),
     ratio,
     duration,
   };
@@ -328,12 +333,15 @@ export default definePluginEntry({
         ...Object.fromEntries(
           Array.from(VEO_MODELS, (model) => [
             model,
-            { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
+            {
+              modes: ["generate", "imageToVideo"] as const,
+              capabilities: resolveVeoCapabilities(model),
+            },
           ]),
         ),
       },
       resolveModelCapabilities: ({ model }) =>
-        VEO_MODELS.has(model) ? VEO_CAPABILITIES : undefined,
+        VEO_MODELS.has(model) ? resolveVeoCapabilities(model) : undefined,
       capabilities: { ...GEN4_CAPABILITIES, ...ALEPH_CAPABILITIES },
       async generateVideo(req): Promise<VideoGenerationResult> {
         const fetchFn = fetch;
