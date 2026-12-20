@@ -1,4 +1,7 @@
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  extractTelegramForumFlag,
+  resolveTelegramForumThreadId,
   resolveTelegramMessageForumFlagHint,
   TELEGRAM_GENERAL_TOPIC_ID,
   type TelegramThreadSpec,
@@ -24,13 +27,51 @@ function isTelegramNonForumReplyChain(message: TelegramThreadMessage): boolean {
   );
 }
 
+export function resolveTelegramMessageWritebackTarget(message: unknown) {
+  if (!isRecord(message) || !isRecord(message.chat)) {
+    return undefined;
+  }
+  const chat = message.chat;
+  const inbox = message.direct_messages_topic;
+  if (typeof chat.id !== "string" && typeof chat.id !== "number") {
+    return undefined;
+  }
+  const chatId = String(chat.id);
+  if (isRecord(inbox) && typeof inbox.topic_id === "number") {
+    return { chatId, directMessagesTopicId: inbox.topic_id };
+  }
+  if (chat.is_direct_messages === true) {
+    return undefined;
+  }
+  const topic = message.is_topic_message === true;
+  const threadId =
+    typeof message.message_thread_id === "number" ? message.message_thread_id : undefined;
+  const messageThreadId =
+    chat.type === "supergroup"
+      ? resolveTelegramForumThreadId({
+          isForum: resolveTelegramMessageForumFlagHint({
+            chatType: chat.type,
+            isForum: extractTelegramForumFlag(chat),
+            isTopicMessage: topic,
+          }),
+          messageThreadId: threadId,
+        })
+      : topic
+        ? threadId
+        : undefined;
+  return { chatId, messageThreadId };
+}
+
 export function resolveTelegramWritebackTarget(params: {
   message: TelegramThreadMessage;
   successfulSendThread?: TelegramThreadSpec;
 }) {
   const { message, successfulSendThread: thread } = params;
+  if (thread?.id === undefined) {
+    return resolveTelegramMessageWritebackTarget(message);
+  }
   if (
-    thread?.scope === "forum" &&
+    thread.scope === "forum" &&
     thread.id === TELEGRAM_GENERAL_TOPIC_ID &&
     (message.chat?.type !== "supergroup" || isTelegramNonForumReplyChain(message))
   ) {
@@ -40,9 +81,9 @@ export function resolveTelegramWritebackTarget(params: {
   if (chatId == null) {
     return undefined;
   }
-  return thread?.scope === "direct-messages"
+  return thread.scope === "direct-messages"
     ? { chatId: String(chatId), directMessagesTopicId: thread.id }
-    : { chatId: String(chatId), messageThreadId: thread?.id };
+    : { chatId: String(chatId), messageThreadId: thread.id };
 }
 
 export function resolveTelegramProviderObservedThreadId(params: {

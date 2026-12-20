@@ -274,11 +274,18 @@ export const telegramDurableFinalPolicy = {
     if (phase === "live") {
       const target = parseTelegramTarget(to);
       const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
-      if (thread.scope === "dm") {
+      if (thread.scope === "dm" || thread.scope === "forum") {
         const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
+        const endpoint = telegramApiEndpointId(mergeTelegramAccountConfig(cfg, account).apiRoot);
+        if (thread.scope === "forum") {
+          return {
+            status: "allowed",
+            deliveryThreadOwnerId: telegramTopicOwnerId("forum", endpoint) ?? null,
+          };
+        }
         const owner = telegramTopicOwnerId(
           "dm",
-          telegramApiEndpointId(mergeTelegramAccountConfig(cfg, account).apiRoot),
+          endpoint,
           resolveTelegramAccountBotId(cfg, account, "inspect"),
         );
         if (owner) {

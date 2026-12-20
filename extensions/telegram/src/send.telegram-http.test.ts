@@ -849,6 +849,9 @@ describe("Telegram physical send acceptance over HTTP", () => {
     ["forum message", "editMessageText", "topic"],
     ["General message", "editMessageCaption", "general"],
     ["ordinary reply", "editMessageReplyMarkup", "parent"],
+    ["implicit forum reply", "sendMessage", "topic"],
+    ["implicit General reply", "sendMessage", "general"],
+    ["ordinary group reply", "sendMessage", "parent"],
   ] as const)("saves the selected destination on topic %s", async (mode, operation, selected) => {
     await withTopicStore(async (state) => {
       const to = "@fixture";
@@ -892,12 +895,25 @@ describe("Telegram physical send acceptance over HTTP", () => {
         }
         return {
           message_id: 321,
-          chat: mode === "ordinary reply" ? chat : { ...chat, is_forum: true },
-          ...(mode === "General message" ? {} : { message_thread_id: 77 }),
+          chat:
+            selected === "parent" || mode === "implicit forum reply"
+              ? chat
+              : { ...chat, is_forum: true },
+          ...(mode === "implicit forum reply" ? { is_topic_message: true } : {}),
+          ...(selected === "general" ? {} : { message_thread_id: 77 }),
         };
       };
       const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
-      if (operation === "createForumTopic") {
+      if (operation === "sendMessage") {
+        const sent = await sendMessageTelegram(to, "Builds", { ...opts, replyToMessageId: 456 });
+        expect(requests[1]?.fields).toMatchObject({
+          reply_to_message_id: 456,
+          allow_sending_without_reply: true,
+        });
+        expect(requests[1]?.fields).not.toHaveProperty("reply_parameters");
+        expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+        expect(sent.receipt?.threadId).toBe(selected === "topic" ? "77" : undefined);
+      } else if (operation === "createForumTopic") {
         expect(await createForumTopicTelegram(to, "Builds", opts)).toMatchObject({ topicId: 77 });
       } else if (operation === "editForumTopic") {
         await editForumTopicTelegram(to, 77, { ...opts, name: "Builds" });

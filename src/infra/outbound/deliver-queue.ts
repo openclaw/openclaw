@@ -309,7 +309,7 @@ async function runOutboundDeliveryWithQueue(
       `Required durable message send is unsupported for ${channel}: unknown-send reconciliation requires exactly one payload`,
     );
   }
-  let deliveryThreadOwnerId: string | undefined;
+  let deliveryThreadOwnerId: string | null | undefined;
   if (params.deferredDeliveryAdmissionPassed !== true) {
     let admission: ChannelMessageDeferredDeliveryAdmissionResult;
     try {

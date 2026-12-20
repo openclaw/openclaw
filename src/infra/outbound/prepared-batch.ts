@@ -30,7 +30,7 @@ export type PreparedOutboundBatch = {
   /** Fresh live preparation applied the original payload's binding after hooks. */
   deliveryBindingsApplied?: true;
   threadOwnerId?: string | null;
-  deliveryThreadOwnerId?: string;
+  deliveryThreadOwnerId?: string | null;
   runId?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   entries: PreparedOutboundBatchEntry[];

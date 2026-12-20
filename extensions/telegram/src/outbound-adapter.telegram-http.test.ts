@@ -36,6 +36,7 @@ import { deliverReplies } from "./bot/delivery.js";
 import { telegramPlugin } from "./channel.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
 import { sendTelegramPayloadMessages } from "./outbound-adapter.js";
+import { telegramDurableFinalPolicy } from "./prompt-context-projection.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
@@ -727,6 +728,58 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       });
       return warn;
     }
+
+    it.each([
+      ["public forum", "-1001:topic:89", null],
+      ["ordinary group", "-1001", undefined],
+      ["channel inbox", "-1001:direct-topic:89", undefined],
+    ] as const)("selects the delivery owner for a %s", (_, to, owner) => {
+      const admission = telegramDurableFinalPolicy.admitDeferredDelivery({
+        cfg: {},
+        channel: "telegram",
+        to,
+        phase: "live",
+      });
+      expect(admission).toStrictEqual({
+        status: "allowed",
+        ...(owner !== undefined && { deliveryThreadOwnerId: owner }),
+      });
+    });
+
+    it.each([
+      ["embedded", "-1001:topic:89", undefined, true],
+      ["split", "-1001", 89, true],
+      ["matching", "-1001:topic:89", "89", true],
+      ["replacement bot", "-1001:topic:89", undefined, false],
+    ] as const)(
+      "binds a queued forum send without a transcript route (%s)",
+      async (_, to, threadId, moved) => {
+        const account = actionCfg.channels!.telegram!;
+        const root = cfg.channels.telegram.apiRoot;
+        const entries = await queueForRecovery({ text: "Ready" }, { to, threadId });
+        const endpoint = createHash("sha256")
+          .update(new URL(root.replace(/\/+$/u, "") + "/").href)
+          .digest("hex")
+          .slice(0, 32);
+        expect(entries).toHaveLength(1);
+        expect(entries[0]).not.toHaveProperty("preparedBatch.threadOwnerId");
+        if (moved) {
+          account.apiRoot = root + "/other";
+        } else {
+          account.botToken = "654321:replacement";
+        }
+        const warn = await drainRecap();
+        if (moved) {
+          expect(requests).toEqual([]);
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("Bot API endpoint changed"));
+        } else {
+          expect(endpoints).toEqual(["/bot654321:replacement/sendMessage"]);
+          expectFields({ chat_id: "-1001", message_thread_id: 89, text: "Ready" });
+        }
+        expect(entries[0]).toHaveProperty("preparedBatch.deliveryThreadOwnerId", endpoint);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
 
     async function selectTopic(to = "123:topic:89", separate = false) {
       const tokenFile = path.join(mediaDir, "route.bot");
