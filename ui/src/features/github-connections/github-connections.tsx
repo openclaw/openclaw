@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
@@ -11,8 +12,11 @@ import {
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
 import { registerGitHubConnectionsEnglish } from "../../i18n/locales/en-github-connections.ts";
-import { listSelectableAgents, resolveAgentConfig } from "../../lib/agents/display.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { listSelectableAgents } from "../../lib/agents/display.ts";
+import {
+  createAgentConfigEntryLookup,
+  currentConfigObject,
+} from "../../lib/config/config-state-model.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -308,13 +312,16 @@ export function GitHubConnections() {
     return () => subscriptions.forEach((unsubscribe) => unsubscribe());
   });
 
+  // Only the admin controls need the roster. Account status updates must not
+  // rebuild the rows or rescan agent configuration for the shared count.
+  const agentList = createMemo(() => listSelectableAgents(agents.read().agentsList?.agents ?? []), {
+    lazy: true,
+  });
   const view = createMemo(() => {
     const current = gateway.read().snapshot;
     const personalState = personal.read();
     const systemState = system.read();
     const account = personalState.personal;
-    const agentList = listSelectableAgents(agents.read().agentsList?.agents ?? []);
-    const config = currentConfigObject(runtimeConfig.read().state);
     const connected = account?.state === "connected";
     const reconnectRequired =
       account?.state === "unavailable" ||
@@ -322,11 +329,6 @@ export function GitHubConnections() {
       account?.refreshState === "failed";
     return {
       account,
-      agentList,
-      sharedAgentCount: config
-        ? agentList.filter((agent) => !resolveAgentConfig(config, agent.id).entry?.tools?.github)
-            .length
-        : null,
       connected,
       reconnectRequired,
       profileId: observedProfileId,
@@ -440,14 +442,25 @@ export function GitHubConnections() {
       </div>
     ) : undefined;
   };
-  const changeSystemLabel = () => {
-    const count = view().sharedAgentCount;
-    return count === null
-      ? t("githubConnections.changeShort")
-      : count === 1
+  const changeSystemLabel = createMemo(
+    () => {
+      const config = currentConfigObject(runtimeConfig.read().state);
+      if (!config) {
+        return t("githubConnections.changeShort");
+      }
+      const entryFor = createAgentConfigEntryLookup(config);
+      let count = 0;
+      for (const agent of agentList()) {
+        if (!asOptionalRecord(entryFor(agent.id)?.tools)?.github) {
+          count++;
+        }
+      }
+      return count === 1
         ? t("githubConnections.changeSystemForOne")
         : t("githubConnections.changeSystemForMany", { count: String(count) });
-  };
+    },
+    { lazy: true },
+  );
   return (
     <openclaw-github-connections>
       <div id={PROFILE_SETTINGS_TARGET_IDS.githubConnections} class="settings-stack">
@@ -591,7 +604,7 @@ export function GitHubConnections() {
             }
           />
           <Show when={view().canAdmin}>
-            <For each={view().agentList} keyed={(agent) => agent.id}>
+            <For each={agentList()} keyed={(agent) => agent.id}>
               {(agent) => (
                 <AgentGitHubRow
                   agent={agent()}
