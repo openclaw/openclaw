@@ -247,6 +247,10 @@ Register each capability inside `register(api)` alongside your existing
     Shared browser-meeting adapters capture remote playback separately from
     native virtual-microphone injection for that purpose.
 
+    Set `bridge.outputAudioTargetMs` when a continuous stream needs shallow
+    playout. The browser relay and Voice Call compact excess digital silence
+    while preserving voiced audio and playback marks.
+
     Set `bridge.announcesResponseStart: false` when a response-based provider
     never sends `response.created`, such as Google Live. The Gateway relay then
     lets the first output or tool call after a finished response start the next
