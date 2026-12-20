@@ -794,14 +794,19 @@ async function resolveStateCleanupPreservedPaths(
   }
   const installationPaths: string[] = [];
   if (process.platform === "darwin") {
-    const selectedEnv = { ...(env ?? process.env), OPENCLAW_STATE_DIR: stateDir };
+    if (
+      isCleanupEntryInside(stateDir, resolveIdentityPathViaExistingAncestorSync(process.execPath))
+    ) {
+      installationPaths.push(process.execPath);
+    }
+    const selectedEnv = { ...(env ?? process.env), OPENCLAW_STATE_DIR: requestedStateDir };
     const { hasReleaseUpdateOwner, resolvePrefix } = await import("../update/store.js");
     if (await hasReleaseUpdateOwner(selectedEnv)) {
       installationPaths.push(resolvePrefix(selectedEnv));
     }
     const { readInstallOwner } = await import("../infra/install-owner.js");
     const { macosAppCliScripts } = await import("../daemon/macos-app-cli-scripts.js");
-    const { packageRoot, serviceBun } = macosAppCliScripts(stateDir, "default");
+    const { packageRoot, serviceBun } = macosAppCliScripts(requestedStateDir, "default");
     if ((await readInstallOwner(packageRoot))?.owner === "macos-app") {
       installationPaths.push(path.dirname(path.dirname(serviceBun)));
       const { resolveMacosAppCliBinDir } = await import("../daemon/macos-app-cli.js");
@@ -819,7 +824,9 @@ async function resolveStateCleanupPreservedPaths(
     });
     if (shell?.startsWith("#!/usr/bin/env bash\nset -euo pipefail\nexec ")) {
       const { readShellLauncherWords } = await import("../infra/update-launcher-shell.js");
-      const words = readShellLauncherWords(shell.split("\n")[2]!).map(({ value }) => value);
+      const words = readShellLauncherWords(shell.split("\n")[2]!)
+        .toReversed()
+        .map(({ value }) => value);
       const [, executable, entrypoint] = words;
       const { readPackageName } = await import("../infra/package-json.js");
       if (

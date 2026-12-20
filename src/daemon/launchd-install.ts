@@ -45,7 +45,7 @@ import {
 async function removeLaunchAgent(
   { env, stdout }: GatewayServiceManageArgs,
   kind: "gateway" | "node",
-): Promise<string[]> {
+): Promise<void> {
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
@@ -69,47 +69,47 @@ async function removeLaunchAgent(
     );
   }
 
-  try {
-    await fs.lstat(plistPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+  await removeLaunchAgentEnvironmentFiles(environmentPaths, async () => {
+    try {
+      await fs.lstat(plistPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw createLaunchAgentRemovalError(error);
+      }
+      stdout.write(`LaunchAgent not found at ${plistPath}\n`);
+      return;
+    }
+
+    const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
+    const trashDir = path.posix.join(home, ".Trash");
+    const dest = path.join(trashDir, `${label}-${Date.now()}.plist`);
+    try {
+      const { trashed } = await removeBootedOutLaunchAgentPlist(plistPath, dest);
+      stdout.write(
+        `${trashed ? formatLine("Moved LaunchAgent to Trash", dest) : formatLine("Removed LaunchAgent", plistPath)}\n`,
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        try {
+          await fs.lstat(plistPath);
+        } catch (accessError) {
+          if ((accessError as NodeJS.ErrnoException).code === "ENOENT") {
+            stdout.write(`LaunchAgent not found at ${plistPath}\n`);
+            return;
+          }
+          throw createLaunchAgentRemovalError(accessError);
+        }
+      }
       throw createLaunchAgentRemovalError(error);
     }
-    stdout.write(`LaunchAgent not found at ${plistPath}\n`);
-    return environmentPaths;
-  }
-
-  const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  const trashDir = path.posix.join(home, ".Trash");
-  const dest = path.join(trashDir, `${label}-${Date.now()}.plist`);
-  try {
-    const { trashed } = await removeBootedOutLaunchAgentPlist(plistPath, dest);
-    stdout.write(
-      `${trashed ? formatLine("Moved LaunchAgent to Trash", dest) : formatLine("Removed LaunchAgent", plistPath)}\n`,
-    );
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      try {
-        await fs.lstat(plistPath);
-      } catch (accessError) {
-        if ((accessError as NodeJS.ErrnoException).code === "ENOENT") {
-          stdout.write(`LaunchAgent not found at ${plistPath}\n`);
-          return environmentPaths;
-        }
-        throw createLaunchAgentRemovalError(accessError);
-      }
-    }
-    throw createLaunchAgentRemovalError(error);
-  }
-  return environmentPaths;
+  });
 }
 
 export async function uninstallLaunchAgent(
   args: GatewayServiceManageArgs,
   kind: "gateway" | "node" = "gateway",
 ): Promise<void> {
-  const environmentPaths = await removeLaunchAgent(args, kind);
-  await removeLaunchAgentEnvironmentFiles(environmentPaths);
+  await removeLaunchAgent(args, kind);
   await clearLaunchAgentOperatorDisable(args.env);
 }
 

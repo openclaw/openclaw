@@ -136,7 +136,7 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
   await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
 });
 
-it.each(["external", "resident", "install-cli"] as const)(
+it.each(["external", "resident", "install-cli", "app-alias"] as const)(
   "removes a %s LaunchAgent after state-only cleanup without losing its ownership evidence",
   async (installation) => {
     mockProcessPlatform("darwin");
@@ -144,6 +144,11 @@ it.each(["external", "resident", "install-cli"] as const)(
     vi.spyOn(currentService, "isCurrentProcessInsideLaunchdService").mockResolvedValue(false);
     const home = dirs.make("launchd-state-uninstall-");
     const stateDir = path.join(home, ".openclaw");
+    if (installation === "app-alias") {
+      const actualState = path.join(home, "actual-state");
+      await fs.mkdir(actualState);
+      await fs.symlink(actualState, stateDir, "junction");
+    }
     const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
     const runtime = createNonExitingRuntime();
     vi.spyOn(runtime, "log").mockImplementation(() => {});
@@ -179,6 +184,24 @@ it.each(["external", "resident", "install-cli"] as const)(
         `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(executable)} ${JSON.stringify(entrypoint)} "$@"\n`,
       );
       retainedCliFiles.push(frontend, executable);
+    } else if (installation === "app-alias") {
+      const build = path.join(stateDir, "runtime/build");
+      const packageRoot = path.join(build, "lib/node_modules/openclaw");
+      await fs.mkdir(packageRoot, { recursive: true });
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ name: "openclaw" }),
+      );
+      await fs.writeFile(
+        path.join(packageRoot, "openclaw-install-owner.json"),
+        MACOS_APP_INSTALL_OWNER_MARKER,
+      );
+      entrypoint = path.join(packageRoot, "openclaw.mjs");
+      await fs.writeFile(entrypoint, "");
+      await fs.symlink(build, path.join(stateDir, "runtime/current"), "junction");
+      const frontend = path.join(stateDir, "bin/openclaw");
+      await writeFile(frontend, macosAppCliScripts(stateDir, "default").previous[0]!, 0o755);
+      retainedCliFiles.push(frontend);
     }
     const { plistPath } = await stageLaunchAgent({
       env,
@@ -196,15 +219,30 @@ it.each(["external", "resident", "install-cli"] as const)(
       oauthInsideState: true,
       env,
     };
+    const wrapper = serviceFiles.resolveLaunchAgentEnvWrapperPath(env, "ai.openclaw.gateway");
+    const envFile = serviceFiles.resolveLaunchAgentEnvFilePath(env, "ai.openclaw.gateway");
+    const original = installation === "external" ? await fs.readFile(wrapper) : undefined;
     await expect(removeStateAndLinkedPaths(cleanup, runtime)).resolves.toBe(true);
     await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.access(plistPath)).resolves.toBeUndefined();
+    if (installation === "external") {
+      const unlink = fs.unlink;
+      using _failure = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
+        if (file === envFile) {
+          throw Object.assign(new Error("generated environment cleanup refused"), {
+            code: "EACCES",
+          });
+        }
+        return unlink(file);
+      });
+      await expect(uninstallLaunchAgent({ env, stdout: new PassThrough() })).rejects.toThrow(
+        "generated environment cleanup refused",
+      );
+      await expect(fs.access(plistPath)).resolves.toBeUndefined();
+      await expect(fs.readFile(wrapper)).resolves.toEqual(original);
+    }
     await expect(uninstallLaunchAgent({ env, stdout: new PassThrough() })).resolves.toBeUndefined();
-    for (const file of [
-      plistPath,
-      serviceFiles.resolveLaunchAgentEnvWrapperPath(env, "ai.openclaw.gateway"),
-      serviceFiles.resolveLaunchAgentEnvFilePath(env, "ai.openclaw.gateway"),
-    ]) {
+    for (const file of [plistPath, wrapper, envFile]) {
       await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
     }
     for (const file of [entrypoint, ...retainedCliFiles]) {

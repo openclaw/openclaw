@@ -156,16 +156,47 @@ export async function resolveRetainedLaunchAgentEnvironmentPaths(
   return retained;
 }
 
-export async function removeLaunchAgentEnvironmentFiles(files: readonly string[]): Promise<void> {
+export async function removeLaunchAgentEnvironmentFiles(
+  files: readonly string[],
+  removeDefinition: () => Promise<void>,
+): Promise<void> {
+  const originals = new Map<string, LaunchAgentFileSnapshot>();
   for (const file of new Set(files)) {
-    const contents = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
+    const stat = await fs.lstat(file).catch(ignoreMissingPath);
+    if (!stat?.isFile()) {
+      continue;
+    }
+    const snapshot = await readExistingLaunchAgentPlist(file);
+    const contents = snapshot?.contents.toString("utf8");
     if (
+      snapshot &&
       contents !== undefined &&
       (isGeneratedLaunchAgentEnvironmentWrapper(contents) ||
         contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`))
     ) {
-      await fs.unlink(file).catch(ignoreMissingPath);
+      originals.set(file, snapshot);
     }
+  }
+  const removed = new Set<string>();
+  try {
+    for (const file of originals.keys()) {
+      await fs.unlink(file);
+      removed.add(file);
+    }
+    await removeDefinition();
+  } catch (error) {
+    try {
+      for (const file of removed) {
+        const snapshot = originals.get(file)!;
+        await fs.writeFile(file, snapshot.contents, { flag: "wx", mode: snapshot.mode });
+      }
+    } catch (recoveryError) {
+      throw new AggregateError(
+        [error, recoveryError],
+        "The service files could not be restored after cleanup failed.",
+      );
+    }
+    throw error;
   }
   for (const directory of new Set(files.map((file) => path.dirname(file)))) {
     await fs.rmdir(directory).catch((error: unknown) => {

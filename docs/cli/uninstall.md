@@ -41,8 +41,10 @@ openclaw uninstall --dry-run
 
 On macOS, `--state` keeps the launch files and saved environment of services that
 are still installed. `--service` removes the Gateway’s generated launch files with
-the service, so you can remove state and the service in either order. To remove
-both at once, use `--service --state --yes`. Managed CLI and runtime installation
+the service, so you can remove state and the service in either order. If the
+Gateway is running, use `openclaw gateway stop` before the state-first order:
+`--state` does not stop or remove the service. To remove both at once, use
+`--service --state --yes`. Managed CLI and runtime installation
 files are kept for the [separate CLI-removal step](/install/uninstall#remove-the-cli).
 
 ## Partial state cleanup
