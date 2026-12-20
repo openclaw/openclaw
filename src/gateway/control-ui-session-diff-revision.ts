@@ -129,7 +129,9 @@ export async function readCheckoutDiffRevision(
     hash.update(JSON.stringify(workspaceGitDir));
   }
   let remaining = 10_000;
+  let hitOversized = false;
   const oversized = () => {
+    hitOversized = true;
     if (timing) {
       timing.revisionUnavailableReason = "oversized";
     }
@@ -282,13 +284,39 @@ export async function readCheckoutDiffRevision(
     }
   }
   const semanticBudget = remaining;
+  const buildBoundedSummaryRevision = (): GitReadOperations["checkout.revision"]["output"] => {
+    try {
+      hitOversized = false;
+      if (timing) {
+        timing.revisionUnavailableReason = undefined;
+      }
+      remaining = semanticBudget;
+      const headHash = createHash("sha256");
+      const indexHash = createHash("sha256");
+      observe(nodePath.join(gitDir, "HEAD"), false, headHash);
+      observe(nodePath.join(gitDir, "index"), false, indexHash);
+      return {
+        key: JSON.stringify({
+          head: headHash.digest("hex"),
+          index: indexHash.digest("hex"),
+          metadata: hash.digest("hex"),
+        }),
+        boundedFreshness: true,
+      };
+    } catch (error) {
+      return unavailableDiffRevision(timing, undefined, error);
+    }
+  };
+  let oversizedSummary = false;
   const fingerprint = (() => {
     try {
       if (
-        !summaryOnly &&
         !hasSparseCheckoutConfig &&
         (readStat(nodePath.join(gitDir, "index"))?.size ?? 0n) > 1_048_576n
       ) {
+        if (summaryOnly) {
+          oversizedSummary = true;
+        }
         return undefined;
       }
       const files = [root];
@@ -324,10 +352,17 @@ export async function readCheckoutDiffRevision(
       }
       return stamp.digest("hex");
     } catch (error) {
+      if (summaryOnly && hitOversized) {
+        oversizedSummary = true;
+        return undefined;
+      }
       return unavailableDiffRevision(timing, undefined, error);
     }
   })();
   remaining = semanticBudget;
+  if (oversizedSummary) {
+    return buildBoundedSummaryRevision();
+  }
   if (fingerprint === null && summaryOnly) {
     return null;
   }

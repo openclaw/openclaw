@@ -79,6 +79,7 @@ export type GitReadOperations = {
     };
     output: {
       key: string;
+      boundedFreshness?: true;
       worktreeStatus?: { root: string; head: string; clean: boolean; untrackedPaths: string[] };
     } | null;
   };

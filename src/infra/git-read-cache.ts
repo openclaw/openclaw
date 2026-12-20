@@ -169,7 +169,9 @@ function createReadCache<Input, Output>(
       timing.durations["cache-validate"] = performance.now() - validationStarted;
     }
     const retainedFreshnessMs =
-      typeof freshness !== "number" && typeof currentRevision === "string"
+      typeof freshness !== "number" &&
+      typeof currentRevision === "string" &&
+      !preparedRevision?.boundedFreshness
         ? Number.POSITIVE_INFINITY
         : freshnessMs;
     options.signal?.throwIfAborted();
@@ -181,7 +183,10 @@ function createReadCache<Input, Output>(
     const wasEvicted = evicted.delete(key);
     let cacheHit = !entry?.pending;
     if (
-      (options.refresh && (currentRevision === null || entry?.retryAt !== undefined)) ||
+      (options.refresh &&
+        (currentRevision === null ||
+          preparedRevision?.boundedFreshness ||
+          entry?.retryAt !== undefined)) ||
       !entry ||
       entry.revision !== currentRevision ||
       (entry.expiresAt <= monotonicNow() && (!(snapshot || joinPending) || !entry.pending))

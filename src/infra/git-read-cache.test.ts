@@ -480,6 +480,39 @@ describe("typed Git read ownership", () => {
     expect(gitRead).toHaveBeenCalledTimes(4);
   });
 
+  it("caches bounded-freshness managed summaries until TTL expiry, revision change, or explicit refresh", async () => {
+    vi.useFakeTimers();
+    const managed = {
+      cwd: "/work/large-app",
+      workspaceRoot: "/work",
+      baseCommit: "b".repeat(40),
+      summaryOnly: true,
+    };
+    const read = (options?: Parameters<typeof runGitReadOperation>[1]) =>
+      runGitReadOperation({ type: "checkout.diff", input: managed }, options);
+    readRevision.mockResolvedValue({ key: "meta-v1", boundedFreshness: true });
+    gitRead.mockResolvedValueOnce({ ...emptyDiff, additions: 1 });
+    await expect(read()).resolves.toMatchObject({ additions: 1 });
+    await expect(read()).resolves.toMatchObject({ additions: 1 });
+    expect(gitRead).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(10_001);
+    gitRead.mockResolvedValueOnce({ ...emptyDiff, additions: 2 });
+    await expect(read()).resolves.toMatchObject({ additions: 2 });
+    expect(gitRead).toHaveBeenCalledTimes(2);
+
+    readRevision.mockResolvedValue({ key: "meta-v2", boundedFreshness: true });
+    gitRead.mockResolvedValueOnce({ ...emptyDiff, additions: 3 });
+    await expect(read()).resolves.toMatchObject({ additions: 3 });
+    expect(gitRead).toHaveBeenCalledTimes(3);
+    await expect(read()).resolves.toMatchObject({ additions: 3 });
+    expect(gitRead).toHaveBeenCalledTimes(3);
+
+    gitRead.mockResolvedValueOnce({ ...emptyDiff, additions: 4 });
+    await expect(read({ refresh: true })).resolves.toMatchObject({ additions: 4 });
+    expect(gitRead).toHaveBeenCalledTimes(4);
+  });
+
   it.each([-3_600_000, 3_600_000])("revisioned diffs across %dms steps", async (step) => {
     vi.useFakeTimers();
     const input = { cwd: `/versioned-diff-${step}` };

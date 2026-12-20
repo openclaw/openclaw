@@ -132,6 +132,48 @@ it.skipIf(process.platform === "win32").each([false, true])(
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "returns a bounded-freshness metadata revision for large-index summary diffs without walking the worktree",
+  () =>
+    withCheckout("openclaw-large-index-summary-diff-", async ({ root, git, write }) => {
+      await seedRepository(root, { "tracked.txt": "before\n" });
+      const actual = await vi.importActual<typeof import("../agents/worktrees/git.js")>(
+        "../agents/worktrees/git.js",
+      );
+      vi.mocked(runGit).mockReset().mockImplementation(actual.runGit);
+      const environment = Object.entries(process.env)
+        .filter(([key]) => /^(GIT_|HOME$|XDG_CONFIG_HOME$|PATH$|SUDO_UID$)/i.test(key))
+        .toSorted(([left], [right]) => left.localeCompare(right));
+      vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
+        createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
+      );
+      const lstat = fsSync.lstatSync;
+      vi.spyOn(fsSync, "lstatSync").mockImplementation((file, options) => {
+        const stat = lstat(file, options);
+        if (file === path.join(root, ".git/index") && stat) {
+          Object.defineProperty(stat, "size", { value: 2_000_000n });
+        }
+        return stat;
+      });
+      const directories = vi.spyOn(fsSync, "opendirSync");
+      const timing: DiffReadTiming = { durations: {} };
+      const first = await readCheckoutDiffRevision(root, { summaryOnly: true }, timing);
+      expect(first).toEqual({ key: expect.any(String), boundedFreshness: true });
+      expect(timing.revisionUnavailableReason).toBeUndefined();
+      expect(await readCheckoutDiffRevision(root, { summaryOnly: true }, timing)).toEqual(first);
+      expect(directories.mock.calls.filter(([directory]) => directory === root)).toHaveLength(0);
+      expect(
+        vi.mocked(runGit).mock.calls.filter(([, args]) => args.includes("status")),
+      ).toHaveLength(0);
+      await write("tracked.txt", "after\n");
+      await git("add", "tracked.txt");
+      await git("commit", "-m", "advance head");
+      const afterCommit = await readCheckoutDiffRevision(root, { summaryOnly: true }, timing);
+      expect(afterCommit).toEqual({ key: expect.any(String), boundedFreshness: true });
+      expect(afterCommit?.key).not.toBe(first?.key);
+    }),
+);
+
 it.each([undefined, "--show-object-format", "unknown-format"])(
   "reads Git's empty tree for format %s without retaining failures",
   async (objectFormat) => {
