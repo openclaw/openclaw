@@ -19,6 +19,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
+import type { UpdateRunStep } from "../infra/update-run-record.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -103,6 +104,7 @@ export async function preflight(params: {
   prefix: string;
   node?: string;
   env?: NodeJS.ProcessEnv;
+  recordStep?: (step: UpdateRunStep) => Promise<void>;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
@@ -180,16 +182,38 @@ export async function preflight(params: {
       }
     }
     if (params.target.schemaVersions) {
-      reason = "database-schema-preflight";
-      const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        await withArtifactPreservingStateReads(() =>
-          captureTargetDatabaseSchemaContext(env, {
-            validateConfigForAdmission: (config) =>
-              projectLegacyConfigForUpdateAdmission(config, env, false),
-          }),
-        ),
-      ]);
-      if (hasSchemaRefusal(schemas)) {
+      const step = "database-schema-preflight";
+      reason = step;
+      await params.recordStep?.({ step, status: "in_progress", startedAtMs: Date.now() });
+      const context = await withArtifactPreservingStateReads(() =>
+        captureTargetDatabaseSchemaContext(env, {
+          validateConfigForAdmission: (config) =>
+            projectLegacyConfigForUpdateAdmission(config, env, false),
+        }),
+      );
+      let checked = 0;
+      const schemas = await checkTargetDatabaseSchemasForContexts(
+        params.target.schemaVersions,
+        [context],
+        async (candidates) => {
+          checked++;
+          if (checked % Math.ceil(candidates / 10) === 0) {
+            await params.recordStep?.({
+              step,
+              status: "in_progress",
+              detail: `${checked} checked`,
+            });
+          }
+        },
+      );
+      const refused = hasSchemaRefusal(schemas);
+      await params.recordStep?.({
+        step,
+        status: refused ? "failed" : "completed",
+        endedAtMs: Date.now(),
+        detail: !refused && checked ? `${checked} checked` : undefined,
+      });
+      if (refused) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
       }
     }

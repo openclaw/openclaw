@@ -390,7 +390,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let expiredBeforeRestart = false;
   let lastLine = "";
   const logProgress = (run: UpdateRunRecord) => {
-    const step = run.steps.at(-1)?.step ?? run.phase;
+    const latest = run.steps.at(-1);
+    let step = latest?.step ?? run.phase;
+    if (latest?.step === "database-schema-preflight") {
+      if (run.status !== "running" || latest.status === "failed") {
+        return;
+      }
+      step = `Checking database compatibility${latest.detail ? ` (${latest.detail})` : ""}`;
+    }
     const line =
       step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
     if (!opts.json && line !== lastLine) {

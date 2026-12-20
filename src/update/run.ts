@@ -431,6 +431,7 @@ export async function prepareUpdate(params: {
         prefix,
         node,
         env,
+        recordStep,
         checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,
       });
       if (!checked.ok) {
