@@ -624,7 +624,7 @@ it.skipIf(process.platform === "win32")(
           runtimes.push(runtime);
           const ensure = vi.spyOn(BaseAcpxRuntime.prototype, "ensureSession");
           const fresh = await runtime.ensureSession(target);
-          attemptedResumeIds = ensure.mock.calls.map(([request]) => request.resumeSessionId);
+          attemptedResumeIds = ensure.mock.calls.map(([call]) => call.resumeSessionId);
           missingAttempt = ensure.mock.results[0]?.value;
           ensure.mockRestore();
           assert(fresh.backendSessionId);
