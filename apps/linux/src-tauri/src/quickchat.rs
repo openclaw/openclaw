@@ -1627,12 +1627,43 @@ pub async fn quickchat_ready(
 }
 
 #[tauri::command]
-pub async fn quickchat_show_dashboard(webview: Webview, app: AppHandle) -> Result<(), String> {
+pub async fn quickchat_show_dashboard(
+    webview: Webview,
+    app: AppHandle,
+    gateway: State<'_, GatewayClient>,
+    state: State<'_, QuickChatState>,
+    run_id: Option<String>,
+) -> Result<(), String> {
     require_quickchat_webview(&webview)?;
+    let target = run_id.map(|run_id| {
+        let acknowledged = state
+            .acknowledged_reply
+            .lock()
+            .map_err(|_| "Quick Chat reply is unavailable.")?
+            .as_ref()
+            .filter(|reply| reply.run_id() == Some(run_id.as_str()))
+            .cloned()
+            .ok_or("No matching Quick Chat reply.")?;
+        let config = gateway.configuration(acknowledged.gateway_generation)?;
+        let mut url = crate::desktop_bridge::session_url(
+            &config.ws_url,
+            &acknowledged.target.session_key,
+            acknowledged.target.agent_id.as_deref().unwrap_or_default(),
+        )?;
+        url.query_pairs_mut().append_pair("quickChatRun", &run_id);
+        Ok::<_, String>((url, acknowledged.gateway_generation))
+    }).transpose()?;
+    let gateway = gateway.inner().clone();
     let handle = app.clone();
     let (reply, result) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = reply.send(crate::gateway_windows::show_primary(&handle));
+        let opened = match target {
+            Some((url, generation)) => gateway.configuration(generation).and_then(|_| {
+                crate::gateway_windows::show_primary_route(&handle, Some(url))
+            }),
+            None => crate::gateway_windows::show_primary(&handle),
+        };
+        let _ = reply.send(opened);
     })
     .map_err(|error| error.to_string())?;
     result

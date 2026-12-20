@@ -232,6 +232,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         active={active()}
         draft={draft()}
         routeMessageId={active() ? routeData()?.messageId : undefined}
+        routeQuickChatRunId={active() ? routeData()?.quickChatRunId : undefined}
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(
           active(),

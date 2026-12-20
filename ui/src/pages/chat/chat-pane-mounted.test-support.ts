@@ -15,6 +15,7 @@ import { createTestChatPane, createPaneTestHost } from "./chat-pane.test-support
 import { refreshPageChat } from "./chat-state-refresh.ts";
 
 const responseMethods = [
+  "agent.wait",
   "chat.history",
   "chat.send",
   "chat.startup",

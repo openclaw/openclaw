@@ -12,6 +12,7 @@ export function sessionRouteHints(location: RouteLocation) {
   return {
     draft: search.get("draft") || undefined,
     messageId: search.get("message") || undefined,
+    quickChatRunId: search.get("quickChatRun") || undefined,
     ...(search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1" ? { focusComposer: true as const } : {}),
     ...(search.get(SESSION_DASHBOARD_EXPANDED_PARAM) === "expanded"
       ? { dashboardExpanded: true as const }

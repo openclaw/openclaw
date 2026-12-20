@@ -19,6 +19,7 @@ export type ChatRouteData =
       draft?: string;
       focusComposer?: boolean;
       messageId?: string;
+      quickChatRunId?: string;
       dashboardExpanded?: boolean;
       face: BoardFace;
       shortId?: string;

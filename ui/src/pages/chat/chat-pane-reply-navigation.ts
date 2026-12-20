@@ -2,8 +2,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { ChatPaneSession } from "./chat-pane-session.ts";
 import type { ReplyMessageStatus } from "./components/chat-reply-preview.ts";
 
@@ -11,6 +13,10 @@ registerChatMessageMetadataEnglish();
 
 export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   routeMessageId?: string = undefined;
+  routeQuickChatRunId?: string = undefined;
+  private quickChatReplyRead:
+    | { runId: string; current: () => boolean; abort: AbortController }
+    | undefined;
   revealedMessage: { sessionId: string; keys: ReadonlySet<string> } | undefined = undefined;
   private activeReplyNavigation: symbol | null = null;
   replyNavigationSessionKey: string | null = null;
@@ -83,6 +89,8 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   }
 
   protected retireReplyMessages(): void {
+    this.quickChatReplyRead?.abort.abort();
+    this.quickChatReplyRead = undefined;
     this.replyMessages.clear();
     this.replyMessageSource = undefined;
     this.revealedMessage = undefined;
@@ -92,6 +100,77 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.activeReplyNavigation = null;
     this.replyNavigationSessionKey = null;
     this.replyNavigationId = null;
+  }
+
+  protected async openQuickChatReply(runId: string): Promise<void> {
+    const state = this.state;
+    if (!state?.connected || !state.client || !state.currentSessionId) {
+      return;
+    }
+    if (this.quickChatReplyRead?.runId === runId && this.quickChatReplyRead.current()) {
+      return;
+    }
+    this.quickChatReplyRead?.abort.abort();
+    const { client, sessionKey, currentSessionId, assistantAgentId } = state;
+    const ownsConnection = captureChatConnectionOwner(state);
+    const read = {
+      runId,
+      abort: new AbortController(),
+      current: (): boolean =>
+        this.quickChatReplyRead === read &&
+        this.state === state &&
+        ownsConnection() &&
+        state.sessionKey === sessionKey &&
+        state.currentSessionId === currentSessionId &&
+        state.assistantAgentId === assistantAgentId,
+    };
+    this.quickChatReplyRead = read;
+    const previousDetail = state.sidebarContent;
+    const ownsDetail = () => read.current() && state.sidebarContent === previousDetail;
+    try {
+      while (read.current()) {
+        const result = asOptionalRecord(
+          await client.request<unknown>(
+            "agent.wait",
+            {
+              runId,
+              timeoutMs: 10_000,
+            },
+            { signal: read.abort.signal },
+          ),
+        );
+        if (!ownsDetail()) {
+          return;
+        }
+        if (result?.runId !== runId) {
+          throw new Error("The Gateway returned a different run.");
+        }
+        if (result.status === "timeout" || result.status === "pending") {
+          if (result.status === "pending") {
+            await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+          }
+          continue;
+        }
+        const replies = Array.isArray(result.payloads) ? result.payloads : [];
+        const detached = replies.flatMap((raw) => {
+          const reply = asOptionalRecord(raw);
+          const question = asOptionalRecord(reply?.btw)?.question;
+          return typeof question === "string" && typeof reply?.text === "string"
+            ? [`> ${question.replaceAll("\n", "\n> ")}\n\n${reply.text}`]
+            : [];
+        });
+        if (detached.length > 0) {
+          state.handleOpenSidebar({ kind: "markdown", content: detached.join("\n\n") });
+        } else if (result.status === "error") {
+          throw new Error(formatUiError(result.error));
+        }
+        return;
+      }
+    } catch (error) {
+      if (ownsDetail()) {
+        state.handleOpenSidebar({ kind: "unavailable", message: formatUiError(error) });
+      }
+    }
   }
 
   revealHistoryRetry(): void {

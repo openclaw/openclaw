@@ -52,6 +52,7 @@ export function persistRoute(
   try {
     const params = new URLSearchParams(search);
     params.delete("draft");
+    params.delete("quickChatRun");
     const filtered = params.toString();
     store.setItem(
       NATIVE_LAST_ROUTE_KEY,

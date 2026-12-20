@@ -145,6 +145,7 @@ async function installNative(page: Page) {
               case "quickchat_activate":
               case "quickchat_hide":
                 return true;
+              case "quickchat_show_dashboard":
               case "quickchat_set_expanded":
               case "quickchat_sync_widgets":
               case "close_connection_settings":
@@ -265,6 +266,25 @@ async function startReply(native: Native, agentId: string, text: string) {
 }
 
 suite.define(() => {
+  it.each(["/btw What is 17 * 19?", "/side What is 17 * 19?", "What is 17 * 19?"])(
+    "hands the accepted Quick Chat run to the dashboard: %s",
+    async (prompt) => {
+      await withNative(
+        "light",
+        [640, 560],
+        async (page, native) => {
+          const message = await openQuickChat(page);
+          await message.fill(prompt);
+          await message.press("Control+Enter");
+          await expect
+            .poll(() => native.requests("quickchat_show_dashboard"))
+            .toEqual([{ command: "quickchat_show_dashboard", params: { runId: "reply-1" } }]);
+          expect(await native.requests("quickchat_send")).toHaveLength(1);
+        },
+        true,
+      );
+    },
+  );
   it("keeps remote setup drafts and authentication usable across appearance changes", async () => {
     await withNative("light", [560, 900], async (page, native, form) => {
       await page.goto(`${suite.server.baseUrl}companion/index.html`);

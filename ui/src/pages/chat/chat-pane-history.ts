@@ -226,6 +226,13 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.evaluateHistoryEdge();
     });
     if (this.conversationPresented) {
+      if (
+        this.state &&
+        getChatHistoryLoadState(this.state).phase === "committed" &&
+        this.routeQuickChatRunId
+      ) {
+        void this.openQuickChatReply(this.routeQuickChatRunId);
+      }
       void getTranscriptState(this.presentationId).search.resumeEarlierHistory?.();
     }
   }
