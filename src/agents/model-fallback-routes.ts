@@ -102,7 +102,7 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
       manifestPlugins: params.manifestPlugins,
     };
     let resolved = resolveModelRefFromString(selection);
-    if (resolved && !resolved.alias && !raw.includes("/")) {
+    if (resolved && !resolved.alias && resolved.ref.model === raw.trim() && !raw.includes("/")) {
       const matches = findConfiguredImageModelRefs({ cfg: params.cfg, ref: raw });
       if (matches.length > 1) {
         resolved = null;

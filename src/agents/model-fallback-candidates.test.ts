@@ -201,6 +201,18 @@ describe("resolveImageFallbackCandidates", () => {
     },
   );
 
+  it("retains compatibility refs ahead of matching configured image models", async () => {
+    const cfg: OpenClawConfig = {
+      ...imageConfig({ primary: "openrouter:auto" }),
+      models: {
+        providers: {
+          ollama: configuredModels("ollama", ["openrouter:auto"], ["text", "image"]),
+        },
+      },
+    };
+    expect((await runImage(cfg)).result).toBe("openrouter/openrouter/auto");
+  });
+
   it("retains provider-qualified aliases from bare configured model keys", async () => {
     const result = await runImage(
       imageConfig({ primary: "custom/pick" }, { underlying: { alias: "pick" } }),
