@@ -318,6 +318,75 @@ describe("OpenAI realtime voice response control", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps a passage tied to its retry after an automatic response wins (cancelled=%s)",
+    async (cancelled) => {
+      const { bridge, socket } = await ready();
+      const playback = new AbortController();
+      const onDispatch = vi.fn();
+      bridge.triggerGreeting?.("passage", {
+        signal: playback.signal,
+        interruptible: true,
+        onDispatch,
+      });
+      const event_id = eventId(socket, "response.create");
+      emitServerEvent(socket, { type: "response.created", response: { id: "automatic" } });
+      emitServerEvent(socket, {
+        type: "error",
+        error: {
+          code: "conversation_already_has_active_response",
+          event_id,
+          message: "Conversation already has an active response in progress: automatic",
+        },
+      });
+      expect(onDispatch).toHaveBeenLastCalledWith("queued");
+      if (cancelled) {
+        playback.abort();
+      }
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "automatic", status: "completed" },
+      });
+      expect(sentOfType(socket, "response.create")).toHaveLength(cancelled ? 1 : 2);
+      expect(sentOfType(socket, "conversation.item.create")).toHaveLength(1);
+      if (!cancelled) {
+        expect(onDispatch).toHaveBeenLastCalledWith("requested");
+      }
+    },
+  );
+
+  it.each(["generating", "playing"])(
+    "holds a tool result received while a protected passage is %s",
+    async (phase) => {
+      const { bridge, socket } = await ready({ onToolCall: vi.fn() });
+      emitCompletedToolCalls(socket);
+      const playback = new AbortController();
+      const options = { signal: playback.signal, interruptible: false, onDispatch: vi.fn() };
+      bridge.triggerGreeting?.("first", options);
+      emitAssistantPlayback(socket, { responseId: "first" });
+      if (phase === "generating") {
+        await bridge.submitToolResult("call_1", { text: "answer" });
+      }
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "first", status: "completed" },
+      });
+      if (phase === "playing") {
+        await bridge.submitToolResult("call_1", { text: "answer" });
+      }
+      expect(sentOfType(socket, "response.create")).toHaveLength(1);
+      bridge.triggerGreeting?.("last", options);
+      emitAssistantPlayback(socket, { responseId: "last" });
+      emitServerEvent(socket, {
+        type: "response.done",
+        response: { id: "last", status: "completed" },
+      });
+      expect(sentOfType(socket, "response.create")).toHaveLength(2);
+      playback.abort();
+      expect(sentOfType(socket, "response.create")).toHaveLength(3);
+    },
+  );
+
   it("serializes standalone control speech while an agent tool call is pending", async () => {
     const { bridge, socket } = await ready({ onToolCall: vi.fn() });
     emitCompletedToolCalls(socket);

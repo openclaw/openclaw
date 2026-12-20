@@ -79,7 +79,7 @@ async function connectCall(
   const triggerGreeting = vi.fn<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>();
   const createBridge = (request: BridgeRequest) => {
     triggerGreeting.mockImplementation((_instructions, playback) => {
-      playback?.onDispatch();
+      playback?.onDispatch("requested");
       if (
         options.bridge?.announcesResponseStart !== false &&
         options.bridge?.outputAudioMode !== "continuous"
@@ -347,7 +347,7 @@ it("waits for the deferred response.create when an earlier prompt is still in fl
   triggerGreeting.mockImplementationOnce(() => {});
   handler.speak(call.callId, twoPassages, "statement");
   completePassage(request, "earlier");
-  triggerGreeting.mock.calls[1]?.[1]?.onDispatch();
+  triggerGreeting.mock.calls[1]?.[1]?.onDispatch("requested");
   request.onEvent?.({ direction: "client", type: "response.create" });
   await acknowledgePlayback();
   expect(triggerGreeting).toHaveBeenCalledTimes(2);
@@ -396,6 +396,67 @@ it("delays fallback speech for a final caller question until non-interruptible p
   await acknowledgePlayback();
   await vi.advanceTimersByTimeAsync(500);
   expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
+});
+
+it("keeps a pending opening when a caller question triggers an early consult", async () => {
+  const sendUserMessage = vi.fn();
+  const { handler, request, triggerGreeting, acknowledgePlayback } = await connectCall(
+    "CA-early-consult",
+    {
+      call: makeCall("CA-early-consult", { metadata: { initialMessage: twoPassages } }),
+      bridge: { sendUserMessage },
+      consultPolicy: "always",
+    },
+  );
+  handler.registerToolHandler("openclaw_agent_consult", async () => ({ text: "The answer." }));
+  request.onReady?.();
+  request.onTranscript?.("user", "What time is it?", true);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sendUserMessage).not.toHaveBeenCalled();
+  completePassage(request, "first");
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
+  completePassage(request, "last");
+  await acknowledgePlayback();
+  expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
+});
+
+it("drains accepted host requests after rejected and interrupted readings", async () => {
+  const { handler, call, request, triggerGreeting, acknowledgePlayback } = await connectCall(
+    "CA-drain",
+    {
+      call: makeCall("CA-drain", { metadata: { initialMessage: twoPassages } }),
+    },
+  );
+  request.onReady?.();
+  handler.speak(call.callId, twoPassages, "statement");
+  handler.speak(call.callId, "Still available.");
+  request.onResponseDone?.({ status: "failed", message: "rejected" });
+  expect(triggerGreeting).toHaveBeenCalledTimes(2);
+  completePassage(request, "statement");
+  request.onClearAudio("barge-in");
+  await acknowledgePlayback();
+  expect(triggerGreeting.mock.calls[2]).toEqual(["Still available."]);
+});
+
+it("protects buffered greeting audio when the provider never reports completion", async () => {
+  const sendAudio = vi.fn();
+  const { request, ws, triggerGreeting } = await connectCall("CA-audio-timeout", {
+    call: makeCall("CA-audio-timeout", { metadata: { initialMessage: twoPassages } }),
+    bridge: { sendAudio },
+  });
+  request.onReady?.();
+  request.onEvent?.({ direction: "server", type: "response.created", responseId: "stalled" });
+  request.onAudio(Buffer.alloc(60 * 8000, 0x80));
+  for (let i = 0; i < 3; i++) {
+    await vi.advanceTimersByTimeAsync(16000);
+    await sendFrames(ws, 1, 0xff);
+  }
+  expect(sendAudio).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(14000);
+  await sendFrames(ws, 1);
+  expect(sendAudio).toHaveBeenCalledOnce();
+  expect(triggerGreeting).toHaveBeenCalledOnce();
 });
 
 it("abandons a pending realtime admission when carrier voicemail takes ownership", async () => {

@@ -69,7 +69,7 @@ export function createRealtimeCallPlayback(params: {
     getOutputAudioTargetMs: () => params.getSession()?.bridge.outputAudioTargetMs,
     onPlaybackReset: () => {
       pendingMarkAcks.clear();
-      reading?.cancel();
+      reading?.cancel(params.isClosed());
       hostSpeech.onPlaybackReset();
     },
     onAudioSent: (audio) => {

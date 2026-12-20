@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   RealtimeVoiceAudioFormat,
   RealtimeVoiceBargeInOptions,
+  RealtimeVoiceBridge,
   RealtimeVoicePlaybackItem,
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -71,6 +72,7 @@ export abstract class OpenAIRealtimeProtocol {
   protected completedToolCallIds = new Set<string>();
 
   protected pendingPassage?: { signal: AbortSignal; send: () => void };
+  protected currentPassage?: Parameters<NonNullable<RealtimeVoiceBridge["triggerGreeting"]>>[1];
 
   protected playbackGuard?: AbortSignal;
 
@@ -202,6 +204,7 @@ export abstract class OpenAIRealtimeProtocol {
     this.responseActive = false;
     this.responseCreateState = "idle";
     this.manualResponseCreateEventId = null;
+    this.currentPassage = undefined;
     this.responseCancelInFlight = false;
     this.manualResponseCancelEventId = null;
     this.standaloneSpeechEventId = null;
@@ -227,7 +230,7 @@ export abstract class OpenAIRealtimeProtocol {
       this.flushStandaloneSpeech();
       return;
     }
-    if (this.responseCreatePending && this.pendingToolCallIds.size === 0) {
+    if (this.responseCreatePending && !this.playbackGuard && this.pendingToolCallIds.size === 0) {
       this.flushPendingResponseCreate();
       return;
     }
@@ -329,7 +332,9 @@ export abstract class OpenAIRealtimeProtocol {
       this.responseCreatePending = true;
       return;
     }
-    this.responseCreatePending = false;
+    if (!this.playbackGuard) {
+      this.responseCreatePending = false;
+    }
     this.responseCreateState = "preparing";
     this.suppressAutoRespondForManualResponse();
     if (this.responseCreateState !== "preparing") {
@@ -392,7 +397,7 @@ export abstract class OpenAIRealtimeProtocol {
         if (this.responseBusy) {
           this.sendAutoResponseSessionUpdate(false);
         } else {
-          this.restoreAutoRespondAfterManualResponse();
+          this.drainResponseQueue();
         }
       },
       { once: true },

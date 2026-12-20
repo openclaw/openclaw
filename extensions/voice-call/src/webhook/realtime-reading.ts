@@ -51,7 +51,7 @@ export function createRealtimeReading(params: {
   let protectingOpening: boolean | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
 
-  const cancel = () => {
+  const cancel = (discardQueued = false) => {
     if (!active) {
       return;
     }
@@ -63,15 +63,35 @@ export function createRealtimeReading(params: {
       protectingOpening = false;
     }
     active = undefined;
+    const queued = afterOpening;
     afterOpening = [];
     playback.abort();
     completion?.resolve();
     completion = undefined;
     params.onActivityChange();
+    const session = params.getSession();
+    if (discardQueued || !session || !queued.length || !session.bridge.isConnected()) {
+      return;
+    }
+    for (const [index, next] of queued.entries()) {
+      if (start(next.text, next.kind)) {
+        afterOpening = queued.slice(index + 1);
+        break;
+      }
+      session.triggerGreeting(next.text);
+    }
+  };
+  const onDeadline = () => {
+    if (active?.opening && active.hasAudio && params.audioPacer.hasPlaybackAudio(0)) {
+      active.remaining = "";
+      deadline = setTimeout(onDeadline, 250).unref();
+      return;
+    }
+    cancel();
   };
   const armDeadline = () => {
     clearTimeout(deadline);
-    deadline = setTimeout(cancel, REALTIME_HOST_SPEECH_TIMEOUT_MS).unref();
+    deadline = setTimeout(onDeadline, REALTIME_HOST_SPEECH_TIMEOUT_MS).unref();
   };
   const speak = (session: RealtimeVoiceBridgeSession, text: string, opening: boolean) => {
     const passage = takePassage(text);
@@ -92,9 +112,11 @@ export function createRealtimeReading(params: {
         {
           signal: playback.signal,
           interruptible: !opening && params.canInterrupt(),
-          onDispatch: () => {
+          onDispatch: (phase) => {
             if (active === current) {
-              current.phase = "requested";
+              current.phase = phase;
+              current.responseId = undefined;
+              current.hasAudio = false;
               deadline?.refresh();
             }
           },
@@ -107,7 +129,7 @@ export function createRealtimeReading(params: {
   };
 
   const start = (text: string, kind: "opening" | "prompt" | "statement") => {
-    if (active?.opening && kind !== "opening") {
+    if (active && (active.opening || afterOpening.length > 0) && kind !== "opening") {
       afterOpening.push({ text, kind });
       return true;
     }
@@ -192,17 +214,7 @@ export function createRealtimeReading(params: {
             speak(session, current.remaining, current.opening);
             return;
           }
-          const queued = afterOpening;
           cancel();
-          if (session) {
-            for (const [index, next] of queued.entries()) {
-              if (start(next.text, next.kind)) {
-                afterOpening = queued.slice(index + 1);
-                break;
-              }
-              session.triggerGreeting(next.text);
-            }
-          }
         });
         return mark;
       });

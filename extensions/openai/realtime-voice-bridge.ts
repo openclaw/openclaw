@@ -183,7 +183,8 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       if (!playback.interruptible) {
         this.protectPlayback(playback.signal);
       }
-      playback.onDispatch();
+      this.currentPassage = playback;
+      playback.onDispatch("requested");
     }
     this.sendUserMessage(instructions ?? this.config.instructions ?? "Greet the meeting.");
   }
@@ -214,6 +215,10 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
     }
     this.continuingToolCallIds.delete(callId);
     this.pendingToolCallIds.delete(callId);
+    if (this.playbackGuard) {
+      this.responseCreatePending ||= options?.suppressResponse !== true;
+      return;
+    }
     if (options?.suppressResponse === true) {
       this.flushPendingResponseCreate();
       return;
@@ -554,7 +559,21 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
           this.responseActive = true;
           this.responseCreateState = "idle";
           this.manualResponseCreateEventId = null;
-          this.responseCreatePending = true;
+          const passage = this.currentPassage;
+          this.currentPassage = undefined;
+          if (passage && !passage.signal.aborted) {
+            passage.onDispatch("queued");
+            this.pendingPassage = {
+              signal: passage.signal,
+              send: () => {
+                this.currentPassage = passage;
+                passage.onDispatch("requested");
+                this.requestResponseCreate();
+              },
+            };
+          } else if (!passage) {
+            this.responseCreatePending = true;
+          }
           return;
         }
         const rejectsManualResponseCancel =

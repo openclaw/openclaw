@@ -909,8 +909,7 @@ export class RealtimeCallHandler {
         handle: RealtimeVoiceForcedConsultHandle,
       ): Promise<void> => {
         coordinator.markStarted(handle);
-        const protectedSpeech = () =>
-          reading?.isActive() && (!bargeIn || reading.isGreetingPlaying());
+        const protectedSpeech = () => reading?.isActive() && (!bargeIn || reading.isOpening());
         if (!protectedSpeech()) {
           audioPacer.clearAudio();
         }
@@ -1214,6 +1213,7 @@ export class RealtimeCallHandler {
           reading?.responseStarted(event.responseId);
         }
         if (event.direction === "client" && event.type === "session.continuity.reset") {
+          reading?.cancel(true);
           outboundGreeting.resetSession();
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;

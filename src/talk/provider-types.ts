@@ -263,7 +263,11 @@ export type RealtimeVoiceBridge = {
   ): void;
   triggerGreeting?(
     instructions?: string,
-    playback?: { signal: AbortSignal; interruptible: boolean; onDispatch: () => void },
+    playback?: {
+      signal: AbortSignal;
+      interruptible: boolean;
+      onDispatch: (phase: "queued" | "requested") => void;
+    },
   ): void;
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
   submitToolResult(
