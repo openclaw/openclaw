@@ -19,6 +19,7 @@ import {
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { isLongOperationRequest } from "../../../../packages/gateway-protocol/src/long-operation-receipts.js";
+import { PROTECTED_COMMAND_SUBMIT_METHOD } from "../../../../packages/gateway-protocol/src/protected-command-input.js";
 import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
@@ -171,11 +172,13 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     const requestTrace = upstreamTrace
       ? createChildDiagnosticTraceContext(upstreamTrace)
       : undefined;
+    const diagnosticParams =
+      req.method === PROTECTED_COMMAND_SUBMIT_METHOD ? undefined : req.params;
     const createDiagnostics = () =>
       createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
         clientKind: client.connect.client.id,
         source: sendResponse === send ? "wire" : "internal",
-        params: req.params,
+        params: diagnosticParams,
       });
     const inRequestTrace = <T>(run: () => T): T =>
       requestTrace ? runWithDiagnosticTraceContext(requestTrace, run) : run();
@@ -421,7 +424,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           diagnostics?.response(
             sendResult.kind === "sent" ? (responseOk ? "ok" : "error") : "unavailable",
             sendResult.kind === "sent" ? sendResult.bytes : undefined,
-            { payload, params: req.params },
+            { payload, params: diagnosticParams },
           );
           let logMeta = meta;
           if (

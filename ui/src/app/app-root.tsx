@@ -1,5 +1,5 @@
-import "../lib/toast-host.tsx";
 import type { ControlUiFocusTarget } from "@openclaw/session-url-contract";
+import "../lib/toast-host.tsx";
 import { render, type JSX as SolidJSX } from "@solidjs/web";
 import {
   Errored,
@@ -13,6 +13,7 @@ import {
   onSettled,
   type Element,
 } from "solid-js";
+import { PROTECTED_COMMAND_PROMPT_ID } from "../../../packages/gateway-protocol/src/protected-command-input.ts";
 import "../components/link-reader-hovercard-registration.ts";
 import { LazyViewError } from "../components/solid/lazy-view-error.tsx";
 import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
@@ -84,6 +85,10 @@ const BoardDocument = lazy(() => import("../components/board/board-document.tsx"
 const ApprovalPage = lazy(() => import("../pages/approval/approval-page.tsx"), {
   export: "ApprovalPage",
 });
+const ProtectedCommandInputPage = lazy(
+  () => import("../pages/question/protected-command-input-page.tsx"),
+  { export: "ProtectedCommandInputPage" },
+);
 const QuestionPage = lazy(() => import("../pages/question/question-page.tsx"), {
   export: "QuestionPage",
 });
@@ -679,6 +684,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 >
                   {documentMode.kind === "approval" ? (
                     <ApprovalPage approvalId={documentMode.approvalId ?? ""} />
+                  ) : PROTECTED_COMMAND_PROMPT_ID.test(documentMode.questionId ?? "") ? (
+                    <ProtectedCommandInputPage promptId={documentMode.questionId ?? ""} />
                   ) : (
                     <QuestionPage questionId={documentMode.questionId ?? ""} />
                   )}

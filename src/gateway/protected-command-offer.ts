@@ -1,0 +1,41 @@
+import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
+import type { OpenClawConfig } from "../config/types.js";
+import { createGatewayProtectedCommandGate } from "./protected-command-approval.js";
+import type { createProtectedCommandSubmissions } from "./protected-command-submission.js";
+
+type GateOptions = Parameters<typeof createGatewayProtectedCommandGate>[0];
+
+export async function offerProtectedCommandInput(
+  options: GateOptions & {
+    cfg: OpenClawConfig;
+    submissions: ReturnType<typeof createProtectedCommandSubmissions>;
+    send: (text: string) => Promise<void>;
+  },
+): Promise<{ id: string; cancel: () => void } | null> {
+  const base = resolveControlUiSessionLinkBase(options.cfg);
+  const approval = options.manager.getLocalSnapshot(options.approved.approvalId);
+  if (!base?.startsWith("https://") || approval?.decision !== "allow-once") {
+    return null;
+  }
+  const gate = createGatewayProtectedCommandGate(options);
+  if (!gate) {
+    return null;
+  }
+  const prompt = options.submissions.issue({
+    binding: options.approved,
+    gate,
+    expiresAtMs: approval.expiresAtMs,
+  });
+  if (!prompt) {
+    return null;
+  }
+  try {
+    await options.send(
+      `Enter the one-time command value in OpenClaw: <${base}/ask/${prompt.id}>. Do not reply with the value.`,
+    );
+    return prompt;
+  } catch {
+    prompt.cancel();
+    return null;
+  }
+}

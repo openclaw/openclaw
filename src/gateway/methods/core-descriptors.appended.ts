@@ -7,6 +7,7 @@ import {
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
 export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
+  ["exec.protectedInput.submit", null, "operator.questions", "2026.12"],
   ["openclawId.status", "openclaw-id", "operator.read", "2026.11"],
   ["openclawId.people", "openclaw-id", "operator.admin", "2026.11"],
   ["openclawId.authority", "openclaw-id", "operator.admin", "2026.11", CONTROL_PLANE_WRITE],

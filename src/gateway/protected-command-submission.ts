@@ -43,7 +43,7 @@ export function createProtectedCommandSubmissions() {
       ) {
         return null;
       }
-      const id = randomUUID();
+      const id = `stdin_${randomUUID().replaceAll("-", "")}`;
       const binding = { ...options.binding, argv: [...options.binding.argv] };
       const entry = { ...options, binding, claimed: false };
       entries.set(id, entry);

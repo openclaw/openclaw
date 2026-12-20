@@ -43,6 +43,7 @@ import {
   type PlacementStandingGrantRuntime,
 } from "./operator-approval-placement-grants.js";
 import { recoverOperatorApprovalsOnStartup } from "./operator-approval-store.js";
+import { createProtectedCommandSubmissions } from "./protected-command-submission.js";
 import { QuestionManager } from "./question-manager.js";
 import { publishAppliedApprovalResolution } from "./server-methods/approval-publication.js";
 import {
@@ -50,6 +51,7 @@ import {
   cancelUnboundRunApprovals,
   cancelWorkerTurnClaimBoundApprovals,
 } from "./server-methods/approval-run-cancellation.js";
+import { createProtectedCommandInputHandler } from "./server-methods/protected-command-input.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandler,
@@ -182,6 +184,7 @@ export function createGatewayAuxHandlers(
     },
     { cacheRejections: true },
   );
+  const protectedCommandSubmissions = createProtectedCommandSubmissions();
   const questionManager = new QuestionManager(params.scheduler, () =>
     params.log.warn?.("Question terminal publication failed; answer state retained."),
   );
@@ -419,6 +422,7 @@ export function createGatewayAuxHandlers(
         for (const manager of approvalManagers) {
           manager.retire();
         }
+        protectedCommandSubmissions.close();
         questionManager.close();
         await Promise.allSettled([ready]);
         await questionManager.drain();
@@ -476,7 +480,9 @@ export function createGatewayAuxHandlers(
     beginCloseApprovalObservers,
     stopOperatorInteractions,
     questionManager,
+    protectedCommandSubmissions,
     extraHandlers: {
+      "exec.protectedInput.submit": createProtectedCommandInputHandler(protectedCommandSubmissions),
       "exec.approval.get": execApprovalHandler("exec.approval.get"),
       "exec.approval.list": execApprovalHandler("exec.approval.list"),
       "exec.approval.request": execApprovalHandler("exec.approval.request"),

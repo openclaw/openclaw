@@ -1,9 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { PROTECTED_COMMAND_SUBMIT_METHOD } from "../../packages/gateway-protocol/src/protected-command-input.js";
 import { createTestApprovalFixture } from "./exec-approval-manager.test-support.js";
 import { createGatewayProtectedCommandGate } from "./protected-command-approval.js";
+import { offerProtectedCommandInput } from "./protected-command-offer.js";
 import { createProtectedCommandSubmissions } from "./protected-command-submission.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { createClient } from "./server-methods/approval.handlers.test-support.js";
+import { createProtectedCommandInputHandler } from "./server-methods/protected-command-input.js";
 
 describe("protected stdin with the Gateway approval manager", () => {
   const scenarios = [
@@ -112,7 +117,20 @@ describe("protected stdin with the Gateway approval manager", () => {
       }
       const submissions = createProtectedCommandSubmissions();
       const binding = scenario === "wrong record" ? { ...approved, argv: ["--version"] } : approved;
-      const prompt = submissions.issue({ gate, binding, expiresAtMs: record.expiresAtMs });
+      const send = vi.fn(async (_message: string) => {});
+      const prompt =
+        scenario === "approved"
+          ? await offerProtectedCommandInput({
+              manager,
+              claim,
+              approved,
+              assertCurrent: () => test.signal.throwIfAborted(),
+              openApprovedStdin: (bound) => openApprovedStdin({ ...bound, argv: [...bound.argv] }),
+              cfg: { gateway: { publicOrigin: "https://gateway.example" } },
+              submissions,
+              send,
+            })
+          : submissions.issue({ gate, binding, expiresAtMs: record.expiresAtMs });
       if (!prompt) {
         throw new Error("missing protected input prompt");
       }
@@ -147,10 +165,46 @@ describe("protected stdin with the Gateway approval manager", () => {
           expect(openApprovedStdin).not.toHaveBeenCalled();
         }
         const inputs = [Buffer.from("fixture"), Buffer.from("fixture")];
-        const results = await Promise.all(
-          inputs.map((input) => submissions.submit(prompt.id, submitter, input)),
-        );
-        expect(inputs.every((input) => input.every((byte) => byte === 0))).toBe(true);
+        const throughForm = async (profile: string, value: string) => {
+          const respond = vi.fn();
+          const handler = createProtectedCommandInputHandler(submissions);
+          const client = {
+            ...createClient({ connId: profile, deviceId: profile, scopes: ["operator.questions"] }),
+            authenticatedUserProfile: {
+              profileId: profile,
+              displayName: null,
+              hasAvatar: false,
+              updatedAt: 0,
+            },
+          };
+          await handler({
+            req: { type: "req", id: "test", method: PROTECTED_COMMAND_SUBMIT_METHOD },
+            params: { id: prompt.id, value },
+            context: createDirectChatContext(),
+            client,
+            hasCurrentClientAuthority: () => true,
+            respond,
+            isWebchatConnect: () => true,
+          });
+          expect(respond).toHaveBeenCalledTimes(1);
+          return respond.mock.calls[0]?.[1]?.status;
+        };
+        let results;
+        if (scenario === "approved") {
+          expect(send).toHaveBeenCalledExactlyOnceWith(
+            `Enter the one-time command value in OpenClaw: <https://gateway.example/ask/${prompt.id}>. Do not reply with the value.`,
+          );
+          expect(await throughForm("other", "fixture")).toBe("denied");
+          results = await Promise.all([
+            throughForm(profileId, "fixture"),
+            throughForm(profileId, "fixture"),
+          ]);
+        } else {
+          results = await Promise.all(
+            inputs.map((input) => submissions.submit(prompt.id, submitter, input)),
+          );
+          expect(inputs.every((input) => input.every((byte) => byte === 0))).toBe(true);
+        }
         if (scenario === "approved") {
           expect(results).toEqual(["written", "denied"]);
           expect(openApprovedStdin).toHaveBeenCalledExactlyOnceWith(approved);
