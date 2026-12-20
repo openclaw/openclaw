@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -23,10 +23,8 @@ async function readLegacyTrial(prefix: string) {
   const text = await fs
     .readFile(path.join(prefix, "releases", ".trial"), "utf8")
     .catch(ignoreMissingPath);
-  if (text === undefined) {
-    return null;
-  }
-  return legacyTrialSchema.safeParse(safeParseJson(text)).data;
+  const record = text === undefined ? null : safeParseJsonRecord(text);
+  return record && legacyTrialSchema.safeParse(record).data;
 }
 
 async function matchesSelectedRelease(root: string, target: string, prefix: string) {
