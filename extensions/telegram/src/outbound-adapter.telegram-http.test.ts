@@ -868,8 +868,8 @@ describe("Telegram registered adapter conformance over HTTP", () => {
 
     it.each(["send", "poll"] as const)(
       "resolves scalar and native %s hints against the recipient",
-      (action) => {
-        const parse = telegramPlugin.threading!.deliveryThreadIds![action]!;
+      (method) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
         for (const args of [
           { threadId: 77 },
           { threadId: "77" },

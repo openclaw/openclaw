@@ -1158,6 +1158,7 @@ describe("telegramPlugin reply threading", () => {
   it.each([
     ["telegram:1234", "telegram:1234", "533274", "533274"],
     ["telegram:-1001:topic:99", "telegram:-1001:topic:77", "77", undefined],
+    ["telegram:-1001:direct-topic:42", "telegram:-1001:topic:77", "77", undefined],
   ] as const)(
     "respects the registered thread selection for %s",
     (to, currentChannelId, currentThreadTs, expected) => {

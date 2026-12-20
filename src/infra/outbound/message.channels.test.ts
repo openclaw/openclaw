@@ -345,66 +345,89 @@ describe("sendMessage replyToId threading", () => {
     },
   );
 
-  it("keeps the Telegram inbox topic through standalone queue recovery", async () => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    setActivePluginRegistry(
-      createTestRegistry([
-        { pluginId: "telegram", source: "test", origin: "bundled", plugin: telegramPlugin },
-      ]),
-    );
-    const stateDir = tempDirs.make("openclaw-inbox-topic-");
-    const to = "@builds_forum:direct-topic:42";
-    const cfg = {
-      channels: { telegram: { botToken: "123456:fixture", apiRoot: "http://127.0.0.1:1" } },
-    };
-    const telegram = vi.fn(async () => {
-      throw new PlatformMessageNotDispatchedError("transport busy", {
-        cause: new Error("not sent"),
-        retryable: true,
+  it.each([
+    { route: "standalone", to: "@builds_forum:direct-topic:42", expected: "42" },
+    { route: "inbox", to: "-100123:direct-topic:42", expected: undefined },
+    { route: "bare", to: "-100123", expected: "77" },
+  ])(
+    "keeps the Telegram $route destination through queue recovery",
+    async ({ route, to, expected }) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
       });
-    });
-    try {
-      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-        pinRuntimePaths();
-        await expect(
-          sendThreadMessage({
-            cfg,
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: "telegram", source: "test", origin: "bundled", plugin: telegramPlugin },
+        ]),
+      );
+      const stateDir = tempDirs.make("openclaw-inbox-topic-");
+      const cfg = {
+        channels: { telegram: { botToken: "123456:fixture", apiRoot: "http://127.0.0.1:1" } },
+      };
+      const telegram = vi.fn(async () => {
+        throw new PlatformMessageNotDispatchedError("transport busy", {
+          cause: new Error("not sent"),
+          retryable: true,
+        });
+      });
+      try {
+        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+          pinRuntimePaths();
+          const channel = "telegram";
+          const deps = { telegram };
+          const attempt =
+            route === "standalone"
+              ? sendThreadMessage({ cfg, to, channel, threadId: 77, deps })
+              : runMessageAction({
+                  cfg,
+                  action: "send",
+                  forceCoreDelivery: true,
+                  deps,
+                  params: { channel, target: to, message: "hi" },
+                  toolContext: {
+                    currentChannelProvider: channel,
+                    currentChannelId: "-100123",
+                    currentThreadTs: "77",
+                  },
+                });
+          await expect(attempt).rejects.toThrow("transport busy");
+          const address = { channel, to };
+          const queued = readQueuedEntries(stateDir);
+          expect(queued).toMatchObject([address]);
+          expect(queued[0].threadId).toBe(expected);
+          expect(telegram).toHaveBeenCalledExactlyOnceWith(
             to,
-            channel: "telegram",
-            threadId: 77,
-            deps: { telegram },
-          }),
-        ).rejects.toThrow("transport busy");
-        const address = { channel: "telegram", to, threadId: "42" };
-        expect(readQueuedEntries(stateDir)).toMatchObject([address]);
-        expect(telegram).toHaveBeenCalledExactlyOnceWith(
-          to,
-          "hi",
-          expect.objectContaining({ messageThreadId: 42 }),
-        );
-        const deliver = vi.fn(async () => [{ channel: "telegram", messageId: "inbox" }]);
-        const drain = () =>
-          drainPendingDeliveriesCore({
-            drainKey: "inbox-" + stateDir,
-            logLabel: "Telegram inbox recovery",
-            cfg,
-            stateDir,
-            deliver,
-            log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-            selectEntry: () => ({ match: true, bypassBackoff: true }),
-          });
-        await drain();
-        await drain();
-        expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(address));
-        expect(readQueuedEntries(stateDir)).toEqual([]);
-      });
-    } finally {
-      pinRuntimePaths();
-    }
-  });
+            "hi",
+            expect.objectContaining({
+              messageThreadId: expected === undefined ? undefined : Number(expected),
+            }),
+          );
+          const deliver = vi.fn<Parameters<typeof drainPendingDeliveriesCore>[0]["deliver"]>(
+            async () => [{ channel: "telegram", messageId: "inbox" }],
+          );
+          const drain = () =>
+            drainPendingDeliveriesCore({
+              drainKey: "inbox-" + stateDir,
+              logLabel: "Telegram inbox recovery",
+              cfg,
+              stateDir,
+              deliver,
+              log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+              selectEntry: () => ({ match: true, bypassBackoff: true }),
+            });
+          await drain();
+          await drain();
+          expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(address));
+          expect(deliver.mock.calls[0][0].threadId).toBe(expected);
+          expect(readQueuedEntries(stateDir)).toEqual([]);
+        });
+      } finally {
+        pinRuntimePaths();
+      }
+    },
+  );
 
   it.each(["send", "poll"] as const)(
     "keeps a scoped selection through the %s fallback",
