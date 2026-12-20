@@ -203,7 +203,7 @@ export async function refreshQueuedThreadStarter(
         return fragment;
       }
       const text = fragment.text === original ? replacement : updateLabel(fragment.text);
-      return text === fragment.text ? fragment : { ...fragment, text };
+      return text === fragment.text ? fragment : { kind: fragment.kind, text };
     });
   }
   if (context.resumableText) {
