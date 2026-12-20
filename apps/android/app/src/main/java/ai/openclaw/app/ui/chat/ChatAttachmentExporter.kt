@@ -51,7 +51,7 @@ internal class ChatAttachmentExporter(
   val transfers: StateFlow<Map<String, ChatAttachmentTransfer>> = state.transfers
   private val jobs = ConcurrentHashMap<String, Job>()
   private val staged = ConcurrentHashMap<String, StagedChatAttachment>()
-  private var lastOwner: String? = null
+  @Volatile private var lastOwner: String? = null
 
   /**
    * Attachment references are scoped to a Gateway, session and agent, so cached copies and finished
@@ -66,6 +66,12 @@ internal class ChatAttachmentExporter(
     }
     lastOwner = current
   }
+
+  /** Finished results belong to the owner that produced them, so another session must not show or open them. */
+  fun transferFor(
+    all: Map<String, ChatAttachmentTransfer>,
+    key: String,
+  ): ChatAttachmentTransfer? = all[key]?.takeIf { it is ChatAttachmentTransfer.Active || lastOwner == owner() }
 
   /** Starts one save per attachment that is not already transferring. */
   fun save(descriptors: List<ChatAttachmentDescriptor>) {

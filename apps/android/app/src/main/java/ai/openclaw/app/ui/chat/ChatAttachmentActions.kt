@@ -28,7 +28,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
@@ -49,7 +48,7 @@ import kotlinx.coroutines.launch
 
 /** Transfer state in, actions out: what an attachment row needs to offer Save, Share and Open. */
 internal class ChatAttachmentExportUi(
-  val transfers: State<Map<String, ChatAttachmentTransfer>>,
+  val transfer: (String) -> ChatAttachmentTransfer?,
   val save: (List<ChatAttachmentDescriptor>) -> Unit,
   val share: (List<ChatAttachmentDescriptor>) -> Unit,
   val open: (ChatAttachmentDescriptor) -> Unit,
@@ -68,7 +67,7 @@ internal fun rememberChatAttachmentExportUi(exporter: ChatAttachmentExporter): C
   val transfers = exporter.transfers.collectAsState()
   return remember(exporter, context, scope) {
     ChatAttachmentExportUi(
-      transfers = transfers,
+      transfer = { key -> exporter.transferFor(transfers.value, key) },
       save = exporter::save,
       share = { attachments ->
         scope.launch {
@@ -104,7 +103,7 @@ private fun openSavedAttachment(
 @Composable
 internal fun rememberChatAttachmentTransfer(key: String): ChatAttachmentTransfer? {
   val ui = LocalChatAttachmentExport.current
-  val transfer = remember(ui, key) { derivedStateOf { ui?.transfers?.value?.get(key) } }
+  val transfer = remember(ui, key) { derivedStateOf { ui?.transfer?.invoke(key) } }
   return transfer.value
 }
 

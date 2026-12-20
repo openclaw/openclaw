@@ -284,6 +284,20 @@ class ChatAttachmentExporterTest {
     }
 
   @Test
+  fun aSavedResultIsHiddenWhenTheSessionChangesWithoutAnotherExport() =
+    runBlocking<Unit> {
+      var owner = "gateway-a|a|main"
+      val exporter = ChatAttachmentExporter(app, scope, serving()) { owner }
+
+      exporter.save(listOf(video))
+      exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved }
+      assertTrue(exporter.transferFor(exporter.transfers.value, video.key) is ChatAttachmentTransfer.Saved)
+      owner = "gateway-a|b|main"
+
+      assertNull(exporter.transferFor(exporter.transfers.value, video.key))
+    }
+
+  @Test
   fun aFailedStageLeavesNoDirectoryAndCanBeRetried() =
     runBlocking<Unit> {
       val attempts = AtomicInteger()

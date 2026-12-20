@@ -124,7 +124,7 @@ class GatewayMediaDownloadTest {
   fun bufferedMediaHonoursTheSameLimitAndProgress() =
     runBlocking<Unit> {
       val bytes = ByteArray(150_000) { 7 }
-      val buffered = GatewayLoadedMedia.Buffered(bytes, "text/csv; charset=utf-8", emptyMap(), client)
+      val buffered = GatewayLoadedMedia.Buffered(bytes, "text/csv; charset=utf-8")
       val sink = ByteArrayOutputStream()
       val written = mutableListOf<Long>()
 
