@@ -52,6 +52,13 @@ export function renderGroupHistoryBody(entry: GroupHistoryEntry): string {
   return entry.forwarded ? `${FORWARDED_HISTORY_MARKER}\n${entry.body}` : entry.body;
 }
 
+function renderGroupHistoryParts(parts: GroupHistoryPart[]): string {
+  const { body } = joinGroupText(parts);
+  return parts.length > 0 && parts.every((part) => part.forwarded)
+    ? renderGroupHistoryBody({ sender: "", body, forwarded: true })
+    : body;
+}
+
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -147,9 +154,9 @@ export function groupHistoryScope(
                 ? undefined
                 : {
                     body,
-                    historyWithoutCaption: joinGroupText(
+                    historyWithoutCaption: renderGroupHistoryParts(
                       target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
-                    ).body,
+                    ),
                   };
             },
           }
