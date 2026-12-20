@@ -667,6 +667,14 @@ describe("resident update launcher", () => {
       await writeTrial(trial, prefix);
       const args =
         selector === "profile" ? ["--profile", "other", "gateway", "run"] : ["gateway", "run"];
+      if (selector === "profile") {
+        const profileDir = path.join(state, ".openclaw-other");
+        await fs.mkdir(profileDir);
+        await fs.copyFile(
+          new URL("../../.env.example", import.meta.url),
+          path.join(profileDir, ".env"),
+        );
+      }
       const run = start(launcher, args, undefined, {
         OPENCLAW_HOME: selector === "home" ? path.join(state, "other") : state,
         OPENCLAW_PROFILE: "default",

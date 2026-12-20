@@ -148,8 +148,16 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
         contents: `${header}/* oxlint-disable no-var -- esbuild owns variable declarations in this generated bundle. */\n${output.text}`,
       };
     }
+    const requireBootstrap =
+      asset.program &&
+      asset.platform === "node" &&
+      Object.values(result.metafile.outputs).some((file) =>
+        file.imports.some((entry) => entry.kind === "require-call"),
+      )
+        ? 'import { createRequire as __openclawRuntimeCreateRequire } from "node:module";\nconst require = __openclawRuntimeCreateRequire(process.execPath);\n'
+        : "";
     const program = asset.program
-      ? output.text
+      ? requireBootstrap + output.text
       : `(() => {\n${output.text}\nreturn __openclawRuntimeScript.run;\n})()`;
     if (!asset.program) {
       void new Script(program, { filename: asset.output });

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
+import { parse as parseDotEnv } from "dotenv";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { isNamedProfile, resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
@@ -31,19 +32,26 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
   const pathsPinned =
     path.isAbsolute(env.OPENCLAW_STATE_DIR?.trim() ?? "") &&
     path.isAbsolute(env.OPENCLAW_CONFIG_PATH?.trim() ?? "");
-  for (const file of [
-    ...(pathsPinned ? [] : [selection.config]),
-    path.join(selection.stateDir, ".env"),
-    path.join(path.dirname(selection.config), ".env"),
-    path.join(resolveRequiredHomeDir(env, os.homedir), ".config", "openclaw", "gateway.env"),
-  ]) {
+  for (const [file, kind] of [
+    ...(pathsPinned ? [] : [[selection.config, "config"] as const]),
+    [path.join(selection.stateDir, ".env"), "dotenv"],
+    [path.join(path.dirname(selection.config), ".env"), "dotenv"],
+    [
+      path.join(resolveRequiredHomeDir(env, os.homedir), ".config", "openclaw", "gateway.env"),
+      "dotenv",
+    ],
+  ] as const) {
     let text: string;
     try {
       text = fs.readFileSync(file, "utf8");
     } catch {
       continue;
     }
-    if (SELECTOR.test(text)) {
+    if (
+      (kind === "dotenv" ? Object.keys(parseDotEnv(text)) : [text]).some((key) =>
+        SELECTOR.test(key),
+      )
+    ) {
       return undefined;
     }
   }
