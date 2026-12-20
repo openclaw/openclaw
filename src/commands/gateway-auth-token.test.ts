@@ -102,7 +102,7 @@ it("fails actionably when no configured token is available", async () => {
   setResolvedConfig({ gateway: { auth: { mode: "token" } } });
 
   await expect(gatewayAuthTokenCommand(runtime)).rejects.toThrow(
-    "openclaw doctor --generate-gateway-token",
+    /--auth token --token[\s\S]*openclaw doctor --generate-gateway-token/u,
   );
 
   expect(runtime.writeStdout).not.toHaveBeenCalled();
