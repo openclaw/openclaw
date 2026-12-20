@@ -202,6 +202,38 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
   });
 });
 
+it("stops visible delta sizing at the first message beyond the byte budget", async () => {
+  await withByteSizeScope(async (scope) => {
+    const events = [
+      messageEvent("first", null, "start"),
+      messageEvent("large", "first", "x".repeat(4096)),
+      messageEvent("next", "large", "continue"),
+      messageEvent("last", "next", "end"),
+    ];
+    await replaceTranscriptEvents(scope, events);
+    const counter = countMetadata(scope, "session_transcript_active_events", "message_position");
+    using _ = { [Symbol.dispose]: counter.restore };
+    const first = readVisible(scope, { maxBytes: eventBytes(events[0]) });
+    assert(first.kind === "page");
+    expect(first.events.map(({ event }) => event)).toEqual([events[0]]);
+    expect(first.hasMore).toBe(true);
+    expect(counter.rowCounts.metadata).toBe(2);
+
+    const blocked = readVisible(scope, { cursor: first.cursor, maxBytes: 1 });
+    const requiredBytes = eventBytes(events[1]);
+    expect(blocked).toMatchObject({
+      ...page([], true, { requiredBytes, serializedBytes: 0 }),
+      cursor: first.cursor,
+    });
+    expect(counter.rowCounts.metadata).toBe(3);
+    const retry = readVisible(scope, { cursor: first.cursor, maxBytes: requiredBytes });
+    assert(retry.kind === "page");
+    expect(retry.events.map(({ event }) => event)).toEqual([events[1]]);
+    expect(retry).toMatchObject({ serializedBytes: requiredBytes, hasMore: true });
+    expect(counter.rowCounts.metadata).toBe(5);
+  });
+});
+
 it("bounds display delta sizing before its byte limit and resumes in order", async () => {
   const read = readTranscriptDisplayDelta;
   await withByteSizeScope(async (scope) => {

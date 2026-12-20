@@ -4,6 +4,7 @@ import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import {
   readRecentSessionTranscriptMessageEventsFromProjection,
@@ -255,40 +256,41 @@ function readVisibleDeltaPage(
   range: VisibleDeltaRange,
   bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
 ): VisibleDeltaPage {
-  const metadata = readVisibleDeltaMetadata(projection, range, bounds);
+  const positions: number[] = [];
+  let lastEventSeq = cursor.lastEventSeq;
   let serializedBytes = 0;
-  let selectedCount = 0;
-  for (const row of metadata) {
+  let hasMore = false;
+  let requiredBytes: number | undefined;
+  for (const row of readVisibleDeltaMetadata(projection, range, bounds)) {
     if (
-      selectedCount >= bounds.maxMessages ||
+      positions.length >= bounds.maxMessages ||
       serializedBytes + row.serialized_bytes > bounds.maxBytes
     ) {
+      hasMore = true;
+      if (positions.length === 0) {
+        requiredBytes = row.serialized_bytes;
+      }
       break;
     }
     serializedBytes += row.serialized_bytes;
-    selectedCount += 1;
+    positions.push(row.message_position);
+    lastEventSeq = row.event_seq;
   }
-  const selected = metadata.slice(0, selectedCount);
-  const lastSelected = selected.at(-1);
-  const lastEventSeq = lastSelected?.event_seq ?? cursor.lastEventSeq;
-  const lastMessagePosition = lastSelected?.message_position ?? cursor.lastMessagePosition;
-  const keptSelected = selected.filter((row) => row.message_position < range.start);
+  const lastMessagePosition = positions.at(-1) ?? cursor.lastMessagePosition;
   const events =
-    selectedCount === 0
+    positions.length === 0
       ? []
       : readVisibleDeltaPayload(
           projection,
-          keptSelected.length === 0
+          range.kept.length === 0
             ? { start: range.start, endExclusive: lastMessagePosition + 1 }
-            : { positions: selected.map((row) => row.message_position) },
+            : { positions },
         );
-  const requiredBytes =
-    selectedCount === 0 && metadata[0] ? metadata[0].serialized_bytes : undefined;
   return {
     kind: "page",
     cursor: encodeVisibleMessageCursor({ ...cursor, lastEventSeq, lastMessagePosition }),
     events,
-    hasMore: selectedCount < metadata.length,
+    hasMore,
     ...(requiredBytes !== undefined ? { requiredBytes } : {}),
     serializedBytes,
   };
@@ -319,10 +321,10 @@ function readVisibleDeltaMetadata(
             ),
           ]),
         );
-  return executeSqliteQuerySync(
+  return iterateSqliteQuerySync(
     projection.database.db,
     selectMessageMetadata(selection).limit(limit),
-  ).rows;
+  );
 }
 
 function readVisibleDeltaPayload(
