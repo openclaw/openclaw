@@ -131,13 +131,40 @@ describe("google doctor contract adaptive migration", () => {
 
     const cfgWithoutGlobalAdaptive: OpenClawConfig = {
       agents: {
+        defaults: {
+          model: {
+            primary: "google-vertex/gemini-3.5-flash-lite",
+            fallbacks: ["anthropic/claude-opus-4-7"],
+          },
+        },
         entries: {
           unconstrained: {
             model: "google-vertex/gemini-3.5-flash-lite",
             thinkingDefault: "adaptive",
           },
-          allowlistScoped: {
+          claudePrimaryWithGoogleAllow: {
+            model: "anthropic/claude-opus-4-7",
+            thinkingDefault: "adaptive",
+            modelPolicy: {
+              allow: ["google-vertex/gemini-3.5-flash-lite"],
+            },
+          },
+          wildcardAllow: {
+            model: { primary: "google-vertex/gemini-4-carbon", fallbacks: [] },
+            thinkingDefault: "adaptive",
+            modelPolicy: {
+              allow: ["google-vertex/gemini-4-*"],
+            },
+          },
+          inheritedClaudeFallback: {
             model: "google-vertex/gemini-3.5-flash-lite",
+            thinkingDefault: "adaptive",
+            modelPolicy: {
+              allow: ["google-vertex/gemini-3.5-flash-lite"],
+            },
+          },
+          allowlistScoped: {
+            model: { primary: "google-vertex/gemini-3.5-flash-lite", fallbacks: [] },
             thinkingDefault: "adaptive",
             modelPolicy: {
               allow: ["google-vertex/gemini-3.5-flash-lite"],
@@ -148,8 +175,30 @@ describe("google doctor contract adaptive migration", () => {
     };
     const scopedResult = normalizeCompatibilityConfig({ cfg: cfgWithoutGlobalAdaptive });
     expect(scopedResult.config.agents?.entries?.unconstrained?.thinkingDefault).toBe("adaptive");
+    expect(scopedResult.config.agents?.entries?.claudePrimaryWithGoogleAllow?.thinkingDefault).toBe(
+      "adaptive",
+    );
+    expect(scopedResult.config.agents?.entries?.wildcardAllow?.thinkingDefault).toBe("adaptive");
+    expect(scopedResult.config.agents?.entries?.inheritedClaudeFallback?.thinkingDefault).toBe(
+      "adaptive",
+    );
     expect(scopedResult.config.agents?.entries?.allowlistScoped?.thinkingDefault).toBe("minimal");
     expect(legacyConfigRules[0]?.match(scopedResult.config.agents)).toBe(false);
+
+    const cfgWithoutAnyPrimary: OpenClawConfig = {
+      agents: {
+        entries: {
+          implicitBuiltInDefault: {
+            thinkingDefault: "adaptive",
+            modelPolicy: {
+              allow: ["google-vertex/gemini-3.5-flash-lite"],
+            },
+          },
+        },
+      },
+    };
+    expect(legacyConfigRules[0]?.match(cfgWithoutAnyPrimary.agents)).toBe(false);
+    expect(normalizeCompatibilityConfig({ cfg: cfgWithoutAnyPrimary }).changes).toEqual([]);
   });
 
   it("handles auto alias, model aliases, latest aliases, and fallbacks while keeping non-Google untouched", () => {

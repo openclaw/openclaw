@@ -348,6 +348,10 @@ describe("google adaptive session and persisted config migration", () => {
             },
           },
           claude: {
+            model: { primary: "anthropic/claude-opus-4-7", fallbacks: [] },
+            thinkingDefault: "adaptive",
+          },
+          claudeWithInheritedFallback: {
             model: "anthropic/claude-opus-4-7",
             thinkingDefault: "adaptive",
           },
@@ -432,6 +436,22 @@ describe("google adaptive session and persisted config migration", () => {
       }),
     ).toBe("adaptive");
     expect(after.config.agents?.entries?.claude?.thinkingDefault).toBe("adaptive");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "anthropic",
+        model: "claude-opus-4-7",
+        agentId: "claudeWithInheritedFallback",
+      }),
+    ).toBe("adaptive");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google-vertex",
+        model: "gemini-3.5-flash-lite",
+        agentId: "claudeWithInheritedFallback",
+      }),
+    ).toBe("minimal");
 
     const secondPlan = await planAutomaticConfigRepair(after, undefined, state.env);
     expect(secondPlan).toBeNull();
