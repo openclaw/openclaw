@@ -182,9 +182,9 @@ export function createRealtimeReading(params: {
     completion: () => completion?.promise,
     isGreetingPlaying: () => protectingOpening,
     isOpening: () => active?.opening === true,
-    noteCallerTurn() {
+    noteCallerTurn(needsReply: boolean) {
       if (active && active.phase !== "queued" && !active.opening && !params.canInterrupt()) {
-        pendingReply = true;
+        pendingReply = needsReply;
       }
     },
     responseStarted(id?: string) {

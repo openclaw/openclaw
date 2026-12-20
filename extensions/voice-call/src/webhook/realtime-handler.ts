@@ -1262,7 +1262,7 @@ export class RealtimeCallHandler {
               !this.toolHandlers.has(REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME)) &&
             audioController.canAcceptUserTranscript()
           ) {
-            reading.noteCallerTurn();
+            reading.noteCallerTurn(true);
           }
           const turnId = harness.talk.activeTurnId;
           if (!turnId) {
