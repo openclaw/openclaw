@@ -289,6 +289,7 @@ export class AcpTranslatorPromptStream {
           return;
         }
       }
+      const isReplace = state === "delta" && payload.replace === true;
       const messageData =
         state === "delta"
           ? mergeChatStreamMessage(pending.streamMessage, payload)
@@ -311,9 +312,22 @@ export class AcpTranslatorPromptStream {
             .join("\n")
             .trimEnd();
           if (!fullText) {
+            if (isReplace && blockType === "text" && pending.sentText) {
+              pending.bufferCleared = true;
+            }
             continue;
           }
           let sent = pending[sentField] ?? "";
+          if (
+            state === "delta" &&
+            blockType === "text" &&
+            pending.toolSinceText &&
+            sent &&
+            (isReplace || pending.bufferCleared || !fullText.startsWith(sent))
+          ) {
+            this.retireSentText(pending);
+            sent = "";
+          }
           if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
             sent = await this.resolveSentReplyText(pending, fullText);
             if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
@@ -324,6 +338,10 @@ export class AcpTranslatorPromptStream {
             continue;
           }
           pending[sentField] = fullText;
+          if (blockType === "text") {
+            pending.toolSinceText = false;
+            pending.bufferCleared = false;
+          }
           await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
           if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
             return;
@@ -838,10 +856,35 @@ export class AcpTranslatorPromptStream {
     });
   }
 
+  private retireSentText(pending: AcpPendingPrompt): void {
+    if (pending.sentText) {
+      pending.retiredSentText = pending.retiredSentText
+        ? `${pending.retiredSentText}\n\n${pending.sentText}`
+        : pending.sentText;
+      pending.sentText = "";
+    }
+    pending.toolSinceText = false;
+    pending.bufferCleared = false;
+  }
+
   private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
     const sent = pending.sentText ?? "";
-    if (!fullText || fullText.startsWith(sent)) {
+    const combined = pending.retiredSentText
+      ? sent
+        ? `${pending.retiredSentText}\n\n${sent}`
+        : pending.retiredSentText
+      : sent;
+    if (!fullText) {
+      return combined;
+    }
+    if (pending.retiredSentText && fullText.startsWith(combined)) {
+      return combined;
+    }
+    if (sent && fullText.startsWith(sent)) {
       return sent;
+    }
+    if (fullText.startsWith(combined)) {
+      return combined;
     }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {
@@ -855,7 +898,7 @@ export class AcpTranslatorPromptStream {
     }
     return boundary !== undefined && boundary <= sent.length
       ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
-      : sent;
+      : combined;
   }
 
   private async readCommittedReply(
@@ -1006,6 +1049,7 @@ export class AcpTranslatorPromptStream {
       return {};
     }
     pending.sentText = fullText;
+    pending.retiredSentText = undefined;
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
     return {};
   }
