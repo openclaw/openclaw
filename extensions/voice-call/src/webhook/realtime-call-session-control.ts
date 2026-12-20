@@ -465,7 +465,7 @@ export function createRealtimeCallAudioController(params: {
       }
       isGreetingPlaying();
       if (muLaw.length) {
-        params.reading?.noteAudio();
+        params.reading?.noteAudio(metadata?.responseId);
       }
       params.harness.recordOutputAudio(muLaw);
       params.audioPacer.sendAudio(muLaw, metadata);

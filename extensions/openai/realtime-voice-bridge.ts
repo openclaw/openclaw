@@ -487,7 +487,15 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
         this.responseActive = true;
         const generation = this.outputAudioGeneration;
         const markName = this.createPlaybackMark();
-        this.config.onAudio(audio, event.item_id ? { itemId: event.item_id } : undefined);
+        this.config.onAudio(
+          audio,
+          event.item_id
+            ? {
+                itemId: event.item_id,
+                ...(event.response_id ? { responseId: event.response_id } : {}),
+              }
+            : undefined,
+        );
         if (generation === this.outputAudioGeneration && this.acceptsEvent(connection)) {
           this.config.onMark?.(markName, () => {
             if (this.acceptsEvent(connection)) {

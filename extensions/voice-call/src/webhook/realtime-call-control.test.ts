@@ -247,6 +247,18 @@ it("uses the passage outcome even if an automatic reply takes over the talk turn
   expect(triggerGreeting.mock.calls[1]?.[0]).toContain("One last sentence.");
 });
 
+it("does not advance a silent passage using audio from a different response", async () => {
+  const { handler, call, request, triggerGreeting, acknowledgePlayback } =
+    await connectCall("CA-silent");
+  request.onReady?.();
+  handler.speak(call.callId, twoPassages, "statement");
+  request.onEvent?.({ direction: "server", type: "response.created", responseId: "passage" });
+  request.onAudio(Buffer.alloc(160, 0x80), { itemId: "other", responseId: "automatic" });
+  request.onResponseDone?.({ status: "completed", responseId: "passage" });
+  await acknowledgePlayback();
+  expect(triggerGreeting).toHaveBeenCalledOnce();
+});
+
 it("releases caller input without skipping ahead if the carrier loses the opening mark", async () => {
   const sendAudio = vi.fn();
   const { request, ws, triggerGreeting, acknowledgePlayback } = await connectCall("CA-mark", {

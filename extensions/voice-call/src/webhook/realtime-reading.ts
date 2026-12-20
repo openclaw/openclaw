@@ -193,8 +193,11 @@ export function createRealtimeReading(params: {
         active.responseId = id;
       }
     },
-    noteAudio() {
-      if (active?.phase === "generating") {
+    noteAudio(responseId?: string) {
+      if (
+        active?.phase === "generating" &&
+        (!responseId || !active.responseId || responseId === active.responseId)
+      ) {
         deadline?.refresh();
         active.hasAudio = true;
         if (active.opening) {

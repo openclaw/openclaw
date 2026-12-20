@@ -169,6 +169,7 @@ export type RealtimeVoiceAudioClearReason = "barge-in";
 
 export type RealtimeVoiceAudioChunkMetadata = {
   itemId: string;
+  responseId?: string;
 };
 
 export type RealtimeVoicePlaybackItem = {
