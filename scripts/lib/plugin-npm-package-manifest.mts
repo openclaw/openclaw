@@ -17,6 +17,7 @@ import {
   packageRuntimeDependencyField,
   readNpmLockOverrides,
   parsePnpmPackageKey,
+  validationOverrideRulesFromOverrides,
   type NpmLocalPackageArtifact,
 } from "../generate-npm-package-lock.mts";
 import { resolveNpmRunner } from "../npm-runner.mts";
@@ -406,23 +407,24 @@ function collectMissingOptionalBundledDependencySpecs(
     }
   }
 
-  return [...missing.entries()].map(([name, spec]) => `${name}@${spec}`);
+  return missing;
 }
 
-function installMissingOptionalBundledDependencies(params: PluginPackageContext) {
+function installMissingOptionalBundledDependencies(
+  params: PluginPackageContext,
+  overrides: Record<string, string>,
+) {
   const portableOptionalInstallSpecs = new Map<string, string>();
   for (let pass = 0; pass < 3; pass += 1) {
     const installSpecs = collectMissingOptionalBundledDependencySpecs(
       params.packageDir,
       params.packageJson,
     );
-    if (installSpecs.length === 0) {
+    if (installSpecs.size === 0) {
       return;
     }
-    for (const installSpec of installSpecs) {
-      const at = installSpec.indexOf("@", installSpec.startsWith("@") ? 1 : 0);
-      const packageName = at > 0 ? installSpec.slice(0, at) : installSpec;
-      portableOptionalInstallSpecs.set(packageName, installSpec);
+    for (const [name, spec] of installSpecs) {
+      portableOptionalInstallSpecs.set(name, `${name}@${overrides[name] ?? spec}`);
     }
     const cumulativeInstallSpecs = [...portableOptionalInstallSpecs.values()].toSorted(
       (left, right) => left.localeCompare(right),
@@ -464,9 +466,10 @@ function installMissingOptionalBundledDependencies(params: PluginPackageContext)
     params.packageDir,
     params.packageJson,
   );
-  if (remainingSpecs.length > 0) {
+  if (remainingSpecs.size > 0) {
+    const missing = [...remainingSpecs].map(([name, spec]) => `${name}@${spec}`);
     throw new Error(
-      `package-local portable optional dependency install did not settle for ${params.pluginDir}: ${remainingSpecs.join(", ")}`,
+      `package-local portable optional dependency install did not settle for ${params.pluginDir}: ${missing.join(", ")}`,
     );
   }
 }
@@ -799,7 +802,10 @@ function installPackageLocalBundledDependencies(params: PluginPackageContext) {
         `package-local bundled dependency install failed for ${params.pluginDir} with exit ${result.status ?? 1}`,
       );
     }
-    installMissingOptionalBundledDependencies(params);
+    installMissingOptionalBundledDependencies(
+      params,
+      validationOverrideRulesFromOverrides(installPackageJson.overrides),
+    );
     for (const { name, version } of params.patchedDependencies ?? []) {
       const installed = readInstalledPackageJson(params.packageDir, name)?.packageJson;
       if (installed?.name !== name || installed.version !== version) {

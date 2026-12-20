@@ -357,11 +357,14 @@ function packRegistryPackages(dependencyDirs: string[], destination: string) {
   });
 }
 
+const overrideCases = ["range-policy", "locked-optional", "portable-optional"];
+
 function writePatchedRuntimeFixture(bundling = "default") {
   const optionalDirect = bundling === "optional-direct" || bundling === "skipped-optional";
   const nested = bundling.startsWith("nested-");
   const optOut = bundling.startsWith("opt-out-");
-  const policy = ["range-policy", "locked-optional"].includes(bundling);
+  const portable = bundling === "portable-optional";
+  const policy = overrideCases.includes(bundling);
   const { repoDir, packageDir, params } = makePublishableFixture("patched-artifact", false);
   const depsDir = join(packageDir, "deps");
   writeDependency(depsDir, "local-runtime-dep", "1.0.0", 1);
@@ -389,7 +392,9 @@ function writePatchedRuntimeFixture(bundling = "default") {
             "local-runtime-dep": bundling === "nested-other" ? "2.0.0" : "1.0.0",
           },
         }
-      : {},
+      : portable
+        ? { os: [process.platform === "win32" ? "darwin" : "win32"] }
+        : {},
   );
   if (nested || optOut) {
     sourceManifest.dependencies["unpatched-sibling"] = "1.0.0";
@@ -471,9 +476,11 @@ function writePatchedRuntimeFixture(bundling = "default") {
       ]),
     ),
     snapshots: {
-      [`local-runtime-dep@${patchedVersion}`]: {},
+      [`local-runtime-dep@${patchedVersion}`]: portable
+        ? { optionalDependencies: { "unpatched-sibling": "1.0.0" } }
+        : {},
       ...(bundling === "nested-other" ? { "local-runtime-dep@2.0.0": {} } : {}),
-      ...(optOut ? { "unpatched-sibling@1.0.0": {} } : {}),
+      ...(optOut || portable ? { "unpatched-sibling@1.0.0": {} } : {}),
       ...(nested
         ? {
             "unpatched-sibling@1.0.0": {
@@ -1204,11 +1211,11 @@ it.each([
   "unchanged",
   "skipped-optional",
   "dev-engine",
-  "range-policy",
-  "locked-optional",
+  ...overrideCases,
 ])("preserves patched dependency packaging contracts (%s)", async (bundling) => {
   const { repoDir, packageDir, params, sourceManifest, installedDir, installedSource, artifacts } =
     writePatchedRuntimeFixture(bundling);
+  const policy = overrideCases.includes(bundling);
   if (bundling === "unchanged") {
     delete sourceManifest.openclaw.setupEntry;
     writeJsonFile(join(packageDir, "package.json"), sourceManifest);
@@ -1282,9 +1289,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
         process.execPath,
         manifestArgs(
           packageDir,
-          ["range-policy", "locked-optional"].includes(bundling)
-            ? [process.execPath, ...runtimeProbeArgs]
-            : ["npm", ...packArgs(consumerDir)],
+          policy ? [process.execPath, ...runtimeProbeArgs] : ["npm", ...packArgs(consumerDir)],
         ),
         {
           cwd: repoDir,
@@ -1302,7 +1307,7 @@ console.log(JSON.stringify({ path: path.join(destination, packed.filename) }));
         return;
       }
       const packed = await packing;
-      if (["range-policy", "locked-optional"].includes(bundling)) {
+      if (policy) {
         expect(JSON.parse(packed.stdout)).toEqual([2, 3]);
         return;
       }
