@@ -6,6 +6,7 @@ export {
   isGoogleGemini3ProModel,
   isGoogleGemini3ThinkingLevelModel,
   isGoogleThinkingLevelModel,
+  resolveRemovedGoogleAdaptiveThinkingLevel,
 } from "@openclaw/ai/internal/google-model-family";
 
 export function resolveEffortThinkingProfile(

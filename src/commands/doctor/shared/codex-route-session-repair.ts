@@ -52,6 +52,7 @@ import {
   type LegacyCodexModelIdentity,
 } from "./codex-route-model-ref.js";
 import type { CodexSessionRouteRepairSummary } from "./codex-route-types.js";
+import { repairGoogleAdaptiveSessionEntry } from "./google-adaptive-session-repair.js";
 import { migrateLegacyClaudeSessionField } from "./legacy-cli-session-binding.js";
 import {
   migrateLegacyRuntimeModelRef,
@@ -372,6 +373,10 @@ function repairCodexSessionStoreRoutes(params: {
           params.retirement.warnings,
         )
       : false;
+    const changedGoogleAdaptive = repairGoogleAdaptiveSessionEntry(
+      entry,
+      params.retirement?.defaultModelRef,
+    );
     if (
       !changedProviderRoute &&
       !changedModelRoute &&
@@ -381,6 +386,7 @@ function repairCodexSessionStoreRoutes(params: {
       !changedCodexHarness &&
       !changedAuthProfile &&
       !changedRetiredModel &&
+      !changedGoogleAdaptive &&
       !changedCliBinding
     ) {
       continue;
