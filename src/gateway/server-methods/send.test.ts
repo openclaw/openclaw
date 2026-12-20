@@ -1742,6 +1742,54 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
+    it.each(["send", "poll"] as const)(
+      "checks the resolved recipient on the standalone %s RPC",
+      async (action) => {
+        plugin.capabilities.threads = true;
+        plugin.outbound!.sendPoll = mocks.sendPoll;
+        plugin.threading = {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: {
+            [action]:
+              ({ threadId }: Readonly<Record<string, unknown>>) =>
+              (to: string) => {
+                if (threadId !== to + ":77") {
+                  throw new Error("Wrong thread recipient");
+                }
+                return 77;
+              },
+          },
+        };
+        mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "room" });
+        const call = (threadId: string) => {
+          const base = {
+            channel: "twitch",
+            to: "alias",
+            threadId,
+            idempotencyKey: action + "-" + threadId,
+          };
+          return action === "send"
+            ? runSend(base)
+            : runPoll({ ...base, question: "Ship it?", options: ["Yes", "No"] });
+        };
+        for (const id of ["other:77", "room:bad"]) {
+          const { respond } = await call(id);
+          expect(firstRespondCall(respond)[2]).toMatchObject({
+            code: ErrorCodes.INVALID_REQUEST,
+            message: expect.stringContaining("Wrong thread recipient"),
+          });
+        }
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+        expect(mocks.sendPoll).not.toHaveBeenCalled();
+        const { respond } = await call("room:77");
+        expect(firstRespondCall(respond)[0]).toBe(true);
+        const delivered = action === "send" ? mocks.deliverOutboundPayloads : mocks.sendPoll;
+        expect(delivered).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ to: "room", threadId: "77" }),
+        );
+      },
+    );
+
     it("checks the scoped thread against the native poll recipient", async () => {
       const select = vi.fn((to: string) => {
         if (to !== "room") {

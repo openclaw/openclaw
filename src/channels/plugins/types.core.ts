@@ -277,6 +277,7 @@ export type ChannelThreadingAdapter = {
   operations?: ChannelThreadOperations;
   discovery?: { source: "native" | "known"; scope: "parent" | "guild" | "current" };
   threadAddressing?: "address" | "message";
+  acceptsThreadId?: boolean;
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {
     target: string;

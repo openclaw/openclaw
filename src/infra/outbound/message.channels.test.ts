@@ -293,6 +293,55 @@ describe("sendMessage replyToId threading", () => {
     expect(sends[0]?.replyToId).toBe("message");
   });
 
+  it.each(["send", "poll"] as const)(
+    "checks the resolved recipient on a standalone direct %s",
+    async (action) => {
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const sendPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: {
+            [action]:
+              ({ threadId }: Readonly<Record<string, unknown>>) =>
+              (to: string) => {
+                if (threadId !== to + ":77") {
+                  throw new Error("Wrong thread recipient");
+                }
+                return 77;
+              },
+          },
+        },
+        outbound: {
+          deliveryMode: "direct",
+          resolveTarget: () => ({ ok: true, to: "room" }),
+          sendText,
+          sendPoll,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const call = (threadId: string, dryRun = false) => {
+        const params = { channel: plugin.id, to: "alias", threadId, dryRun };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(call("other:77")).rejects.toThrow("Wrong thread recipient");
+      await expect(call("other:77", true)).rejects.toThrow("Wrong thread recipient");
+      await expect(call("room:77", true)).resolves.toMatchObject({ dryRun: true });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(sendPoll).not.toHaveBeenCalled();
+      await call("room:77");
+      expect(action === "send" ? sendText : sendPoll).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", threadId: "77" }),
+      );
+    },
+  );
+
   it("rejects an empty thread ID before a send reaches the parent", async () => {
     const sends = setupThreadChatCapture(true);
     await expect(sendThreadMessage({ threadId: "  " })).rejects.toThrow(/nonempty string/);

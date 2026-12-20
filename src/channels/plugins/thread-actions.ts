@@ -1,5 +1,6 @@
 import {
   CHANNEL_THREAD_COMMANDS,
+  resolveChannelMessageActionFacts,
   type ChannelMessageActionName,
   type ChannelThreadActions,
 } from "./message-action-names.js";
@@ -16,12 +17,7 @@ const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
 export type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
 
 export function acceptsDeliveryThreadId(plugin: Partial<DeliveryChannel>): boolean {
-  // Catalogs can include partial channel descriptors. Only a declared opt-out
-  // or a message-only reply changes the existing delivery contract.
-  return (
-    plugin.capabilities?.threads !== false &&
-    plugin.threading?.operations?.reply?.action !== "reply"
-  );
+  return plugin.capabilities?.threads !== false && plugin.threading?.acceptsThreadId !== false;
 }
 
 export function deliveryThreadIssue(
@@ -47,6 +43,73 @@ export function assertDeliveryThreadId(plugin: DeliveryChannel, threadId: unknow
   if (issue) {
     throw new Error(issue);
   }
+}
+
+export function applyMessageThreadId(
+  args: Record<string, unknown>,
+  id: unknown,
+  delivery: boolean,
+  plugin?: DeliveryChannel,
+) {
+  if (id == null) {
+    throw new Error("The channel could not resolve a thread ID for this recipient.");
+  }
+  if (delivery && plugin) {
+    assertDeliveryThreadId(plugin, id);
+  }
+  if (typeof id === "number") {
+    if (!Number.isSafeInteger(id)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    args.threadId = String(id);
+  } else if (typeof id === "string") {
+    args.threadId = delivery ? id.trim() : id;
+  }
+}
+
+export function prepareActionThreadId(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  plugin: DeliveryChannel | undefined,
+  delivery: boolean,
+) {
+  const selected = plugin?.threading?.deliveryThreadIds?.[action]?.(args);
+  if (typeof selected === "function") {
+    if (
+      !plugin?.threading?.resolveCurrentChannelId ||
+      resolveChannelMessageActionFacts(action)?.targetMode !== "to"
+    ) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+    return selected;
+  }
+  const raw = args.threadId;
+  if (delivery && selected === undefined && typeof raw === "string" && !raw.trim()) {
+    delete args.threadId;
+  } else if (selected !== undefined || raw != null) {
+    applyMessageThreadId(args, selected === undefined ? raw : selected, delivery, plugin);
+  }
+  return undefined;
+}
+
+export function resolveTransportThreadId<T extends string | number>(
+  plugin: DeliveryChannel,
+  action: "send" | "poll",
+  to: string,
+  threadId: T | undefined,
+) {
+  if (threadId == null || !plugin.threading?.deliveryThreadIds?.[action]) {
+    return threadId;
+  }
+  const args: Record<string, unknown> = { to, threadId };
+  const select = prepareActionThreadId(action, args, plugin, true);
+  if (select) {
+    applyMessageThreadId(args, select(to), true, plugin);
+  }
+  if (typeof args.threadId !== "string") {
+    throw new Error("The channel could not resolve a thread ID for this recipient.");
+  }
+  return args.threadId;
 }
 
 export function isCliThreadAction(action: string): action is CliThreadAction {

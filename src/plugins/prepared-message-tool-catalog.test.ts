@@ -58,6 +58,28 @@ it("prepares thread delivery for partial channel descriptors without changing re
   expect(partial).not.toHaveProperty("capabilities");
 });
 
+it("preserves thread delivery for a plugin with both native replies and threaded sends", () => {
+  const both = channel("both");
+  both.capabilities.threads = true;
+  both.threading = {
+    operations: {
+      reply: {
+        action: "reply",
+        resolveTarget: ({ target, threadId }) => ({ target, messageId: threadId }),
+      },
+    },
+  };
+  const nativeOnly: ChannelPlugin = {
+    ...both,
+    id: "native",
+    threading: { ...both.threading, acceptsThreadId: false },
+  };
+  setActivePluginRegistry(registry(["both", both], ["native", nativeOnly]));
+  const catalog = getPreparedMessageToolCatalog();
+  expect(catalog?.getChannel("both")?.acceptsThreadId).toBe(true);
+  expect(catalog?.getChannel("native")?.acceptsThreadId).toBe(false);
+});
+
 it("preserves canonical channel ordering and first-wins registration", () => {
   const first = channel("duplicate", true);
   first.meta.order = 5;

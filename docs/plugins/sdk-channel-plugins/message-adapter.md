@@ -91,8 +91,10 @@ advertise thread support.
 Set `capabilities.threads` to `false` when a send can only address a conversation.
 OpenClaw rejects an explicit `threadId` for these channels before delivery,
 including previews. The message tool omits the field when no selected channel
-accepts it. Native replies that use `action: "reply"` take a message ID.
-Keep account partitions and chat IDs out of thread receipts.
+accepts it. A native `reply` action takes a message ID and can coexist with
+threaded sends. Set `threading.acceptsThreadId: false` when the channel
+supports native replies but cannot deliver a send or poll with a separate
+thread ID. Keep account partitions and chat IDs out of thread receipts.
 
 Choose `threading.threadAddressing` by how a normal reply affects placement.
 
@@ -154,8 +156,9 @@ IDs for explicit controls.
 Chat-scoped parsers can return a function that validates the resolved
 recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
 and a single `to` target. Return a nonempty string or a safe integer.
-Once a parser selects a thread, an invalid result stops delivery before
-account selection. It cannot fall through to an inherited thread.
+Standalone sends and polls check the supplied thread ID against the resolved
+recipient too. Accept your own canonical IDs and reject invalid input.
+An invalid selection cannot fall through to an inherited thread.
 Direct Gateway actions also check the ID against the native recipient.
 They preserve plugin-specific addresses and implicit destinations.
 

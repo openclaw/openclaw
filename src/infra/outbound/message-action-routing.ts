@@ -13,7 +13,7 @@ import {
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
-import { isCliThreadAction } from "../../channels/plugins/thread-actions.js";
+import { applyMessageThreadId, isCliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -39,7 +39,6 @@ import {
 } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
-  applyMessageThreadId,
   normalizeMessageActionInput,
   resolveImplicitMessageActionTarget,
 } from "./message-action-normalization.js";

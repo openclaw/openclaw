@@ -18,6 +18,7 @@ import { withMessageOperationRoute } from "./message-operation-route.js";
 import { respondError } from "./response.js";
 import {
   resolveGatewayOutboundTarget,
+  resolveGatewayThreadId,
   resolveRequestedChannel,
 } from "./send-channel-resolution.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -49,10 +50,6 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
     respond,
     requestChannel: request.channel,
     bindingAccountIds: [request.accountId],
-    routeAccountIds: (binding, { plugin }) => {
-      assertDeliveryThreadId(plugin, request.threadId);
-      return [request.accountId, binding?.reservedRoute?.accountId];
-    },
     conflictMessage: "poll account selections do not match",
     authority: messageAuthority,
     resolveChannel: async (requestChannel) => {
@@ -88,7 +85,21 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
       }
       return { cfg, channel, plugin, outbound, sendPoll: outbound.sendPoll };
     },
-    work: async ({ cfg, channel, accountId, idem, dedupeKey, outbound, sendPoll, authorize }) => {
+    routeAccountIds: (binding, { plugin }) => {
+      assertDeliveryThreadId(plugin, request.threadId);
+      return [request.accountId, binding?.reservedRoute?.accountId];
+    },
+    work: async ({
+      cfg,
+      channel,
+      plugin,
+      accountId,
+      idem,
+      dedupeKey,
+      outbound,
+      sendPoll,
+      authorize,
+    }) => {
       const poll = {
         question: request.question,
         options: request.options,
@@ -96,7 +107,6 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
         durationSeconds: request.durationSeconds,
         durationHours: request.durationHours,
       };
-      const threadId = normalizeOptionalString(request.threadId);
       try {
         const resolvedTarget = await resolveGatewayOutboundTarget({
           channel,
@@ -106,6 +116,15 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
         });
         if (!resolvedTarget.ok) {
           return { ok: false, error: resolvedTarget.error };
+        }
+        const thread = resolveGatewayThreadId(
+          plugin,
+          "poll",
+          resolvedTarget.to,
+          normalizeOptionalString(request.threadId),
+        );
+        if (!thread.ok) {
+          return thread;
         }
         const normalized = outbound.pollMaxOptions
           ? normalizePollInput(poll, { maxOptions: outbound.pollMaxOptions })
@@ -120,7 +139,7 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
           to: resolvedTarget.to,
           poll: normalized,
           accountId,
-          threadId,
+          threadId: thread.value,
           silent: request.silent,
           isAnonymous: request.isAnonymous,
           gatewayClientScopes: client?.connect?.scopes ?? [],

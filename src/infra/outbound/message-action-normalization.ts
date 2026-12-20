@@ -5,7 +5,8 @@ import {
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import {
-  assertDeliveryThreadId,
+  applyMessageThreadId,
+  prepareActionThreadId,
   type DeliveryChannel,
 } from "../../channels/plugins/thread-actions.js";
 import type {
@@ -54,61 +55,10 @@ export function resolveImplicitMessageActionTarget(
   return undefined;
 }
 
-export function applyMessageThreadId(
-  args: Record<string, unknown>,
-  id: unknown,
-  delivery: boolean,
-  plugin?: DeliveryChannel,
-) {
-  if (id == null) {
-    throw new Error("The channel could not resolve a thread ID for this recipient.");
-  }
-  if (delivery && plugin) {
-    assertDeliveryThreadId(plugin, id);
-  }
-  if (typeof id === "number") {
-    if (!Number.isSafeInteger(id)) {
-      throw new Error("Pass threadId as a string or safe integer.");
-    }
-    args.threadId = String(id);
-  } else if (typeof id === "string") {
-    args.threadId = delivery ? id.trim() : id;
-  }
-}
-
-function prepareActionThreadId(
-  action: ChannelMessageActionName,
-  args: Record<string, unknown>,
-  plugin: DeliveryChannel | undefined,
-  delivery: boolean,
-) {
-  // Native selection takes precedence over the generic field. A scoped
-  // selection must wait for the recipient that the adapter will actually use.
-  const selected = plugin?.threading?.deliveryThreadIds?.[action]?.(args);
-  if (typeof selected === "function") {
-    if (
-      !plugin?.threading?.resolveCurrentChannelId ||
-      resolveChannelMessageActionFacts(action)?.targetMode !== "to"
-    ) {
-      throw new Error("A scoped thread ID requires a resolvable recipient.");
-    }
-    return selected;
-  }
-  const raw = args.threadId;
-  // Blank caller input can inherit. A parser selecting a blank ID must
-  // fail before it can switch to an inherited destination.
-  if (delivery && selected === undefined && typeof raw === "string" && !raw.trim()) {
-    delete args.threadId;
-  } else if (selected !== undefined || raw != null) {
-    applyMessageThreadId(args, selected === undefined ? raw : selected, delivery, plugin);
-  }
-  return undefined;
-}
-
 export function normalizeDirectActionThread(
   action: ChannelMessageActionName,
   args: Record<string, unknown>,
-  plugin: ChannelPlugin,
+  plugin: DeliveryChannel & Pick<ChannelPlugin, "actions">,
 ) {
   if (resolveActionThreadTarget(action, plugin.threading) !== "delivery") {
     return args;

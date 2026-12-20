@@ -7,7 +7,7 @@ import {
 import type { ChannelPlugin } from "./types.plugin.js";
 
 describe("channel thread operations", () => {
-  it("requires a message ID for native replies and preserves unthreaded sends", () => {
+  it("keeps ordinary thread delivery independent of native replies", () => {
     const plugin = {
       id: "native",
       capabilities: { chatTypes: ["direct"], threads: true },
@@ -20,7 +20,10 @@ describe("channel thread operations", () => {
         },
       },
     } satisfies Parameters<typeof deliveryThreadIssue>[0];
-    expect(deliveryThreadIssue(plugin, "root")).toMatch(/native reply/);
+    expect(deliveryThreadIssue(plugin, "root")).toBeUndefined();
+    const nativeOnly = { ...plugin, threading: { ...plugin.threading, acceptsThreadId: false } };
+    expect(deliveryThreadIssue(nativeOnly, "root")).toMatch(/native reply/);
+    expect(deliveryThreadIssue(nativeOnly, undefined)).toBeUndefined();
     expect(deliveryThreadIssue(plugin, null)).toBeUndefined();
     expect(deliveryThreadIssue(plugin, undefined)).toBeUndefined();
   });

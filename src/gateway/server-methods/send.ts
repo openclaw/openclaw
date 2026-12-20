@@ -89,6 +89,7 @@ import { withMessageOperationRoute } from "./message-operation-route.js";
 import { respondError } from "./response.js";
 import {
   resolveGatewayOutboundTarget,
+  resolveGatewayThreadId,
   resolveRequestedChannel,
 } from "./send-channel-resolution.js";
 import { pollHandler } from "./send-poll.js";
@@ -528,7 +529,6 @@ export const sendHandlers: GatewayRequestHandlers = {
     }
     const requestedAccountId = normalizeOptionalString(request.accountId);
     const replyToId = normalizeOptionalString(request.replyToId);
-    const threadId = normalizeOptionalString(request.threadId);
     const messageActionAuthorization = resolveAgentRuntimeMessageActionAuthorization(client);
     const messageActionConfig = resolveAgentRuntimeMessageActionConfig(client);
     const messageAuthority = createMessageActionRuntimeAuthority({
@@ -575,7 +575,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         }
         return { cfg, channel, plugin };
       },
-      work: async ({ cfg, channel, accountId, idem, dedupeKey, authorize }) => {
+      work: async ({ cfg, channel, plugin, accountId, idem, dedupeKey, authorize }) => {
         try {
           const resolvedTarget = await resolveGatewayOutboundTarget({
             channel,
@@ -602,6 +602,16 @@ export const sendHandlers: GatewayRequestHandlers = {
               }),
           );
           const deliveryTarget = idLikeTarget?.to ?? resolvedTarget.to;
+          const thread = resolveGatewayThreadId(
+            plugin,
+            "send",
+            deliveryTarget,
+            normalizeOptionalString(request.threadId),
+          );
+          if (!thread.ok) {
+            return { ...thread, meta: { channel } };
+          }
+          const threadId = thread.value;
           const providedSessionKey =
             normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
           const explicitAgentId = normalizeOptionalString(request.agentId);

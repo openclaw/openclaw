@@ -151,6 +151,26 @@ test("a Telegram topic keeps its address through operator actions and a General 
           threads: { parent: to, partial: true, hasMore: false },
           conversations: [{ accountId: "proof", target: "-1001:topic:77", label: "Builds" }],
         });
+        for (const method of ["send", "poll"] as const) {
+          await expect(
+            gateway.call(method, {
+              channel: "telegram",
+              accountId: "proof",
+              to,
+              threadId: archiveParent + ":topic:77",
+              idempotencyKey: "cross-forum-" + method,
+              ...(method === "send"
+                ? { message: "Wrong forum" }
+                : { question: "Ship?", options: ["Yes", "No"] }),
+            }),
+          ).rejects.toMatchObject({
+            cause: {
+              gatewayCode: "INVALID_REQUEST",
+              message: expect.stringContaining("scoped to the selected chat"),
+            },
+          });
+        }
+
         const topic = { to: `${to}:topic:77` };
         await act("topic-edit", { to, threadId: 77, name: "Deploys" });
         await act("send", { ...topic, message: "Ready" });
@@ -243,7 +263,10 @@ test("a Telegram topic keeps its address through operator actions and a General 
         });
         expect(
           api.calls
-            .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
+            .filter(
+              ({ method }) =>
+                method.includes("ForumTopic") || method === "sendMessage" || method === "sendPoll",
+            )
             .map(({ method, body }) => [method, String(body.chat_id), body.message_thread_id]),
         ).toEqual([
           ["createForumTopic", to, undefined],
