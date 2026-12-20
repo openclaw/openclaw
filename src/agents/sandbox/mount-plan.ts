@@ -218,6 +218,9 @@ export async function compareSandboxMountPlan(params: {
     (target) => !actualTargets.has(target),
   );
   const deferred = params.deferredResourceTarget;
+  const mountRoots = [...expected.keys()].filter(
+    (target) => !params.plan.pinnedAncestors?.includes(target),
+  );
   const requiredProtection = params.plan.protectedTargets.filter(
     (target) => !deferred || !isPathInsideContainerRoot(deferred, target),
   );
@@ -226,8 +229,16 @@ export async function compareSandboxMountPlan(params: {
       !deferred ||
       (!isPathInsideContainerRoot(deferred, target) &&
         (!isPathInsideContainerRoot(target, deferred) ||
-          requiredProtection.some((protectedTarget) =>
-            isPathInsideContainerRoot(target, protectedTarget),
+          requiredProtection.some(
+            (protectedTarget) =>
+              isPathInsideContainerRoot(target, protectedTarget) &&
+              !mountRoots.some(
+                (root) =>
+                  root !== target &&
+                  root !== protectedTarget &&
+                  isPathInsideContainerRoot(target, root) &&
+                  isPathInsideContainerRoot(root, protectedTarget),
+              ),
           ))),
   );
   return upgradesProtection &&

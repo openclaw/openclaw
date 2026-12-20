@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../infra/runtime-worker-url.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { DOCKER_SANDBOX_ENGINE as engine, execContainer } from "./container-engine.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
@@ -11,6 +12,7 @@ import {
   resolveSandboxContainerOnlyMounts,
   sandboxContainerShowsWorkspacePaths,
 } from "./mount-plan.js";
+import { validateSandboxSecurity } from "./validate-sandbox-security.js";
 
 vi.mock("./container-engine.js", () => ({
   DOCKER_SANDBOX_ENGINE: { id: "docker", command: "docker", displayName: "Docker" },
@@ -340,6 +342,55 @@ it("distinguishes a mount-table timeout from an unrelated command abort", async 
 });
 
 describe("retained mount identity", () => {
+  it.each(["ro", "rw"] as const)(
+    "does not credit docs-only pins to a skill behind an admitted %s parent bind",
+    async (access) => {
+      const custom = path.join(root, "agent/custom-skills");
+      const docsSource = path.join(root, "materialized/docs");
+      const docs = "/workspace/.openclaw/sandbox-docs";
+      fs.mkdirSync(custom);
+      fs.mkdirSync(docsSource);
+      const binds = [`${custom}:/workspace/.openclaw/sandbox-skills:${access}`];
+      expect(() => validateSandboxSecurity({ binds, allowedSourceRoots: [root] })).toThrow(
+        "reserved container path",
+      );
+      validateSandboxSecurity({
+        binds,
+        allowedSourceRoots: [root],
+        dangerouslyAllowReservedContainerTargets: true,
+      });
+      const before = await prepare("rw", { binds });
+      const after = await prepare("rw", {
+        binds,
+        readOnlyResourceMounts: [{ hostPath: docsSource, containerPath: docs }],
+      });
+      expect(before.pinnedAncestors).not.toContain("/workspace/.openclaw");
+      expect(after.binds.filter((spec) => !before.binds.includes(spec))).toEqual([
+        "/host/agent/.openclaw:/workspace/.openclaw:z",
+        `/host/materialized skills/docs:${docs}:ro,z`,
+      ]);
+      expect(before.binds.every((spec) => after.binds.includes(spec))).toBe(true);
+      const mounts = before.binds.map((spec) => {
+        const parsed = splitSandboxBindSpec(spec)!;
+        return namespaceBind(
+          parsed.host,
+          parsed.container,
+          !parsed.options.split(",").includes("ro"),
+        );
+      });
+      const compare = (plan: typeof before) =>
+        compareSandboxMountPlan({
+          engine,
+          containerName: "retained",
+          plan,
+          mounts,
+          deferredResourceTarget: docs,
+        });
+      await expect(compare(before)).resolves.toBe("match");
+      await expect(compare(after)).resolves.toBe("changed");
+    },
+  );
+
   it.each([
     { scenario: "docs only", expected: "changed" },
     { scenario: "docs-only ancestor", expected: "changed" },
