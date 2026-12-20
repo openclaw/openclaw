@@ -18,6 +18,7 @@ import {
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -80,16 +81,22 @@ async function readScriptWakeJob(
   try {
     return { job: await context.cron.readJob(jobId) };
   } catch (error) {
-    const failure = classifyGatewayStorageFailure(error);
-    context.logGateway.warn(
-      `Unable to check the automation for a queued follow-up: ${String(error)}`,
-    );
-    return {
-      error,
-      retryScriptWake:
-        failure === "SQLITE_BUSY" || failure === "SQLITE_LOCKED" || failure === "unavailable",
-    };
+    return scriptWakeReadFailure(context, error);
   }
+}
+
+function scriptWakeReadFailure(context: GatewayRequestContext, error: unknown) {
+  const failure = classifyGatewayStorageFailure(error);
+  context.logGateway.warn(`Unable to check a queued automation follow-up: ${String(error)}`);
+  return {
+    error,
+    retryScriptWake:
+      failure === "SQLITE_BUSY" ||
+      failure === "SQLITE_LOCKED" ||
+      failure === "unavailable" ||
+      (error instanceof WorkerTaskError &&
+        (error.code === "timeout" || error.code === "overloaded")),
+  };
 }
 
 function readScriptWakeOrigin(
@@ -163,14 +170,9 @@ async function recoverScriptWake(
     });
   } catch (error) {
     assertCurrent();
-    if (
-      error instanceof WorkerTaskError &&
-      (error.code === "timeout" || error.code === "overloaded")
-    ) {
-      context.logGateway.warn(
-        `Unable to read the conversation for a queued automation follow-up: ${String(error)}`,
-      );
-      return { error, retryScriptWake: true };
+    const failure = scriptWakeReadFailure(context, error);
+    if (failure.retryScriptWake) {
+      return failure;
     }
     throw error;
   }
@@ -192,13 +194,21 @@ async function recoverScriptWake(
       throw new Error("The automation's original conversation store changed.");
     }
   }
+  let routeFailure: QueuedInputReplayFailure | undefined;
   const deliveryContext =
     expectedTarget.deliveryContext ??
-    (await context.cron.resolveOriginDeliveryContext({
-      agentId: expectedTarget.agentId,
-      sessionKey: job.sessionKey,
+    (await resolveCronStoredDeliveryContext({
+      cfg: context.getRuntimeConfig(),
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      onReadError: (error) => {
+        routeFailure = scriptWakeReadFailure(context, error);
+      },
     }));
   assertCurrent();
+  if (routeFailure) {
+    return routeFailure;
+  }
   const { enqueueSessionEventForHost } =
     await import("../auto-reply/reply/session-event-handoff.js");
   const receipt = enqueueSessionEventForHost(text, {

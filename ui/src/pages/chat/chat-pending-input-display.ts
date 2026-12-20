@@ -3,11 +3,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
-import {
-  isHostGeneratedInputProvenance,
-  normalizeInputProvenance,
-} from "../../../../src/sessions/input-provenance.js";
-import { isSubagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
@@ -22,14 +17,6 @@ type PendingInputPreparation = {
   describeChatQueueAttachmentLabels: typeof import("./chat-send-presentation.ts").describeChatQueueAttachmentLabels;
   projectChatSystemNotice: typeof import("./chat-system-notice.ts").projectChatSystemNotice;
 };
-
-function hasHumanPendingInput(message: unknown): boolean {
-  const raw = asNullableRecord(message);
-  return (
-    raw?.display !== false &&
-    !isHostGeneratedInputProvenance(normalizeInputProvenance(raw?.provenance))
-  );
-}
 
 function describePendingInputMessage(
   message: unknown,
@@ -72,8 +59,7 @@ export function preparePendingInputQueueItems(
         ((input.queued && input.state === "queued") ||
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
-        hasHumanPendingInput(input.message) &&
-        !isSubagentCompletionMessage(input.message),
+        isRealUserInput(input.message),
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
     .map<ChatQueueDisplayItem>((input) => {

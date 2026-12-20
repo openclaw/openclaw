@@ -353,7 +353,7 @@ export function projectChatSystemNotice(
     return items;
   }
   if (!text) {
-    return [];
+    return pendingItems;
   }
   const plugin = sourceTool?.startsWith("plugin:") ? sourceTool.slice("plugin:".length) : undefined;
   const steering = plugin ? asRecord(asRecord(raw?.["__openclaw"])?.pluginSteering) : null;

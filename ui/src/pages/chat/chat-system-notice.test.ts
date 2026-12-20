@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
 // @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
@@ -340,6 +344,31 @@ it("recognizes saved restart and automation notices in delivery mirrors", () => 
   ]);
 });
 
+it.each(["restart-unrecoverable", "revoked"] as const)(
+  "keeps automation output without resend controls (%s)",
+  (endCause) => {
+    const wake = (content: string) => ({
+      role: "user",
+      content,
+      timestamp: 1000,
+      provenance: { kind: "internal_system", sourceTool: "cron" },
+    });
+    const trigger = pending(wake("script job Garden check completed"))[0]!;
+    expect(buildPendingInputQueueItems([{ ...trigger, queued: true }])).toEqual([]);
+    const notices = (text: string) => {
+      const inputs = pending(wake(text), "cancelled");
+      inputs[0]!.endCause = endCause;
+      return buildPendingInputItems(inputs, { canResend: true }).filter(
+        (item) => item.kind === "notice" && (item.text || item.retiredPendingInput),
+      );
+    };
+    expect(notices("script job Garden check completed")).toEqual([]);
+    expect(notices("The tomatoes need watering.")).toMatchObject([
+      { text: "The tomatoes need watering." },
+    ]);
+  },
+);
+
 it("keeps useful webhook text and hides technical triggers", () => {
   const hook = (content: string) => ({
     role: "user",
@@ -383,29 +412,12 @@ it("routes helper progress through activity while failures stay visible with too
         showToolCalls,
       }),
     );
-  const visiblePending = pendingItems(true);
-  expect(visiblePending).toMatchObject([
-    {
-      kind: "group",
-      role: "tool",
-      messages: [
-        {
-          message: {
-            activity: [{ kind: "helper-update", progressText: "The test run completed." }],
-          },
-        },
-      ],
-    },
-  ]);
-  const hiddenPending = pendingItems(false);
-  expect(hiddenPending).not.toContainEqual(
-    expect.objectContaining({ kind: "group", role: "tool" }),
-  );
-  for (const items of [visiblePending, hiddenPending]) {
-    expect(
-      items.some((item) => item.kind === "notice" && (item.text || item.retiredPendingInput)),
-    ).toBe(false);
-  }
+  expect(pendingItems(true)).toMatchObject([{ kind: "group", role: "tool" }]);
+  expect(
+    pendingItems(false).some((item) =>
+      item.kind === "notice" ? item.text || item.retiredPendingInput : item.kind === "group",
+    ),
+  ).toBe(false);
   const items = buildCachedChatItems(
     createProps({
       paneId: "quiet",

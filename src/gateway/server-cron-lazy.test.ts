@@ -368,7 +368,6 @@ function createCronService() {
     openClawIdResetImpact: vi.fn(() => ({ enabled: 1, disabled: 2 })),
     getLoadedJobs: vi.fn<GatewayCronServiceContract["getLoadedJobs"]>(() => undefined),
     readJob: vi.fn(async () => undefined),
-    resolveOriginDeliveryContext: vi.fn(async () => undefined),
     readScratch: vi.fn(async () => ({ currentRevision: 0 })),
     writeScratch: vi.fn(async () => ({ ok: true, currentRevision: 1 }) as never),
     getDefaultAgentId: vi.fn(() => "default"),

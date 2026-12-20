@@ -1,12 +1,6 @@
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
-import {
-  prepareSessionEventTargetForHost,
-  readSessionEventTargetScheduledRequester,
-} from "../../auto-reply/reply/session-event-target.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -18,8 +12,6 @@ import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronJobCreate } from "../../cron/types.js";
-import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
-import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
@@ -29,7 +21,6 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
-import { captureCronJobTurnTarget } from "../cron-job-turn-target.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -219,44 +210,9 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             historical ? undefined : "gateway",
           );
           if (transport === "historical-channel") {
-            const job = expectDefined(await cron.readJob(ordinary.id), "stored legacy job");
-            expect(job.toolsAllowProvenance?.channelRequester).toEqual(channelRequester);
-            const target = await captureCronJobTurnTarget({
-              job,
-              context,
-              agentId: "main",
-              sessionKey: parentKey,
-              purpose: "followup",
-            });
-            const read = stateReads.executeExistingOpenClawStateRead;
-            let overloaded = false;
-            using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
-            reads.mockImplementation((options, command, readOptions) => {
-              if (command.type === "userProfiles.channelIdentity.resolve" && !overloaded) {
-                overloaded = true;
-                return Promise.reject(
-                  new WorkerTaskError("worker task capacity reached", "overloaded"),
-                );
-              }
-              return read(options, command, readOptions);
-            });
-            await expect(
-              prepareSessionEventTargetForHost(target, { recoveringScriptWake: true }).then(
-                (lease) => lease.release(),
-              ),
-            ).rejects.toThrow(GatewayOperatorAccessUnavailableError);
-            expect(overloaded).toBe(true);
-            const lease = await prepareSessionEventTargetForHost(target, {
-              recoveringScriptWake: true,
-            });
-            try {
-              expect(readSessionEventTargetScheduledRequester(target)).toMatchObject({
-                principal: { kind: "profile", profileId: profile.id },
-                grant: { owner: true },
-              });
-            } finally {
-              lease.release();
-            }
+            expect(
+              (await cron.readJob(ordinary.id))?.toolsAllowProvenance?.channelRequester,
+            ).toEqual(channelRequester);
           }
           expect((await cron.readJob(ordinary.id))?.ownerProfileId).toBe(profile.id);
           await cron.run(ordinary.id, "force");

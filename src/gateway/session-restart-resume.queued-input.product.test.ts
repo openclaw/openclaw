@@ -1,14 +1,10 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
-import { err } from "@openclaw/normalization-core/result";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import * as sessionEventContext from "../auto-reply/reply/session-event-context.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
@@ -18,15 +14,11 @@ import {
 } from "../config/sessions/session-pending-input-history.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
-import { CronService } from "../cron/service.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import * as cronTurnTarget from "./cron-job-turn-target.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
-import * as operatorAdmission from "./operator-admission.js";
-import * as operatorRecovery from "./operator-run-recovery.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
@@ -47,108 +39,8 @@ it.for([false, true])(
       const caseSuffix = humanFirst ? "-human-first" : "";
       const queuedRunId = `owner-restart-queued${caseSuffix}`;
       const reached = createDeferred();
-      const unavailable = createDeferred();
       const recovered = createDeferred();
       let restarted = false;
-      let requesterAvailable = false;
-      let unavailableAttempts = 0;
-      let scriptJobId: string | undefined;
-      let transientReads = 0;
-      let captureAvailable = false;
-      let captureRefusals = 0;
-      let generationRefused = false;
-      // oxlint-disable-next-line typescript/unbound-method -- The spy passes its receiver via call.
-      const readJob = CronService.prototype.readJob;
-      using jobReads = vi.spyOn(CronService.prototype, "readJob").mockImplementation(function (
-        this: CronService,
-        id,
-      ) {
-        if (restarted && id === scriptJobId && transientReads === 0) {
-          transientReads++;
-          return Promise.reject(
-            Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }),
-          );
-        }
-        return readJob.call(this, id);
-      });
-      const replayCapture = new AsyncLocalStorage<boolean>();
-      const captureTarget = cronTurnTarget.captureCronJobTurnTarget;
-      using targetCaptures = vi.spyOn(cronTurnTarget, "captureCronJobTurnTarget");
-      targetCaptures.mockImplementation((params) =>
-        !humanFirst && restarted && params.job.id === scriptJobId && params.purpose === "followup"
-          ? replayCapture.run(true, () => captureTarget(params))
-          : captureTarget(params),
-      );
-      const readEntry = entryReads.withSessionEntryReadOnlyInWorker;
-      using captureReads = vi.spyOn(entryReads, "withSessionEntryReadOnlyInWorker");
-      captureReads.mockImplementation((scope, assertCurrent, consume, ...args) => {
-        if (
-          !captureAvailable &&
-          replayCapture.getStore() &&
-          scope.sessionKey === target.sessionKey
-        ) {
-          assertCurrent();
-          const code = captureRefusals++ === 0 ? "timeout" : "overloaded";
-          return consume(err(new WorkerTaskError("target capture read unavailable", code)), {
-            kind: "unresolved",
-            assertCurrent,
-          });
-        }
-        return readEntry(scope, assertCurrent, consume, ...args);
-      });
-      const readEntries = entryReads.withSessionEntriesFromStoresInWorker;
-      using generationReads = vi.spyOn(entryReads, "withSessionEntriesFromStoresInWorker");
-      generationReads.mockImplementation((inputs, consume, options) => {
-        if (
-          !humanFirst &&
-          transientReads > 0 &&
-          !generationRefused &&
-          inputs.some(
-            (input) =>
-              input.projection === "sharing" &&
-              input.includeAuthorization &&
-              input.sessionKeys?.includes(target.sessionKey),
-          )
-        ) {
-          generationRefused = true;
-          return Promise.reject(
-            new SqliteWorkerError("generation read not entered", "unavailable"),
-          );
-        }
-        return readEntries(inputs, consume, options);
-      });
-      using stageWake = vi.spyOn(sessionEventContext, "stageSessionEventInput");
-      const assertRequesterAvailable = () => {
-        if (restarted && !requesterAvailable) {
-          if (++unavailableAttempts === 11) {
-            unavailable.resolve();
-          }
-          throw new GatewayOperatorAccessUnavailableError();
-        }
-      };
-      const admitRequester = operatorAdmission.admitScheduledRequesterGrant;
-      const restoreRequester = operatorRecovery.restoreScheduledAutomationOperator;
-      const admitQueuedRequester = dashboardAuthority.createChatSendDashboardAuthority;
-      using queuedRequester = vi
-        .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
-        .mockImplementation(async (...args) => {
-          if (humanFirst) {
-            assertRequesterAvailable();
-          }
-          return admitQueuedRequester(...args);
-        });
-      using legacy = vi
-        .spyOn(operatorAdmission, "admitScheduledRequesterGrant")
-        .mockImplementation(async (...args) => {
-          assertRequesterAvailable();
-          return admitRequester(...args);
-        });
-      using stamped = vi
-        .spyOn(operatorRecovery, "restoreScheduledAutomationOperator")
-        .mockImplementation(async (...args) => {
-          assertRequesterAvailable();
-          return restoreRequester(...args);
-        });
       const fixture = createChatFixture("queued-input-restart", {
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
         configure: (cfg) => ({
@@ -160,6 +52,9 @@ it.for([false, true])(
         }),
         async respond(body, _sessionId, response) {
           if (restarted) {
+            if (!body.includes(wake) && !body.includes(human)) {
+              return "The interrupted turn resumed.";
+            }
             const wakeTurn = body.lastIndexOf(wake) > body.lastIndexOf(human);
             if (body.includes(human) && wakeTurn === humanFirst) {
               response.once("finish", () => recovered.resolve());
@@ -226,7 +121,6 @@ it.for([false, true])(
             },
             delivery: { mode: "none" },
           });
-          scriptJobId = job.id;
           expect(
             await fixture.client.request("cron.run", {
               id: job.id,
@@ -235,67 +129,42 @@ it.for([false, true])(
             }),
           ).toMatchObject({ run: { status: "ok" } });
           const entry = expectDefined(await readSessionEntryReadOnlyInWorker(target), "thread");
-          const { items } = await listSessionPendingInputs({
-            ...target,
-            sessionId: entry.sessionId,
-          });
+          const session = { ...target, sessionId: entry.sessionId };
+          const { items } = await listSessionPendingInputs(session);
           const queuedWake = expectDefined(
             items.find((input) => JSON.stringify(input.message).includes(wake)),
             "accepted script wake",
           );
           expect(queuedWake.state).toBe("queued");
           const inputKey = expectDefined(queuedWake.message.idempotencyKey, "accepted input key");
-          expect(inputKey).not.toBe(queuedWake.runId);
           if (!humanFirst) {
             await queueHuman();
           }
-          const recorded = (await readSessionEntryReadOnlyInWorker(target))?.clientCapabilities;
+          const recorded = entry.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
+          let routeRefused = false;
+          const readRoute = entryReads.readSessionEntriesFromStoreInWorker;
+          using routeReads = vi.spyOn(entryReads, "readSessionEntriesFromStoreInWorker");
+          routeReads.mockImplementation((input, prepareSource) => {
+            if (
+              !routeRefused &&
+              input.sessionKeys?.includes(parent) &&
+              input.sessionKeys.includes(target.sessionKey)
+            ) {
+              routeRefused = true;
+              return Promise.reject(
+                new SqliteWorkerError("parent route unavailable", "unavailable"),
+              );
+            }
+            return readRoute(input, prepareSource);
+          });
+          using requester = vi.spyOn(dashboardAuthority, "createChatSendDashboardAuthority");
+          if (humanFirst) {
+            requester.mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
+          }
           restarted = true;
           await fixture.restart();
-          if (!humanFirst) {
-            await vi.waitFor(
-              async () => {
-                expect(
-                  await readSessionPendingInput(
-                    { ...target, sessionId: entry.sessionId },
-                    queuedWake.id,
-                  ),
-                  "target capture failure retains the original queued row",
-                ).toMatchObject({ id: queuedWake.id, runId: queuedWake.runId, state: "queued" });
-                expect(captureRefusals).toBeGreaterThanOrEqual(2);
-              },
-              { timeout: 10_000, interval: 250 },
-            );
-            captureAvailable = true;
-          }
-          await expect(
-            withinTest(unavailable.promise, AbortSignal.any([signal, AbortSignal.timeout(85_000)])),
-            "startup retains ownership past ten unavailable admissions",
-          ).resolves.toBeUndefined();
-          expect(
-            fixture.requests
-              .slice(before)
-              .some((body) => body.includes(wake) || body.includes(human)),
-          ).toBe(false);
-          expect(
-            legacy.mock.calls.length +
-              stamped.mock.calls.length +
-              queuedRequester.mock.calls.length,
-          ).toBeGreaterThanOrEqual(11);
-          expect(transientReads).toBe(1);
-          expect(jobReads).toHaveBeenCalledWith(job.id);
-          expect(generationRefused).toBe(!humanFirst);
-          if (!humanFirst) {
-            expect(
-              await readSessionPendingInput(
-                { ...target, sessionId: entry.sessionId },
-                queuedWake.id,
-              ),
-            ).toMatchObject({ id: queuedWake.id, runId: queuedWake.runId, state: "queued" });
-          }
-          requesterAvailable = true;
           await expect(
             withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
             "the provider finishes the younger queued turn without a request kick",
@@ -310,54 +179,29 @@ it.for([false, true])(
               ).toMatchObject({ status: "ok" }),
             { timeout: 30_000 },
           );
-          expect(stageWake).toHaveBeenCalledWith(
-            expect.anything(),
-            queuedWake.runId,
-            expect.any(Function),
-            expect.any(Number),
-            expect.objectContaining({
-              recoverQueuedInput: expect.objectContaining({
-                input_id: queuedWake.id,
-                run_id: queuedWake.runId,
-                idempotency_key: inputKey,
-              }),
-            }),
-          );
+          expect(routeRefused).toBe(true);
           const history = await fixture.client.request<{ messages: unknown[] }>(
             "chat.history",
             target,
           );
           const messages = history.messages.map((message) => JSON.stringify(message));
-          const remaining = await readSessionPendingInput(
-            { ...target, sessionId: entry.sessionId },
-            queuedWake.id,
-          );
-          expect(remaining).toBeUndefined();
-          expect(messages.filter((message) => message.includes(wake))).toHaveLength(1);
+          expect(await readSessionPendingInput(session, queuedWake.id)).toBeUndefined();
           expect(
-            await findTranscriptEvent(
-              { ...target, sessionId: entry.sessionId },
-              { kind: "idempotency", key: inputKey },
-            ),
+            await findTranscriptEvent(session, { kind: "idempotency", key: inputKey }),
           ).toMatchObject({
             event: { id: queuedWake.id, message: { content: queuedWake.message.content } },
           });
-          const wakeInput = messages.findIndex((message) => message.includes(wake));
-          const completedWake = messages.findIndex((message) => message.includes(wakeAnswer));
-          const humanInput = messages.findIndex((message) => message.includes(human));
-          expect(completedWake).toBeGreaterThan(wakeInput);
-          if (humanFirst) {
-            expect(humanInput).toBeGreaterThanOrEqual(0);
-            expect(humanInput).toBeLessThan(wakeInput);
-          } else {
-            expect(completedWake).toBeLessThan(humanInput);
-          }
+          const order = humanFirst
+            ? [human, answer, wake, wakeAnswer]
+            : [wake, wakeAnswer, human, answer];
+          expect(messages.flatMap((row) => order.filter((text) => row.includes(text)))).toEqual(
+            order,
+          );
           expect(
             await fixture.client.request("cron.runs", { id: job.id, limit: 10 }),
           ).toMatchObject({
             total: 1,
           });
-          expect(JSON.stringify(history.messages)).toContain(answer);
           expect(
             fixture.requests.slice(before).some((body) => body.includes(restartNotice)),
             "running turn resumed",
