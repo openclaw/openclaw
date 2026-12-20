@@ -39,6 +39,7 @@ import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
+import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
@@ -144,9 +145,12 @@ async function planConfigRepair(
     pluginContracts && preserveImplicitPrimary
       ? await preserveImplicitOpenAIPrimary(normalized, { env })
       : { config: normalized, changes: [] };
+  const googleAdaptive = pluginContracts
+    ? await repairGoogleAdaptiveConfig(primary.config, { env })
+    : { config: primary.config, changes: [] };
   const config = backupDiscovery
-    ? tryProjectRetiredHeartbeatConfig(primary.config)
-    : primary.config;
+    ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
+    : googleAdaptive.config;
   if (!config) {
     return null;
   }
@@ -208,7 +212,12 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
-    changes: [...(additionalMigration?.changes ?? []), ...migration.changes, ...primary.changes],
+    changes: [
+      ...(additionalMigration?.changes ?? []),
+      ...migration.changes,
+      ...primary.changes,
+      ...googleAdaptive.changes,
+    ],
     snapshot: {
       ...snapshot,
       sourceConfig: config,

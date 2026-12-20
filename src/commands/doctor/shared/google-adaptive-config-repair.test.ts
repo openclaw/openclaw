@@ -1,9 +1,32 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { describe, expect, it } from "vitest";
-import { legacyConfigRules, normalizeCompatibilityConfig } from "./doctor-contract-api.js";
+import { afterEach, describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../../test-utils/openclaw-test-state.js";
+import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 
-describe("google doctor contract adaptive migration", () => {
-  it("preserves prior Interactions high behavior on default google and server defaults on Vertex, Gemini CLI, and explicit GenerateContent", () => {
+const states: OpenClawTestState[] = [];
+
+describe("google adaptive config migration", () => {
+  afterEach(async () => {
+    for (const state of states.splice(0)) {
+      await state.cleanup();
+    }
+  });
+
+  async function makeEnv() {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      prefix: "openclaw-google-adaptive-cfg-",
+    });
+    states.push(state);
+    state.applyEnv();
+    return state.env;
+  }
+
+  it("preserves prior Interactions high behavior on default google and server defaults on Vertex, Gemini CLI, and custom baseUrl", async () => {
+    const env = await makeEnv();
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
@@ -29,8 +52,7 @@ describe("google doctor contract adaptive migration", () => {
       },
     };
 
-    expect(legacyConfigRules[0]?.match(cfg.agents)).toBe(true);
-    const result = normalizeCompatibilityConfig({ cfg });
+    const result = await repairGoogleAdaptiveConfig(cfg, { env });
     expect(result.changes).toHaveLength(13);
     const models = result.config.agents?.defaults?.models;
     expect(models?.["google/gemini-4-neon"]?.params?.thinking).toBe("high");
@@ -50,11 +72,11 @@ describe("google doctor contract adaptive migration", () => {
     expect(models?.["google/gemini-2.5-pro"]?.params?.thinking).toBe("adaptive");
     expect(models?.["anthropic/claude-opus-4-7"]?.params?.thinking).toBe("adaptive");
 
-    expect(legacyConfigRules[0]?.match(result.config.agents)).toBe(false);
-    expect(normalizeCompatibilityConfig({ cfg: result.config }).changes).toEqual([]);
+    expect((await repairGoogleAdaptiveConfig(result.config, { env })).changes).toEqual([]);
   });
 
-  it("uses GenerateContent server defaults when google provider opts into google-generative-ai or custom baseUrl", () => {
+  it("uses GenerateContent server defaults when google provider opts into custom proxy baseUrl", async () => {
+    const env = await makeEnv();
     const cfg: OpenClawConfig = {
       models: {
         providers: {
@@ -76,14 +98,49 @@ describe("google doctor contract adaptive migration", () => {
       },
     };
 
-    const result = normalizeCompatibilityConfig({ cfg });
+    const result = await repairGoogleAdaptiveConfig(cfg, { env });
     const models = result.config.agents?.defaults?.models;
     expect(models?.["google/gemini-4-carbon"]?.params?.thinking).toBe("medium");
     expect(models?.["google/gemini-3.5-flash-lite"]?.params?.thinking).toBe("minimal");
     expect(models?.["google/gemini-4-neon"]?.params?.thinking).toBe("high");
   });
 
-  it("preserves unaffected models when migrating agent thinkingDefault", () => {
+  it("uses GenerateContent for official google-generative-ai when only GEMINI_API_KEY env auth is configured", async () => {
+    const apiKeyEnv = { ...(await makeEnv()), GEMINI_API_KEY: "test-api-key" };
+    const officialGenerateContentCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          google: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            api: "google-generative-ai",
+            models: [],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          models: {
+            "google/gemini-3.5-flash-lite": { params: { thinking: "adaptive" } },
+            "google/gemini-4-carbon": { params: { thinking: "adaptive" } },
+          },
+        },
+      },
+    };
+
+    const apiKeyResult = await repairGoogleAdaptiveConfig(officialGenerateContentCfg, {
+      env: apiKeyEnv,
+    });
+    expect(
+      apiKeyResult.config.agents?.defaults?.models?.["google/gemini-3.5-flash-lite"]?.params
+        ?.thinking,
+    ).toBe("minimal");
+    expect(
+      apiKeyResult.config.agents?.defaults?.models?.["google/gemini-4-carbon"]?.params?.thinking,
+    ).toBe("medium");
+  });
+
+  it("preserves unaffected models and validates full effective agent scope when migrating agent thinkingDefault", async () => {
+    const env = await makeEnv();
     const cfgWithGlobalAdaptive: OpenClawConfig = {
       agents: {
         defaults: {
@@ -110,8 +167,7 @@ describe("google doctor contract adaptive migration", () => {
       },
     };
 
-    expect(legacyConfigRules[0]?.match(cfgWithGlobalAdaptive.agents)).toBe(true);
-    const result = normalizeCompatibilityConfig({ cfg: cfgWithGlobalAdaptive });
+    const result = await repairGoogleAdaptiveConfig(cfgWithGlobalAdaptive, { env });
     expect(result.config.agents?.defaults?.thinkingDefault).toBe("adaptive");
     expect(result.config.agents?.defaults?.models?.["google/gemini-4-neon"]?.params?.thinking).toBe(
       "high",
@@ -126,8 +182,7 @@ describe("google doctor contract adaptive migration", () => {
       result.config.agents?.entries?.lite?.models?.["google-vertex/gemini-3.5-flash-lite"]?.params
         ?.thinking,
     ).toBe("minimal");
-    expect(legacyConfigRules[0]?.match(result.config.agents)).toBe(false);
-    expect(normalizeCompatibilityConfig({ cfg: result.config }).changes).toEqual([]);
+    expect((await repairGoogleAdaptiveConfig(result.config, { env })).changes).toEqual([]);
 
     const cfgWithoutGlobalAdaptive: OpenClawConfig = {
       agents: {
@@ -173,7 +228,7 @@ describe("google doctor contract adaptive migration", () => {
         },
       },
     };
-    const scopedResult = normalizeCompatibilityConfig({ cfg: cfgWithoutGlobalAdaptive });
+    const scopedResult = await repairGoogleAdaptiveConfig(cfgWithoutGlobalAdaptive, { env });
     expect(scopedResult.config.agents?.entries?.unconstrained?.thinkingDefault).toBe("adaptive");
     expect(scopedResult.config.agents?.entries?.claudePrimaryWithGoogleAllow?.thinkingDefault).toBe(
       "adaptive",
@@ -183,7 +238,7 @@ describe("google doctor contract adaptive migration", () => {
       "adaptive",
     );
     expect(scopedResult.config.agents?.entries?.allowlistScoped?.thinkingDefault).toBe("minimal");
-    expect(legacyConfigRules[0]?.match(scopedResult.config.agents)).toBe(false);
+    expect((await repairGoogleAdaptiveConfig(scopedResult.config, { env })).changes).toEqual([]);
 
     const cfgWithoutAnyPrimary: OpenClawConfig = {
       agents: {
@@ -197,11 +252,11 @@ describe("google doctor contract adaptive migration", () => {
         },
       },
     };
-    expect(legacyConfigRules[0]?.match(cfgWithoutAnyPrimary.agents)).toBe(false);
-    expect(normalizeCompatibilityConfig({ cfg: cfgWithoutAnyPrimary }).changes).toEqual([]);
+    expect((await repairGoogleAdaptiveConfig(cfgWithoutAnyPrimary, { env })).changes).toEqual([]);
   });
 
-  it("handles auto alias, model aliases, latest aliases, and fallbacks while keeping non-Google untouched", () => {
+  it("handles auto alias, model aliases, latest aliases, and fallbacks while keeping non-Google untouched", async () => {
+    const env = await makeEnv();
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
@@ -229,8 +284,7 @@ describe("google doctor contract adaptive migration", () => {
       },
     };
 
-    expect(legacyConfigRules[0]?.match(cfg.agents)).toBe(true);
-    const result = normalizeCompatibilityConfig({ cfg });
+    const result = await repairGoogleAdaptiveConfig(cfg, { env });
     const models = result.config.agents?.defaults?.models;
     expect(models?.["google/gemini-4-neon"]?.params?.thinking).toBe("high");
     expect(models?.["google/gemini-pro-latest"]?.params?.thinking).toBe("high");
@@ -241,7 +295,6 @@ describe("google doctor contract adaptive migration", () => {
     expect(
       result.config.agents?.entries?.aliasAgent?.models?.["google/gemini-4-neon"]?.params?.thinking,
     ).toBe("high");
-    expect(legacyConfigRules[0]?.match(result.config.agents)).toBe(false);
-    expect(normalizeCompatibilityConfig({ cfg: result.config }).changes).toEqual([]);
+    expect((await repairGoogleAdaptiveConfig(result.config, { env })).changes).toEqual([]);
   });
 });

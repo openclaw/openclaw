@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { resolveAgentDir } from "../../../agents/agent-scope.js";
+import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.js";
 import { resolveConfiguredThinkingDefaultCore } from "../../../agents/model-thinking-default-core.js";
 import { createConfigIO } from "../../../config/io.factory.js";
 import {
@@ -455,5 +457,137 @@ describe("google adaptive session and persisted config migration", () => {
 
     const secondPlan = await planAutomaticConfigRepair(after, undefined, state.env);
     expect(secondPlan).toBeNull();
+  });
+
+  it("resolves authenticated Google subscription vs API-key routes on official google-generative-ai in both config and persisted SQLite sessions", async () => {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      prefix: "google-adaptive-sub-route-",
+    });
+    states.push(state);
+    state.applyEnv();
+
+    const configPath = path.join(state.stateDir, "openclaw.json");
+    const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+    const legacyConfig: OpenClawConfig = {
+      models: {
+        providers: {
+          google: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            api: "google-generative-ai",
+            models: [],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          model: { primary: "google/gemini-3.5-flash-lite" },
+          thinkingDefault: "adaptive",
+          models: {
+            "google/gemini-3.5-flash-lite": { params: { thinking: "adaptive" } },
+            "google/gemini-4-carbon": { params: { thinking: "adaptive" } },
+          },
+        },
+        entries: {
+          main: {},
+          "pinned-api": {
+            model: "google/gemini-3.5-flash-lite@google:api",
+          },
+        },
+      },
+    };
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+
+    const agentDir = resolveAgentDir(legacyConfig, "main", state.env);
+    await upsertAuthProfileAsync({
+      profileId: "google:sub",
+      credential: {
+        type: "oauth",
+        provider: "google",
+        access: "sub-access",
+        refresh: "sub-refresh",
+        expires: Date.now() + 3_600_000,
+      },
+      agentDir,
+    });
+    await upsertAuthProfileAsync({
+      profileId: "google:api",
+      credential: {
+        type: "api_key",
+        provider: "google",
+        key: "test-api-key",
+      },
+      agentDir,
+    });
+    await upsertAuthProfileAsync({
+      profileId: "google:api",
+      credential: {
+        type: "api_key",
+        provider: "google",
+        key: "test-api-key",
+      },
+      agentDir: resolveAgentDir(legacyConfig, "pinned-api", state.env),
+    });
+
+    const scope = (key: string) => ({
+      storePath,
+      sessionKey: `agent:main:${key}`,
+      env: state.env,
+    });
+    await replaceSessionEntry(scope("sub-route"), {
+      sessionId: "sub-route",
+      updatedAt: 1_700_000_000_000,
+      thinkingLevel: "adaptive",
+      providerOverride: "google",
+      modelOverride: "gemini-3.5-flash-lite",
+    });
+    await replaceSessionEntry(scope("pinned-api-route"), {
+      sessionId: "pinned-api-route",
+      updatedAt: 1_700_000_000_000,
+      thinkingLevel: "adaptive",
+      providerOverride: "google",
+      modelOverride: "gemini-3.5-flash-lite",
+      authProfileOverride: "google:api",
+    });
+
+    try {
+      const before = await createConfigIO({
+        configPath,
+        env: state.env,
+        observe: false,
+      }).readConfigFileSnapshot();
+      const plan = await planAutomaticConfigRepair(before, undefined, state.env);
+      expect(plan).not.toBeNull();
+      await commitAutomaticConfigRepair(plan!, before);
+
+      const after = await createConfigIO({
+        configPath,
+        env: state.env,
+        observe: false,
+      }).readConfigFileSnapshot();
+      expect(
+        after.config.agents?.defaults?.models?.["google/gemini-3.5-flash-lite"]?.params?.thinking,
+      ).toBe("high");
+      expect(
+        after.config.agents?.defaults?.models?.["google/gemini-4-carbon"]?.params?.thinking,
+      ).toBe("high");
+      expect(
+        after.config.agents?.entries?.["pinned-api"]?.models?.["google/gemini-3.5-flash-lite"]
+          ?.params?.thinking,
+      ).toBe("minimal");
+
+      const repairSummary = await maybeRepairCodexSessionRoutes({
+        cfg: after.config,
+        env: state.env,
+        shouldRepair: true,
+      });
+      expect(repairSummary.changes.length).toBeGreaterThan(0);
+      await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
+      expect(loadSessionEntryReadOnly(scope("sub-route"))?.thinkingLevel).toBe("high");
+      expect(loadSessionEntryReadOnly(scope("pinned-api-route"))?.thinkingLevel).toBe("minimal");
+    } finally {
+      await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
+    }
   });
 });

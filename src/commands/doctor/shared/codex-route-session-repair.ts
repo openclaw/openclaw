@@ -53,6 +53,11 @@ import {
   type LegacyCodexModelIdentity,
 } from "./codex-route-model-ref.js";
 import type { CodexSessionRouteRepairSummary } from "./codex-route-types.js";
+import {
+  createGoogleAdaptiveRouteResolver,
+  preloadGoogleAdaptiveAuthStores,
+  type GoogleAdaptiveRouteResolver,
+} from "./google-adaptive-route.js";
 import { repairGoogleAdaptiveSessionEntry } from "./google-adaptive-session-repair.js";
 import { migrateLegacyClaudeSessionField } from "./legacy-cli-session-binding.js";
 import {
@@ -264,6 +269,9 @@ function repairCodexSessionStoreRoutes(params: {
   providerRenameOnly?: boolean;
   retirement?: SessionModelRetirement;
   cfg?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  agentId?: string;
+  resolveGoogleAdaptiveRoute?: GoogleAdaptiveRouteResolver;
   loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   providerRenames?: readonly ProviderRename[];
   warnings?: string[];
@@ -378,8 +386,11 @@ function repairCodexSessionStoreRoutes(params: {
       : false;
     const changedGoogleAdaptive = repairGoogleAdaptiveSessionEntry(entry, {
       sessionKey,
+      agentId: params.agentId ?? params.retirement?.agentId,
       defaultModelRef: params.retirement?.defaultModelRef,
       cfg: params.cfg,
+      env: params.env,
+      resolveRoute: params.resolveGoogleAdaptiveRoute,
       loadSessionEntry: (key) => params.store[key] ?? params.loadSessionEntry?.(key),
     });
     if (
@@ -518,6 +529,16 @@ export async function maybeRepairCodexSessionRoutes(params: {
           agentIds: [...new Set(sessionTargets.map((target) => target.agentId))],
         });
   const canonicalize = createModelAliasCanonicalizer(params.cfg, params.modelReplacements ?? []);
+  const googleAuthStores = await preloadGoogleAdaptiveAuthStores(
+    params.cfg,
+    env,
+    sessionTargets.map((target) => target.agentId),
+  );
+  const resolveGoogleAdaptiveRoute = createGoogleAdaptiveRouteResolver({
+    cfg: params.cfg,
+    env,
+    authStores: googleAuthStores,
+  });
   if (isArtifactPreservingStateRead("agent")) {
     for (const target of sessionTargets) {
       const sqlite = await prepareSqliteTargetFromSessionStorePath(target.storePath, {
@@ -591,6 +612,9 @@ export async function maybeRepairCodexSessionRoutes(params: {
         providerRenameOnly: params.providerRenameOnly,
         retirement,
         cfg: params.cfg,
+        env,
+        agentId: target.agentId,
+        resolveGoogleAdaptiveRoute,
         loadSessionEntry: (key) => loadSessionEntryReadOnly({ ...sessionScope, sessionKey: key }),
         providerRenames,
         warnings,

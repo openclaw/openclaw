@@ -6,6 +6,10 @@ import { normalizeThinkLevel } from "../../../auto-reply/thinking.shared.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveStoredModelOverrideCore } from "../../../sessions/stored-model-overrides.js";
+import {
+  createGoogleAdaptiveRouteResolver,
+  type GoogleAdaptiveRouteResolver,
+} from "./google-adaptive-route.js";
 
 export type GoogleAdaptiveSessionDefaultModel =
   | string
@@ -17,6 +21,7 @@ export type GoogleAdaptiveSessionDefaultModel =
 function normalizeDefaultModel(defaultModelRef?: GoogleAdaptiveSessionDefaultModel): {
   provider?: string;
   model?: string;
+  profile?: string;
 } {
   if (!defaultModelRef) {
     return {};
@@ -26,37 +31,19 @@ function normalizeDefaultModel(defaultModelRef?: GoogleAdaptiveSessionDefaultMod
     if (!trimmed) {
       return {};
     }
-    const { model: stripped } = splitTrailingAuthProfile(trimmed);
+    const { model: stripped, profile } = splitTrailingAuthProfile(trimmed);
     const parsed = parseModelRef(stripped, "");
     return parsed
-      ? { provider: normalizeProviderId(parsed.provider), model: parsed.model }
-      : { model: stripped };
+      ? { provider: normalizeProviderId(parsed.provider), model: parsed.model, profile }
+      : { model: stripped, profile };
   }
-  return {
-    provider: defaultModelRef.provider ? normalizeProviderId(defaultModelRef.provider) : undefined,
-    model: defaultModelRef.model,
-  };
-}
-
-function resolveConfiguredProviderRoute(
-  cfg: OpenClawConfig | undefined,
-  provider: string,
-  modelId: string,
-): {
-  api?: string;
-  baseUrl?: string;
-  thinkingLevelMap?: Partial<Record<string, string | null>>;
-} {
-  const providerConfig = cfg?.models?.providers?.[provider];
-  const models = providerConfig?.models;
-  const lowerModel = modelId.toLowerCase();
-  const found = Array.isArray(models)
-    ? models.find((entry) => typeof entry?.id === "string" && entry.id.toLowerCase() === lowerModel)
+  const modelParts = defaultModelRef.model
+    ? splitTrailingAuthProfile(defaultModelRef.model.trim())
     : undefined;
   return {
-    api: found?.api ?? providerConfig?.api,
-    baseUrl: found?.baseUrl ?? providerConfig?.baseUrl,
-    thinkingLevelMap: found?.thinkingLevelMap,
+    provider: defaultModelRef.provider ? normalizeProviderId(defaultModelRef.provider) : undefined,
+    model: modelParts?.model,
+    profile: modelParts?.profile,
   };
 }
 
@@ -65,7 +52,7 @@ function resolveSelectedSessionModel(params: {
   sessionKey?: string;
   defaultModelRef?: GoogleAdaptiveSessionDefaultModel;
   loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
-}): { provider?: string; model?: string } {
+}): { provider?: string; model?: string; profile?: string } {
   const fallback = normalizeDefaultModel(params.defaultModelRef);
   const selectedOverride = resolveStoredModelOverrideCore({
     sessionEntry: params.entry,
@@ -76,9 +63,11 @@ function resolveSelectedSessionModel(params: {
   });
   if (selectedOverride) {
     const provider = selectedOverride.provider ?? fallback.provider;
+    const { model, profile } = splitTrailingAuthProfile(selectedOverride.model.trim());
     return {
       provider: provider ? normalizeProviderId(provider) : undefined,
-      model: selectedOverride.model,
+      model,
+      profile,
     };
   }
   return fallback;
@@ -88,8 +77,11 @@ export function repairGoogleAdaptiveSessionEntry(
   entry: SessionEntry,
   options?: {
     sessionKey?: string;
+    agentId?: string;
     defaultModelRef?: GoogleAdaptiveSessionDefaultModel;
     cfg?: OpenClawConfig;
+    env?: NodeJS.ProcessEnv;
+    resolveRoute?: GoogleAdaptiveRouteResolver;
     loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   },
 ): boolean {
@@ -105,7 +97,19 @@ export function repairGoogleAdaptiveSessionEntry(
   if (!selected.provider || !selected.model) {
     return false;
   }
-  const route = resolveConfiguredProviderRoute(options?.cfg, selected.provider, selected.model);
+  const resolveRoute =
+    options?.resolveRoute ??
+    createGoogleAdaptiveRouteResolver({
+      cfg: options?.cfg,
+      env: options?.env,
+    });
+  const pinnedProfileId = entry.authProfileOverride?.trim() || selected.profile;
+  const route = resolveRoute({
+    provider: selected.provider,
+    modelId: selected.model,
+    agentId: options?.agentId,
+    pinnedProfileId,
+  });
   const replacement = resolveRemovedGoogleAdaptiveThinkingLevel({
     provider: selected.provider,
     modelId: selected.model,

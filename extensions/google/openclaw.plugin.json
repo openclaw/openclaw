@@ -2,7 +2,7 @@
   "id": "google",
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
-  "doctorContract": { "configRepair": true },
+  "doctorContract": {},
   "sessionRouteStateOwners": [
     {
       "id": "google",
