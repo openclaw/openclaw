@@ -3,8 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { createFileMutationClock } from "./file-mutation-clock.test-support.js";
@@ -470,7 +470,7 @@ it("drains concurrent file copies before reporting a failure or publishing links
 it.each(["inventory", "bindings", "verification"] as const)(
   "settles bounded %s reads before a metadata failure reaches cleanup",
   async (phase) => {
-    const peerEntered = createDeferredCore();
+    const peerEntered = createTestCheckpoint();
     const releasePeers = createDeferredCore();
     const failure = new Error("plugin metadata unavailable");
     const started: string[] = [];
@@ -551,11 +551,7 @@ it.each(["inventory", "bindings", "verification"] as const)(
       return error;
     });
     try {
-      await awaitGateBeforeSettlement(
-        peerEntered.promise,
-        operation,
-        "metadata reads did not overlap before rejection",
-      );
+      await peerEntered.waitBefore(operation, "metadata reads did not overlap before rejection");
       expect(activeAtRejection).toBeUndefined();
       releasePeers.resolve();
       expect(await operation).toBe(failure);
