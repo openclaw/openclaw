@@ -1,5 +1,5 @@
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
-index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee8471bce5ead 100644
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..b580da80b5282f84ec7a3cb4754e7566ff5ab4f8 100644
 --- a/src/gateway/server.subagent-stop-followup.product.test.ts
 +++ b/src/gateway/server.subagent-stop-followup.product.test.ts
 @@ -0,0 +1,11 @@
@@ -16,7 +16,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 @@ -17,0 +29 @@ import {
 +  prepareSubagentRunsByRunIds,
-@@ -837,0 +850,589 @@ it("retires a yielded parent's wait without stopping its only interactive child"
+@@ -837,0 +850,633 @@ it("retires a yielded parent's wait without stopping its only interactive child"
 +
 +type BatchArm = "success" | "terminal-error" | "exact-stop";
 +const settleArms = ["terminal-error", "exact-stop"] as const;
@@ -241,8 +241,33 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +    report.trials.push(data); report.stage = "setup"; await save();
 +    const held: Array<ServerResponse | undefined> = [], calls = [0,0];
 +    const preparedError = [{ type: "response.failed", sequence_number: 1,
-+      response: { id: "blue_response", status: "failed", error: { code: "invalid_prompt", message: "Blue task rejected." } } }];
-+    let sequence = 0, accepted: BatchPair | undefined, parentSawA = false, parentCalls = 0, invalid = false;
++      response: { id: "blue_response", status: "failed", error: { code: "invalid_prompt", type: "invalid_request_error", message: "Blue task rejected." } } }];
++    let sequence = 0, accepted: BatchPair | undefined, parentSawA = false, parentCalls = 0;
++    let errorWriteReturned = false;
++    type ProviderCause = "parent_limit" | "spawn_pair_unbound" | "no_task_marker" |
++      "repeat_a_marker" | "repeat_b_marker" | "a_count_not_one" | "b_count_not_one" | "terminal_gate_incomplete" |
++      "terminal_disposition_mismatch" | "unexpected_result";
++    type BTerminalSample = "not_witnessed" | "status_mismatch" | "reason_mismatch" | "not_owed" |
++      "error_unbound" | "unexpected_result" | "bound_error";
++    let bTerminal: BTerminalSample = "not_witnessed";
++    const sampleProvider = (cause: ProviderCause) => ({
++      cause, errorWriteReturned,
++      parent: Math.min(parentCalls,11), a: Math.min(calls[0]!,2), b: Math.min(calls[1]!,2),
++    });
++    let firstRejected: ReturnType<typeof sampleProvider> | undefined;
++    const rejectRequest = (cause: ProviderCause): false => {
++      // Freeze the first rejecting callback. Marker routing is not a transport retry witness.
++      firstRejected ??= sampleProvider(cause);
++      return false;
++    };
++    const requireProvider = (count?: "B" | "pair") => {
++      const issue = firstRejected ?? (count === "pair" && calls[0] !== 1 ? sampleProvider("a_count_not_one") :
++        count && calls[1] !== 1 ? sampleProvider("b_count_not_one") : undefined);
++      if (issue) {
++        data.providerDiagnostic = { ...issue, bTerminal };
++        throw new MissingBatchFact("provider_request_unconfirmed");
++      }
++    };
 +    const open = (i: number) => Boolean(held[i] && !held[i]!.destroyed && !held[i]!.writableEnded);
 +    const success = (i: number) => {
 +      fact(open(i), "request_not_open");
@@ -260,7 +285,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +    const model = await startScriptedModel(async (body, _req, res, seq) => {
 +      if (body.includes(parentPrompt)) {
 +        const { spawn, pause, reply } = modelActions(res, seq);
-+        if (++parentCalls > 10) { invalid = true; return false; }
++        if (++parentCalls > 10) { return rejectRequest("parent_limit"); }
 +        if (sequence < 2) { return spawn(childTasks[sequence++]!, { completionTarget: "parent" }); }
 +        if (sequence === 2) {
 +          const records = findSubagentRecords(JSON.parse(body), (r) => r.status === "accepted" &&
@@ -268,16 +293,16 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +          const kids = [...new Map(records.map((r) => [r.runId, { runId: String(r.runId), sessionKey: String(r.childSessionKey) }])).values()];
 +          const a = kids.find((k) => getSubagentRunByRunId(k.runId)?.task === childTasks[0]);
 +          const b = kids.find((k) => getSubagentRunByRunId(k.runId)?.task === childTasks[1]);
-+          if (kids.length !== 2 || !a || !b || a.runId === b.runId || a.sessionKey === b.sessionKey) { invalid = true; return false; }
++          if (kids.length !== 2 || !a || !b || a.runId === b.runId || a.sessionKey === b.sessionKey) { return rejectRequest("spawn_pair_unbound"); }
 +          accepted = [a,b]; sequence++; return pause();
 +        }
 +        parentSawA ||= body.includes(childAnswers[0]);
 +        return reply("NO_REPLY");
 +      }
 +      const i = childTasks.findIndex((task) => body.includes(task));
-+      if (i < 0) { invalid = true; return false; }
++      if (i < 0) { return rejectRequest("no_task_marker"); }
 +      calls[i] = calls[i]! + 1;
-+      if (calls[i] !== 1) { invalid = true; return false; }
++      if (calls[i] !== 1) { return rejectRequest(i === 0 ? "repeat_a_marker" : "repeat_b_marker"); }
 +      held[i] = res;
 +      owners.slots[i === 0 ? "responseA" : "responseB"] = "owned";
 +      return true;
@@ -298,7 +323,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +            sessionKey: parentKey, message: parentPrompt, idempotencyKey: label, deliver: false,
 +          }, { signal });
 +          fact(ack.runId === label && ack.status === "started", "parent_ack");
-+          const pair = await witness(signal, "spawn_pair", () => { fact(!invalid, "script"); return accepted; });
++          const pair = await witness(signal, "spawn_pair", () => { requireProvider(); return accepted; });
 +          const physical = loadSessionEntry({ agentId:"main", sessionKey:parentKey })?.sessionId;
 +          fact(physical && !physicals.has(physical), "physical_parent"); physicals.add(physical);
 +          const member = (i: number) => {
@@ -311,6 +336,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +          };
 +          const ids = pair.map((k) => k.runId).sort();
 +          const generation = await witness(signal, "yield_batch", () => {
++            requireProvider();
 +            const a = member(0), b = member(1), w = a?.requesterSettleWake, v = b?.requesterSettleWake;
 +            if (!w?.requesterYieldBatch || !v?.requesterYieldBatch || !open(0) || !open(1) ||
 +                !equal(w.batchRunIds,ids) || !equal(v.batchRunIds,ids) || w.requesterRunId !== label ||
@@ -386,6 +412,11 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +                  confirmed: !r.killReconciliation && !r.killIntent,
 +                  result: wantsProof[i] ? proofAt(i).state === "exact" && proofAt(i).copies :
 +                    ends[i]?.result === true || r.completion?.resultText === childAnswers[i] };
++                if (i === 1 && errorWriteReturned) {
++                  const s = ends[i]!;
++                  bTerminal = s.status !== "error" ? "status_mismatch" : s.reason !== "subagent-error" ? "reason_mismatch" :
++                    !s.owed ? "not_owed" : !s.errorBound ? "error_unbound" : s.result ? "unexpected_result" : "bound_error";
++                }
 +              }
 +            }
 +          };
@@ -395,7 +426,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +          try {
 +            report.stage = "a_consumed"; data.batch = { physical:digest(physical), members:ids.map(digest), generation }; await save(); success(0);
 +            const initial = await witness(signal, "a_consumed_b_outstanding", async (deadline) => {
-+              fact(!invalid && open(1), "b_not_waiting");
++              requireProvider(); fact(open(1), "b_not_waiting");
 +              capture();
 +              sound();
 +              if (!ends[0] || ends[0].status !== "ok" || ends[0].reason !== "subagent-complete" ||
@@ -420,9 +451,10 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +            fact(!expected || expected === arm, "replay_decision");
 +            Object.assign(data, { prefix, arm, ...(decision ? {decision} : {}) });
 +            report.stage = "decision"; await save();
-+            fact(open(1) && calls[1] === 1 && member(1)?.execution.status === "running", "b_changed");
++            requireProvider("B");
++            fact(open(1) && member(1)?.execution.status === "running", "b_changed");
 +            if (arm === "success") { wantsProof[1] = true; success(1); }
-+            else if (arm === "terminal-error") { writeOpenAiResponsesSse(held[1]!, preparedError); }
++            else if (arm === "terminal-error") { writeOpenAiResponsesSse(held[1]!, preparedError); errorWriteReturned = true; }
 +            else {
 +              const ack = await gw.client.request<{ok:boolean; status:string; abortedRunId?:string}>("sessions.abort",
 +                { key:pair[1].sessionKey, runId:pair[1].runId },{signal});
@@ -431,7 +463,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +            data.operation = { errorSent:arm==="terminal-error", stopAcknowledged:arm==="exact-stop", controlReply:arm==="success" };
 +            report.stage = "child_terminal";
 +            const end = await witness(signal, "child_terminal", async (deadline) => {
-+              fact(!invalid && calls[1] === 1, "b_retried"); capture(); sound();
++              requireProvider("B"); capture(); sound();
 +              if (!ends[1]) { return undefined; }
 +              if (arm === "success") {
 +                if (!(await fullResult(1,deadline))) { return undefined; }
@@ -446,7 +478,7 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +            fact(dispositionOK, "child_disposition");
 +            report.stage = "settle";
 +            await witness(signal, "cohort_settlement", async (deadline) => {
-+              fact(!invalid, "b_retried"); sound();
++              requireProvider(); sound();
 +              if (!pair.every((k) => {
 +                const r=getSubagentRunByRunId(k.runId);
 +                return !r || (r.execution.status === "terminal" && !r.killReconciliation && !r.requesterSettleWake &&
@@ -469,7 +501,8 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +            const rows = await read(), durablePending = await pending(), wakes = batchPending(pair) + durablePending;
 +            data.pending = { descendantsAndQueuedInputs: durablePending, registryAndMailbox: wakes - durablePending };
 +            const again = await read();
-+            fact(equal(rows,again) && wakes === batchPending(pair) + await pending() && !invalid && calls.every((v) => v === 1), "unstable_census");
++            fact(equal(rows,again) && wakes === batchPending(pair) + await pending(), "unstable_census");
++            requireProvider("pair");
 +            capture(); sound();
 +            fact(proofs.A.state === "exact" && proofs.A.copies && ends[0]?.result === true, "a_result_not_confirmed");
 +            fact(ends[1]?.status === end.status && ends[1]?.reason === end.reason, "terminal_changed");
@@ -553,8 +586,19 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..03620ec4331da1a225accff0442ee847
 +              } else { fact(arm==="exact-stop","checker_missing_b_base"); }
 +              data.checks=checks;
 +            }
-+            sound();
++            requireProvider("pair"); sound();
 +            return logical;
++          } catch (err) {
++            // Snapshot before teardown; do not seek a later result or convert a missing fact.
++            if (!data.providerDiagnostic && err instanceof MissingBatchFact) {
++              const missing = err.message;
++              const cause = missing === "child_terminal" ? "terminal_gate_incomplete" :
++                missing === "child_disposition" ? "terminal_disposition_mismatch" :
++                missing === "b_result_incompatible" ? "unexpected_result" : undefined;
++              const issue = firstRejected ?? (cause && errorWriteReturned ? sampleProvider(cause) : undefined);
++              if (issue) { data.providerDiagnostic = { ...issue, bTerminal }; }
++            }
++            throw err;
 +          } finally { await owners.release("subscription", unsubscribe); }
 +        }, () => releaseHeld(0), () => releaseHeld(1),
 +          () => owners.release("client", () => disconnectGatewayClient(gw.client)),
