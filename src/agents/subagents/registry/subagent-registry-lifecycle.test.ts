@@ -809,10 +809,13 @@ describe("subagent registry lifecycle hardening", () => {
     try {
       await announce.entered;
       await completion;
+      const restorePrevious = controller.captureActiveCleanupForReadback(readLifecycleRun(entry));
       await mutateLifecycleRun(entry, (draft) => {
         draft.cleanupHandled = false;
       });
       controller.bumpCleanupGeneration(readLifecycleRun(entry));
+      restorePrevious();
+      expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
       const restore = controller.captureActiveCleanupForReadback(readLifecycleRun(entry));
       restore();
       expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
@@ -972,8 +975,8 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it.each(["scheduled", "executing"] as const)(
-    "retains the history-only cleanup owner through readback while %s",
+  it.each(["scheduled", "executing", "stale timer", "replaced during readback"] as const)(
+    "restores only the current history cleanup on readback (%s)",
     async (phase) => {
       vi.useFakeTimers();
       const entry = createRunEntry({
@@ -1010,21 +1013,32 @@ describe("subagent registry lifecycle hardening", () => {
           await gate.entered;
         }
         const current = readLifecycleRun(entry);
+        if (phase === "stale timer") {
+          controller.bumpCleanupGeneration(current);
+        }
         const restore = controller.captureActiveCleanupForReadback(current);
+        if (phase === "replaced during readback") {
+          controller.bumpCleanupGeneration(current);
+        }
         runs.set(
           current.runId,
           copySubagentRunRuntimeOwner(current, { ...current, cleanupHandled: false }),
         );
         restore();
-        expect(readLifecycleRun(entry).cleanupHandled).toBe(true);
+        const stale = phase === "stale timer" || phase === "replaced during readback";
+        expect(readLifecycleRun(entry).cleanupHandled).toBe(!stale);
         gate.release();
         await tick;
-        if (phase === "scheduled") {
+        if (phase !== "executing") {
           await vi.advanceTimersByTimeAsync(1_000);
         }
         await join(true);
-        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
-        expect(settle).toHaveBeenCalledTimes(2);
+        if (stale) {
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+        } else {
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        }
+        expect(settle).toHaveBeenCalledTimes(stale ? 1 : 2);
         expect(announce).toHaveBeenCalledOnce();
       } finally {
         gate.release();
