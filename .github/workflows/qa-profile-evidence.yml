@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check direct command replies
+    name: Check queued input recovery
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,26 +886,32 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 6bacf3e1ec1667cc31181aa0c1874c24290f7033 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == a6e91370c96b184c071fade70784d1a835b3c8be && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml | cmp - "$out/changed"
-          test ! -L scripts/qa/chaos-claw/direct-command-reply.patch
-          echo '9fc2a8d39d565025a3a5edaf2bab56a21e6fbbb55fb58356524466d0ef215a2d  scripts/qa/chaos-claw/direct-command-reply.patch' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/direct-command-reply.patch > "$out/harness.sha256"
-          cp scripts/qa/chaos-claw/direct-command-reply.patch "$RUNNER_TEMP/fixture.patch"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-restart.patch | cmp - "$out/changed"
+          test "$GITHUB_ACTOR" = roboclaw-bot
+          test "$GITHUB_TRIGGERING_ACTOR" = roboclaw-bot
+          box="$RUNNER_TEMP/cc-stage"
+          mkdir -m 0700 "$box"
+          for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
+          echo '2e07b2ee4177c10d2857989534e3654c23b4cb271ea588d626d88c9701530578  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
+          cp scripts/qa/chaos-claw/lineage-planner.ts "$box/planner.ts"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 9194f9a749e49a26fb5f39f00759ff9dd99a419a
+          ref: 652780671000868b20ed4fb29b73f62d42c5a38f
           fetch-depth: 1
           persist-credentials: false
       - name: Verify public upstream input
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == 9194f9a749e49a26fb5f39f00759ff9dd99a419a ]]
-          [[ "$(git rev-parse 'HEAD^{tree}')" == 3f724e0bb65e8fc5300de5524aed73acba4c8fe5 ]]
+          [[ "$(git rev-parse HEAD)" == 652780671000868b20ed4fb29b73f62d42c5a38f ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == 48d29444ac6404fb37123ebdb5dc5bffeb7c5853 ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
           echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
           git diff --exit-code --quiet HEAD
@@ -918,201 +924,501 @@ jobs:
       - uses: ./.github/actions/setup-test-bun
         with:
           cache-mode: "off"
-      - name: Compare the fully delivered command before and after the fix
-        timeout-minutes: 22
+      - name: Freeze local Linux image and authenticated package tool
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/cc-viewer"
-          patch="$RUNNER_TEMP/fixture.patch"
-          git diff --quiet HEAD
-          echo "9fc2a8d39d565025a3a5edaf2bab56a21e6fbbb55fb58356524466d0ef215a2d  $patch" | sha256sum -c -
-          git apply --index --check --unidiff-zero --whitespace=error "$patch"
-          git apply --index --unidiff-zero --whitespace=error --include=src/gateway/server-methods/chat-send-command-lifecycle.test.ts --include=src/gateway/server-methods/chat.directive-tags.test.ts "$patch"
-          [[ "$(git write-tree)" == 8008562274f2b53c19f99a4dd9ad5842ed049ed1 ]]
-          git diff --quiet
-          work=$(mktemp -d)
-          cat > "$work/spec.json" <<'SPEC'
-          {"assertionLines": [124, 125, 126, 127], "base": "9194f9a749e49a26fb5f39f00759ff9dd99a419a", "case": "recovers the committed same-session command reply after normal delivery", "config": "test/vitest/vitest.gateway-methods.config.ts", "files": {"src/gateway/server-methods/chat-send-command-lifecycle.test.ts": "562e19e517f719bfd5efb620cd1f72961da34615c5b6ea94eef882a7bcb12771", "src/gateway/server-methods/chat-send-reply-finalization.ts": "4f7e90a2463376f1ffeda302b7499dac4d079579bb8535fc80c2a6beb8e11bc5", "src/gateway/server-methods/chat-transcript-inject.ts": "1d26d302318286f5eec1a03305164a1ff89e61e8a1164abb085ca3deb8f88b66", "src/gateway/server-methods/chat.directive-tags.test.ts": "4be3d32314a84b8e84d72f16566bba6d7c6064c269e9a193ed975641834d2d31"}, "marker": "direct command recovery must return the committed answer", "redTree": "8008562274f2b53c19f99a4dd9ad5842ed049ed1", "regression": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "required": ["recovers the committed same-session command reply after normal delivery", "replays an untagged command answer without rebinding it or accepting conflicts", "replays a tagged command answer without duplicating it or accepting conflicts", "does not broadcast a conflicting command answer as a successful replacement", "persists run-scoped abort partial with rpc metadata and idempotency", "chat.inject broadcasts and routes on the canonical key", "persists non-agent plugin-bound replies in the binding-owned session", "keeps the source command run off a binding-owned answer"], "sha256": "36fcaa8a26774b5036f6d21b3781cc60fadc3e9aaabf3f15eb4a63e740f35e31", "suites": ["src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "src/gateway/server-methods/chat.abort-persistence.test.ts", "src/gateway/server-methods/chat.directive-tags.test.ts"], "targets": {"chat.inject broadcasts and routes on the canonical key": "src/gateway/server-methods/chat.directive-tags.test.ts", "does not broadcast a conflicting command answer as a successful replacement": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "keeps the source command run off a binding-owned answer": "src/gateway/server-methods/chat.directive-tags.test.ts", "persists non-agent plugin-bound replies in the binding-owned session": "src/gateway/server-methods/chat.directive-tags.test.ts", "persists run-scoped abort partial with rpc metadata and idempotency": "src/gateway/server-methods/chat.abort-persistence.test.ts", "recovers the committed same-session command reply after normal delivery": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "replays a tagged command answer without duplicating it or accepting conflicts": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "replays an untagged command answer without rebinding it or accepting conflicts": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts"}, "tree": "93764531bc543f772ca185371afafda713cdb266"}
+          umask 077
+          box="$RUNNER_TEMP/cc-stage"
+          node --input-type=module <<'PREP'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {createHash} from "node:crypto";
+          import fs from "node:fs";
+          const tmp=process.env.RUNNER_TEMP,box=tmp+"/cc-stage",root=process.env.COREPACK_HOME;
+          assert(process.getuid()>0 && process.getgid()>0 && process.version==="v24.24.0" && process.arch==="x64");
+          const bin=root+"/v1/pnpm/12.15.0/node_modules/@pnpm/exe.linux-x64/pnpm";
+          assert(fs.realpathSync(bin)===bin && fs.lstatSync(bin).isFile());
+          fs.accessSync(bin,fs.constants.X_OK);
+          const bytes=fs.readFileSync(bin);
+          assert.equal(bytes.subarray(0,7).toString("hex"),"7f454c46020101");
+          assert.equal(bytes.readUInt16LE(18),62);
+          const pnpm=createHash("sha256").update(bytes).digest("hex");
+          fs.writeFileSync(box+"/pnpm",bytes,{flag:"wx",mode:0o500});
+          const pod=(...args)=>execFileSync("/usr/bin/podman",["--remote=false",...args],{cwd:tmp,env:{
+            PATH:"/usr/bin:/bin",HOME:process.env.HOME,XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR,LANG:"C.UTF-8"},
+            stdio:["ignore","pipe","ignore"],timeout:240000,encoding:"utf8"}).trim();
+          const host=JSON.parse(pod("info","--format","json")).host;
+          assert(host.security.rootless===true && host.security.seccompEnabled===true && host.security.selinuxEnabled===false && host.cgroupVersion==="v2");
+          const digest="sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d";
+          const ref="docker.io/library/node@"+digest;
+          fs.writeFileSync(box+"/anonymous.json",'{"auths":{}}',{flag:"wx",mode:0o600});
+          const imageID=pod("pull","--quiet","--authfile="+box+"/anonymous.json","--platform=linux/amd64",ref).replace(/^sha256:/,"");
+          assert.match(imageID,/^[a-f0-9]{64}$/);
+          const images=JSON.parse(pod("image","inspect",imageID));
+          assert.equal(images.length,1);
+          const img=images[0];
+          assert(img.Id.replace(/^sha256:/,"")===imageID && img.Os==="linux" && img.Architecture==="amd64");
+          assert.match(img.Digest,/^sha256:[a-f0-9]{64}$/);
+          fs.writeFileSync(box+"/setup.json",JSON.stringify({pnpm,imageID,digest,resolved:img.Digest}),{flag:"wx",mode:0o600});
+          PREP
+      - name: Bind reviewed test and stock planner to disposable product
+        run: |
+          set -euo pipefail
+          box="$RUNNER_TEMP/cc-stage"
+          git diff --exit-code --quiet HEAD
+          echo "2e07b2ee4177c10d2857989534e3654c23b4cb271ea588d626d88c9701530578  $box/fixture.patch" | sha256sum -c -
+          echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
+          git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
+          test ! -e scripts/qa/chaos-claw/lineage-planner.ts && test ! -L scripts/qa/chaos-claw/lineage-planner.ts || exit 1
+          install -D -m 0644 "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
+          git add -- scripts/qa/chaos-claw/lineage-planner.ts
+          [[ "$(git write-tree)" == 6812a442c4926a0001738eac7c8b7d274e31e524 ]]
+          git diff --exit-code --quiet
+          git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
+          cat > "$box/spec.json" <<'SPEC'
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"6812a442c4926a0001738eac7c8b7d274e31e524","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"991ebf4fa99e39b4180f19bd4092f73b620cfc92b569dc85da91c985eacec177","src/gateway/gateway-chat-fixture.test-support.ts":"2957e5394cdb642212a736ca86be5212539a9660b30c48043dc8b553f8dd7d44","src/gateway/session-restart-resume.queue-pair.test-support.ts":"f5e177f427b73cd31419191508831aac21ea58598d2b6a9c5e7732903c669acb","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"preserves accepted followup input identity and FIFO across a selected graceful restart","seed":"cc-queue-clean-v1","report":"CC_QUEUE_REPORT","patch":"2e07b2ee4177c10d2857989534e3654c23b4cb271ea588d626d88c9701530578"}
           SPEC
-          python3 -I -S - "$work" "$out" "$patch" <<'PY'
-          import hashlib,json,os,re,subprocess as sp,sys
+      - name: Run one offline selector in a private network
+        timeout-minutes: 19
+        run: |
+          set -euo pipefail
+          umask 077
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/isolation.mjs" <<'GATE'
+          import assert from "node:assert/strict";
+          import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
+          import { createConnection, createServer } from "node:net";
+          import { once } from "node:events";
+          import { networkInterfaces } from "node:os";
+
+          const step = (stage) => writeFileSync("/results/stage.json",JSON.stringify({stage}),{mode:0o600});
+          assert.deepEqual(readdirSync("/results"), []);
+          step("environment");
+          const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
+          assert.equal(inner.HOSTNAME,"qa-queue");
+          assert.equal(inner.CC_QUEUE_REPORT,"/results/observation.json");
+          assert.deepEqual({...process.env},inner);
+          step("namespace");
+          const hostNamespace = process.argv[2];
+          assert.match(hostNamespace, /^net:\[\d+\]$/);
+          assert.notEqual(readlinkSync("/proc/self/ns/net"), hostNamespace);
+          assert(process.getuid() > 0);
+          assert.equal(process.version, "v24.24.0");
+          step("capabilities");
+          const status = readFileSync("/proc/self/status", "utf8");
+          assert.match(status, /^NoNewPrivs:\s+1$/m);
+          assert.match(status, /^Seccomp:\s+2$/m);
+          for (const kind of ["Inh", "Prm", "Eff", "Bnd", "Amb"]) {
+            assert.match(status, new RegExp("^Cap" + kind + ":\\s+0+$", "m"));
+          }
+          const lines = (path) => readFileSync(path, "utf8").trim().split("\n").filter(Boolean);
+          assert.deepEqual(lines("/proc/net/dev").slice(2).map((s) => s.split(":")[0].trim()), ["lo"]);
+          step("loopback");
+          const addresses = networkInterfaces();
+          assert.deepEqual(Object.keys(addresses), ["lo"]);
+          assert(addresses.lo.some((addr) => addr.address === "127.0.0.1"));
+          assert(addresses.lo.every((addr) => addr.internal && ["127.0.0.1", "::1"].includes(addr.address)));
+          assert.equal(lines("/proc/net/route").length, 1);
+          for (const row of lines("/proc/net/ipv6_route")) {
+            const fields = row.trim().split(/\s+/);
+            assert.equal(fields.length, 10);
+            assert.equal(fields[9], "lo");
+            const local = fields[0] === "0".repeat(31) + "1" && fields[1] === "80";
+            const reject = (Number.parseInt(fields[8], 16) & 0x200) !== 0;
+            assert(local || reject);
+          }
+          step("roundtrip");
+          const watchdog = setTimeout(() => process.exit(72), 5000);
+          const listener = createServer((s) => s.end("ok"));
+          listener.listen({host:"127.0.0.1", port:0});
+          await once(listener, "listening");
+          const peer = createConnection({host:"127.0.0.1", port:listener.address().port});
+          peer.setEncoding("utf8");
+          let data = "";
+          for await (const chunk of peer) data += chunk;
+          assert.equal(data, "ok");
+          await new Promise((resolve, reject) => listener.close((err) => err ? reject(err) : resolve()));
+          clearTimeout(watchdog);
+          import { execFileSync } from "node:child_process";
+          import { createRequire } from "node:module";
+          import { mkdirSync, readdirSync, statfsSync } from "node:fs";
+          import { createHash } from "node:crypto";
+          step("user");
+          const [uid, gid] = process.argv.slice(3,5).map(Number);
+          assert(uid > 0 && gid > 0 && process.getuid() === uid && process.getgid() === gid);
+          assert.equal(process.cwd(), "/workspace");
+          assert.equal(statfsSync("/tmp").type, 0x01021994);
+          assert.equal(statfsSync("/run").type, 0x01021994);
+          step("resources");
+          const limit = (key) => Number(readFileSync("/sys/fs/cgroup/" + key, "utf8").trim());
+          assert(limit("memory.max") === 6 * 1024 ** 3);
+          assert(limit("memory.swap.max") === 0);
+          assert(limit("pids.max") === 512);
+          const [quota, period] = lines("/sys/fs/cgroup/cpu.max")[0].split(" ").map(Number);
+          assert(quota > 0 && quota === 2 * period);
+          step("descriptors");
+          for (const file of readdirSync("/proc/self/fd")) {
+            try {
+              assert(!readlinkSync("/proc/self/fd/" + file).startsWith("socket:"));
+            } catch (err) {
+              if (err.code !== "ENOENT") throw err;
+            }
+          }
+          step("scratch");
+          mkdirSync("/tmp/home",{mode:0o700});
+          mkdirSync("/workspace/.openclaw",{mode:0o700});
+          mkdirSync("/workspace/.openclaw/tmp",{mode:0o700});
+          step("input");
+          const spec = JSON.parse(readFileSync("/opt/cc/spec.json","utf8"));
+          for (const [name, digest] of Object.entries(spec.files)) {
+            assert.equal(createHash("sha256").update(readFileSync(name)).digest("hex"),digest);
+          }
+          step("dependencies");
+          const require = createRequire("/workspace/package.json");
+          for (const dep of ["vitest/node","tsx/esm"]) assert(require.resolve(dep).startsWith("/workspace/"));
+          step("pnpm");
+          assert.equal(execFileSync("/opt/cc/pnpm",["--version"],{env:inner,timeout:15000,encoding:"utf8"}).trim(),"12.15.0");
+          const pattern = "^" + spec.title.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&") + "$";
+          step("ready");
+          writeFileSync("/results/isolation.json", JSON.stringify({
+            privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:process.version,
+            pnpm:"12.15.0",resourceLimits:true,inputsVerified:true
+          }) + "\n",{flag:"wx",mode:0o600});
+          process.execve(process.execPath, [process.execPath,"scripts/run-vitest.mjs","run",
+            "--config",spec.config,"--configLoader=runner","--pool=forks","--isolate","--maxWorkers=1",
+            "--no-file-parallelism","--retry=0",spec.file,"--testNamePattern="+pattern,
+            "--reporter=json","--reporter=/workspace/scripts/lib/vitest-report-capture.mts",
+            "--outputFile.json=/results/results.json"],inner);
+          GATE
+          cat > "$box/container.mjs" <<'HOST'
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          import path from "node:path";
+          import { randomUUID,createHash } from "node:crypto";
+          import { execFileSync,spawnSync } from "node:child_process";
+          import { pathToFileURL } from "node:url";
+
+          const root=process.cwd(), tmp=process.env.RUNNER_TEMP, box=path.join(tmp,"cc-stage");
+          const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
+          const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
+          const name="cc-"+randomUUID(), label="io.openclaw.qa";
+          const spec=JSON.parse(fs.readFileSync(box+"/spec.json","utf8"));
+          const env={PATH:"/usr/bin:/bin",HOME:process.env.HOME,LANG:"C.UTF-8",
+            XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR};
+          function call(args,seconds=35,attach=false){
+            const p=spawnSync("/usr/bin/podman",["--remote=false",...args],{cwd:tmp,env,
+              stdio:["ignore",attach?"ignore":"pipe","ignore"],timeout:1000*seconds,encoding:"utf8",maxBuffer:8*1024*1024});
+            if(p.error || p.signal || p.status==null) throw new Error("podman incomplete");
+            return p;
+          }
+          function checked(args,seconds){
+            const p=call(args,seconds);
+            assert.equal(p.status,0);
+            return p.stdout.trim();
+          }
+          const inspect=(kind,key)=>{
+            const v=JSON.parse(checked([kind,"inspect",key]));
+            assert.equal(v.length,1);
+            return v[0];
+          };
+          function owned(){
+            const v=inspect("container",name);
+            assert.equal(v.Config.Labels[label],name);
+            return v;
+          }
+          function plain(file){
+            const st=fs.lstatSync(file);
+            assert(st.isFile() && st.nlink===1 && st.size>0 && st.size<2**20 && fs.realpathSync(file)===file);
+            return JSON.parse(fs.readFileSync(file,"utf8"));
+          }
+          function elf(file){
+            const real=fs.realpathSync(file);
+            assert(fs.statSync(real).isFile());
+            const bytes=fs.readFileSync(real);
+            assert.equal(bytes.subarray(0,4).toString("hex"),"7f454c46");
+            return bytes;
+          }
+          const runDir=fs.mkdtempSync(tmp+"/cc-private-"), snapshot=runDir+"/src", results=runDir+"/results", tools=runDir+"/tools";
+          let attempted=false,finished=false,code=1;
+          try {
+            assert(uid>0 && gid>0 && process.version==="v24.24.0" && process.arch==="x64");
+            assert(fs.realpathSync(root)===root && fs.realpathSync(runDir)===runDir);
+            info.stage="rootless";
+            for(const file of ["/usr/share/containers/mounts.conf","/etc/containers/mounts.conf",env.HOME+"/.config/containers/mounts.conf"]){
+              if(fs.existsSync(file)) assert(fs.readFileSync(file,"utf8").split("\n").every(x=>!x.trim()||x.trim().startsWith("#")));
+            }
+            const host=JSON.parse(checked(["info","--format","json"])).host;
+            assert(host.security.rootless===true && host.security.seccompEnabled===true && host.security.selinuxEnabled===false && host.cgroupVersion==="v2");
+            info.rootless=true;
+            info.stage="image";
+            const digest="sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d";
+            const prepared=plain(box+"/setup.json");
+            const {imageID}=prepared;
+            assert.equal(prepared.digest,digest);
+            assert.match(imageID,/^[a-f0-9]{64}$/);
+            const img=inspect("image",imageID);
+            assert(img.Id.replace(/^sha256:/,"")===imageID && img.Os==="linux" && img.Architecture==="amd64");
+            assert.match(img.Digest,/^sha256:[a-f0-9]{64}$/);
+            assert.equal(img.Digest,prepared.resolved);
+            info.image={digest,resolved:img.Digest,imageID};
+            info.stage="tools";
+            for(const dir of [snapshot,tools,results]) fs.mkdirSync(dir,{mode:0o700});
+            const pnpm=elf(box+"/pnpm");
+            assert.equal(createHash("sha256").update(pnpm).digest("hex"),prepared.pnpm);
+            fs.writeFileSync(tools+"/pnpm",pnpm,{mode:0o555,flag:"wx"});
+            const bun=elf(process.env.OPENCLAW_BUN_PATH);
+            const pin=JSON.parse(fs.readFileSync("scripts/lib/openclaw-bun.json","utf8")).artifacts["linux-x64"];
+            assert.equal(createHash("sha256").update(bun).digest("hex"),pin.executableSha256);
+            fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
+            for(const file of ["spec.json","isolation.mjs"]) fs.copyFileSync(box+"/"+file,tools+"/"+file);
+            info.stage="snapshot";
+            const {copyIsolatedVitestSource,prepareIsolatedVitestDependencies}=await import(pathToFileURL(root+"/scripts/lib/vitest-isolated-source.mts"));
+            const tracked=execFileSync("git",["ls-files","--cached","-z"],{encoding:"utf8",maxBuffer:32*1024*1024}).split("\0").filter(Boolean);
+            const source=copyIsolatedVitestSource(root,snapshot,tracked);
+            assert(Object.keys(spec.files).every(x=>source.copied.has(x)));
+            info.snapshot=source.digest;
+            info.stage="dependencies";
+            const deps=prepareIsolatedVitestDependencies(root,snapshot,source.copied);
+            const binds=[[snapshot,"/workspace",true],[tools,"/opt/cc",false],[results,"/results",true]];
+            for(const {source:file,target} of deps){
+              assert((file===snapshot+"/.vitest-isolated-empty-env" || (file.startsWith(root+"/") && file.includes("/node_modules/"))) &&
+                target.startsWith("/workspace/") && target.includes("/node_modules/") && path.resolve(target)===target);
+              binds.push([file,target,false]);
+            }
+            for(const [file,target] of binds) assert(fs.realpathSync(file)===file && !/[,\r\n:]/.test(file+target));
+            const inner={
+              PATH:"/opt/cc:/usr/local/bin:/usr/bin:/bin",HOME:"/tmp/home",TMPDIR:"/workspace/.openclaw/tmp",
+              LANG:"C.UTF-8",LC_ALL:"C.UTF-8",CI:"1",container:"podman",COREPACK_ENABLE_NETWORK:"0",
+              npm_config_manage_package_manager_versions:"false",npm_config_offline:"true",OPENCLAW_BUN_PATH:"/opt/cc/bun",
+              PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
+              HOSTNAME:"qa-queue",CC_QUEUE_REPORT:"/results/observation.json"
+            };
+            assert.equal(spec.report,"CC_QUEUE_REPORT");
+            fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
+            const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
+            const hostNS=fs.readlinkSync("/proc/self/ns/net");
+            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-queue","--uts=private","--http-proxy=false",
+              "--cap-drop=all","--security-opt=no-new-privileges","--read-only","--read-only-tmpfs=false",
+              "--userns=keep-id","--user="+user,"--pid=private","--init","--ipc=private","--cgroupns=private",
+              "--cpus=2","--memory=6g","--memory-swap=6g","--pids-limit=512","--shm-size=512m",
+              "--tmpfs","/tmp:rw,nosuid,nodev,size=2g,mode=1777","--tmpfs","/run:rw,nosuid,nodev,noexec,size=16m",
+              "--image-volume=ignore","--unsetenv-all","--log-driver=none","--timeout=880","--stop-timeout=5",
+              "--workdir=/workspace",...entries.flatMap(v=>["--env",v]),
+              ...binds.flatMap(([file,target,rw])=>["--mount","type=bind,src="+file+",dst="+target+","+(rw?"rw":"ro")]),
+              "--entrypoint=/usr/local/bin/node",imageID,"/opt/cc/isolation.mjs",hostNS,String(uid),String(gid)];
+            info.stage="create";
+            assert.equal(call(["container","exists",name]).status,1);
+            attempted=true;
+            const cid=checked(args,60);
+            info.stage="inspect";
+            const v=owned(),h=v.HostConfig;
+            assert(v.Id===cid && v.Image.replace(/^sha256:/,"")===imageID && v.Config.User===user);
+            assert(h.NetworkMode==="none" && h.Privileged===false && h.ReadonlyRootfs===true && h.Init===true);
+            assert(h.PidMode==="private" && h.IpcMode==="private" && h.UsernsMode==="private");
+            assert(h.SecurityOpt.includes("no-new-privileges") && !v.EffectiveCaps?.length && !v.BoundingCaps?.length);
+            assert(!Object.keys(h.PortBindings??{}).length && !h.PublishAllPorts && !h.Devices?.length);
+            info.stage="inspect_env";
+            assert.deepEqual([...v.Config.Env].sort(),[...entries].sort());
+            info.stage="inspect_mounts";
+            assert.deepEqual(Object.keys(h.Tmpfs).sort(),["/run","/tmp"]);
+            const key=(x)=>JSON.stringify(x);
+            assert.deepEqual(v.Mounts.map(m=>{assert.equal(m.Type,"bind");return key([m.Source,m.Destination,m.RW])}).sort(),binds.map(key).sort());
+            info.stage="inspect_limits";
+            assert(h.PidsLimit===512 && h.Memory===6*1024**3 && h.MemorySwap===h.Memory);
+            info.stage="start";
+            const attached=call(["start","--attach",name],900,true);
+            const done=owned().State;
+            assert(done.Running===false && done.OOMKilled===false && done.ExitCode===attached.status);
+            assert.equal(checked(["wait",name]),String(done.ExitCode));
+            info.exit=done.ExitCode;
+            finished=true;
+          } catch {
+            process.exitCode=1;
+          } finally {
+            if(attempted){
+              const present=call(["container","exists",name]);
+              if(present.status===0){
+                const state=owned().State;
+                if(state.Running) checked(["stop","--time","5",name]);
+                checked(["rm","--force","--time","5",name]);
+              }
+              assert.equal(call(["container","exists",name]).status,1);
+              info.removed=true;
+            }
+            if(info.removed && finished){
+              info.stage="isolation";
+              try {
+                const {stage}=plain(results+"/stage.json");
+                assert(["environment","namespace","capabilities","loopback","roundtrip","user","resources",
+                  "descriptors","scratch","input","dependencies","pnpm","ready"].includes(stage));
+                info.gateStage=stage;
+                assert.equal(stage,"ready");
+                const checks=plain(results+"/isolation.json");
+                assert.deepEqual(checks,{privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:"v24.24.0",
+                  pnpm:"12.15.0",resourceLimits:true,inputsVerified:true});
+                info.isolation=checks;
+                info.gatePassed=true;
+                info.stage="reports";
+                let complete=true;
+                for(const f of ["observation.json","results.json","results.json.capture.json"]){
+                  if(fs.existsSync(results+"/"+f)){
+                    const doc=plain(results+"/"+f);
+                    fs.writeFileSync(box+"/"+f,JSON.stringify(doc),{flag:"wx",mode:0o600});
+                  } else complete=false;
+                }
+                assert(complete);
+                info.reportsComplete=true;
+                code=info.exit;
+              } catch {process.exitCode=1;}
+            }
+            fs.rmSync(runDir,{recursive:true,force:true});
+            assert(!fs.existsSync(runDir));
+            info.scratchRemoved=true;
+            fs.writeFileSync(out+"/container.json",JSON.stringify(info)+"\n",{flag:"wx",mode:0o600});
+          }
+          process.exitCode=process.exitCode || code;
+          HOST
+          node "$box/container.mjs" > "$box/private.log" 2>&1
+      - name: Verify named result and retain only bounded synthetic observations
+        if: always()
+        run: |
+          set -euo pipefail
+          box="$RUNNER_TEMP/cc-stage"
+          out="$RUNNER_TEMP/cc-viewer"
+          python3 -I -S - "$box" "$out" <<'PY'
+          import hashlib,json,re,sys
           from pathlib import Path
-          work,out,patch=map(Path,sys.argv[1:])
-          spec=work/'spec.json'
-          rules=json.loads(spec.read_bytes())
-          name=rules['regression']
-          target=Path(name)
-          def sha(buf):return hashlib.sha256(buf).hexdigest()
-          def git(*args):return sp.check_output(['git',*args]).decode().strip()
-          before=target.read_bytes()
-          assert not target.is_symlink() and sha(before)==rules['files'][name]
-          assert git('write-tree')==rules['redTree']
-          home=work/'fmt'
-          home.mkdir(mode=0o700)
-          env=dict(PATH=os.environ['PATH'],HOME=str(home),CI='true',RUNNER_TEMP=str(home),TMPDIR=str(home),
-              COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
-              OPENCLAW_FORMAT_TOOL='oxfmt')
-          with (home/'format.log').open('xb') as log:
-              sp.run(['node','scripts/run-format.mts','--write',name],env=env,stdout=log,stderr=sp.STDOUT,timeout=90,check=True)
-          assert git('diff','--name-only')==name and git('write-tree')==rules['redTree']
-          assert not target.is_symlink() and target.stat().st_size<100000
-          after=target.read_bytes()
-          def parts(buf):
-              return re.split(rb'("(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[A-Za-z0-9_$]+|[^ \t\n,])',buf)
-          old,new=parts(before),parts(after)
-          assert old[1::2]==new[1::2] and old!=new
-          changes=[]
-          for i in range(0,len(old),2):
-              if old[i]==new[i]:continue
-              if old[i].count(b',')!=new[i].count(b','):
-                  assert i+1<len(new) and new[i+1].startswith((b')',b']',b'}')) and max(old[i].count(b','),new[i].count(b','))==1
-              changes.append([i,new[i].decode('ascii')])
-          assert 0<len(changes)<=200
-          lines=after.decode().splitlines()
-          m,=[i for i,line in enumerate(lines,1) if rules['marker'] in line]
-          assert lines[m-3].strip()=='expect(' and 'recovered.outputText' in lines[m-2] and lines[m].strip()==').toBe(true);'
-          git('add','--',name)
-          assert not git('diff','--name-only')
-          red=git('write-tree')
-          idx=dict(os.environ,GIT_INDEX_FILE=str(work/'check.index'))
-          def stage(*args):return sp.check_output(['git',*args],env=idx).decode().strip()
-          def apply_fix(base):
-              stage('read-tree',base)
-              paths=['--include='+f for f in sorted(rules['files']) if not f.endswith('.test.ts')]
-              stage('apply','--cached','--unidiff-zero','--whitespace=error',*paths,str(patch))
-              return stage('write-tree')
-          assert apply_fix(rules['redTree'])==rules['tree']
-          fixed=apply_fix(red)
-          assert git('diff','--name-only',rules['redTree'],red)==git('diff','--name-only',rules['tree'],fixed)==name
-          rules['files'][name]=sha(after)
-          rules['assertionLines']=list(range(m-2,m+2))
-          spec.write_text(json.dumps(rules))
-          (work/'expected').write_text(red+'\n'+fixed+'\n')
-          (out/'layout.json').write_text(json.dumps(dict(before=sha(before),after=sha(after),changes=changes,lines=rules['assertionLines'],red=red,fixed=fixed))+'\n')
+          box,out=map(Path,sys.argv[1:])
+          spec=json.loads((box/'spec.json').read_bytes())
+          def retain(name,data):
+              with (out/name).open('x') as f:f.write(json.dumps(data,separators=(',',':'))+'\n')
+          def read(name):
+              f=box/name
+              assert f.is_file() and not f.is_symlink() and f.stat().st_size<1048576
+              return json.loads(f.read_bytes())
+          def digest(x):return hashlib.sha256(x.encode()).hexdigest()
+          def seal(x):return digest(json.dumps(x,separators=(',',':')))
+          def hex64(x):return isinstance(x,str) and bool(re.fullmatch('[0-9a-f]{64}',x))
+          def exact(x):
+              assert x['version']==2 and x['seed']==spec['seed']=='cc-queue-clean-v1'
+              assert x['stage']=='finished' and x['outcome'] in ('bounded_consistency','bounded_consistency_terminal_non_success')
+              runs=x['runs']
+              assert [r['tag'] for r in runs]==['control','selected','replay']
+              assert len(set(r['session'] for r in runs))==3
+              assert all(hex64(r['session']) for r in runs)
+              ids=set()
+              for i,r in enumerate(runs):
+                  assert r['gatewayHomeRemoved'] is True and r['outerRootRemoved'] is True
+                  assert r['closed'] is True and r['restartCount']==int(i>0) and r['ackCount']==2
+                  assert r['check']=='exact' and r['predecessorCount']==1
+                  assert r['checkerControls']==dict(missing='receipt_binding',swapped='receipt_binding',duplicate='occurrence_count',pendingB='not_settled',bareTimeoutB='not_settled')
+                  assert r['custody']==[dict(origin='gateway',sourceMatches=True,senderMatches=True)]*2
+                  for key in ('prefix','final','dispositions'):
+                      assert [v['alias'] for v in r[key]]==['A','B']
+                  assert r['prefix'][0]['seq']<r['prefix'][1]['seq']
+                  for a,f,d in zip(r['prefix'],r['final'],r['dispositions']):
+                      alias=a['alias']
+                      assert a['sourceMatchesSelf'] is True and a['sourceKind']=='gateway'
+                      assert a['run']==digest('queue-'+r['tag']+'-'+alias)
+                      assert a['content']==digest('Queue proof input '+alias+'.') and hex64(a['approvedEnvelope'])
+                      assert len(f['events'])==1
+                      e=f['events'][0]
+                      for key in (a['run'],a['input'],e['id']):
+                          assert hex64(key) and key not in ids
+                          ids.add(key)
+                      assert e['content']==a['content'] and hex64(e['parent'])
+                      assert f['receipt']==[dict(consumed=True,event=e['id'])]
+                      assert set(d)=={'alias','status','ended','pendingError','yielded','outcome','state','cause','consumed'}
+                      assert d['cause']=='none' and d['pendingError'] is False and d['yielded'] is False
+                      assert type(d['ended'])==bool and type(d['consumed'])==bool
+                      assert (d['state'],d['consumed']) in [('absent',False),('queued',True)]
+                      assert d['status'] in ('ok','error') or d['status']=='timeout' and d['ended']
+                      assert d['outcome'] in ('completed','failed','aborted','cancelled','superseded','blocked','abandoned','hard_timeout','timed_out')
+                      if d['outcome']=='completed':assert d['status']=='ok'
+                      if d['outcome']=='failed':assert d['status']=='error'
+                      if d['outcome']=='timed_out':assert d['status']=='timeout'
+                      if not i:assert d['outcome']=='completed'
+                      assert type(a['seq'])==type(e['seq'])==int
+                  first,second=[f['events'][0] for f in r['final']]
+                  assert first['seq']<second['seq']
+                  arm='control'
+                  if i:
+                      q=r['decision']
+                      assert q['eligibleArms']==2 and q['qualifiedArmsWithoutPrefix']==0 and q['frozenMenuWinnerChanged'] is False
+                      assert q['receipt']==seal(r['prefix'])
+                      ranks=sorted([dict(id=k,alternatives=1,outstanding=[],knownCutWidth=1,transitions=0,classTries=0,
+                          operandTries=0,tie=seal([x['seed'],0,'two-accepted',k])) for k in ('restart-now','finish-predecessor')],key=lambda z:z['tie'])
+                      arm=ranks[0]['id']
+                      assert q['ranks']==ranks and q['chosen']==arm
+                      mixed=arm=='finish-predecessor'
+                      assert r['mixedObserved']==mixed and r['close']==dict(checked=True,queued=1 if mixed else 2,retained=first['id'] if mixed else '')
+                  else:assert 'close' not in r and 'decision' not in r
+                  assert r['logical']==dict(verdict='exact',arm=arm,dispositions=r['dispositions'],byInput=[dict(count=1,bytes=[True],receipts=[[True,a]]) for a in 'AB'],fifo=True,descends=True,retained=True)
+              assert runs[1]['logical']==runs[2]['logical']
+              assert runs[1]['dispositions']==runs[2]['dispositions']
+              assert (x['outcome']=='bounded_consistency')==all(d['outcome']=='completed' for d in runs[1]['dispositions'])
+          def sanitized(v):
+              if type(v) in (int,bool):return 0<=v<2**53
+              if isinstance(v,str):return v in VALUES or hex64(v)
+              if isinstance(v,list):return len(v)<=512 and all(sanitized(x) for x in v)
+              return isinstance(v,dict) and all(k in KEYS and sanitized(x) for k,x in v.items())
+          KEYS=set("""version seed outcome stage runs tag ackCount restartCount closed mixedObserved custody origin sourceMatches
+          senderMatches prefix alias input run seq content approvedEnvelope sourceKind sourceMatchesSelf session decision chosen
+          ranks receipt eligibleArms qualifiedArmsWithoutPrefix frozenMenuWinnerChanged id outstanding alternatives knownCutWidth
+          transitions classTries operandTries tie close queued retained checked dispositions status ended state cause consumed
+          final events parent event predecessorCount resumeMarkerInProvider rootResumeUserRows check checkerControls missing swapped
+          gatewayHomeRemoved outerRootRemoved pendingError yielded pendingB bareTimeoutB duplicate logical verdict arm byInput count bytes receipts fifo descends stoppedAt""".split())
+          VALUES=set("""cc-queue-clean-v1 control selected replay bounded_consistency reproduced_checker_mismatch inconclusive initial
+          start authenticated_source predecessor accept prefix mixed_window close_checkpoint settlement finished cleanup home_isolation
+          physical_binding raw_bound event_identity ambiguous_identity two_inputs unsupported_source queued_binding prefix_order
+          decision_check checker_controls database_location predecessor_not_active root_ack root_window physical_isolation input_ack
+          replay_decision both_at_close mixed_at_close reconnect_principal physical_changed wait_binding terminal_cause provider_error
+          settlement_window normal_control arm_missing outcome_diverged report_location report_bound gateway channel-owner local-owner
+          channel unavailable unrecognized missing remote-ingress-no-source unauthenticated no-auth-method no-grant device-no-token shared-auth-no-generation decode-failed no-source model-policy channel-model-policy A B restart-now
+          finish-predecessor ok pending timeout error unknown queued cancelled interrupted other absent user-stop delete reset revoked
+          restart-unrecoverable overflow policy-refused failed none queue_order occurrence_count approved_bytes receipt_binding
+          cleanup_unverified home_retained wait_controls disposition_diverged accepted not_settled completed aborted
+          bounded_consistency_terminal_non_success superseded blocked abandoned hard_timeout timed_out durable_receipt ancestry a_replaced exact""".split())|{''}
+          meta=json.loads((out/'container.json').read_bytes())
+          assert meta['removed'] and meta['scratchRemoved'] and meta['gatePassed'] and meta['stage']=='reports'
+          state={'matched':False,'observed':False}
+          try:
+              if (box/'observation.json').is_file():
+                  obs=read('observation.json')
+                  assert len(json.dumps(obs,separators=(',',':')))<64000 and sanitized(obs)
+                  retain('observation.json',obs)
+                  state['observed']=True
+              doc=read('results.json')
+              cap=read('results.json.capture.json')
+              assert cap['root']=='/workspace' and cap['processTimedOut'] is False and cap['ignoreUnhandledErrors'] is False
+              path='/workspace/'+spec['file']
+              assert len(cap['modules'])==1 and cap['modules'][0]['file']==path
+              mod=cap['modules'][0]
+              assert mod['root']=='/workspace' and mod['config']=='/workspace/'+spec['config'] and mod['pool']=='forks'
+              assert len(doc['testResults'])==1 and not doc['snapshot'].get('failure')
+              suite=doc['testResults'][0]
+              assert suite['name']==path and not suite.get('message')
+              single=[]
+              for test in suite['assertionResults']:
+                  if test['title']==spec['title']:
+                      single.append(test)
+                  else:assert test['status'] in ('skipped','pending','todo') and not test.get('failureMessages')
+              assert len(single)==1 and single[0]['status'] in ('passed','failed')
+              state.update(matched=True,file=spec['file'],title=spec['title'],status=single[0]['status'])
+              end=cap['ended']
+              assert end['reason'] in ('passed','failed','interrupted')
+              assert all(type(end[k])==int and 0<=end[k]<=1024 for k in ('unhandledErrors','failedModules','suiteErrors'))
+              state.update(runner={k:end[k] for k in ('reason','unhandledErrors','failedModules','suiteErrors')})
+              assert end==dict(reason='passed',unhandledErrors=0,failedModules=0,suiteErrors=0)
+              assert suite['status']==single[0]['status']=='passed' and not single[0].get('failureMessages')
+              assert doc['success'] is True and doc['numPassedTests']==1 and doc['numFailedTestSuites']==doc['numFailedTests']==0
+              assert meta['reportsComplete'] and meta['exit']==0 and state['observed']
+              exact(obs)
+              state['verified']=True
+          finally:
+              retain('assertions.json',state)
           PY
-          mapfile -t expected < "$work/expected"
-          [[ "$(git write-tree)" == "${expected[0]}" ]]
-          cat > "$work/test.py" <<'PY'
-          import subprocess as sp,sys,os,pathlib,json,hashlib,re
-          from pathlib import Path
-          phase,out=sys.argv[1],Path(sys.argv[2])
-          work=Path(__file__).parent
-          rules=json.loads((work/'spec.json').read_bytes())
-          case=rules['case']
-          primary=rules['regression']
-          red=phase=='before'
-          suites=[primary] if red else rules['suites']
-          required=[case] if red else rules['required']
-          home=work/phase
-          home.mkdir(mode=0o700)
-          summary=out/(phase+'.json')
-          def save(x):summary.write_text(json.dumps(x,sort_keys=True)+'\n')
-          def verify():
-              for f,h in rules['files'].items():
-                  if red and not f.endswith('.test.ts'):continue
-                  assert not Path(f).is_symlink() and hashlib.sha256(Path(f).read_bytes()).hexdigest()==h
-          verify()
-          env=dict(PATH=os.environ['PATH'],HOME=str(home),CI='true',RUNNER_TEMP=str(home),TMPDIR=str(home),
-              COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
-              OPENCLAW_VITEST_RUNTIME='node',OPENCLAW_VITEST_FS_MODULE_CACHE_PATH=str(home/'fs-cache'))
-          report=home/'results.json'
-          args=['node','scripts/run-vitest.mjs','run','--config',rules['config'],'--configLoader=runner','--pool=forks','--isolate','--maxWorkers=1','--no-file-parallelism','--retry=0',*suites]
-          args.extend(['--testNamePattern','(?:^| )(?:'+'|'.join(re.escape(t).replace('\\ ',' ') for t in required)+')$'])
-          args.extend(['--reporter=json','--reporter='+str(Path('scripts/lib/vitest-report-capture.mts').resolve()),'--outputFile.json='+str(report)])
-          with (home/'test.log').open('xb') as log:rc=sp.run(args,env=env,stdout=log,stderr=sp.STDOUT,timeout=420).returncode
-          verify()
-          state=dict(exit=rc,phase=phase,files={},required={},failureLocations=[],expected=False)
-          save(state)
-          assert report.is_file() and not report.is_symlink()
-          doc=json.loads(report.read_bytes())
-          capture=Path(str(report)+'.capture.json')
-          assert capture.is_file() and not capture.is_symlink()
-          meta=json.loads(capture.read_bytes())
-          end=meta['ended']
-          assert meta['processTimedOut'] is False
-          assert end==dict(reason='failed' if red else 'passed',unhandledErrors=0,failedModules=int(red),suiteErrors=0)
-          state['runner']=end
-          state['failureCount']=0
-          assert len(doc['testResults'])==len(suites)
-          assert doc['numFailedTestSuites']==int(red)
-          assert not doc['snapshot'].get('failure')
-          for row in doc['testResults']:
-              f=Path(row['name']).resolve().relative_to(Path.cwd()).as_posix()
-              assert f in suites and f not in state['files']
-              assert not row.get('message')
-              counts=state['files'][f]=dict(passed=0,failed=0,other=0)
-              for x in row['assertionResults']:
-                  status=x['status'] if x['status'] in ('passed','failed') else 'other'
-                  if status!='failed':assert not x.get('failureMessages')
-                  if x['title'] not in required and x['status'] in ('skipped','pending','todo'):continue
-                  assert x['title'] in required
-                  counts[status]+=1
-                  if x['title'] in required:
-                      assert x['title'] not in state['required']
-                      state['required'][x['title']]=[f,status]
-                  if status=='failed':
-                      failures=x['failureMessages']
-                      assert isinstance(failures,list)
-                      state['failureCount']+=len(failures)
-                      save(state)
-                      assert len(failures)==1 and isinstance(failures[0],str)
-                      errors=failures[0]
-                      state['failureLocations'].append([f,re.findall(re.escape(Path(f).name)+r':(\d{1,5}):(\d{1,4})',errors)[:4]])
-                      if red and x['title']==case and f==primary and 'AssertionError' in errors and rules['marker'] in errors and 'timed out' not in errors.lower():
-                          assert state['failureLocations'][-1][1] and int(state['failureLocations'][-1][1][0][0]) in rules['assertionLines']
-                          state['expected']=True
-              save(state)
-              if not red:assert row['status']=='passed' and counts['passed']>0 and counts['failed']==counts['other']==0
-          assert state['required']=={t:[rules['targets'][t],'failed' if red else 'passed'] for t in required}
-          if red:
-              assert state['failureCount']==1 and row['status']=='failed'
-              assert rc==1 and not doc['success'] and state['expected']
-              assert doc['numFailedTests']==1 and doc['numPassedTests']==0 and len(state['failureLocations'])==1
-              assert state['required'][case]==[primary,'failed'] and state['files'][primary]==dict(passed=0,failed=1,other=0)
-          else:
-              assert rc==0 and doc['success'] and doc['numFailedTests']==0 and doc['numPassedTests']==len(required)
-              assert doc['numPassedTests']==sum(v['passed'] for v in state['files'].values())
-              assert state['required'][case]==[primary,'passed']
-          PY
-          python3 -I -S "$work/test.py" before "$out"
-          git diff --quiet
-          [[ "$(git write-tree)" == "${expected[0]}" ]]
-          git apply --index --unidiff-zero --whitespace=error --include=src/gateway/server-methods/chat-send-reply-finalization.ts --include=src/gateway/server-methods/chat-transcript-inject.ts "$patch"
-          git diff --quiet
-          [[ "$(git write-tree)" == "${expected[1]}" ]]
-          git diff --cached --check
-          python3 -I -S "$work/test.py" after "$out"
-          git diff --quiet
-          [[ "$(git write-tree)" == "${expected[1]}" ]]
-          python3 -I -S - "$work" "$out" <<'PY'
-          import json,os,pathlib,re,subprocess as sp,sys
-          from pathlib import Path
-          work,out=map(Path,sys.argv[1:])
-          files=sorted(json.loads((work/'spec.json').read_text())['files'])
-          home=work/'static'
-          home.mkdir(mode=0o700)
-          env=dict(PATH=os.environ['PATH'],HOME=str(home),CI='true',RUNNER_TEMP=str(home),TMPDIR=str(home),
-              COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
-              OPENCLAW_BUN_PATH=os.environ['OPENCLAW_BUN_PATH'],GOMEMLIMIT='7GiB',GOMAXPROCS='2')
-          project=home/'tsconfig.json'
-          project.write_text(json.dumps(dict(
-              extends=str(Path('test/tsconfig/tsconfig.core.test.gateway-methods.json').resolve()),
-              compilerOptions=dict(noEmit=True,rootDir=str(Path.cwd().resolve()),
-                  typeRoots=[str(Path('node_modules/@types').resolve())],tsBuildInfoFile=str(home/'methods.tsbuildinfo')),
-              include=[str(Path(f).resolve()) for f in files])))
-          checks={'format':['node_modules/.bin/oxfmt','--check',*files],'lint':['node','scripts/run-oxlint.mjs',*files],'types':['node','scripts/run-tsgo.mjs','--project',str(project),'--noEmit','--pretty','false']}
-          status={}
-          for k,args in checks.items():
-              with (home/(k+'.log')).open('xb') as log:rc=sp.run(args,env=env,stdout=log,stderr=sp.STDOUT,timeout=320).returncode
-              raw=(home/(k+'.log')).read_text(errors='replace')
-              status[k]=dict(code=rc,affected=[f for f in files if f in raw][:20],diagnostics=re.findall(r'\bTS\d{3,6}\b',raw)[:25],locations={f:re.findall(re.escape(f)+r'[( :](\d{1,6})[,:](\d{1,5})',raw)[:10] for f in files if f in raw})
-              (out/'static.json').write_text(json.dumps(status)+'\n')
-          assert all(s['code']==0 for s in status.values())
-          PY
-          git diff --quiet
-          [[ "$(git write-tree)" == "${expected[1]}" ]]
-          printf '%s\n' "${expected[0]}" "${expected[1]}" > "$out/trees"
-          echo 0 > "$out/exit"
           echo "$GITHUB_SHA" > "$out/checked"
 
       - name: Retain only source bindings and assertion outcomes

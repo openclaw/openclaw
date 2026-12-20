@@ -1,0 +1,436 @@
+diff --git a/src/gateway/gateway-chat-fixture.test-support.ts b/src/gateway/gateway-chat-fixture.test-support.ts
+index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e78da47dd 100644
+--- a/src/gateway/gateway-chat-fixture.test-support.ts
++++ b/src/gateway/gateway-chat-fixture.test-support.ts
+@@ -138 +138 @@ export function createChatFixture(
+-    async restart(channels?: OpenClawConfig["channels"]) {
++    async restart(channels?: OpenClawConfig["channels"], observeBeforeClose?: () => void) {
+@@ -142,0 +143 @@ export function createChatFixture(
++      observeBeforeClose?.();
+diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..89d421e53ebc8db452d7ebd97be3358255609f2e
+--- /dev/null
++++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
+@@ -0,0 +1,407 @@
++import { createHash } from "node:crypto";
++import { lstat, writeFile, rename } from "node:fs/promises";
++import { dirname, isAbsolute, join, relative, sep } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import type { ServerResponse } from "node:http";
++import { setTimeout as sleep } from "node:timers/promises";
++import { isDeepStrictEqual as equal } from "node:util";
++import { resolveAgentRunWaitTerminalFacts } from "@openclaw/normalization-core/agent-run-terminal-outcome";
++import { rankForward, type DecisionInput } from "../../scripts/qa/chaos-claw/lineage-planner.ts";
++import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
++import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
++import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
++import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
++import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
++import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
++import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
++import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
++import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
++import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
++import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
++
++const aliases = ["A", "B"] as const;
++const armIds = ["restart-now", "finish-predecessor"] as const;
++type Arm = typeof armIds[number];
++const seed = "cc-queue-clean-v1";
++const target = { agentId: "main", sessionKey: "agent:main:dashboard:queue-pair" };
++const hash = (v: string) => createHash("sha256").update(v).digest("hex");
++const seal = (v: unknown) => hash(JSON.stringify(v));
++const obj = (v: unknown): Record<string, unknown> =>
++  v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
++const str = (v: unknown) => typeof v === "string" ? v : "";
++class Gate extends Error {}
++function need(v: unknown, gate: string): asserts v { if (!v) { throw new Gate(gate); } }
++function plain(v: unknown) {
++  if (typeof v === "string") { return v; }
++  return Array.isArray(v) && v.length === 1 && ["text","input_text"].includes(str(obj(v[0]).type))
++    ? str(obj(v[0]).text) : "";
++}
++const packet = (tag: string) => ({
++  runs: aliases.map((a) => "queue-" + tag + "-" + a),
++  texts: aliases.map((a) => "Queue proof input " + a + "."),
++  predecessor: "queue-" + tag + "-root",
++  prompt: "Queue proof predecessor.",
++});
++type Inputs = ReturnType<typeof packet>;
++type Node = { id: string; parent: string; seq: number; key: string; role: string; text: string };
++type Receipt = { run: string; state: string; consumed: string };
++type Row = { id: string; run: string; key: string; seq: number; physical: string; text: string; bytes: string;
++  source: string; origin: string; profile: string; sourceOK: boolean; sender: string; state: string; cause: string; consumed: string };
++
++function snapshot(file: string, physical: string, p: Inputs, principal: string) {
++  using db = new DatabaseSync(file, { readOnly: true });
++  db.exec("BEGIN");
++  try {
++    const window = db.prepare("SELECT session_key FROM session_windows WHERE session_id=?").get(physical);
++    need(window?.session_key === target.sessionKey, "physical_binding");
++    const rows: Row[] = db.prepare(`SELECT input_id,run_id,session_id,idempotency_key,seq,message_json,
++      origin_source_json,state,end_cause,consumed_event_id FROM session_pending_inputs
++      WHERE session_key=? AND session_id=? AND run_id IN (?,?) ORDER BY seq`).all(target.sessionKey, physical, p.runs[0]!, p.runs[1]!).map((r) => {
++      const bytes = str(r.message_json), m = obj(JSON.parse(bytes)), sourceJson = str(r.origin_source_json);
++      let profile = "", sourceOK = false, origin = sourceJson ? "unrecognized" : "missing";
++      if (sourceJson) {
++        try {
++          const s = decodeQueuedOperatorRecoverySource(JSON.parse(sourceJson));
++          origin = s.kind === "unavailable" ? (s.reason ?? "unavailable") : s.kind;
++          if (s.kind === "gateway" && s.snapshot.sourceIngress === "control-ui") {
++            profile = s.snapshot.profileId;
++            const auth = s.snapshot.authPolicy;
++            sourceOK = profile === principal && auth.role === "operator" &&
++              ((auth.authMethod === "token" && Boolean(s.snapshot.sharedGeneration)) ||
++                (auth.authMethod === "device-token" && Boolean(s.snapshot.device)));
++          }
++        } catch { /* Unrecognized provenance is never eligible. */ }
++      }
++      const sender = readTranscriptSenderIdentity(obj(m.__openclaw).senderIdentity);
++      return { id: str(r.input_id), run: str(r.run_id), key: str(r.idempotency_key), seq: Number(r.seq),
++        physical: str(r.session_id), text: plain(m.content), bytes: hash(bytes), source: hash(sourceJson), origin, profile, sourceOK,
++        sender: sender?.type === "profile" ? sender.id : "", state: str(r.state), cause: str(r.end_cause),
++        consumed: str(r.consumed_event_id) };
++    });
++    const raw = db.prepare(`SELECT seq,event_json,event_zstd,event_utf8_bytes FROM transcript_events
++      WHERE session_id=? ORDER BY seq LIMIT 513`).all(physical);
++    need(raw.length <= 512, "raw_bound");
++    const nodes: Node[] = [];
++    for (const r of raw) {
++      const event = obj(JSON.parse(readTranscriptPayload({ event_json: typeof r.event_json === "string" ? r.event_json : null,
++        event_zstd: r.event_zstd instanceof Uint8Array ? r.event_zstd : null,
++        event_utf8_bytes: typeof r.event_utf8_bytes === "number" ? r.event_utf8_bytes : null })));
++      if (!str(event.id)) { need(event.type === "session", "event_identity"); continue; }
++      const m = obj(event.message);
++      nodes.push({ id: str(event.id), parent: str(event.parentId), seq: Number(r.seq), role: str(m.role),
++        key: str(m.idempotencyKey), text: plain(m.content) });
++    }
++    need(new Set(nodes.map((n) => n.id)).size === nodes.length, "ambiguous_identity");
++    return { rows, nodes };
++  } finally { db.exec("ROLLBACK"); }
++}
++type Snap = ReturnType<typeof snapshot>;
++const occurrences = (s: Snap, run: string) =>
++  s.nodes.filter((n) => n.role === "user" && n.key === buildRunUserTurnIdempotencyKey(run));
++const unconsumed = (r: Row) => r.state === "queued" && !r.cause && !r.consumed;
++
++function prefix(s: Snap, p: Inputs, principal: string, physical: string) {
++  need(s.rows.length === 2 && s.rows[0]!.id !== s.rows[1]!.id, "two_inputs");
++  for (const [i,r] of s.rows.entries()) {
++    need(r.sourceOK && r.sender === principal && r.profile === principal, "unsupported_source");
++    need(r.id && r.physical === physical && r.run === p.runs[i] && r.key === buildRunUserTurnIdempotencyKey(r.run) &&
++      r.text === p.texts[i] && Number.isSafeInteger(r.seq) && unconsumed(r) && !occurrences(s,r.run).length, "queued_binding");
++  }
++  need(s.rows[0]!.seq < s.rows[1]!.seq && occurrences(s,p.predecessor).length === 1, "prefix_order");
++}
++function descends(nodes: Node[], child: Node, ancestor: string) {
++  const byId = new Map(nodes.map((n) => [n.id,n]));
++  let n: Node | undefined = child;
++  for (let i=0; i<nodes.length && n; i++) {
++    if (n.parent === ancestor) { return true; }
++    const next: Node | undefined = byId.get(n.parent);
++    if (!next || next.seq >= n.seq) { return false; }
++    n = next;
++  }
++  return false;
++}
++function normalizedWait(w: Record<string, unknown>) {
++  const status = ["ok","error","timeout","pending","accepted"].includes(str(w.status)) ? str(w.status) : "unknown";
++  const ended = typeof w.endedAt === "number" && Number.isFinite(w.endedAt);
++  const pendingError = w.pendingError === true, yielded = w.yielded === true;
++  const outcome = status === "pending" || status === "accepted" || pendingError ? "pending" :
++    yielded || status === "unknown" || (status === "timeout" && !ended) ? "unknown" :
++    resolveAgentRunWaitTerminalFacts({ ...w, status })?.reason ?? "unknown";
++  return { status, ended, pendingError, yielded, outcome };
++}
++type InputDisposition = ReturnType<typeof normalizedWait> & {
++  alias: (typeof aliases)[number]; state: string; cause: string; consumed: boolean;
++};
++function settled(ds: readonly InputDisposition[]) {
++  return ds.length === aliases.length && ds.every((d,i) => d.alias === aliases[i] &&
++    !d.pendingError && !d.yielded && (d.status === "ok" || d.status === "error" || (d.status === "timeout" && d.ended)) &&
++    d.outcome !== "pending" && d.outcome !== "unknown" && d.cause === "none" &&
++    (d.state === "absent" || (d.state === "queued" && d.consumed)));
++}
++async function requireRemoved(path: string) {
++  try { await lstat(path); }
++  catch (error) {
++    if (obj(error).code === "ENOENT") { return; }
++    throw new Gate("cleanup_unverified");
++  }
++  throw new Gate("home_retained");
++}
++function check(pre: Snap, final: Snap, receipts: Receipt[], p: Inputs, retainedA: string, ds: readonly InputDisposition[]) {
++  if (!settled(ds)) { return "not_settled"; }
++  const [a,b] = pre.rows;
++  if (!a || !b || a.seq >= b.seq) { return "queue_order"; }
++  const commits = [a,b].map((r) => occurrences(final,r.run));
++  for (const [i,r] of [a,b].entries()) {
++    const ns = commits[i]!, rs = receipts.filter((v) => v.run === r.run);
++    if (ns.length !== 1) { return "occurrence_count"; }
++    if (hash(ns[0]!.text) !== hash(r.text) || !ns[0]!.text) { return "approved_bytes"; }
++    if (rs.length !== 1 || rs[0]!.state !== "consumed" || rs[0]!.consumed !== ns[0]!.id) { return "receipt_binding"; }
++    const row = final.rows.filter((v) => v.run === r.run);
++    if (row.length && (row.length !== 1 || row[0]!.id !== r.id || row[0]!.seq !== r.seq ||
++        row[0]!.key !== r.key || row[0]!.cause || row[0]!.consumed !== ns[0]!.id)) {
++      return "durable_receipt";
++    }
++  }
++  const first = commits[0]![0]!, second = commits[1]![0]!;
++  const roots = occurrences(final,p.predecessor);
++  if (roots.length !== 1 || first.seq >= second.seq || !descends(final.nodes,first,roots[0]!.id) ||
++      !descends(final.nodes,second,first.id)) { return "ancestry"; }
++  return retainedA && first.id !== retainedA ? "a_replaced" : "exact";
++}
++function choose(receipt: string) {
++  const input: DecisionInput = { seed, step: 0, remaining: 1, state: "two-accepted", history: [], witnesses: [],
++    supports: [{ fact: "checkpoint", members: ["prefix"], receipt }],
++    menu: armIds.map((id) => ({ id, group: "schedule", cost: 1, safe: true, observes: "checkpoint" })) };
++  const live = rankForward(input);
++  const without = rankForward({ ...input, supports: [] });
++  const ties = armIds.map((id) => ({ id, tie: seal([seed,0,input.state,id]) })).sort((a,b) => a.tie.localeCompare(b.tie));
++  need(live.chosen === ties[0]!.id && live.chosen === without.chosen, "decision_check");
++  return { chosen: ties[0]!.id, ranks: live.ranks, receipt, eligibleArms: 2, qualifiedArmsWithoutPrefix: 0,
++    frozenMenuWinnerChanged: false };
++}
++
++function latestUser(body: string) {
++  const input = obj(JSON.parse(body)).input;
++  if (!Array.isArray(input)) { return ""; }
++  const last = input.map(obj).findLast((m) => m.role === "user");
++  const content = last?.content;
++  return typeof content === "string" ? content :
++    Array.isArray(content) ? content.map((b) => str(obj(b).text)).join("\n") : "";
++}
++function controls(pre: Snap, s: Snap, r: Receipt[], p: Inputs, anchor: string, ds: readonly InputDisposition[]) {
++  const ar = r.find((v) => v.run === p.runs[0])!, br = r.find((v) => v.run === p.runs[1])!;
++  const a = occurrences(s,p.runs[0]!)[0]!;
++  const missing = check(pre,s,r.filter((v) => v !== br),p,anchor,ds);
++  const swapped = check(pre,s,r.map((v) => v === ar ? { ...v, consumed: br.consumed } :
++    v === br ? { ...v, consumed: ar.consumed } : v),p,anchor,ds);
++  const duplicate = check(pre,{ ...s, nodes: [...s.nodes,{ ...a, id: "checker-copy", seq: s.nodes.at(-1)!.seq + 1 }] },r,p,anchor,ds);
++  need(missing === "receipt_binding" && swapped === "receipt_binding" && duplicate === "occurrence_count","checker_controls");
++  const replaceBWait = (status: string) => ds.map((d) =>
++    d.alias === "B" ? { ...d, ...normalizedWait({ status }) } : d);
++  const pendingB = check(pre,s,r,p,anchor,replaceBWait("pending"));
++  const bareTimeoutB = check(pre,s,r,p,anchor,replaceBWait("timeout"));
++  need(pendingB === "not_settled" && bareTimeoutB === "not_settled","wait_controls");
++  return { missing, swapped, duplicate, pendingB, bareTimeoutB };
++}
++export async function queueCleanCase(signal: AbortSignal) {
++  const output = process.env.CC_QUEUE_REPORT;
++  if (output) { need(isAbsolute(output) && relative(process.cwd(),output).startsWith(".." + sep),"report_location"); }
++  const report = { version: 2, seed, outcome: "inconclusive", stage: "initial", runs: [] as Record<string,unknown>[] };
++  let initialWrite = true;
++  const save = async () => {
++    if (!output) { return; }
++    const text = JSON.stringify(report) + "\n";
++    need(Buffer.byteLength(text) < 64_000, "report_bound");
++    if (initialWrite) { await writeFile(output,text,{ flag: "wx", mode: 0o600 }); initialWrite=false; }
++    else { await writeFile(output + ".next",text,{ flag: "wx", mode: 0o600 }); await rename(output + ".next",output); }
++  };
++  await save();
++  const homes = new Set<string>(), sessions = new Set<string>();
++  const run = async (tag: "control" | "selected" | "replay", replay?: Arm) => {
++    const result: Record<string,unknown> = { tag, ackCount: 0, restartCount: 0, closed: false, gatewayHomeRemoved: false, outerRootRemoved: false, mixedObserved: false };
++    report.runs.push(result);
++    const at = (stage: string) => { report.stage = stage; };
++    let outerRoot = "", gatewayHome = "";
++    const completed = await withOpenClawTestState(kernelGatewayTestStateOptions("queue-pair-" + tag),async (state) => {
++      outerRoot = state.root;
++      const p = packet(tag), entered = createDeferred<void>(), arrival = createDeferred<ServerResponse>();
++      let root: ServerResponse | undefined, arm: Arm | undefined, retainedA = "";
++      let pre: Snap | undefined, file = "", physical = "", principal = "", mixedWindow = false, mixedWatch = true;
++      const samePending = (s: Snap, i: number) => {
++        const before = pre?.rows[i], now = s.rows.find((r) => r.run === p.runs[i]);
++        return Boolean(before && now && unconsumed(now) && equal(now,before) && !occurrences(s,p.runs[i]!).length);
++      };
++      const fixture = createChatFixture("queue-pair-" + tag, {
++        configure: (cfg) => ({ ...cfg, agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
++          plugins: { slots: { memory: "none" } }, tools: { profile: "minimal" } }),
++        async respond(body,_session,response) {
++          const text = latestUser(body);
++          if (!root && text.includes(p.prompt)) { root = response; entered.resolve(); return undefined; }
++          if (mixedWindow && !response.writableEnded && !response.destroyed && text.includes(p.texts[0]!) &&
++              !text.includes(p.texts[1]!) && !text.includes("The Gateway restarted while you were working.")) {
++            mixedWindow = false;
++            arrival.resolve(response);
++          }
++          return "Fixture response complete.";
++        },
++      });
++      try {
++        at("start"); await fixture.start();
++        const home = str(process.env.OPENCLAW_STATE_DIR);
++        need(home && !homes.has(home) && home === join(str(process.env.HOME),".openclaw"), "home_isolation");
++        gatewayHome = dirname(home); homes.add(home);
++        file = resolveOpenClawAgentSqlitePath({ agentId: target.agentId });
++        need(relative(home,file).split(sep)[0] === "agents","database_location");
++        at("authenticated_source");
++        principal = str(obj(obj(await fixture.client.request("users.self",{}).catch(() => { throw new Gate("unsupported_source"); })).profile).id);
++        need(principal,"unsupported_source");
++        const send = (runId: string, message: string, followup = false) =>
++          fixture.client.request<{runId: string;status: string}>("chat.send",{ ...target,message,idempotencyKey: runId,
++            deliver: false, ...(followup ? { queueMode: "followup" } : {}) },{ signal, timeoutMs: 12_000 });
++        const finishRoot = () => {
++          need(root && !root.destroyed && !root.writableEnded,"predecessor_not_active");
++          writeOpenAiResponsesText(root,{ text: "Predecessor complete.", messageId: "root-message", responseId: "root-response" });
++        };
++        at("predecessor");
++        const ack = await send(p.predecessor,p.prompt);
++        need(ack.runId === p.predecessor && ack.status === "started","root_ack");
++        await withTestTimeout(withinTest(entered.promise,signal),12_000,"root_window");
++        const entry = await readSessionEntryReadOnlyInWorker(target);
++        physical = str(entry?.sessionId);
++        need(physical && !sessions.has(physical), "physical_isolation"); sessions.add(physical);
++        at("accept");
++        for (const [i,text] of p.texts.entries()) {
++          const ack = await send(p.runs[i]!,text,true);
++          need(ack.status === "started" && ack.runId === p.runs[i],"input_ack");
++          result.ackCount = i + 1;
++        }
++        at("prefix");
++        pre = snapshot(file,physical,p,principal);
++        result.custody = pre.rows.map((r) => ({ origin:r.origin, sourceMatches:r.sourceOK, senderMatches:r.sender===principal }));
++        prefix(pre,p,principal,physical);
++        need(root && !root.writableEnded && !root.destroyed,"predecessor_not_active");
++        result.prefix = pre.rows.map((r,i) => ({ alias: aliases[i], input: hash(r.id), run: hash(r.run), seq: r.seq,
++          content: hash(r.text), approvedEnvelope: r.bytes, sourceKind: "gateway", sourceMatchesSelf: true }));
++        result.session = hash(physical);
++        await save();
++        if (tag === "control") { finishRoot(); }
++        else {
++          const decision = choose(seal(result.prefix));
++          result.decision = decision; arm = decision.chosen;
++          need(!replay || replay === arm,"replay_decision"); await save();
++          if (arm === "finish-predecessor") {
++            at("mixed_window"); mixedWindow = true;
++            const observed = arrival.promise.then((response) => {
++              if (!mixedWatch || signal.aborted || response.destroyed || response.writableEnded) { return false; }
++              const s = snapshot(file,physical,p,principal), a = occurrences(s,p.runs[0]!);
++              if (a.length !== 1 || a[0]!.text !== pre!.rows[0]!.text || !samePending(s,1) ||
++                  response.destroyed || response.writableEnded) { return false; }
++              retainedA = a[0]!.id;
++              return true;
++            });
++            finishRoot();
++            const seen = await withTestTimeout(withinTest(observed,signal),10_000,"mixed_window");
++            need(seen && retainedA,"mixed_window"); result.mixedObserved=true;
++          }
++          at("close_checkpoint");
++          await fixture.restart(undefined,() => {
++            const close = snapshot(file,physical,p,principal);
++            if (arm === "restart-now") {
++              need(root && !root.destroyed && !root.writableEnded && samePending(close,0) && samePending(close,1),"both_at_close");
++            } else {
++              const a = occurrences(close,p.runs[0]!);
++              need(retainedA && a.length === 1 && a[0]!.id === retainedA && samePending(close,1),"mixed_at_close");
++            }
++            result.close = { queued: arm === "restart-now" ? 2 : 1, retained: retainedA ? hash(retainedA) : "",
++              checked: true };
++            result.restartCount = 1;
++          });
++          need(str(obj(obj(await fixture.client.request("users.self",{})).profile).id) === principal,"reconnect_principal");
++        }
++        at("settlement");
++        const end = performance.now() + 35_000;
++        let previous = "";
++        while (performance.now() < end) {
++          signal.throwIfAborted();
++          const h = obj(await fixture.client.request("chat.history",{ ...target,inputRunIds:p.runs },{signal,timeoutMs:8_000}));
++          need(h.sessionId === physical,"physical_changed");
++          const statuses = await Promise.all(p.runs.map(async (runId) => {
++            const w = obj(await fixture.client.request("agent.wait",{ runId, timeoutMs:0 },{signal,timeoutMs:5_000}));
++            need(w.runId === runId,"wait_binding");
++            return normalizedWait(w);
++          }));
++          const receipts: Receipt[] = Array.isArray(h.inputReceipts) ? h.inputReceipts.map((v) => ({
++            run:str(obj(v).runId),state:str(obj(v).state),consumed:str(obj(v).consumedByEventId),
++          })) : [];
++          const s = snapshot(file,physical,p,principal);
++          const causeOf = (r: Row) => ["user-stop","delete","reset","revoked","restart-unrecoverable","overflow","policy-refused","failed"].includes(r.cause) ? r.cause : r.cause ? "other" : "none";
++          const dispositions: InputDisposition[] = p.runs.map((runId,i) => {
++            const row=s.rows.find((r)=>r.run===runId);
++            return { alias:aliases[i]!, ...statuses[i]!, state: row ?
++              ["queued","cancelled","interrupted"].includes(row.state) ? row.state : "other" : "absent",
++              cause:row ? causeOf(row) : "none", consumed:Boolean(row?.consumed) };
++          });
++          result.dispositions = dispositions;
++          if (dispositions.some((r)=>r.cause !== "none")) { throw new Gate("terminal_cause"); }
++          const inactive = obj(h.sessionInfo).hasActiveRun === false && !h.inFlightRun;
++          const accounted = settled(dispositions);
++          const fingerprint = seal([s.nodes,receipts,s.rows,dispositions]);
++          if (inactive && accounted && fingerprint === previous) {
++            const verdict=check(pre,s,receipts,p,retainedA,dispositions);
++            result.final=p.runs.map((id,i)=>({alias:aliases[i], events:occurrences(s,id).map((n)=>({
++              id:hash(n.id),parent:hash(n.parent),seq:n.seq,content:hash(n.text) })),
++              receipt:receipts.filter((r)=>r.run===id).map((r)=>({ consumed:r.state==="consumed",event:r.consumed ? hash(r.consumed) : "" })) }));
++            result.predecessorCount=occurrences(s,p.predecessor).length;
++            result.resumeMarkerInProvider=fixture.requests.some((body) => body.includes("The Gateway restarted while you were working."));
++            result.rootResumeUserRows=s.nodes.filter((n)=>n.role==="user" && n.text.includes("The Gateway restarted while you were working.")).length;
++            result.check=verdict;
++            if (verdict === "exact") { result.checkerControls=controls(pre,s,receipts,p,retainedA,dispositions); }
++            need(fixture.errors.length === 0,"provider_error");
++            const [first,second] = p.runs.map((id)=>occurrences(s,id));
++            const group = (id: string) => first!.some((n)=>n.id===id) ? "A" : second!.some((n)=>n.id===id) ? "B" : "other";
++            const logical = { verdict, arm:arm ?? "control", dispositions, byInput:p.runs.map((id,i)=>({
++              count:occurrences(s,id).length, bytes:occurrences(s,id).map((n)=>n.text===pre!.rows[i]!.text),
++              receipts:receipts.filter((r)=>r.run===id).map((r)=>[r.state==="consumed",group(r.consumed)]),
++            })), fifo:first!.length===1 && second!.length===1 && first![0]!.seq < second![0]!.seq,
++              descends:first!.length===1 && second!.length===1 && descends(s.nodes,second![0]!,first![0]!.id),
++              retained:!retainedA || first?.[0]?.id===retainedA };
++            result.logical=logical;
++            return { verdict, arm, logical };
++          }
++          previous = inactive && accounted ? fingerprint : "";
++          await sleep(125,undefined,{signal});
++        }
++        throw new Gate("settlement_window");
++      } catch (err) {
++        result.stoppedAt=report.stage;
++        throw err instanceof Gate ? err : new Gate(report.stage);
++      } finally {
++        mixedWindow=false; mixedWatch=false;
++        try { await fixture.close(); result.closed=true; }
++        catch { throw new Gate("cleanup"); }
++        if (gatewayHome) { await requireRemoved(gatewayHome); result.gatewayHomeRemoved=true; }
++      }
++    });
++    await requireRemoved(outerRoot); result.outerRootRemoved=true;
++    need(result.closed && result.gatewayHomeRemoved && result.outerRootRemoved, "cleanup_unverified");
++    return completed;
++  };
++  try {
++    const control=await run("control");
++    need(control.verdict==="exact" && control.logical.dispositions.every((d)=>d.outcome==="completed"),"normal_control");
++    const first=await run("selected");
++    need(first.arm,"arm_missing");
++    const again=await run("replay",first.arm);
++    need(equal(first.logical.dispositions,again.logical.dispositions),"disposition_diverged");
++    need(equal(first.logical,again.logical),"outcome_diverged");
++    report.outcome=again.verdict!=="exact" ? "reproduced_checker_mismatch" :
++      again.logical.dispositions.every((d)=>d.outcome==="completed") ? "bounded_consistency" : "bounded_consistency_terminal_non_success";
++    report.stage="finished"; await save();
++  } catch (err) {
++    report.outcome="inconclusive";
++    if (err instanceof Gate) { report.stage=err.message; }
++    await save();
++    throw new Error("Queue proof inconclusive: " + report.stage);
++  }
++  need(report.outcome==="bounded_consistency" || report.outcome==="bounded_consistency_terminal_non_success","queue_oracle_mismatch");
++}
+diff --git a/src/gateway/session-restart-resume.queued-input.product.test.ts b/src/gateway/session-restart-resume.queued-input.product.test.ts
+index d7053b2d5e4f943ca734d12944261b350eac438b..f89d28ba79945f89600b1f95d96f0a1ef734fe23 100644
+--- a/src/gateway/session-restart-resume.queued-input.product.test.ts
++++ b/src/gateway/session-restart-resume.queued-input.product.test.ts
+@@ -88,0 +89,9 @@ it(
++
++it(
++  "preserves accepted followup input identity and FIFO across a selected graceful restart",
++  { timeout: 300_000, retry: 0 },
++  async ({ signal }) => {
++    const { queueCleanCase } = await import("./session-restart-resume.queue-pair.test-support.js");
++    await queueCleanCase(signal);
++  },
++);
