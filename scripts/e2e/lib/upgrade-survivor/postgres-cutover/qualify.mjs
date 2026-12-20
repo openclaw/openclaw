@@ -321,7 +321,7 @@ export async function qualify({
   await get("after-capture-read", seed);
   const acknowledged = "cutover-ack-" + randomUUID();
   const marker = mode === "recapture" ? acknowledged : seed;
-  const doc = { agentId: "main", name: "TOOLS.md" };
+  const doc = { agentId: "main", name: "MEMORY.md" };
   const readWorkspace = async (name) => {
     const result = await gateway(name, "agents.files.get", doc);
     assert.equal(result.workspace, workspace);

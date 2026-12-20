@@ -12,6 +12,7 @@ import { afterEach, expect, it } from "vitest";
 import { sealInstallSmokeCandidatePayload } from "../../scripts/install-smoke-candidate-payload.mts";
 import { shouldRunPublishedDriverUpdate } from "../../scripts/lib/ci-published-driver-update-plan.mts";
 import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
+import { WORKSPACE_BOOTSTRAP_FILENAMES } from "../../src/agents/workspace-bootstrap-policy.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 import {
@@ -68,6 +69,21 @@ function fixture(
       }),
   };
 }
+
+it("uses a supported workspace RPC filename for the cutover write witness", () => {
+  const qualifier = readFileSync(
+    "scripts/e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs",
+    "utf8",
+  );
+  const filenames = Array.from(
+    qualifier.matchAll(/\bname:\s*"([^"\n]+\.md)"/gu),
+    (match) => match[1],
+  );
+  expect(filenames).toHaveLength(1);
+  for (const name of filenames) {
+    expect(WORKSPACE_BOOTSTRAP_FILENAMES).toContain(name);
+  }
+});
 
 it("reports the producer verification stage without exposing command diagnostics", () => {
   const f = fixture("producer-stage");
