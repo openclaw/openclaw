@@ -400,3 +400,29 @@ it("does not create report delivery when clearing an owned alert account", async
     cron.stop();
   }
 });
+
+it("keeps an owned account-only alert direct when a declaration moves the report", async () => {
+  const { storePath } = await makeStorePath();
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
+  const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
+  const cron = new CronService(
+    cronTestDeps({
+      storePath,
+      cronConfig: { failureAlert: { enabled: true, after: 1 } },
+      runIsolatedAgentJob: async () => ({ status: "error", error: "timeout" }),
+      sendCronFailureAlert: send,
+      runCronFailureRepair: repair,
+    }),
+  );
+  try {
+    await cron.start();
+    const input = cronTestInput({ ...alertAccount, declarationKey: "moved-report" });
+    const job = await cron.add(input);
+    await cron.add({ ...input, delivery: { mode: "announce", ...move.delivery } });
+    await cron.run(job.id, "force");
+    expect(repair).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    cron.stop();
+  }
+});
