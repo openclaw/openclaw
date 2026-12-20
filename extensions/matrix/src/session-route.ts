@@ -97,7 +97,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     threadId,
     currentSessionKey: params.currentSessionKey,
     precedence: ["threadId", "currentSession"],
-    normalizeThreadId: (threadId) => threadId,
+    normalizeThreadId: (id) => id,
     canRecoverCurrentThread: ({ route, currentThreadId }) =>
       params.threadId !== null &&
       isMatrixEventId(currentThreadId) &&

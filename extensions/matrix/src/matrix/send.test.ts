@@ -655,6 +655,8 @@ describe("sendMessageMatrix threads", () => {
         getJoinedRoomMembers: vi.fn().mockResolvedValue(["@bot:example.org", user]),
         setAccountData,
       });
+      const getUserId = vi.spyOn(dm, "getUserId");
+      const prepareRoom = vi.spyOn(dm, "prepareRoomForMessageSend");
       for (const supplied of [undefined, dm]) {
         const opts = { client: supplied, cfg: {}, threadId: room };
         const requests = {
@@ -669,12 +671,12 @@ describe("sendMessageMatrix threads", () => {
       }
       for (const operation of [
         withResolvedRuntimeMatrixClientMock,
-        dm.getUserId,
+        getUserId,
         dm.getJoinedRooms,
         dm.getAccountData,
         dm.getJoinedRoomMembers,
         setAccountData,
-        dm.prepareRoomForMessageSend,
+        prepareRoom,
         getEvent,
         loadOutboundMediaFromUrlMock,
         uploadContent,
