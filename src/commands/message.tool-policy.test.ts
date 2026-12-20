@@ -177,18 +177,34 @@ it.each(["messageId", "message_id"] as const)(
   },
 );
 
-it.each(["messageId", "message_id"] as const)(
-  "keeps a native delivery alias separate from the other resource when routing by %s",
-  async (destination) => {
+it.each([
+  ["root", "messageId"],
+  ["root", "message_id"],
+  ["resource", "messageId"],
+  ["resource", "message_id"],
+  ["resolved root", "messageId"],
+  ["resolved root", "message_id"],
+  ["fallback root", "messageId"],
+  ["fallback root", "message_id"],
+] as const)(
+  "keeps a native delivery alias separate from the %s when routing by %s",
+  async (role, destination) => {
     pinConfig({ profile: "full" });
-    const resource = destination === "messageId" ? "message_id" : "messageId";
+    const other = destination === "messageId" ? "message_id" : "messageId";
+    const resolver = ({ args }: { args: Record<string, unknown> }) =>
+      readStringOrNumberParam(args, destination);
+    const spec = {
+      aliases: role === "resource" ? [destination, other] : [destination],
+      ...(role === "resolved root"
+        ? { resolveDeliveryTarget: resolver }
+        : { deliveryTargetAliases: [destination] }),
+      ...(role === "fallback root" ? { resolveDeliveryTarget: () => undefined } : {}),
+    };
     const adapter = {
-      messageActionTargetAliases: {
-        "thread-reply": { aliases: [destination, resource], deliveryTargetAliases: [destination] },
-      },
+      messageActionTargetAliases: { "thread-reply": spec },
       resolveCliActionRequest: () => ({
         action: "thread-reply" as const,
-        args: { target: opts.target, [destination]: opts.target, [resource]: "005" },
+        args: { target: opts.target, [destination]: opts.target, [other]: "005" },
       }),
     };
     const dispatch = registerPreviewChannel(adapter);
@@ -206,13 +222,17 @@ it.each(["messageId", "message_id"] as const)(
       );
       return JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
     };
-    expect((await invoke(true)).threadPreview).toStrictEqual({ target: opts.target });
+    expect((await invoke(true)).threadPreview).toStrictEqual({
+      target: opts.target,
+      ...(role === "resource" ? {} : { rootMessageId: "005" }),
+    });
     for (const dryRun of [true, false]) {
       await expect(invoke(dryRun, "C999")).rejects.toThrow(/conflicting target and delivery alias/);
     }
     expect(dispatch).not.toHaveBeenCalled();
     dispatch.mockImplementationOnce(async ({ params }) => {
-      expect(params).toMatchObject({ [destination]: opts.target, [resource]: "005" });
+      expect(params).toMatchObject({ [destination]: opts.target, [other]: "005" });
+      expect(readStringOrNumberParam(params, other)).toBe("005");
       expect(params).not.toHaveProperty("cliThreadRootMessageId");
       return { content: [], details: { ok: true } };
     });
@@ -225,7 +245,8 @@ it.each(["messageId", "message_id"] as const)(
   "rejects conflicting native thread IDs when %s names the quote",
   (quote) => {
     const root = quote === "messageId" ? "message_id" : "messageId";
-    for (const [value, rootId] of [
+    for (const [value, rootId, unspecified] of [
+      ["005", "007", true],
       ["005", "007"],
       [" ", "007"],
       [5, "007"],
@@ -237,7 +258,10 @@ it.each(["messageId", "message_id"] as const)(
         actions: {
           describeMessageTool: () => ({ actions: [] }),
           messageActionTargetAliases: {
-            "thread-reply": { aliases: [quote], deliveryTargetAliases: [] },
+            "thread-reply": {
+              aliases: [quote],
+              deliveryTargetAliases: unspecified ? undefined : [],
+            },
           },
           resolveCliActionRequest: () => ({
             action: "thread-reply" as const,

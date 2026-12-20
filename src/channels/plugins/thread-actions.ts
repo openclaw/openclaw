@@ -41,6 +41,14 @@ export function resolveCliThreadAction(
   const operations = plugin?.threading?.operations;
   const adapt = () =>
     plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
+  const aliases =
+    action === "thread-reply"
+      ? plugin?.actions?.messageActionTargetAliases?.[operations?.reply?.action ?? action]
+      : undefined;
+  // The same roles govern typed replacement and native preview. A resolver
+  // without a delivery list owns all aliases. Mixed roles need an explicit list.
+  const deliveryAliases =
+    aliases?.deliveryTargetAliases ?? (aliases?.resolveDeliveryTarget ? aliases.aliases : []);
   function finishReply(request: ReturnType<typeof adapt>, typedRoot?: string) {
     const { cliThreadRootMessageId: _preview, ...options } = request.args;
     // SDK readers prefer an own camel-case key, even when unset. Remove
@@ -50,22 +58,12 @@ export function resolveCliThreadAction(
         delete options[key];
       }
     }
-    const fields = messageIdKeys.filter((key) => Object.hasOwn(options, key));
+    // Dispatch checks destinations against the target. Keep them out of
+    // the ID comparison, even when the other spelling carries the root.
+    const fields = messageIdKeys.filter(
+      (key) => Object.hasOwn(options, key) && !deliveryAliases.includes(key),
+    );
     const [field, other] = fields;
-    const aliases = plugin?.actions?.messageActionTargetAliases?.[request.action];
-    // A hook can declare one spelling as a destination and the other as
-    // a resource. Dispatch validates the destination against target. Neither is a root.
-    const destinations = aliases?.deliveryTargetAliases;
-    if (
-      field &&
-      other &&
-      aliases &&
-      destinations &&
-      fields.every((key) => aliases.aliases.includes(key)) &&
-      destinations.includes(field) !== destinations.includes(other)
-    ) {
-      return { action: request.action, args: options };
-    }
     // Each key is present, so the SDK reads that exact spelling. Compare
     // its canonical ID without changing the plugin's original values.
     const id = field && readStringOrNumberParam(options, field);
@@ -111,11 +109,6 @@ export function resolveCliThreadAction(
       // The hook validates and translates plugin options. A copied alias must
       // never restore a second destination after the adapter resolved it.
       const options = { ...adapt().args };
-      const aliases = plugin?.actions?.messageActionTargetAliases?.[operations.reply.action];
-      // A resolver without a delivery list owns the entire alias set. Mixed
-      // resource and delivery aliases must declare which fields route the send.
-      const deliveryAliases =
-        aliases?.deliveryTargetAliases ?? (aliases?.resolveDeliveryTarget ? aliases.aliases : []);
       for (const key of [
         "to",
         "channelId",

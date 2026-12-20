@@ -140,10 +140,14 @@ when the same action also accepts resource references.
 If the hook translates a quote to `messageId` or `message_id`, declare
 that spelling as a resource alias. An explicit `messageId` returned by
 `resolveTarget` replaces both spellings. OpenClaw drops `null` and
-`undefined` message IDs before preview or delivery. A native hook can
-declare both spellings in `aliases` and exactly one in `deliveryTargetAliases`.
-The destination must agree with `target`. The other field identifies a separate
-resource. Neither supplies the root. Otherwise, if both spellings remain,
+`undefined` message IDs before preview or delivery. The same delivery
+list applies to a native hook. A delivery alias must agree with the target.
+If the other spelling is unaliased, it supplies the thread root. For example,
+a plugin can use `messageId` for the destination and read the root with
+`readStringOrNumberParam(args, "message_id")`. Declare the other spelling as a
+resource alias instead to keep it out of the preview.
+
+When both remaining spellings identify messages,
 OpenClaw compares them as the SDK's `readStringOrNumberParam`
 does. It trims strings and converts finite numbers to strings for comparison.
 For example, `7` matches `" 7 "` but conflicts with `"007"`. Conflicts stop
