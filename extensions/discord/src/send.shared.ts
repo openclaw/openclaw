@@ -220,8 +220,30 @@ async function resolveDiscordTargetChannelId(
 export async function resolveDiscordChannel(
   rest: RequestClient,
   channelId: string,
+  opts?: { requireThread?: boolean; request: DiscordRequest },
 ): Promise<APIChannel | undefined> {
-  return getChannel(rest, channelId).catch(() => undefined);
+  const read = () => getChannel(rest, channelId);
+  if (!opts?.requireThread) {
+    return read().catch(() => undefined);
+  }
+  // Ordinary sends can proceed without metadata. A thread reply needs a
+  // visible thread and must preserve transient failures for the caller.
+  const hint =
+    "Discord could not confirm this thread. Check its ID and the bot’s access before replying.";
+  const channel = await opts.request(read, "thread-lookup").catch((error: unknown) => {
+    if (error instanceof DiscordError && (error.status === 403 || error.status === 404)) {
+      throw new DiscordSendError(`${error.message}. ${hint}`, {
+        status: error.status,
+        discordCode: error.discordCode,
+        cause: error,
+      });
+    }
+    throw error;
+  });
+  if (!isDiscordThreadChannelType(channel?.type)) {
+    throw new Error(hint);
+  }
+  return channel;
 }
 
 export function buildDiscordTextChunks(

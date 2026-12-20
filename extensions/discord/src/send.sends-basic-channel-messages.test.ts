@@ -550,6 +550,26 @@ it.each([
   });
 });
 
+it.each([
+  { status: 403, code: 50001, message: "Missing Access" },
+  { status: 404, code: 10003, message: "Unknown Channel" },
+])("explains a rejected thread lookup after HTTP $status", async ({ status, code, message }) => {
+  const { send, getMock, postMock } = sendHarness();
+  const error = discordApiError(status, { code, message });
+  getMock.mockRejectedValueOnce(error);
+  await expect(send("answer", { requireThread: true, retry })).rejects.toMatchObject({
+    status,
+    discordCode: code,
+    cause: error,
+    message: expect.stringContaining(
+      message + ". Discord could not confirm this thread. Check its ID and the bot’s access",
+    ),
+  });
+  expect(getMock).toHaveBeenCalledTimes(1);
+  expect(requestPath(getMock, 0)).toBe(Routes.channel("789"));
+  expect(postMock).not.toHaveBeenCalled();
+});
+
 it.each([429, 503])("preserves a failed required thread lookup after HTTP %s", async (status) => {
   const { send, getMock, postMock } = sendHarness();
   const error = httpError(status);
