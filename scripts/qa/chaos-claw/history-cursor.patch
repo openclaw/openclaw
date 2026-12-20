@@ -1,0 +1,99 @@
+diff --git a/src/gateway/server.chat-history-cursor.test.ts b/src/gateway/server.chat-history-cursor.test.ts
+index afa8d248963a7606011de2107fc9fd50f773c35f..8ec5cbd62ce09ab2da6bc0c59fa760aded05f5b7 100644
+--- a/src/gateway/server.chat-history-cursor.test.ts
++++ b/src/gateway/server.chat-history-cursor.test.ts
+@@ -2,0 +3 @@ import { createSessionProjection, reduceSessionProjection } from "@openclaw/gate
++import { expectDefined } from "@openclaw/normalization-core";
+@@ -5,0 +7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
++import { SessionManager } from "../agents/sessions/session-manager.js";
+@@ -10,0 +13 @@ import {
++  loadTranscriptEvents,
+@@ -13,0 +17 @@ import { waitForSessionTranscriptProjection } from "../config/sessions/session-t
++import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
+@@ -30,0 +35 @@ import {
++import { sessionRewindHandlers } from "./server-methods/sessions-rewind.js";
+@@ -512,0 +518,84 @@ describe("chat.history cursor catch-up", () => {
++  test("resets a returning viewer's cursor after same-session rewind and resend", async () => {
++    const prefixId = "retained";
++    const { context: viewer, storePath } = await createCursorSession([
++      createSessionTranscriptHeader({ sessionId }),
++      transcriptEvent(prefixId, null, "user", "Retained question"),
++    ]);
++    const scope = currentScope(storePath);
++    const methods = ["chat.history", "chat.startup"] as const;
++    const initial = await callChat<History>(viewer, "chat.history", { sessionKey });
++    expect(initial).toMatchObject({
++      ok: true,
++      payload: { sessionId, deltaCursor: expect.any(String) },
++    });
++    expect(messageIds(initial.payload!.messages)).toEqual([prefixId]);
++
++    const writer = await SessionManager.openAsync(scope);
++    const rejectedId = expectDefined(
++      await writer.appendMessageAsync({ role: "user", content: "Original wording", timestamp: 1 }),
++      "committed original entry",
++    );
++    await waitForSessionTranscriptProjection(scope);
++    for (const method of methods) {
++      const linear = await callChat<Delta>(viewer, method, {
++        sessionKey,
++        cursor: initial.payload!.deltaCursor,
++      });
++      expect(linear).toMatchObject({ ok: true, payload: { kind: "delta" } });
++      expect(linear.payload!.messages.map(({ messageId }) => messageId)).toEqual([rejectedId]);
++    }
++    const beforeEdit = await callChat<History>(viewer, "chat.history", { sessionKey });
++    expect(beforeEdit).toMatchObject({
++      ok: true,
++      payload: { sessionId, deltaCursor: expect.any(String) },
++    });
++    expect(messageIds(beforeEdit.payload!.messages)).toEqual([prefixId, rejectedId]);
++    const savedCursor = beforeEdit.payload!.deltaCursor;
++
++    const editor = createDirectChatContext({ getRuntimeConfig: viewer.getRuntimeConfig });
++    const method = "sessions.rewind";
++    const params = { sessionKey, entryId: rejectedId };
++    const respond = vi.fn();
++    await expectDefined(sessionRewindHandlers[method], "rewind handler")({
++      req: { type: "req", id: "edit", method, params },
++      params,
++      respond,
++      context: editor,
++      client: null,
++      isWebchatConnect: () => false,
++    });
++    expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
++    const reopened = await SessionManager.openAsync(scope);
++    expect(reopened.getSessionId()).toBe(sessionId);
++    const replacementId = expectDefined(
++      await reopened.appendMessageAsync({ role: "user", content: "Revised wording", timestamp: 2 }),
++      "committed replacement entry",
++    );
++    expect(replacementId).not.toBe(rejectedId);
++    await waitForSessionTranscriptProjection(scope);
++
++    const events = (await loadTranscriptEvents(scope)).map((event) => asOptionalRecord(event));
++    expect(events).toEqual(
++      expect.arrayContaining([
++        expect.objectContaining({ type: "message", id: prefixId, parentId: null }),
++        expect.objectContaining({ type: "message", id: rejectedId, parentId: prefixId }),
++        expect.objectContaining({ type: "leaf", parentId: rejectedId, targetId: prefixId }),
++      ]),
++    );
++    const replacement = expectDefined(
++      events.find((event) => event?.id === replacementId),
++      "stored replacement",
++    );
++    expect(replacement).toMatchObject({ type: "message", parentId: prefixId });
++    const activeIds = [replacement.parentId, replacement.id];
++    for (const readMethod of methods) {
++      expect(await callChat(viewer, readMethod, { sessionKey, cursor: savedCursor })).toMatchObject({
++        ok: true,
++        payload: { kind: "reset" },
++      });
++      const fresh = await callChat<History>(viewer, readMethod, { sessionKey });
++      expect(fresh).toMatchObject({ ok: true, payload: { sessionId } });
++      expect(messageIds(fresh.payload!.messages)).toEqual(activeIds);
++    }
++  });
++

@@ -135,7 +135,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -745,6 +745,121 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  history_cursor:
+    name: Check returning viewer history
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-cursor' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify approved harness and save only the fixture delta
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$PARENT" == afa5b1a8852b74400fbc2e03f4bf81d51adddf80 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-cursor"
+          mkdir -m 0700 "$out"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
+          git diff --name-only "$PARENT" HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-cursor.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/history-cursor.patch
+          echo '28f3a5c1b7dce7d8b6893bcc7b067348f265d7b694a5133e3b6cb117ad0b6333  scripts/qa/chaos-claw/history-cursor.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/history-cursor.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/history-cursor.patch "$RUNNER_TEMP/fixture.patch"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: cedf9f4c7c5e89f3594f72628114f64570c72f15
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify public upstream input
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == cedf9f4c7c5e89f3594f72628114f64570c72f15 ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == cec8f586466fec2e2379b22d0a4fb5134de96f11 ]]
+          git rev-parse HEAD > "$RUNNER_TEMP/cc-cursor/product"
+          echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
+          echo '49ebfe3074144315e0c92688c7e0c48bd4f33b4e437cf54a5f28498e086e9650  src/gateway/server.chat-history-cursor.test.ts' | sha256sum -c -
+          git diff --exit-code --quiet HEAD
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+          cache-mode: "off"
+      - name: Check saved cursor after a same-session edit
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-cursor"
+          file=src/gateway/server.chat-history-cursor.test.ts
+          title="resets a returning viewer's cursor after same-session rewind and resend"
+          patch="$RUNNER_TEMP/fixture.patch"
+          git diff --exit-code --quiet HEAD
+          echo "28f3a5c1b7dce7d8b6893bcc7b067348f265d7b694a5133e3b6cb117ad0b6333  $patch" | sha256sum -c -
+          echo "49ebfe3074144315e0c92688c7e0c48bd4f33b4e437cf54a5f28498e086e9650  $file" | sha256sum -c -
+          git apply --check --unidiff-zero --whitespace=error "$patch"
+          git apply --unidiff-zero --whitespace=error "$patch"
+          [[ "$(git diff --name-only HEAD)" == "$file" ]]
+          echo "fcb56f9393852aa45b38dc2dff04adee1a5fc4edabcc5cd9e18b9f17ffa67759  $file" | sha256sum -c -
+          sha256sum "$file" > "$out/suite.sha256"
+          work=$(mktemp -d)
+          code=0
+          env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" TMPDIR="$work" \
+            COREPACK_HOME="$COREPACK_HOME" COREPACK_ENABLE_NETWORK=0 npm_config_offline=true \
+            OPENCLAW_VITEST_RUNTIME=node \
+            node scripts/test-projects.mts "$file" -- --isolate --maxWorkers=1 --no-file-parallelism \
+            -t "$title$" --reporter=json --outputFile.json="$work/report.json" \
+            >"$work/stdout" 2>"$work/stderr" || code=$?
+          printf '%s\n' "$code" > "$out/exit"
+          sha256sum -c "$out/suite.sha256"
+          [[ "$(git diff --name-only HEAD)" == "$file" ]]
+          python3 -I -S - "$work/report.json" "$out" "$file" "$title" <<'PY'
+          import json,pathlib,re,sys
+          src,out,file,title=sys.argv[1:]
+          p=pathlib.Path(src)
+          if not p.is_file(): sys.exit("no isolated test report")
+          doc=json.loads(p.read_bytes())
+          row,=doc["testResults"]
+          assert pathlib.Path(row["name"]).resolve()==pathlib.Path(file).resolve()
+          attempted=[t for t in row["assertionResults"] if t.get("status") not in ("skipped","todo","pending","disabled")]
+          test,=attempted
+          assert test["title"]==title
+          status=test.get("status")
+          item={"title":title,"suite":file,"status":status if status in ("passed","failed") else "unknown"}
+          if status!="passed":
+              errors="\n".join(test.get("failureMessages",[]))
+              item["locations"]=re.findall(r"server\.chat-history-cursor\.test\.ts:(\d{1,5}):(\d{1,4})",errors)[:6]
+              item["assertion"]="AssertionError" in errors
+          (pathlib.Path(out)/'result.json').write_text(json.dumps(item)+"\n")
+          assert status=="passed" and row["status"]=="passed" and doc["success"] and doc["numPassedTests"]==1 and doc["numFailedTests"]==0
+          PY
+          test "$code" = 0
+          echo "$GITHUB_SHA" > "$out/checked"
+
+      - name: Retain only source bindings and assertion outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-cursor-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-cursor/
+          if-no-files-found: error
+          retention-days: 7
+
   monitor_controls:
     name: Check chat reply span semantics
     needs: authorize_actor
@@ -1249,7 +1364,7 @@ jobs:
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
