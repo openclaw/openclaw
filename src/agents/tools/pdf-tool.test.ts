@@ -345,9 +345,9 @@ it("stops PDF provider fallback after a model-request policy denial", async () =
     handler: policy,
   });
   initializeGlobalHookRunner(registry);
-  completeMock.mockImplementation((model, context, options) => {
+  completeMock.mockImplementation((model, completionContext, options) => {
     const runtime = getModelLlmRuntime(model) ?? expect.fail("expected scoped PDF runtime");
-    return runtime.streamSimple(model, context, options).result();
+    return runtime.streamSimple(model, completionContext, options).result();
   });
   try {
     await expect(
@@ -364,30 +364,30 @@ it("stops PDF provider fallback after a model-request policy denial", async () =
 it.each(["transport error", "provider refusal"] as const)(
   "reuses successful extraction after a genuine provider failure (%s)",
   async (failure) => {
-  const { pdf, extract } = await extraction("openai-responses", {
-    agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK] } } },
-  });
-  extract.mockResolvedValue({ text: "Recovered document content", images: [] });
-  if (failure === "transport error") {
-    completeMock.mockRejectedValueOnce(
-      Object.assign(new Error("temporary provider failure"), { status: 503 }),
-    );
-  } else {
-    completeMock.mockResolvedValueOnce({
-      ...summary(),
-      stopReason: "error",
-      errorCode: "cyber_policy",
-      errorMessage: "Provider declined the request",
+    const { pdf, extract } = await extraction("openai-responses", {
+      agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK] } } },
     });
-  }
-  completeMock.mockResolvedValue(summary("Recovered PDF summary"));
+    extract.mockResolvedValue({ text: "Recovered document content", images: [] });
+    if (failure === "transport error") {
+      completeMock.mockRejectedValueOnce(
+        Object.assign(new Error("temporary provider failure"), { status: 503 }),
+      );
+    } else {
+      completeMock.mockResolvedValueOnce({
+        ...summary(),
+        stopReason: "error",
+        errorCode: "cyber_policy",
+        errorMessage: "Provider declined the request",
+      });
+    }
+    completeMock.mockResolvedValue(summary("Recovered PDF summary"));
 
-  const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" });
-  expect(result.content).toEqual(textContent("Recovered PDF summary"));
-  expect(result.details).toMatchObject({ model: FALLBACK, native: false });
-  expect(contextText()).toContain("Recovered document content");
-  expect(extract).toHaveBeenCalledOnce();
-  expect(completeMock).toHaveBeenCalledTimes(2);
+    const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" });
+    expect(result.content).toEqual(textContent("Recovered PDF summary"));
+    expect(result.details).toMatchObject({ model: FALLBACK, native: false });
+    expect(contextText()).toContain("Recovered document content");
+    expect(extract).toHaveBeenCalledOnce();
+    expect(completeMock).toHaveBeenCalledTimes(2);
   },
 );
 
