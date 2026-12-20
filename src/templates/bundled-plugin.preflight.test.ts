@@ -17,7 +17,7 @@ import { validateTemplateProject } from "./project.js";
 
 const io = vi.hoisted(() => ({ run: vi.fn() }));
 // mock-isolation: npm and the operator's policy executable are external I/O;
-// native staging, dependency traversal, policy admission and warning replay stay real.
+
 vi.mock("../process/exec.js", async (original) => {
   const actual = await original<typeof import("../process/exec.js")>();
   return {
@@ -38,9 +38,13 @@ afterEach(() => {
   io.run.mockReset();
 });
 
-it.each([false, true])(
-  "reviews source/dependency policy warnings before bundled plugin commit (source warning: %s)",
-  async (sourceWarning) => {
+it.each([
+  { sourceWarning: false, planDependencyWarning: true },
+  { sourceWarning: true, planDependencyWarning: true },
+  { sourceWarning: true, planDependencyWarning: false },
+])(
+  "reviews source/dependency policy warnings before bundled plugin commit (%o)",
+  async ({ sourceWarning, planDependencyWarning }) => {
     const root = dirs.make("template-plugin-preflight-");
     const env = {
       OPENCLAW_STATE_DIR: path.join(root, "state"),
@@ -105,10 +109,12 @@ it.each([false, true])(
               ),
             ).toBe("dependency bytes\n");
           }
+          const dependencyWarning =
+            dependency && (planDependencyWarning || dependencyScans >= changeAt);
           return {
             code: 0,
             stdout: JSON.stringify(
-              dependency || sourceWarning
+              dependencyWarning || (!dependency && sourceWarning)
                 ? {
                     protocolVersion: 1,
                     decision: "warn",
@@ -157,18 +163,21 @@ it.each([false, true])(
       );
       expect(result, JSON.stringify(result)).toMatchObject({
         ok: true,
-        warning: expect.stringContaining("Review resolved dependencies"),
+        warning: expect.stringContaining(
+          planDependencyWarning ? "Review resolved dependencies" : "Review bundled source",
+        ),
         installPolicyWarningDigest: expect.stringMatching(/^sha256:/u),
       });
-      expect(phases).toEqual(
-        sourceWarning
-          ? ["package", "package", "dependency-tree", "dependency-tree"]
-          : ["package", "dependency-tree", "dependency-tree"],
-      );
+      expect(phases).toEqual([
+        ...(sourceWarning ? ["package", "package"] : ["package"]),
+        ...(planDependencyWarning ? ["dependency-tree", "dependency-tree"] : ["dependency-tree"]),
+      ]);
       if (result.ok) {
-        expect(result.warning).toContain(
-          "[WARN] dependency-rule: Dependency evidence (index.js:1)",
-        );
+        if (planDependencyWarning) {
+          expect(result.warning).toContain(
+            "[WARN] dependency-rule: Dependency evidence (index.js:1)",
+          );
+        }
         if (sourceWarning) {
           expect(result.warning).toContain("[WARN] source-rule: Source evidence (index.js:1)");
         }
@@ -193,9 +202,7 @@ it.each([false, true])(
       });
       expect(plan.blockers).toEqual([]);
       dependencyScans = 0;
-      // Apply rechecks the reviewed preparation first; the actual install then
-      // receives a different operator warning before its publication boundary.
-      changeAt = 3;
+      changeAt = planDependencyWarning ? 3 : 2;
       const apply = () =>
         installTemplatePackages(plan, {
           config,
@@ -243,3 +250,61 @@ it.each([false, true])(
     });
   },
 );
+
+it("previews a bundled plugin without installing its dependencies when no package preflight is supplied", async () => {
+  const root = dirs.make("template-plugin-offline-preview-");
+  const env = {
+    OPENCLAW_STATE_DIR: path.join(root, "state"),
+    OPENCLAW_CONFIG_PATH: path.join(root, "state", "openclaw.json"),
+    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
+  };
+  const plugin = path.join(root, "plugins", "checked");
+  await fs.mkdir(plugin, { recursive: true });
+  await fs.mkdir(env.OPENCLAW_STATE_DIR);
+  writeJsonFile(path.join(plugin, "package.json"), {
+    name: "checked",
+    version: "1.0.0",
+    type: "module",
+    dependencies: { "fixture-dependency": "1.0.0" },
+    openclaw: { extensions: ["./index.js"] },
+  });
+  writeJsonFile(path.join(plugin, "openclaw.plugin.json"), {
+    id: "checked",
+    configSchema: { type: "object", properties: {} },
+  });
+  await fs.writeFile(
+    path.join(plugin, "index.js"),
+    "export default { id: 'checked', register() {} };\n",
+  );
+  writeJsonFile(path.join(root, "package.json"), {
+    name: "offline-template",
+    version: "1.0.0",
+    openclaw: { template: "CLAW.md" },
+  });
+  await fs.writeFile(
+    path.join(root, "CLAW.md"),
+    `---\n${JSON.stringify({ schemaVersion: 1, agent: { id: "offline" }, plugins: [{ path: "plugins/checked" }] })}\n---\nPreview offline.\n`,
+  );
+  io.run.mockResolvedValue({ code: 0, stdout: "", stderr: "", killed: false });
+  await withEnvAsync(env, async () => {
+    const validated = await validateTemplateProject(root);
+    if (!validated.ok) {
+      throw new Error(JSON.stringify(validated.diagnostics));
+    }
+    const plan = await buildTemplateAddPlan({
+      ...validated.template,
+      bundledSources: validated.template.snapshot.bundledSources,
+      context: { config: {}, workspace: path.join(root, "workspace") },
+    });
+    expect(plan.blockers).toEqual([]);
+    expect(plan.actions).toContainEqual(
+      expect.objectContaining({
+        id: "plugin:bundled:plugins/checked",
+        blocked: false,
+        details: expect.objectContaining({ installId: "checked" }),
+      }),
+    );
+    expect(io.run).not.toHaveBeenCalled();
+    expect(await fs.readdir(env.OPENCLAW_STATE_DIR)).not.toContain("extensions");
+  });
+});

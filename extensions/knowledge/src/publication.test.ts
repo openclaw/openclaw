@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
-import { writeFile, readFile, rm, rename } from "node:fs/promises";
+import { writeFile, readFile, rm, rename, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Check } from "typebox/value";
@@ -81,7 +81,10 @@ it("stale hash/revision, rename, deletion, and unknown metadata preservation", a
   await writeFile(
     full,
     (await f.service.record_detail({ id: created.id, view: "raw" }, f.owner))
-      .record!.raw!.replace("title:", "custom: preserve-me\n# authored comment\ntitle:")
+      .record!.raw!.replace(
+        "title:",
+        "occurrence_period: '2025-01'\noriginal_occurrence_period: 2025\nclaim_occurrence: authored\n# authored comment\ntitle:",
+      )
       .replace("Authored text.", "External prose."),
   );
   const rejected = edit(original);
@@ -96,10 +99,15 @@ it("stale hash/revision, rename, deletion, and unknown metadata preservation", a
   current = (await f.service.record_detail({ id: created.id }, f.owner)).record;
   expect(current!.revision).toBe(3);
   const saved = await f.service.save_page(edit(current, { title: "New title" }), f.owner);
-  const updated = (await f.service.record_detail({ id: created.id }, f.owner)).record;
+  const updated = (await f.service.record_detail({ id: created.id, metadataView: "full" }, f.owner))
+    .record;
   const updatedRaw = (await f.service.record_detail({ id: created.id, view: "raw" }, f.owner))
     .record!.raw;
-  expect(updatedRaw).toMatch(/custom: preserve-me/);
+  expect(updated!.metadata).toMatchObject({
+    occurrence_period: "2025-01",
+    original_occurrence_period: 2025,
+    claim_occurrence: "authored",
+  });
   expect(updatedRaw).toMatch(/# authored comment/);
   expect(updated!.body).toBe("External prose.\n");
   expect(saved.revision).toBe(4);
@@ -294,6 +302,7 @@ async function childWrite(f: any, input: any, crashAt?: string): Promise<ChildRe
 
 for (const stage of [
   "after-accept",
+  "before-displace:vault.json",
   "after-link:vault.json",
   "before-settlement",
   "after-settlement",
@@ -304,6 +313,9 @@ for (const stage of [
     await f.service.status({}, f.owner);
     const killed = await childWrite(f, input, stage);
     expect(killed.code).toBe(77);
+    if (stage === "before-displace:vault.json") {
+      await rmdir(path.join(f.root, "private", ".knowledge-history", input.requestId));
+    }
     const receipt = await f.service.save_page(input, f.owner);
     expect(receipt.state).toBe("published");
     expect((await f.service.records_detail({}, f.owner)).total).toBe(1);
@@ -354,8 +366,6 @@ it("a scan overtaken by publication cannot record a false deletion", async () =>
       await expect(writer.save(input, f.access(), "agent")).rejects.toThrow(
         "pause accepted publication",
       );
-      // Reproduce the scan seeing a publisher's displacement, then waiting for
-      // that publisher's SQLite transaction before recording its observation.
       await rename(full, displaced);
       store.beforeObserve = () => {
         renameSync(displaced, full);
@@ -375,7 +385,6 @@ it("a scan overtaken by publication cannot record a false deletion", async () =>
 
 it("returns a resume receipt without loading the retained publication plan twice", async () => {
   const f = await fixture();
-  // Just under the 24,000-character page budget.
   const input = { ...draft(), body: "Synthetic publication body.\n".repeat(850) };
   const storage = new KnowledgeStorage(f.config, f.store);
   const original = await storage.save(input, f.access(), "agent");
@@ -402,8 +411,6 @@ it("returns a resume receipt without loading the retained publication plan twice
       return run(db);
     });
   expect(storage.resume(f.access(), input.requestId)).toStrictEqual(original);
-  // This fixed fixture needs ~153 KB for identity validation. A second plan
-  // read doubles it; receipt readback must fit within the remaining budget.
   expect(returnedBytes).toBeLessThan(180_000);
 });
 

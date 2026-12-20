@@ -124,8 +124,6 @@ it.for([
         (input) => input.agentId !== firstAgent && input.agentId !== "main",
       )!;
       if (effectProbe) {
-        // Join preparatory native cleanup before capturing the lifetimes under test.
-        // Close-time PRAGMAs must not race the later refused-call SQL observation.
         await closeOpenClawAgentDatabaseByPathAsync(
           resolveOpenClawAgentSqlitePath({
             agentId: expectDefined(siblingInput.agentId, "prepared sibling agent"),
@@ -172,7 +170,6 @@ it.for([
         expect(readAgentDatabaseAdmissionRefusal(firstAgent, { env })?.code).toBe(
           "agent-database-inspection-failed",
         );
-        // Keep the input captured while readable: re-enumeration would hide a retained owner.
         expect(getPreparedModelRuntimeSnapshot(firstInput)).toBeUndefined();
         expect(
           getPreparedRuntimeAuthProfileStoreSnapshot(
@@ -189,7 +186,6 @@ it.for([
         const refusalReason = expectDefined(refusal?.reason, "failed admission reason");
         const refused = { name: "AgentDatabaseAdmissionError", refusal };
         effects!.arm();
-        // Healthy sibling reads may overlap refusals; only the refused agent must stay fenced.
         await effects!.sibling.session.reloadPersistedTranscriptAsync();
         const hostSql = observeHostDataSql();
         try {

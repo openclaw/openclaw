@@ -14,7 +14,6 @@ describe("settleLitElement", () => {
 
     await settleLitElement(element);
 
-    // A fixed five-cycle pump would have returned before cycle 7 with work outstanding.
     expect(cycles).toBeGreaterThan(7);
   });
 
@@ -25,7 +24,6 @@ describe("settleLitElement", () => {
   });
 
   it("drains a deep promise chain that only schedules a render at its end", async () => {
-    // An initially settled element can still have a route loader that schedules a render.
     let pendingRender = false;
     let rendered = false;
     const element = {

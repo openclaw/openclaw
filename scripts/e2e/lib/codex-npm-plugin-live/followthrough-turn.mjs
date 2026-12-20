@@ -1,5 +1,3 @@
-// Runs one package-installed OpenClaw turn with explicit message-tool-only
-// source delivery so Codex exposes the progress/final control under test.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -53,7 +51,6 @@ const quietRuntime = {
     throw new Error(`agent runtime exited with code ${code}`);
   },
 };
-// Message discovery uses the session's stored route, not the WebChat flags on this turn.
 const sessionKey = `agent:main:${sessionId}`;
 await upsertSessionEntry({
   agentId: "main",
@@ -76,8 +73,6 @@ const result = await agentCommandFromIngress(
     channel: "webchat",
     sourceReplyDeliveryMode: "message_tool_only",
     allowModelOverride: true,
-    // The embedded one-shot path retires bundled runtime resources; the Codex
-    // harness uses this signal to close its shared app-server client and child.
     cleanupBundleMcpOnRunEnd: true,
     cleanupCliLiveSessionOnRunEnd: true,
     oneShotCliRun: true,
@@ -87,5 +82,4 @@ const result = await agentCommandFromIngress(
 markPhase("followthrough:turn-and-cleanup-complete");
 fs.writeFileSync(outputPath, `${JSON.stringify(result)}\n`);
 markPhase("followthrough:result-written");
-// Observe lingering resources without keeping a completed one-shot process alive.
 setTimeout(() => markPhase("followthrough:resources-after-result"), 1_000).unref();

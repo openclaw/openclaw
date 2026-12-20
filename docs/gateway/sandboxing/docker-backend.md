@@ -13,15 +13,16 @@ The Docker backend runs tools locally through the `docker` CLI. Its selection an
 Defaults: `network: "none"` (no egress), `readOnlyRoot: true`, `capDrop: ["ALL"]`, image `openclaw-sandbox:trixie-slim`.
 
 The agent Git wrapper records a stable absolute native Git path when prepared.
-It validates the target with realpath and skips script shims and their symlink
-aliases. Calls use that stored path without searching PATH. Replacing Git behind
+It reads the target's executable header without running it and skips script
+shims and their symlink aliases. Calls use that stored path without searching PATH. Replacing Git behind
 a stable package-manager symlink keeps working; if the recorded path disappears,
 the wrapper repeats the same validation once to find an available native Git.
 Docker/Podman prepare their own script in writable temporary storage, including
 private persistent-execution containers. An executable launcher on the read-only
 resource mount sources that script, preserving the default `noexec` protection
 on `/tmp` even with read-only workspaces. Host launchers are prepared at Gateway
-startup. Git credentials, egress, identity, and maintenance settings are unchanged.
+startup with file APIs and run no system utilities, so hosts without `/usr/bin`
+tools, such as NixOS, prepare them too. Git credentials, egress, identity, and maintenance settings are unchanged.
 If no native Git is available, Git calls report an error; other sandbox tools
 remain available.
 
@@ -124,16 +125,24 @@ Docker and Podman tool containers stop after 15 minutes without a new sandbox
 admission, on the Gateway's five-minute housekeeping sweep. Active turns, retained
 background commands, and persistent executions prevent idle stopping. Each pass
 attempts at most 32 idle stops, sequentially; failed attempts count toward the
-limit. Each sweep resumes after the last attempted container, so repeated failures
-cannot starve later containers. Backlogs drain over multiple sweeps. Dependency-builder cleanup can request
-earlier sweeps. Existing age-based removal is separate from this idle-stop limit.
+limit. The Gateway requests cancellation if inspection takes 30 seconds. Unpausing
+and stopping share a separate 30 seconds. After a timeout, the Gateway logs which
+command timed out and rechecks the container on a later sweep.
+Each sweep resumes after the last attempted container, so repeated failures
+cannot starve later containers. Backlogs drain over multiple sweeps.
+Dependency-builder cleanup can request earlier sweeps. Existing age-based removal
+is separate from this idle-stop limit.
 A long turn becomes eligible for stopping as soon as it finishes.
 Stopping frees tmpfs contents and ends
 untracked background processes; workspace bind mounts and the container's
 writable layer persist. The next turn starts the same container without rerunning
 one-time setup. Prepared dependency templates remain available for warm reuse.
 The existing `sandbox.prune` policy separately removes old containers; disabling
-removal does not disable idle stopping.
+removal does not disable idle stopping. If the Gateway cannot find `docker` in
+its PATH, housekeeping still marks expired Docker tool containers for removal,
+so new work cannot reuse them. It reports the missing CLI once instead of on
+every sweep. Restore the Docker CLI on the Gateway host; the next housekeeping
+sweep resumes removal. Turning sandbox mode off does not discard cleanup records.
 
 Container creation-policy changes are checked on the next use of each sandbox,
 not by recreating the inventory at startup. A cold container may be replaced on

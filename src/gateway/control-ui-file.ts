@@ -27,6 +27,7 @@ export type ControlUiFileRead = {
   filePath: string;
   rejectHardlinks: boolean;
   readBody: boolean;
+  gzip?: boolean;
 };
 
 export type ControlUiFileSnapshot = {
@@ -50,7 +51,6 @@ export function readControlUiFile(input: ControlUiFileRead): ControlUiFileSnapsh
     rootRealPath: input.rootRealPath,
     boundaryLabel: "control ui root",
     skipLexicalRootCheck: true,
-    // Preserve in-root aliases while fs-safe rejects canonical targets outside the root.
     rejectSymlinks: false,
     rejectHardlinks: input.rejectHardlinks,
   });
@@ -76,7 +76,6 @@ export function readControlUiFile(input: ControlUiFileRead): ControlUiFileSnapsh
         code: "ERR_FS_FILE_TOO_LARGE",
       });
     }
-    // An independent backing buffer transfers without copying pooled Buffer memory.
     const body = new Uint8Array(opened.stat.size);
     const offset = readFileWindowFullySync(opened.fd, Buffer.from(body.buffer), 0);
     snapshot.body = offset === body.length ? body : body.slice(0, offset);

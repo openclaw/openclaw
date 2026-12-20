@@ -1,8 +1,6 @@
-// SAS confirmation from the original local browser. The domain owner keeps signatures and ordering.
 import "./owner-devices-dialog.css";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
@@ -13,6 +11,8 @@ import type { OwnerApproval, OwnerApprovalRequest } from "../../lib/openclaw-id/
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { showToast } from "../../lib/toast.ts";
+import { accessPageHref } from "../../pages/access/access-location.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { IconButton } from "../solid/icon-button.tsx";
 import { clawNameFromHostname } from "./claw-name.ts";
@@ -22,11 +22,10 @@ import { createOwnerDialogMotion } from "./owner-dialog-motion.ts";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerOpenClawIdEnglish);
 
-// Each request owns its optional expiry input, not the cryptographic attempt state.
 function ApprovalRow(props: {
   request: OwnerApprovalRequest;
   claw: string;
-  owner: OwnerApproval;
+  onDecide: (...args: Parameters<OwnerApproval["decide"]>) => void;
   onDevices: () => void;
   onClose: () => void;
 }) {
@@ -36,9 +35,6 @@ function ApprovalRow(props: {
   const valid = () =>
     expiry() === null || (Number.isSafeInteger(expiry()) && expiry()! > 0 && expiry()! <= 3650);
   const inactive = () => props.request.expired || props.request.uncertain;
-  const error = createMemo(() =>
-    props.request.error ? openClawIdUiError(props.request.error, "approval") : null,
-  );
   return (
     <section class="openclaw-id-approval__request">
       <strong class="openclaw-id-approval__browser openclaw-id-owner-enter">
@@ -81,14 +77,8 @@ function ApprovalRow(props: {
           </p>
         )}
       </Show>
-      <Show when={error()}>
-        {(message) => (
-          <div class="openclaw-id-devices__error openclaw-id-owner-enter" role="alert">
-            {props.request.uncertain && props.request.member
-              ? t("openclawId.approvalMemberUncertain", { member: props.request.member.name })
-              : message().message}
-          </div>
-        )}
+      <Show when={props.request.expired && !props.request.uncertain}>
+        <p class="openclaw-id-devices__description">{t("openclawId.errorApprovalExpired")}</p>
       </Show>
       <Show when={!props.request.member && (props.request.code || !inactive())}>
         <div
@@ -114,14 +104,6 @@ function ApprovalRow(props: {
             )}
           </Show>
         </div>
-      </Show>
-      <Show when={error()?.detail}>
-        {(detail) => (
-          <details class="openclaw-id-approval__details openclaw-id-owner-enter">
-            <summary>{t("openclawId.technicalDetails")}</summary>
-            <div>{detail()}</div>
-          </details>
-        )}
       </Show>
       <Show when={!inactive()}>
         <Show when={props.request.member}>
@@ -160,7 +142,7 @@ function ApprovalRow(props: {
             type="button"
             class="btn"
             disabled={props.request.busy}
-            onClick={() => void props.owner.decide(props.request.id, false)}
+            onClick={() => props.onDecide(props.request.id, false)}
           >
             {t(props.request.member ? "openclawId.approvalMemberDeny" : "openclawId.approvalDeny")}
           </button>
@@ -175,7 +157,7 @@ function ApprovalRow(props: {
             }
             onClick={() => {
               const duration = expiry();
-              void props.owner.decide(
+              props.onDecide(
                 props.request.id,
                 true,
                 duration === null ? null : Math.floor(Date.now() / 1000) + duration * 86400,
@@ -204,7 +186,10 @@ function ApprovalRow(props: {
             {(device) => (
               <a
                 class="btn primary"
-                href={`${pathForRoute("plugin", resolveControlUiPaths(window.location.pathname)[0])}?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access", "p.member": device().accountId, "p.device": device().peerKey })}`}
+                href={accessPageHref(resolveControlUiPaths(window.location.pathname)[0], {
+                  member: device().accountId,
+                  device: device().peerKey,
+                })}
                 onClick={(event) => {
                   if (shouldHandleNavigationClick(event)) {
                     props.onClose();
@@ -221,18 +206,31 @@ function ApprovalRow(props: {
   );
 }
 
-/** Shows owner-device codes or a member-read code input; never offers an unsigned approval. */
 export function showOwnerApprovalDialog(params: {
   client: GatewayBrowserClient;
   onDevices: () => void;
 }): Promise<void> {
   const owner = ownerApprovalFor(params.client);
-  // Closes when the feature turns off.
   const lifetime = { signal: openClawIdFeatureSignal(), value: undefined };
   return withPromiseModalHost<void>(lifetime, (modal) => {
     modal.render(() => {
       const motion = createOwnerDialogMotion();
       const projection = owner ? projectOwner(owner, (value) => value.read()) : null;
+      const decide = async (...args: Parameters<OwnerApproval["decide"]>) => {
+        const outcome = await owner?.decide(...args);
+        if (!outcome || modal.settled) {
+          return;
+        }
+        const [, approve] = args;
+        const message = !approve
+          ? t("openclawId.approvalDenyUnconfirmed")
+          : outcome.uncertain
+            ? outcome.member
+              ? t("openclawId.approvalMemberUncertain", { member: outcome.member.name })
+              : t("openclawId.error_approval")
+            : openClawIdUiError(outcome.error, "approval").message;
+        showToast({ severity: "error", message });
+      };
       return (
         <openclaw-modal-dialog
           class="openclaw-id-owner-dialog openclaw-id-owner-dialog--approval"
@@ -262,7 +260,7 @@ export function showOwnerApprovalDialog(params: {
             <Show when={projection?.read().error}>
               {(message) => (
                 <div class="openclaw-id-devices__error openclaw-id-owner-enter" role="alert">
-                  <OpenClawIdErrorMessage error={openClawIdUiError(message(), "approval")} />
+                  <OpenClawIdErrorMessage error={openClawIdUiError(message(), "approvalRead")} />
                   <Show when={!projection?.read().requests.some((request) => request.uncertain)}>
                     <openclaw-modal-actions class="exec-approval-actions">
                       <button type="button" class="btn primary" onClick={() => owner?.retry()}>
@@ -288,7 +286,7 @@ export function showOwnerApprovalDialog(params: {
                     clawNameFromHostname(projection?.read().hostname ?? "") ||
                     t("openclawId.yourClaw")
                   }
-                  owner={owner!}
+                  onDecide={(...args) => void decide(...args)}
                   onClose={() => modal.finish(undefined)}
                   onDevices={() => {
                     modal.finish(undefined);

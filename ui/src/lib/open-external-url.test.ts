@@ -1,4 +1,3 @@
-// Control UI tests cover open external url behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   openExternalUrlSafe,
@@ -14,78 +13,25 @@ afterEach(() => {
 describe("resolveSafeExternalUrl", () => {
   const baseHref = "https://openclaw.ai/chat";
 
-  it("allows absolute https URLs", () => {
-    expect(resolveSafeExternalUrl("https://example.com/a.png?x=1#y", baseHref)).toBe(
-      "https://example.com/a.png?x=1#y",
-    );
+  it.each([
+    ["https://example.com/a.png?x=1#y", "https://example.com/a.png?x=1#y"],
+    ["/assets/pic.png", "https://openclaw.ai/assets/pic.png"],
+    ["blob:https://openclaw.ai/abc-123", "blob:https://openclaw.ai/abc-123"],
+    ["data:image/png;base64,iVBORw0KGgo=", null],
+    ["javascript:alert(1)", null],
+    ["file:///tmp/x.png", null],
+    ["   ", null],
+  ])("resolves %j to %j by default", (url, expected) => {
+    expect(resolveSafeExternalUrl(url, baseHref)).toBe(expected);
   });
 
-  it("allows relative URLs resolved against the current origin", () => {
-    expect(resolveSafeExternalUrl("/assets/pic.png", baseHref)).toBe(
-      "https://openclaw.ai/assets/pic.png",
-    );
-  });
-
-  it("allows blob URLs", () => {
-    expect(resolveSafeExternalUrl("blob:https://openclaw.ai/abc-123", baseHref)).toBe(
-      "blob:https://openclaw.ai/abc-123",
-    );
-  });
-
-  it("allows data image URLs when enabled", () => {
-    expect(
-      resolveSafeExternalUrl("data:image/png;base64,iVBORw0KGgo=", baseHref, {
-        allowDataImage: true,
-      }),
-    ).toBe("data:image/png;base64,iVBORw0KGgo=");
-  });
-
-  it("rejects non-image data URLs", () => {
-    expect(
-      resolveSafeExternalUrl("data:text/html,<script>alert(1)</script>", baseHref, {
-        allowDataImage: true,
-      }),
-    ).toBeNull();
-  });
-
-  it("rejects SVG data image URLs", () => {
-    expect(
-      resolveSafeExternalUrl(
-        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' />",
-        baseHref,
-        {
-          allowDataImage: true,
-        },
-      ),
-    ).toBeNull();
-  });
-
-  it("rejects base64-encoded SVG data image URLs", () => {
-    expect(
-      resolveSafeExternalUrl(
-        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIC8+",
-        baseHref,
-        {
-          allowDataImage: true,
-        },
-      ),
-    ).toBeNull();
-  });
-
-  it("rejects data image URLs unless explicitly enabled", () => {
-    expect(resolveSafeExternalUrl("data:image/png;base64,iVBORw0KGgo=", baseHref)).toBeNull();
-  });
-
-  it("rejects javascript URLs", () => {
-    expect(resolveSafeExternalUrl("javascript:alert(1)", baseHref)).toBeNull();
-  });
-
-  it("rejects file URLs", () => {
-    expect(resolveSafeExternalUrl("file:///tmp/x.png", baseHref)).toBeNull();
-  });
-
-  it("rejects empty values", () => {
-    expect(resolveSafeExternalUrl("   ", baseHref)).toBeNull();
+  it.each([
+    ["data:image/png;base64,iVBORw0KGgo=", "data:image/png;base64,iVBORw0KGgo="],
+    ["data:text/html,<script>alert(1)</script>", null],
+    ["data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' />", null],
+    ["data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIC8+", null],
+  ])("resolves %j to %j when data images are enabled", (url, expected) => {
+    expect(resolveSafeExternalUrl(url, baseHref, { allowDataImage: true })).toBe(expected);
   });
 });
 

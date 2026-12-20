@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { expectCollected, useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClient } from "./client.js";
 import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
@@ -36,6 +37,37 @@ vi.mock("./transport-process-registration.js", () => ({
     },
   waitForCodexAppServerProcessRegistrationCleanup: async () => {},
 }));
+
+it("keeps the launch scope out of the stdio worker lifecycle", async () => {
+  const context = new AsyncLocalStorage<{ phase: string }>();
+  const assertCurrent = vi.fn(() => expect(context.getStore()?.phase).toBe("launch"));
+  function spawnInTurn() {
+    const turn = { phase: "launch" };
+    const child = context.run(turn, () =>
+      stdioWorker.spawnCodexStdio(
+        process.execPath,
+        ["-e", "process.stdin.resume()"],
+        { env: {} },
+        assertCurrent,
+      ),
+    );
+    return { child, turn: new WeakRef(turn) };
+  }
+  const { child, turn } = spawnInTurn();
+  const closed = new Promise<void>((resolve) => {
+    child.once("close", resolve);
+  });
+  try {
+    await once(child, "spawn");
+    expect(assertCurrent).toHaveBeenCalledOnce();
+    await expectCollected(turn);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+    }
+    await closed;
+  }
+});
 
 describe("Codex app-server OS launch failure", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);

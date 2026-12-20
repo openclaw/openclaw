@@ -120,7 +120,6 @@ it.each(["raw", "prepared"] as const)(
       stages.push("entered");
       await info.onPlatformSendDispatch();
       stages.push("refreshed");
-      // Notice reads precede provider entry; revoke only after custody refresh.
       currentEntry = replacementWriter;
       info.assertPlatformSendAuthorized();
       return platformSend(value);

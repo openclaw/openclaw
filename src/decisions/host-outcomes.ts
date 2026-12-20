@@ -18,7 +18,6 @@ export type DecisionOutcome =
       readonly provenance: {
         readonly providerId: string;
         readonly rubricVersion: string;
-        /** Host-owned opaque identity; no secret values or SecretRef IDs. */
         readonly runtimeGeneration: string;
       };
     }

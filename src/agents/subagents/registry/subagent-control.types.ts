@@ -12,7 +12,6 @@ export type KillScope = {
   stateContext: OpenClawStateWorkerContext;
 };
 
-/** Exact source/target references retained across a kill's admission cleanup. */
 export type SubagentKillInputSnapshot = {
   input: SessionControllerInput;
   source: SessionControllerInput["source"];
@@ -48,6 +47,7 @@ export type SubagentAdminKillResult =
   | {
       found: true;
       killed: boolean;
+      continuationRetired?: true;
       runId: string;
       sessionKey: string;
       cascadeKilled: number;
@@ -64,15 +64,14 @@ export type SubagentAdminKillParams = {
   expectedTaskRunId?: string;
   expectedGeneration?: number;
   expectedOwnerKey?: string;
+  suppressTaskDelivery?: boolean;
   onResult?: (result: SubagentAdminKillResult) => undefined;
 };
 
-/** Outcome of one exact-run kill mutation, including cleanup and supersession results. */
 export type SubagentRunKillResult = {
   killed: boolean;
   continuationRetired?: true;
   cleanupPending?: true;
-  /** No controller turn or input was present; only registry state settled. */
   reason?: "no_controller_record";
   superseded?: boolean;
   declined?: true;
@@ -86,7 +85,6 @@ export type SubagentRunKillParams = {
   session: SubagentKillSession;
   stateContext: OpenClawStateWorkerContext;
   cancellationControl: SubagentCancellationControl;
-  /** A requester-wide Stop or reset, or a cascade below a cancelled root: nothing is owed. */
   suppressTaskDelivery?: boolean;
   onCancelled?: (entry: SubagentRunRecord) => void;
   exactRunSelection?: boolean;

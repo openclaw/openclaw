@@ -16,7 +16,6 @@ export async function searchKeywordWithFallback(params: {
   const path = await searchPathKeyword({ ...params.path, db: params.db })
     .then((rows) => ({ rows, error: undefined }))
     .catch((error: unknown) => ({ rows: [], error: formatErrorMessage(error) }));
-  // A filename hit also preserves AND precision. Expand only an empty result.
   if (body.rows.length === 0 && path.rows.length === 0 && !body.error && !path.error) {
     body = await runBody(true);
   }

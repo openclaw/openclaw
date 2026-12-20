@@ -75,12 +75,10 @@ describe("sanitizeHostExecEnv", () => {
     try {
       setGatewayCredentialEnvKeys("test", ["openclaw_hook_token"]);
       expectEnv(baseEnv, { PATH: "/usr/bin:/bin", OK: "1" });
-      // A command's own requested value is not the Gateway credential and still applies.
       expect(
         sanitizeHostExecEnv({ baseEnv, overrides: { OPENCLAW_HOOK_TOKEN: "requested" } })
           .OPENCLAW_HOOK_TOKEN,
       ).toBe("requested");
-      // Owners publish independently; clearing one keeps the other withheld.
       setGatewayCredentialEnvKeys("other", ["OK"]);
       setGatewayCredentialEnvKeys("test", []);
       expectEnv(baseEnv, {
@@ -326,7 +324,6 @@ it("keeps the fixed reported dangerous env baseline fully covered by inherited +
     expect(inheritedSanitized[key]).toBe(expected);
   }
 
-  // Pin the reviewed exception set independently of the production policy.
   expect(allowedInheritedOverrideOnlyKeys.toSorted()).toEqual(
     listKeys(
       `ALL_PROXY AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_WEB_IDENTITY_TOKEN_FILE AZURE_AUTH_LOCATION
@@ -383,7 +380,6 @@ function readRepoFile(repoRoot: string, relativePath: string): string {
     }
   }
 
-  // Sparse worktrees may omit app sources, but the tracked blob is still the parity source.
   return execFileSync("git", ["show", `HEAD:${relativePath}`], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -417,7 +413,6 @@ it("keeps generated macOS host env policy in sync with shared JSON policy", () =
     expect(parseSwiftStringArray(generatedSource, `static let ${field}`)).toEqual(policy[field]);
   }
 
-  // The sanitizer may consume the generated policy directly or through local aliases.
   const consumedPolicyFields = Array.from(
     sanitizerSource.matchAll(/\bHostEnvSecurityPolicy\s*\.\s*(\w+)/g),
     (match) => expectDefined(match[1], "Swift policy field"),

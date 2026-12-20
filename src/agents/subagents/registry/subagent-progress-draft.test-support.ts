@@ -9,7 +9,6 @@ import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-
 export const requesterKey = "agent:main:main";
 export const childKey = (id: string) => `agent:main:subagent:${id}`;
 
-/** Registers the requester session per case and yields announcing child cohorts from it. */
 export function useSubagentProgressCohort(fixture: { readonly stateDir: string }) {
   beforeEach(async () => {
     await writeSubagentSessionEntry({
@@ -20,7 +19,6 @@ export function useSubagentProgressCohort(fixture: { readonly stateDir: string }
     });
   });
 
-  /** The requester turn spawns announcing children, then yields them to its settle wake. */
   return async function yieldCohort(
     requesterTurnRunId: string,
     ids: readonly string[],

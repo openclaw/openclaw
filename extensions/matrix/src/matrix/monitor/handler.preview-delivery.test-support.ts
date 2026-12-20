@@ -7,27 +7,20 @@ import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY } from "../send/types.js";
 import type { MatrixReplyDispatchInfo } from "./handler-draft-controller.js";
 
 type PreviewDeliveryHarness = {
-  createStreamingHarness: (options: {
+  startStreaming: (options: {
     streaming: "partial" | "quiet" | "progress";
     previewToolProgressEnabled?: boolean;
     blockStreamingEnabled?: boolean;
     accountConfig?: MatrixConfig;
-  }) => {
-    dispatch: () => Promise<{
-      deliver: (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => Promise<unknown>;
-      onError: (error: unknown, info: { kind: string }) => void;
-      opts: Pick<
-        GetReplyOptions,
-        | "onPartialReply"
-        | "onItemEvent"
-        | "onObservedReplyDelivery"
-        | "onQueuedFollowupAdmitted"
-        | "onAssistantMessageStart"
-      >;
-      finish: () => Promise<void>;
-    }>;
+  }) => Promise<{
+    deliver: (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => Promise<unknown>;
+    onError: (error: unknown, info: { kind: string }) => void;
+    opts: GetReplyOptions;
+    finish: () => Promise<void>;
     redactEventMock: Mock;
-  };
+  }>;
+  startVisiblePreview: () => ReturnType<PreviewDeliveryHarness["startStreaming"]>;
+  sendPreview: (opts: GetReplyOptions, text: string, expectedSends?: number) => Promise<void>;
   createMockMatrixDeliveryResult: (
     messageId?: string,
     content?: string,
@@ -45,7 +38,9 @@ type PreviewDeliveryHarness = {
 
 export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarness) {
   const {
-    createStreamingHarness,
+    startStreaming,
+    startVisiblePreview,
+    sendPreview,
     createMockMatrixDeliveryResult,
     sendSingleTextMessageMatrixMock,
     editMessageMatrixMock,
@@ -54,17 +49,14 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
     waitForMatrixState,
     mockCalls,
   } = harness;
+
   it("retires a preview after source delivery and ignores late progress", async () => {
-    const { dispatch, redactEventMock } = createStreamingHarness({
+    const { opts, finish, redactEventMock } = await startStreaming({
       streaming: "partial",
       previewToolProgressEnabled: true,
     });
-    const { opts, finish } = await dispatch();
     try {
-      await opts.onPartialReply?.({ text: "Visible preview" });
-      await waitForMatrixState(() => {
-        expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
-      });
+      await sendPreview(opts, "Visible preview");
       await opts.onObservedReplyDelivery?.();
       await opts.onPartialReply?.({ text: "Late model delta" });
       await opts.onItemEvent?.({
@@ -84,12 +76,7 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
   });
 
   it("retains a visible draft when a reasoning replacement is suppressed", async () => {
-    const { dispatch, redactEventMock } = createStreamingHarness({ streaming: "partial" });
-    const { deliver, opts, finish } = await dispatch();
-    await opts.onPartialReply?.({ text: "Visible preview" });
-    await waitForMatrixState(() => {
-      expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
-    });
+    const { deliver, finish, redactEventMock } = await startVisiblePreview();
     const result = await deliver(
       { mediaUrl: "https://example.com/image.png", isReasoning: true },
       { kind: "final" },
@@ -104,12 +91,7 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
   });
 
   it("combines a visible draft with accepted replacement prefixes after a failed final edit", async () => {
-    const { dispatch, redactEventMock } = createStreamingHarness({ streaming: "partial" });
-    const { deliver, opts, finish } = await dispatch();
-    await opts.onPartialReply?.({ text: "Visible preview" });
-    await waitForMatrixState(() => {
-      expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
-    });
+    const { deliver, finish, redactEventMock } = await startVisiblePreview();
     editMessageMatrixMock.mockRejectedValueOnce(new Error("final edit failed"));
     sendMessageMatrixMock.mockRejectedValueOnce(
       createChannelPartialDeliveryError(new Error("second replacement event failed"), {
@@ -131,13 +113,7 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
   });
 
   it("preserves accepted replacement receipts and retries failed preview redaction", async () => {
-    const { dispatch, redactEventMock } = createStreamingHarness({ streaming: "partial" });
-    const { deliver, opts, finish } = await dispatch();
-
-    await opts.onPartialReply?.({ text: "Visible preview" });
-    await waitForMatrixState(() => {
-      expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
-    });
+    const { deliver, finish, redactEventMock } = await startVisiblePreview();
     redactEventMock.mockRejectedValueOnce(new Error("redaction failed"));
 
     const result = await deliver({ text: "Something failed", isError: true }, { kind: "final" });
@@ -167,20 +143,16 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
   it.each([false, true])(
     "does not replay a retained preview after block delivery fails (newer message: %s)",
     async (newerMessage) => {
-      const { dispatch, redactEventMock } = createStreamingHarness({
+      const { deliver, onError, opts, finish, redactEventMock } = await startStreaming({
         streaming: "partial",
         blockStreamingEnabled: true,
       });
-      const { deliver, onError, opts, finish } = await dispatch();
       await opts.onAssistantMessageStart?.();
       if (newerMessage) {
         await opts.onAssistantMessageStart?.();
       }
       const preview = newerMessage ? "Beta\n\nGamma" : "Alpha\n\nBeta\n\nGamma";
-      await opts.onPartialReply?.({ text: preview });
-      await waitForMatrixState(() => {
-        expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
-      });
+      await sendPreview(opts, preview);
       editMessageMatrixMock.mockRejectedValueOnce(new Error("final edit failed"));
       sendMessageMatrixMock.mockRejectedValueOnce(new Error("replacement failed"));
       const info = {
@@ -208,53 +180,38 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
   );
 
   it("advances source boundaries in order while Matrix deliveries drain", async () => {
-    const { dispatch, redactEventMock } = createStreamingHarness({
+    const { deliver, opts, finish, redactEventMock } = await startStreaming({
       streaming: "quiet",
       blockStreamingEnabled: true,
     });
-    const { deliver, opts, finish } = await dispatch();
     await opts.onAssistantMessageStart?.();
-    await opts.onPartialReply?.({ text: "Alpha" });
-    await waitForMatrixState(() => {
-      expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
-    });
+    await sendPreview(opts, "Alpha");
     await opts.onPartialReply?.({ text: "Alpha\n\nBeta\n\nGamma" });
 
-    sendSingleTextMessageMatrixMock.mockResolvedValueOnce({
-      messageId: "$draft2",
-      roomId: "!room",
-    });
-    await deliver(
-      { text: "Alpha" },
-      { kind: "block", assistantMessageIndex: 1, blockSourceRange: [0, 7] },
-    );
-    await waitForMatrixState(() => {
-      expect(sendSingleTextMessageMatrixMock.mock.lastCall?.[1]).toBe("Beta\n\nGamma");
-    });
-    expect(editMessageMatrixMock).toHaveBeenCalledWith(
-      "!room:example.org",
-      "$draft1",
-      "Alpha",
-      expect.objectContaining({ extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true } }),
-    );
+    async function deliverSourceBlock(
+      text: string,
+      blockSourceRange: [number, number],
+      currentId: string,
+      nextId: string,
+      remaining: string,
+    ) {
+      sendSingleTextMessageMatrixMock.mockResolvedValueOnce({ messageId: nextId, roomId: "!room" });
+      await deliver({ text }, { kind: "block", assistantMessageIndex: 1, blockSourceRange });
+      await waitForMatrixState(() => {
+        expect(sendSingleTextMessageMatrixMock.mock.lastCall?.[1]).toBe(remaining);
+      });
+      expect(editMessageMatrixMock).toHaveBeenCalledWith(
+        "!room:example.org",
+        currentId,
+        text,
+        expect.objectContaining({
+          extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true },
+        }),
+      );
+    }
 
-    sendSingleTextMessageMatrixMock.mockResolvedValueOnce({
-      messageId: "$draft3",
-      roomId: "!room",
-    });
-    await deliver(
-      { text: "Beta" },
-      { kind: "block", assistantMessageIndex: 1, blockSourceRange: [7, 13] },
-    );
-    await waitForMatrixState(() => {
-      expect(sendSingleTextMessageMatrixMock.mock.lastCall?.[1]).toBe("Gamma");
-    });
-    expect(editMessageMatrixMock).toHaveBeenCalledWith(
-      "!room:example.org",
-      "$draft2",
-      "Beta",
-      expect.objectContaining({ extraContent: { [MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY]: true } }),
-    );
+    await deliverSourceBlock("Alpha", [0, 7], "$draft1", "$draft2", "Beta\n\nGamma");
+    await deliverSourceBlock("Beta", [7, 13], "$draft2", "$draft3", "Gamma");
     expect(sendMessageMatrixMock).not.toHaveBeenCalled();
     expect(redactEventMock).not.toHaveBeenCalled();
     await finish();
@@ -266,13 +223,11 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
   ] as const)(
     "settles $priorDisposition then $boundary draft generations through $outcome",
     async ({ priorDisposition, boundary, outcome }) => {
-      const { dispatch, redactEventMock } = createStreamingHarness({ streaming: "partial" });
-      const { deliver, onError, opts, finish } = await dispatch();
-
-      await opts.onPartialReply?.({ text: "First generation" });
-      await waitForMatrixState(() => {
-        expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(1);
+      const { deliver, onError, opts, finish, redactEventMock } = await startStreaming({
+        streaming: "partial",
       });
+
+      await sendPreview(opts, "First generation");
       if (priorDisposition === "retained") {
         sendMessageMatrixMock.mockRejectedValueOnce(new Error("replacement failed"));
       }
@@ -298,10 +253,7 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
         messageId: "$draft2",
         roomId: "!room",
       });
-      await opts.onPartialReply?.({ text: "Next generation" });
-      await waitForMatrixState(() => {
-        expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(2);
-      });
+      await sendPreview(opts, "Next generation", 2);
       if (outcome === "complete") {
         await deliver({ text: "Second replacement", isError: true }, { kind: "final" });
       }
@@ -325,7 +277,7 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
 
   it("keeps truncated tool progress UTF-16 safe and captions the final image", async () => {
     vi.useFakeTimers();
-    const { dispatch, redactEventMock } = createStreamingHarness({
+    const { opts, deliver, finish, redactEventMock } = await startStreaming({
       streaming: "progress",
       previewToolProgressEnabled: true,
       accountConfig: {
@@ -335,7 +287,6 @@ export function registerMatrixPreviewDeliveryTests(harness: PreviewDeliveryHarne
         },
       },
     });
-    const { opts, deliver, finish } = await dispatch();
     const progressPrefix = "x".repeat(298);
     const progressText = `${progressPrefix}🎉tail`;
     await opts.onItemEvent?.({ progressText });

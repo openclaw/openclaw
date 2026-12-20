@@ -12,7 +12,6 @@ export const commandSuccess = {
   termination: "exit" as const,
 };
 
-// Minimal independent projection of Gog's schema v1 command metadata.
 export function gogServeSchema(envFlags = ["token-env", "hook-token-env"]) {
   return {
     schema_version: 1,

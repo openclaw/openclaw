@@ -29,7 +29,6 @@ class FixtureGateway extends GatewayPlugin {
   }
 }
 
-/** Only Discord's external socket is substituted; protocol and status ownership stay real. */
 export async function createDiscordReadinessFixture(
   options: {
     abortSignal?: AbortSignal;
@@ -90,7 +89,6 @@ export async function createDiscordReadinessFixture(
       options.statusSink?.(patch);
     },
   });
-  // Observe terminal settlement immediately, before the test yields to timers or HTTP.
   const settled = lifecycle
     .catch(() => {})
     .finally(() => {

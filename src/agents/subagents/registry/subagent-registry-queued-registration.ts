@@ -44,7 +44,6 @@ function requiresRegistryRestore(error: unknown): boolean {
   );
 }
 
-/** Owns a live queued launch through current claim checks and failure settlement. */
 export function registerRequiredQueuedSubagent(params: {
   entry: SubagentRunRecord;
   context: OpenClawStateWorkerContext;

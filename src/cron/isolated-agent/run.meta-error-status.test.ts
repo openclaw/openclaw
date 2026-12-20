@@ -1,14 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
+import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
 import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
   makeTerminalInput,
   emptyAssistant,
   expectComplete,
+  resolveTerminal,
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
+import { createAgentsWaitTool } from "../../agents/tools/agents-wait-tool.js";
+import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -186,6 +196,84 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     );
   });
 
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    await useRealOutcome();
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+        stopReason: "error",
+      },
+    });
+    const terminals: Record<string, unknown>[] = [];
+    const stop = onAgentEvent(
+      (event) => event.data.phase === "error" && terminals.push(event.data),
+    );
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn().finally(stop);
+    expect(terminals).toEqual([expect.objectContaining({ error: text })]);
+    expect(result.status).toBe("error");
+    expect(result.error).toContain(text);
+  });
+
+  it.each([
+    {
+      name: "blank",
+      payloads: [{ text: "", isError: true }],
+      terminalError: "Agent run failed",
+      finalError: "cron isolated run returned an error payload",
+    },
+    {
+      name: "whitespace",
+      payloads: [{ text: "  \n  ", isError: true }],
+      terminalError: "Agent run failed",
+      finalError: "cron isolated run returned an error payload",
+    },
+    {
+      name: "multiple with reasoning",
+      payloads: [
+        { text: "Earlier warning", isError: true },
+        { text: " Final failure ", isError: true },
+        { text: "Private reasoning error", isError: true, isReasoning: true },
+      ],
+      terminalError: "Final failure",
+      finalError: "Final failure",
+    },
+  ])(
+    "uses the last nonblank error without a lifecycle callback ($name)",
+    async ({ payloads, terminalError, finalError }) => {
+      harness.mockRunCronFallbackPassthrough();
+      await useRealOutcome();
+      harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: {
+          error: { kind: "incomplete_turn", message: "The agent did not complete the task." },
+          stopReason: "error",
+        },
+      });
+      const terminals: Record<string, unknown>[] = [];
+      const stop = onAgentEvent((event) => {
+        if (
+          event.stream === "lifecycle" &&
+          (event.data.phase === "error" || event.data.phase === "end")
+        ) {
+          terminals.push(event.data);
+        }
+      });
+      mockDelivery({ disposition: { kind: "pending" } });
+      const result = await runTurn().finally(stop);
+      expect(terminals).toEqual([
+        expect.objectContaining({ phase: "error", error: terminalError }),
+      ]);
+      expect(result.status).toBe("error");
+      expect(result.error).toBe(finalError);
+    },
+  );
+
   it.each([false, true])(
     "preserves tool-error status for silent replies (error: %s)",
     async (failed) => {
@@ -212,6 +300,71 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expect.objectContaining({ spawnOnlyHandoff: collect }),
     );
   });
+
+  it.each([
+    { child: "failed", collected: true, handoff: false },
+    { child: "running", collected: true, handoff: true },
+    { child: "failed", collected: false, handoff: true },
+  ] as const)(
+    "hands off a silent run unless agents_wait collected its terminal child ($child, collected: $collected)",
+    ({ child, collected, handoff }) =>
+      withOpenClawTestState(
+        { env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+        async () => {
+          await useRealOutcome();
+          const parentKey = "agent:main:main";
+          const childRun = collectorRun("run-child", parentKey);
+          persistRegistryFixture(
+            new Map([
+              [
+                "run-child",
+                {
+                  ...childRun,
+                  delivery: { status: "not_required" as const },
+                  ...(child === "failed"
+                    ? { collectorCompletion: { status: "failed" as const } }
+                    : {}),
+                },
+              ],
+            ]),
+          );
+          harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+            const run = createOperationalRunInstanceRef("cron-parent");
+            mergeAcceptedSessionSpawnsForRun(run, [
+              { runId: "run-child", childSessionKey: childRun.childSessionKey, collector: true },
+            ]);
+            if (collected) {
+              await withGatewayToolCallerIdentity(
+                { agentId: "main", sessionKey: parentKey, operationalRunInstance: run },
+                () =>
+                  createAgentsWaitTool({ agentSessionKey: parentKey, agentId: "main" }).execute(
+                    "wait",
+                    { ids: ["run-child"], timeoutSeconds: 0 },
+                  ),
+              );
+            }
+            return {
+              result: {
+                result: {
+                  payloads: [{ text: "NO_REPLY" }],
+                  meta: { terminalReply: { disposition: "silent" } },
+                  acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(run),
+                },
+              },
+              provider: "anthropic",
+              model: "claude-opus-4-8",
+              attempts: [],
+            };
+          });
+          mockDelivery(handoff ? { disposition: { kind: "error", error: "handoff failed" } } : {});
+          const result = await runTurn();
+          expect(harness.dispatchCronDeliveryMock).toHaveBeenLastCalledWith(
+            expect.objectContaining({ spawnOnlyHandoff: handoff }),
+          );
+          expectObjectFields(result, { status: handoff ? "error" : "ok" });
+        },
+      ),
+  );
 
   it("preserves structured-parent delivery failures after accepting a child", async () => {
     const mediaPayload = { mediaUrl: "https://example.invalid/chart.png" };
@@ -291,5 +444,92 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       delivered: true,
       replyDisposition: "silent",
     });
+  });
+
+  it.each([
+    { kind: "codex-prompt", hadPotentialSideEffects: true },
+    { kind: "codex-prompt", hadPotentialSideEffects: false },
+    { kind: "assistant-payload", hadPotentialSideEffects: true },
+  ])(
+    "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
+    async ({ kind, hadPotentialSideEffects }) => {
+      await useRealOutcome();
+      const ctx = { provider: "openai", model: "gpt-5.4" };
+      const codexErr =
+        kind === "codex-prompt"
+          ? Object.assign(new Error("You've hit your usage limit."), {
+              status: 429,
+              code: "usage_limit_reached",
+            })
+          : undefined;
+      const assistant = emptyAssistant({
+        ...ctx,
+        stopReason: "error",
+        errorMessage: codexErr ? codexErr.message : "429 Too Many Requests",
+        ...(!codexErr && { retryAfterMs: 300_000 }),
+      });
+      const payloads = codexErr
+        ? undefined
+        : (
+            await import("../../agents/embedded-agent-runner/run/payloads.js")
+          ).buildEmbeddedRunPayloads({
+            ...ctx,
+            sessionKey: "cron:rate-limit",
+            assistantTexts: [],
+            lastAssistant: assistant,
+            currentAssistant: assistant,
+            isCronTrigger: true,
+          });
+      const resolved = await resolveTerminal({
+        assistant,
+        ...(payloads && { payloadsWithToolMedia: payloads }),
+        attemptOverrides: {
+          ...(codexErr && { terminal: { kind: "failed", source: "prompt", error: codexErr } }),
+          replayMetadata: { hadPotentialSideEffects, replaySafe: false },
+        },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
+      mockAgentRun(resolved.result);
+      const onPotentialSideEffects = vi.fn();
+      const res = await runTurn({ onPotentialSideEffects });
+      expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
+      expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
+      expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+      expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
+      expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
+        "rate_limit",
+      );
+    },
+  );
+
+  const rl = { kind: "incomplete_turn", message: "429", reason: "rate_limit", rateLimitResetAt: 1 };
+  const plain = { kind: "incomplete_turn", message: "x" };
+  it.each([
+    ["timeout", { timeoutPhase: "provider", error: rl }, "timeout"],
+    ["auth-revoked", { stopReason: "auth-revoked", error: rl }, "auth_permanent"],
+    ["cancelled", { aborted: true, stopReason: "stop", error: rl }, "aborted"],
+    ["restart", { stopReason: "error", error: rl }, "aborted"],
+    ["unclassified", { stopReason: "error", error: plain }, "unknown"],
+  ] as const)("preserves %s precedence over provider metadata", async (kind, meta, want) => {
+    await useRealOutcome();
+    const controller = new AbortController();
+    harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+      if (kind === "restart") {
+        controller.abort(createAgentRunRestartAbortError());
+      }
+      return {
+        result: { result: { payloads: [{ text: "x", isError: true }], meta } },
+        provider: "openai",
+        model: "gpt-5.4",
+        attempts: [],
+      };
+    });
+    const res = await runTurn({ abortSignal: controller.signal });
+    expect(res.errorClassification).toEqual(
+      want === "aborted" ? { kind: "aborted" } : { kind: "reason", reason: want },
+    );
+    expect(res.rateLimitResetAt).toBeUndefined();
+    expect(Boolean(res.interruptedByRestart)).toBe(kind === "restart");
   });
 });

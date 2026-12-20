@@ -23,7 +23,6 @@ describe("Docker healthcheck", () => {
   let probeDockerGatewayHealth: typeof import("./docker-healthcheck.js").probeDockerGatewayHealth;
 
   beforeEach(async () => {
-    // Docker launches a fresh probe each time. Observe module loading from a cold entry.
     vi.resetModules();
     vi.doMock("./config/config.js", async (importOriginal) => {
       const actual = await importOriginal<typeof import("./config/config.js")>();

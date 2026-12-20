@@ -178,6 +178,7 @@ describe("Slack monitor dispatch", () => {
   it.each([
     ["ordinary", { parent_user_id: "bot-user" }],
     ["broadcast", { subtype: "thread_broadcast", root: { user: "bot-user", ts: "123" } }],
+    ["bot-ID-only broadcast", { subtype: "thread_broadcast", root: { bot_id: "bot-id" } }],
   ] as const)(
     "treats an unmentioned %s reply to the bot as an implicit mention",
     async (_, parent) => {

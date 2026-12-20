@@ -8,7 +8,10 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { shouldEnableCodexAppServerNativeToolSurface } from "./dynamic-tool-build.js";
+import {
+  shouldEnableCodexAppServerHostedWebSearchSurface,
+  shouldEnableCodexAppServerNativeToolSurface,
+} from "./dynamic-tool-build.js";
 import {
   buildDynamicToolsForTest,
   cleanupDynamicToolBuildFixture,
@@ -17,7 +20,10 @@ import {
 } from "./dynamic-tool-build.test-support.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { prepareTestNativeExecutionPolicy } from "./native-execution-policy.test-support.js";
-import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
+import {
+  buildCodexRuntimeThreadConfig,
+  buildCodexRuntimeThreadConfigForRun,
+} from "./thread-requests.js";
 
 let root: string;
 const closers: Array<() => void> = [];
@@ -64,9 +70,15 @@ async function fixture(options: { mode?: "full" | "deny"; mutateSelection?: bool
   const native = shouldEnableCodexAppServerNativeToolSurface(params, undefined, {
     nativeExecutionPolicy,
   });
+  const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+    params,
+    undefined,
+    { nativeExecutionPolicy },
+  );
   const tools = await buildDynamicToolsForTest(params, root, {
     sandbox: null,
     nativeToolSurfaceEnabled: native,
+    hostedWebSearchSurfaceEnabled,
     nativeExecutionPolicy,
   });
   const bridge = createCodexDynamicToolBridge({ tools, signal: new AbortController().signal });
@@ -191,6 +203,72 @@ describe.skipIf(process.platform === "win32")("Codex host-owned credential execu
       "features.code_mode_only": false,
       "features.shell_tool": false,
       "features.unified_exec": false,
+    });
+  });
+
+  it("keeps Codex hosted web search enabled while disabling native shell for a managed GitHub identity", async () => {
+    const f = await fixture();
+    const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(f.params);
+    const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+      f.params,
+      undefined,
+      { nativeExecutionPolicy },
+    );
+    expect(f.native).toBe(false);
+    expect(hostedWebSearchSurfaceEnabled).toBe(true);
+    expect(
+      buildCodexRuntimeThreadConfigForRun(f.params, undefined, {
+        nativeCodeModeEnabled: f.native,
+        hostedWebSearchSurfaceEnabled,
+        nativeProviderWebSearchSupport: "supported",
+        webSearchAllowed: true,
+      }),
+    ).toMatchObject({
+      "features.code_mode": false,
+      "features.code_mode_only": false,
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+      "features.standalone_web_search": false,
+      web_search: "cached",
+    });
+    const restrictedParams = { ...f.params, pluginHarnessToolPolicyRestricted: true };
+    const restrictedHostedWebSearch = shouldEnableCodexAppServerHostedWebSearchSurface(
+      restrictedParams,
+      undefined,
+      { nativeExecutionPolicy },
+    );
+    expect(restrictedHostedWebSearch).toBe(false);
+    expect(
+      buildCodexRuntimeThreadConfigForRun(restrictedParams, undefined, {
+        nativeCodeModeEnabled: f.native,
+        hostedWebSearchSurfaceEnabled: restrictedHostedWebSearch,
+        nativeProviderWebSearchSupport: "supported",
+        webSearchAllowed: true,
+      }),
+    ).toMatchObject({
+      "features.shell_tool": false,
+      web_search: "disabled",
+    });
+    expect(
+      buildCodexRuntimeThreadConfigForRun(
+        {
+          ...f.params,
+          config: {
+            ...f.params.config,
+            tools: { ...f.params.config?.tools, web: { search: { provider: "brave" } } },
+          },
+        },
+        undefined,
+        {
+          nativeCodeModeEnabled: f.native,
+          hostedWebSearchSurfaceEnabled,
+          nativeProviderWebSearchSupport: "supported",
+          webSearchAllowed: true,
+        },
+      ),
+    ).toMatchObject({
+      "features.shell_tool": false,
+      web_search: "disabled",
     });
   });
 });

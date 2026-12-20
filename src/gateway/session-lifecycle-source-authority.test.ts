@@ -224,7 +224,6 @@ it("reuses the eager write through chat while persisting the remapped terminal r
 it("settles terminal bookkeeping after its source authority no longer admits work", async () => {
   const fixture = await sourceFixture("changed");
   try {
-    // A yielded checkpoint needs a resume write; an already-running start is a no-op.
     const replacement = {
       ...fixture.entry,
       endedAt: 1_500,
@@ -327,7 +326,6 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.write"],
       });
-      // Dispatch carries the actual captured caller through its composed host guard.
       const sessionMutationCommitGuard = composeSessionSourceAssertion([assertCallerCurrent]);
       const req = {
         type: "req" as const,
@@ -356,7 +354,6 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
         undefined,
       );
       const authority = readGatewayRequestMutationAuthority(handler);
-      // sessions.abort passes this request authority into the same lifecycle writer.
       const assertAbortCurrent = composeSessionSourceAssertion([authority.assertCurrent]);
       const sql = observeHostDataSql();
       try {

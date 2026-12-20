@@ -45,7 +45,12 @@ async function expectRun(
   opts?: Parameters<typeof reply>[1],
 ) {
   await expect(reply(cfg, opts)).resolves.toEqual({ text: "ok" });
-  expect(vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0]).toMatchObject(expected);
+  const selected = vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0];
+  expect(selected).toMatchObject(expected);
+  expect(selected?.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+    providerId: selected?.provider,
+    canonicalModelId: selected?.model,
+  });
 }
 
 function makeReasoningModelConfig(
@@ -95,7 +100,6 @@ function setupFallback(resolvedReasoningLevel?: "off" | "on") {
     modelOverrideFallbackOriginProvider: "openai",
     modelOverrideFallbackOriginModel: "gpt-5.5",
   };
-  // Admission re-reads SQLite; seed the same session the mocks describe.
   const storePath = path.join(tempDirs.make("auto-fallback-store"), "sessions.json");
   replaceSessionEntrySync({ storePath, sessionKey }, sessionEntry);
   mocks.initSessionState.mockResolvedValue(

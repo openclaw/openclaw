@@ -63,7 +63,7 @@ job:
 - Skills are the steps the agent should follow each time. A skill is a folder
   with a `SKILL.md` file, and a skill in the workspace `skills/` directory is
   visible only to that agent. See [Skills](/tools/skills) and
-  [Creating skills](/tools/creating-skills).
+  [Creating skills](/tools/skills#create-a-skill).
 - Plugins and MCP servers are the tools and services the job needs, such as a
   chat channel, web search, or a third-party service. They are installed on the
   Gateway and shared between agents, and per-agent tool policy can restrict
@@ -102,10 +102,20 @@ declared as an environment variable reference and never as a value.
 The agent can prepare the Template itself. The review opens in the Control UI
 and needs an administrator connection.
 
-1. In the agent's chat, ask it to "create a new template from this agent." The
-   agent drafts a private proposal and opens a review card in the same
-   conversation. It writes the proposal for a new owner instead of copying your
-   workspace.
+1. Choose **Create template** in the agent's menu or ask the agent in chat
+   to make a private copy of itself. If the agent has the `create-template`
+   skill, you can ask for the copy directly with this command.
+
+   ```text
+   /skill create-template Copy this agent into a private draft and open it for review.
+   ```
+
+   To draft a different agent, describe its role in the same command.
+
+   ```text
+   /skill create-template Draft a new assistant for a chess club from this description. Open the private draft for review.
+   ```
+
 2. If the card asks you to **Sign in**, approve ClawHub access in your browser.
    When the draft is ready, its card appears in the same chat. Select **Preview**
    to inspect the exact files, skills, plugins, MCP servers, and automations. The preview is
@@ -137,9 +147,10 @@ instructions, skills, and automations as you would for an agent you made
 yourself, and delete it like any other agent.
 
 Review what a Template installs before you add it, because its instructions
-and requirements come from another author. In the Control UI, open the Template
-to read its workspace files and see its skills, plugins, MCP servers, and
-automations. **Add** creates the agent right away, so read those details first.
+and requirements come from another author. On the Template detail page, use
+**Show more** under **Personality** to read the full `SOUL.md`. You can also see
+its skills, plugins, MCP servers, and automations. **Add** creates the agent
+right away, so read those details first.
 A Template that ClawHub flagged for review shows a warning and asks you to
 confirm. From the command line, preview without creating anything:
 

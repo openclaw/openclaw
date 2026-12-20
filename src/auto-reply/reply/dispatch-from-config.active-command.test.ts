@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
-  awaitGateBeforeSettlement,
   createDeferred,
   raceWithTimeoutResult,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { listActiveSessionRunKeys } from "../../sessions/session-controller.queries.js";
 import * as controllerWait from "../../sessions/session-controller.wait.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
@@ -114,6 +115,23 @@ async function withActive(
   }
 }
 
+it("returns a pending cost command to ingress on restart", async () => {
+  const { start } = commandFixture("text", false);
+  const controller = new AbortController();
+  const reason = createAgentRunRestartAbortError();
+  const { work, dispatcher } = start(
+    "/usage cost",
+    async () => {
+      controller.abort(reason);
+      return undefined;
+    },
+    {},
+    { abortSignal: controller.signal },
+  );
+  await expect(work).rejects.toBe(reason);
+  expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+});
+
 it.each([
   ["text", "/status", true, false],
   ["native", "/status", true, false],
@@ -188,8 +206,8 @@ it.each(["/login cancel", "/reset", "/new continue"])(
   async (body) => {
     const { key, start, close } = commandFixture("text", false);
     const release = createDeferred();
-    const loginStarted = createDeferred();
-    const controlStarted = createDeferred();
+    const loginStarted = createTestCheckpoint();
+    const controlStarted = createTestCheckpoint();
     const shellEntered = vi.fn();
     const dispatch = (command: string, resolver: Resolver) =>
       start(command, resolver, {
@@ -203,11 +221,7 @@ it.each(["/login cancel", "/reset", "/new continue"])(
       return markCommandReplyForDelivery({ text: "Login ended." });
     });
     try {
-      await awaitGateBeforeSettlement(
-        loginStarted.promise,
-        login,
-        "login settled before its resolver",
-      );
+      await loginStarted.waitBefore(login, "login settled before its resolver");
       void dispatch("/bash echo ready", async () => {
         shellEntered();
         return markCommandReplyForDelivery({ text: "Shell command completed." });
@@ -216,11 +230,7 @@ it.each(["/login cancel", "/reset", "/new continue"])(
         controlStarted.resolve();
         return markCommandReplyForDelivery({ text: "Control command completed." });
       });
-      await awaitGateBeforeSettlement(
-        controlStarted.promise,
-        control,
-        "control settled before its resolver",
-      );
+      await controlStarted.waitBefore(control, "control settled before its resolver");
       expect(shellEntered).not.toHaveBeenCalled();
       expect(isSessionRunActiveForKey(key)).toBe(true);
     } finally {

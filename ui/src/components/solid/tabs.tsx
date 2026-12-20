@@ -41,7 +41,6 @@ export function Tabs(props: TabsProps) {
   createShadowStyles(
     () => element,
     () => {
-      // Tab updates refresh the actual shadow root after a hosted tablist moves.
       const [extra] = [props.shadowStyles, props.items, props.active] as const;
       return [tabsStyles, ...(extra ?? [])];
     },

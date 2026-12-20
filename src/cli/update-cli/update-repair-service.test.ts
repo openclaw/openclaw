@@ -1,4 +1,3 @@
-// Keep repair admission, finalization, and the run ledger real.
 import "./update-repair.test-support.js";
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -25,6 +24,7 @@ import { defaultRuntime } from "../../runtime.js";
 import * as registryListing from "../../state/openclaw-agent-db-registry-listing.js";
 import * as databasePreflight from "../../state/openclaw-database-preflight.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { VERSION } from "../../version.js";
 import * as probeApi from "../daemon-cli/restart-health-probe.js";
@@ -171,7 +171,6 @@ it.each(["unavailable", "absent"] as const)(
     const finalize = mocks.convergence.getMockImplementation()!;
     mocks.convergence.mockImplementation(async (...args) => {
       const result = await finalize(...args);
-      // The service disappears after maintenance, before restoration inspects it.
       vi.mocked(service.readCommand).mockResolvedValue(null);
       if (kind === "absent") {
         vi.mocked(service.isLoaded).mockResolvedValue(false);
@@ -185,17 +184,15 @@ it.each(["unavailable", "absent"] as const)(
     expect(events).toEqual(["finalized"]);
     expect(service.start).not.toHaveBeenCalled();
     expect(healthApi.waitForGatewayHealthyRestart).not.toHaveBeenCalled();
-    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "warning",
-        restart: false,
-        postUpdate: expect.objectContaining({
-          doctor: expect.objectContaining({
-            warnings: [expect.stringContaining("openclaw gateway start")],
-          }),
+    expectPartialCall(defaultRuntime.writeJson, {
+      status: "warning",
+      restart: false,
+      postUpdate: expect.objectContaining({
+        doctor: expect.objectContaining({
+          warnings: [expect.stringContaining("openclaw gateway start")],
         }),
       }),
-    );
+    });
   },
 );
 
@@ -203,13 +200,11 @@ it("finalizes an interrupted managed update, then starts and verifies its stoppe
   const original = seed(true);
   await repair();
   expect(events).toEqual(["finalized", "start", "verified"]);
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      status: "ok",
-      restart: true,
-      verification: expect.objectContaining({ serviceRunning: true, settled: true }),
-    }),
-  );
+  expectPartialCall(defaultRuntime.writeJson, {
+    status: "ok",
+    restart: true,
+    verification: expect.objectContaining({ serviceRunning: true, settled: true }),
+  });
   for (const run of [getUpdateRun(original)!, listUpdateRuns()[0]!]) {
     expect(run.verification).toMatchObject({ serviceRunning: true, settled: true, pid: 4242 });
   }
@@ -290,23 +285,20 @@ it.each([
   expect(service.start).not.toHaveBeenCalled();
   expect(healthApi.waitForGatewayHealthyRestart).not.toHaveBeenCalled();
   if (["operator stop", "successful restart", "later settled run"].includes(reason)) {
-    // No pending update-owned stop: Doctor maintenance owns the stopped-service report.
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
       expect.objectContaining({ restart: false }),
     );
     return;
   }
-  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({
-      restart: false,
-      status: "warning",
-      postUpdate: expect.objectContaining({
-        doctor: expect.objectContaining({
-          warnings: [expect.stringContaining("openclaw gateway start")],
-        }),
+  expectPartialCall(defaultRuntime.writeJson, {
+    restart: false,
+    status: "warning",
+    postUpdate: expect.objectContaining({
+      doctor: expect.objectContaining({
+        warnings: [expect.stringContaining("openclaw gateway start")],
       }),
     }),
-  );
+  });
 });
 
 const markedRisk = {
@@ -338,7 +330,6 @@ it.each(["stopped", "running"] as const)(
         status: "completed",
       }),
     );
-    // History is not rewritten: the original run keeps its recorded mark.
     expect(getUpdateRun(original)?.verification.recovery).toMatchObject({
       dataAtRisk: "rollback-state-unverified",
     });
@@ -349,10 +340,8 @@ it.each(["stopped", "running"] as const)(
 );
 
 it("verifies a mark on an update that never stopped the Gateway without starting it", async () => {
-  // A Git release update or a refusal before mutation leaves the Gateway serving.
   const original = seed(false, markedRisk);
   vi.mocked(service.readRuntime).mockResolvedValue({ status: "running", pid: 4242 });
-  // Repair's healthy-Gateway shortcut must not reach a real local Gateway.
   vi.spyOn(probeApi, "confirmGatewayReachable").mockResolvedValue({
     reachable: false,
     gatewayVersion: null,
@@ -378,7 +367,6 @@ it("verifies a mark on an update that never stopped the Gateway without starting
       `Update ${original} recorded data at risk (rollback-state-unverified); verification found`,
     ),
   );
-  // The receipt resolves the mark: a later repair has nothing left to verify.
   vi.mocked(defaultRuntime.log).mockClear();
   await repair(false);
   expect(defaultRuntime.log).not.toHaveBeenCalledWith(
@@ -386,7 +374,6 @@ it("verifies a mark on an update that never stopped the Gateway without starting
   );
 });
 
-// Refusals happen before Doctor runs, so Doctor never parks or restarts the Gateway.
 function expectRefusedBeforeDoctor(refusal: string) {
   expect(mocks.doctor).not.toHaveBeenCalled();
   expect(service.start).not.toHaveBeenCalled();
@@ -403,7 +390,6 @@ function expectRefusedBeforeDoctor(refusal: string) {
 it.each([
   {
     status: "inconsistent",
-    // A realistic path and writer: the next steps lead, so a length cap keeps them.
     detail:
       "the state database /Users/alice/.openclaw/state/openclaw.sqlite is at schema 41 (written by OpenClaw 2026.11.9), newer than 40 supported by installed OpenClaw 2026.11.6",
     nextAction:
@@ -431,7 +417,6 @@ it.each([
 );
 
 it("keeps a Gateway another update stopped down when a later mark is inconsistent", async () => {
-  // The stopping run carries no mark; a later Git release or pre-mutation run does.
   seed(true);
   const marked = seed(false, markedRisk, false, false, "rollback-state-unverified");
   vi.spyOn(dataAtRisk, "verifyUpdateStateConsistency").mockResolvedValue({
@@ -457,7 +442,6 @@ it("lets Doctor finish an unfinished migration before the mark is checked again"
 
   await repair(false);
 
-  // Doctor ran, then the second check found the migrated state consistent.
   expect(mocks.doctor).toHaveBeenCalled();
   expect(verify).toHaveBeenCalledTimes(2);
   expect(events).toEqual(["finalized", "start", "verified"]);
@@ -484,7 +468,6 @@ it("fails repair and leaves recovery open when the mark is still refused after D
   expect(service.start).not.toHaveBeenCalled();
   expect(listUpdateRuns()[0]?.status).toBe("failed");
   expect(defaultRuntime.error).toHaveBeenCalledWith(
-    // Doctor's maintenance may have parked and restored it, so no "left as it was" claim.
     expect.stringContaining(
       "Repair did not start or restart the Gateway after this check. Run `openclaw triage`",
     ),
@@ -492,7 +475,6 @@ it("fails repair and leaves recovery open when the mark is still refused after D
   expect(defaultRuntime.error).toHaveBeenCalledWith(
     expect.stringContaining("Found: the state database is still at schema 39."),
   );
-  // Recovery stays open: once the state is consistent, the next repair starts the Gateway.
   await repair(false);
   expect(events).toEqual(["finalized", "finalized", "start", "verified"]);
   expect(listUpdateRuns()[0]?.steps).toContainEqual(
@@ -502,7 +484,6 @@ it("fails repair and leaves recovery open when the mark is still refused after D
 
 it("refuses before Doctor when an unfinished migration comes with unchecked agent leftovers", async () => {
   const original = seed(true, markedRisk);
-  // The agent registry cannot be read, so rollback leftovers beside agent databases are unknown.
   vi.spyOn(registryListing, "readRegisteredAgentDatabases").mockImplementation(() => {
     throw new Error("registry locked");
   });
@@ -540,8 +521,6 @@ it("resolves a live-writer mark once Doctor has held the state, without a second
 
   await repair(false);
 
-  // Before Doctor the mark is deferred to it; after Doctor's exclusive admission the
-  // writers it named cannot hold the state, so the schema check decides.
   expect(mocks.doctor).toHaveBeenCalled();
   expect(verify.mock.calls.map(([params]) => params.writersExcluded)).toEqual([undefined, true]);
   expect(events).toEqual(["finalized", "start", "verified"]);
@@ -553,7 +532,6 @@ it("resolves a live-writer mark once Doctor has held the state, without a second
 it("reports a serving Gateway as running when a recorded mark is inconsistent", async () => {
   const original = seed(false, markedRisk);
   vi.mocked(service.readRuntime).mockResolvedValue({ status: "running", pid: 4242 });
-  // The guidance probe must not reach a real local Gateway.
   vi.spyOn(probeApi, "confirmGatewayReachable").mockResolvedValue({
     reachable: true,
     gatewayVersion: "1.0.0",
@@ -579,8 +557,6 @@ it("reports a serving Gateway as running when a recorded mark is inconsistent", 
 
 const triageLead = "Run `openclaw triage` for an agent with the recorded facts, or by hand: ";
 
-// #188303: a refused recovery after migrated state leaves the managed service stopped
-// (launchd boots it out); without named data risk, repair restarts it on the installed package.
 it("restarts a Gateway left stopped by a refused post-migration recovery", async () => {
   seed(
     true,
@@ -702,7 +678,6 @@ it.each([
     await repair();
     expect(service.start).toHaveBeenCalledTimes(1);
     if (status === "running") {
-      // Failure recovery after the first repair already verified the serving Gateway.
       expect(listUpdateRuns().some((run) => run.verification.settled === true)).toBe(true);
     } else {
       expect(getUpdateRun(original)?.verification.settled).not.toBe(true);

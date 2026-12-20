@@ -1,5 +1,4 @@
 import type { SessionActivitySummary } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   readSessionActivitySummary,
@@ -12,21 +11,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
-import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
-
-export function activitySummaryModelRef(cfg: OpenClawConfig, agentId: string, entry: SessionEntry) {
-  return resolveUtilityModelRefForAgent({
-    cfg,
-    agentId,
-    ...resolveSessionUtilityPrimary(cfg, agentId, entry),
-  });
-}
+import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 
 export type ActivitySummaryTarget = { key: string; agentId: string };
 
-/** The recap pump rechecks every queued state; resolve each agent's path once per store setting. */
 export function createActivitySummaryStorePaths(getConfig: () => OpenClawConfig) {
-  // Keyed by value: config publications can mutate the same object in place.
   let store: string | undefined;
   let paths = new Map<string, string>();
   return (agentId: string): string => {
@@ -104,7 +93,6 @@ export function setSessionActivitySummaryState(
   return true;
 }
 
-/** Presentation consumes the watermark prepared with the row; it never opens its transcript. */
 export function projectSessionActivitySummary(
   params: ActivitySummaryTarget & {
     cfg: OpenClawConfig;
@@ -138,7 +126,7 @@ export function projectSessionActivitySummary(
       ? runtime
       : undefined;
   const enabled =
-    params.enabled ?? Boolean(activitySummaryModelRef(params.cfg, params.agentId, entry));
+    params.enabled ?? Boolean(prepareSessionUtilityRoute(params.cfg, params.agentId, entry).ref);
   const watermark = params.watermark;
   const fresh =
     summary &&

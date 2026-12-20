@@ -1,8 +1,3 @@
-/**
- * OpenAI text verbosity normalization for provider-owned stream parameters.
- *
- * Invalid operator-supplied values are ignored with a warning instead of leaking into API payloads.
- */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { log } from "./embedded-agent-runner/logger.js";
 
@@ -23,7 +18,8 @@ export function resolveOpenAITextVerbosity(
 ): OpenAITextVerbosity | undefined {
   const raw = extraParams?.textVerbosity ?? extraParams?.text_verbosity;
   const normalized = normalizeOpenAITextVerbosity(raw);
-  if (raw !== undefined && normalized === undefined) {
+  // Explicit null suppresses a profile default without setting a wire value.
+  if (raw !== undefined && raw !== null && normalized === undefined) {
     const rawSummary = typeof raw === "string" ? raw : typeof raw;
     log.warn(`ignoring invalid OpenAI text verbosity param: ${rawSummary}`);
   }

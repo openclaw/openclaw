@@ -10,7 +10,6 @@ import { requestCurrentGitHubOAuthRefresh } from "./github-oauth-lifecycle.js";
 import type { ControlUiGitHubPreviewIdentity } from "./github-public-api.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** UI and agent readers share selection; each caller supplies its own live authority. */
 export async function prepareGitHubReaderIdentity(
   context: GatewayRequestContext,
   agentId: string,
@@ -28,10 +27,6 @@ export async function prepareGitHubReaderIdentity(
     );
   };
   const managed = configuredIdentity() !== undefined;
-  // Without a managed selection, the agent's shared account is the detected
-  // GitHub CLI login. Service and environment credentials keep their existing
-  // optional-auth path, and the lifecycle's periodic native sample keeps
-  // signed-out hosts from probing gh on every read.
   const native =
     !managed &&
     resolveConfiguredGitHubHost(config) === "github.com" &&
@@ -41,6 +36,7 @@ export async function prepareGitHubReaderIdentity(
     readNativeGitHubConfiguration("github.com") === "configured";
   assertActive();
   let identity: ControlUiGitHubPreviewIdentity | undefined;
+  let oauthCheckMs = 0;
   if (managed || native) {
     try {
       const prepared = await prepareGitHubReadIdentity({
@@ -50,14 +46,17 @@ export async function prepareGitHubReaderIdentity(
         allowStale: true,
         getCurrentConfig: () => context.getRuntimeConfig(),
         assertActive,
-        refresh: () => requestCurrentGitHubOAuthRefresh(agentId),
+        refresh: async () => {
+          const startedAt = performance.now();
+          try {
+            await requestCurrentGitHubOAuthRefresh(agentId);
+          } finally {
+            oauthCheckMs += performance.now() - startedAt;
+          }
+        },
       });
-      // Like environment tokens, a rejected or rate-limited CLI login may retry
-      // public reads anonymously; managed selections stay strict.
       identity = managed ? prepared : { ...prepared, optionalAuth: true };
     } catch (error) {
-      // A managed selection fails visibly. A broken detected login keeps the
-      // previous anonymous public access instead of blocking reads.
       if (managed || !(error instanceof GitHubIdentityError)) {
         throw error;
       }
@@ -65,6 +64,7 @@ export async function prepareGitHubReaderIdentity(
   }
   return {
     identity,
+    oauthCheckMs: Math.round(oauthCheckMs),
     assertSelected:
       identity?.assertSelected ??
       (() => {

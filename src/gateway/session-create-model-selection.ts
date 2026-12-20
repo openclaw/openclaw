@@ -33,7 +33,6 @@ import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { prepareUserModelAccountAuthority } from "../state/user-model-account-operations.js";
 import type { ModelAccountConnectAction } from "./model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "./model-account-connect-errors.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import {
   prepareSessionPatchRuntimeSelection,
   prepareSessionPatchModelSelection,
@@ -50,7 +49,6 @@ import {
 } from "./session-permission-authorization.js";
 import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
-/** Creation and adoption retain the settings mutation owner's native permission guard. */
 export async function prepareSessionCreateRuntimeSelection(params: {
   request: Pick<
     CreateGatewaySessionParams,
@@ -62,6 +60,8 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     | "model"
     | "agentRuntime"
     | "requestingOperatorScopes"
+    | "callerCanConsentToNativeRuntime"
+    | "preparedPermissionSelection"
     | "requestingOperatorProfileId"
     | "operatorRoleActor"
     | "waitForModelCatalog"
@@ -88,11 +88,11 @@ export async function prepareSessionCreateRuntimeSelection(params: {
     agentId: params.agentId,
     operatorAuthority: params.operatorAuthority,
     validateInheritedRuntime: true,
-    callerCanConsent: request.requestingOperatorScopes?.includes(ADMIN_SCOPE) === true,
+    callerCanConsent:
+      request.callerCanConsentToNativeRuntime === true && !request.preparedPermissionSelection,
     patch: { key: sessionKey, agentRuntime: request.agentRuntime, model: request.model },
     entry,
     catalog: params.catalog?.entries,
-    // Thinking policy was already validated by the patch owner; create discards hydration.
     hydrateThinkingCatalog: false,
     prepareNativeCatalog: request.waitForModelCatalog ?? ((operation) => operation()),
     validateModelSelection: params.validateModelSelection,
@@ -134,7 +134,6 @@ export async function prepareSessionCreateRuntimeSelection(params: {
       release();
       return { ok: false, error: authorityError };
     }
-    // Keep execution runtime imports lazy for creation without permission changes.
     const { prepareSessionPatchSandboxChange } =
       await import("./server-methods/sessions-patch-sandbox.runtime.js");
     const validatePermissions = await prepareSessionPatchSandboxChange({
@@ -162,14 +161,12 @@ export async function prepareSessionCreateRuntimeSelection(params: {
   }
 }
 
-/** Keep automatic selection provenance distinct from an explicit model pin. */
 export function projectSessionCreateSpawnModelSelection(params: {
   entry: SessionEntry;
   creation: CreateGatewaySessionParams["creation"];
   requestedModel?: string;
   createdNewEntry: boolean;
 }): Partial<SessionEntry> {
-  // Match the requested model before using the patch owner's canonical selection.
   const selection = params.creation?.spawnModelAutoSelection;
   if (!params.createdNewEntry || !selection || selection.model !== params.requestedModel) {
     return {};
@@ -237,13 +234,12 @@ export function prepareSessionCreateModelSelection(params: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
         agentRuntimeOverride: inherited.agentRuntimeOverride,
+        agentRuntimeOverrideSource: inherited.agentRuntimeOverrideSource,
         authProfileOverride: inherited.authProfileOverride,
       },
     };
   }
   const defaults = resolveDefaultModelForAgent({ cfg, agentId });
-  // Reuse patch policy with the config-owned catalog projection. Persisted creation
-  // remains the sole live-catalog availability validator.
   const resolved = resolveSessionPatchModelSelection({
     cfg,
     agentId,
@@ -275,13 +271,14 @@ export function prepareSessionCreateModelSelection(params: {
     selection: {
       providerOverride: resolved.provider,
       modelOverride: resolved.model,
-      ...(agentRuntimeOverride ? { agentRuntimeOverride } : {}),
+      ...(agentRuntimeOverride
+        ? { agentRuntimeOverride, agentRuntimeOverrideSource: "user" as const }
+        : {}),
       ...(resolved.profile ? { authProfileOverride: resolved.profile } : {}),
     },
   };
 }
 
-/** Assemble the creation lifetime once, including host-only publication intent. */
 export function resolveSessionCreationCommitGuard(
   params: CreateGatewaySessionParams,
   prepared: {
@@ -323,7 +320,6 @@ export function resolveSessionCreationCommitGuard(
         selection?.assertCurrent?.();
       }
     }
-    // Creation restrictions end at commit; a later policy change cannot block this chat's turn.
     if (!prepared.isCreationCommitted()) {
       prepared.assertPermissionDefaultCurrent();
       const error = prepared.validateVisibility();
@@ -334,7 +330,6 @@ export function resolveSessionCreationCommitGuard(
   });
 }
 
-/** New unpinned sessions bind an account for the caller's permitted default without storing a model pin. */
 export async function prepareSessionCreateDefaultAccount(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -353,7 +348,6 @@ export async function prepareSessionCreateDefaultAccount(params: {
   params.defaults.assertCurrent();
   const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
   if (!sessionModel) {
-    // No configured model: no account to bind; the session is created unpinned.
     return { ok: true, validate: () => undefined };
   }
   const selected = prepareSessionPatchModelSelection({
@@ -399,7 +393,6 @@ export async function prepareSessionCreateDefaultAccount(params: {
   return error ? { ok: false, error } : { ok: true, profileId: linked?.profileId, validate };
 }
 
-/** Catalog-owned creations cannot mix independent model or key selections. */
 export function resolveSessionCreateCatalogSelectionError(
   params: Pick<SessionsCreateParams, "catalogId" | "model" | "agentRuntime" | "key">,
 ): ErrorShape | undefined {
@@ -436,8 +429,6 @@ export async function resolveSessionForkAdmission(params: {
     sessionKey: params.sessionKey,
     sessionEntry: params.entry,
   });
-  // The built-in API runner budgets the child's working context at request time.
-  // Native sessions may resume their own history; keep their existing admission policy.
   if (
     params.explicitChatFork &&
     runtimeId === "openclaw" &&

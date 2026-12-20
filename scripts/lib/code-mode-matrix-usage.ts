@@ -94,7 +94,6 @@ function count(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** Read the existing process timeline only after the isolated Gateway has joined. */
 export async function readMatrixModelAccounting(params: {
   file: string;
   joined: boolean;
@@ -187,7 +186,6 @@ export async function readMatrixModelAccounting(params: {
           issues.add("Model activity is outside the captured lifetime.");
         }
         if (row.name === "model.usage") {
-          // These may mirror terminal call usage or summarize several calls. Never add them.
           usageObservations.push({ provider: row.provider, ...attrs });
           continue;
         }
@@ -286,7 +284,6 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/** Read only the disposable benchmark state; never open a runtime writer or migrate a store. */
 export async function readMatrixSessionLedger(stateDir: string): Promise<MatrixSessionLedger> {
   const ledger: MatrixSessionLedger = { stores: {}, rows: [], sessions: [], runs: [], issues: [] };
   const root = await fs.realpath(stateDir);
@@ -622,7 +619,6 @@ function reconcileRuntimeUsage(
     reported !== undefined && TOKEN_BUCKETS.every((key) => count(reported[key]) !== undefined);
   const bucketTotal = TOKEN_BUCKETS.reduce((sum, key) => sum + (count(reported?.[key]) ?? 0), 0);
   const reportedTotal = count(reported?.total) ?? (completeBuckets ? bucketTotal : undefined);
-  // Session estimates can contain catalog placeholders; zero is not price evidence.
   const reportedCost =
     reported?.costUsd !== undefined && reported.costUsd > 0 ? reported.costUsd : undefined;
   return {
@@ -653,7 +649,6 @@ function emptyTotals() {
   };
 }
 
-/** All attempts count, including failed tools and model errors; reasoning is a subset of output. */
 export function collectMatrixUsage(
   params: MatrixLedgerSelection & {
     settled: boolean;
@@ -766,7 +761,6 @@ export function collectMatrixUsage(
     if (
       Object.values(buckets).some((value) => value === undefined) ||
       (reportedTotal !== undefined && reportedTotal !== bucketTotal) ||
-      // Adapter-default zeros are unmeasured unless the response explicitly reports usage.
       (knownTotal === 0 && usage?.usageReport?.state !== "available")
     ) {
       issues.push(`Incomplete or incoherent model usage: ${identity}`);
@@ -839,8 +833,6 @@ export function collectMatrixUsage(
         `Runtime cumulative cost does not match transcript cost: ${observation.sessionKey}`,
       );
     }
-    // Preserve additional observed consumption separately; never invent its bucket split
-    // or add a cumulative runtime total to the same already-counted transcript usage.
     total.knownTotalTokens += observation.tokenGap;
     total.knownCostUsd += observation.costGapUsd;
     if (observation.costGapUsd > 0) {

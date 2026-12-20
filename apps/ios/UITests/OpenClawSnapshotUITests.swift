@@ -126,7 +126,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         header.press(forDuration: 0.8)
         app.buttons["New Session in This Group"].tap()
         // Creating the session in this group opens it.
-        let created = app.otherElements["chat-agent-identity"]
+        let created = app.buttons["chat-agent-identity"]
         XCTAssertTrue(created.waitForExistence(timeout: 8))
         XCTAssertTrue(created.label.hasSuffix("New grouped session"), created.label)
         self.attachScreenshot(named: "sessions-groups-new-session")
@@ -232,6 +232,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     }
 
     func testReleaseChatScreenshot() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            self.assertProtectedQuestionKeepsFocus()
+        }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
             XCTAssertTrue(diagram.waitForExistence(timeout: 8))
@@ -293,23 +296,67 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
     }
 
-    func testFinishedTurnShowsWaitingHelperAndOpensItsSession() throws {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: ["--openclaw-subagent-wait-fixture"])
+    func testIdleParentOpensTheOnlyWorkingSubagentFromTheTranscript() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "1",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let wait = app.buttons["chat-subagent-wait"]
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            XCTAssertTrue(wait.wait(for: \.label, toEqual: "Waiting on Compare flight prices", timeout: 5))
+            XCTAssertFalse(app.buttons["Stop response"].exists)
+            XCTAssertGreaterThanOrEqual(wait.frame.height, 44)
+            self.attachScreenshot(named: "idle-parent-subagent-" + appearance)
+            wait.tap()
+            XCTAssertTrue(app.staticTexts["Compare flight prices"].firstMatch.waitForExistence(timeout: 8))
+            let back = app.buttons["Back"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "subagent-chat-" + appearance)
+            back.tap()
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            let subagents = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(subagents.waitForExistence(timeout: 5))
+            subagents.tap()
+            XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+                .waitForExistence(timeout: 5))
+        }
+    }
+
+    func testIdleParentOpensSubagentsWithoutGuessingACount() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "2",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let wait = app.buttons["chat-subagent-wait"]
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            XCTAssertEqual(wait.label, "Waiting on subagents")
+            self.attachScreenshot(named: "idle-parent-multiple-" + appearance)
+            wait.tap()
+            for index in 0...1 {
+                XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-\(index)"]
+                    .waitForExistence(timeout: 5))
+            }
+            self.attachScreenshot(named: "subagents-sheet-" + appearance)
+        }
+    }
+
+    func testPartialRosterDoesNotLinkToTheOnlyVisibleSubagent() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-working", "1",
+            "--openclaw-activity-fixture-slow",
+        ])
         let app = try XCTUnwrap(self.app)
-        XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
-        let waiting = app.staticTexts["Waiting on subagents"]
-        let isWaiting = waiting.waitForExistence(timeout: 5)
-        self.attachScreenshot(named: "subagent-wait-parent")
-        XCTAssertTrue(isWaiting, "Finished turn has no Waiting on subagents line")
-        let child = app.buttons["chat-subagent-wait-child"]
-        XCTAssertTrue(child.exists)
-        XCTAssertEqual(child.label, "Project helper")
-        child.tap()
-        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["OPENCLAW_HELPER_SESSION"].waitForExistence(timeout: 5))
-        self.attachScreenshot(named: "subagent-wait-child")
+        XCTAssertTrue(app.buttons["chat-activity-pill-subagents"].waitForExistence(timeout: 8))
+        let wait = app.buttons["chat-subagent-wait"]
+        XCTAssertTrue(wait.waitForExistence(timeout: 5))
+        XCTAssertEqual(wait.label, "Waiting on subagents")
+        wait.tap()
+        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+            .waitForExistence(timeout: 5))
     }
 
     func testAssistantRepliesNameTheSpeakerWhenTheAvatarIsHidden() throws {
@@ -326,6 +373,47 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         // The reply names the assistant exactly where no avatar does.
         XCTAssertEqual(named.label, avatar.exists ? "" : "Molty")
+    }
+
+    private func assertProtectedQuestionKeepsFocus() {
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            additionalArguments: [
+                "--openclaw-empty-chat-fixture",
+                "--openclaw-protected-question-fixture",
+            ])
+        guard let app = self.app else {
+            XCTFail("Protected-question fixture app is unavailable")
+            return
+        }
+
+        let protectedInput = app.secureTextFields["Secret value"]
+        XCTAssertTrue(protectedInput.waitForExistence(timeout: 8))
+        self.waitForHittable(true, of: protectedInput)
+        let submit = app.buttons["Submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 3))
+        XCTAssertFalse(submit.isEnabled)
+
+        protectedInput.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+
+        // Repositioning within an already-focused protected field must not let the
+        // message-list background gesture resign its first responder.
+        protectedInput.tap()
+        XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
+        self.attachScreenshot(named: "protected-question-focused")
+
+        protectedInput.typeText("synthetic-focus-probe")
+        XCTAssertTrue(keyboard.exists)
+        self.waitForEnabled(submit)
+        self.attachScreenshot(named: "protected-question-typed")
+
+        let passiveText = app.staticTexts["Verifies protected entry focus."]
+        self.waitForHittable(true, of: passiveText)
+        XCTAssertTrue(keyboard.exists)
+        passiveText.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
     func testReleaseAgentScreenshot() {
@@ -568,6 +656,10 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(disclosure.exists)
     }
 
+    func testSystemApprovalLight() async throws {
+        try await self.exerciseSystemApproval(appearance: "light")
+    }
+
     func testLiveGatewayApprovalNotificationsFromSettings() async throws {
         try await self.verifyApprovalNotificationsNavigation()
     }
@@ -649,7 +741,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
         let destinations = [
             "chat", "overview", "activity", "agents", "workboard", "skillWorkshop",
-            "instances", "sessions", "files", "dreaming", "usage", "cron", "terminal",
+            "instances", "sessions", "files", "usage", "cron", "terminal",
             "docs",
         ]
         var testedDestinations: [String] = []
@@ -678,6 +770,35 @@ final class OpenClawSnapshotUITests: XCTestCase {
             testedDestinations.append(destination)
         }
         XCTAssertEqual(testedDestinations, destinations)
+    }
+
+    func testUsageContentSwipeOpensSidebarWithoutTakingVerticalScroll() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "usage", name: "sidebar-usage"),
+            additionalArguments: ["--openclaw-usage-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let headline = app.descendants(matching: .any)["Usage.Headline"].firstMatch
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        let tabs = app.segmentedControls["Usage.Tab"]
+        let usage = tabs.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let limits = tabs.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        usage.press(forDuration: 0.1, thenDragTo: limits, withVelocity: .slow, thenHoldForDuration: 0.1)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Show"])
+        tabs.buttons["Usage"].tap()
+        XCTAssertTrue(headline.waitForExistence(timeout: 5))
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        let up = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.22))
+        start.press(forDuration: 0.1, thenDragTo: up, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertFalse(headline.isHittable)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Show"])
+
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Hide"])
+        try self.closeSidebarWithSlowDrag()
+        try self.openSidebarWithSlowEdgeDrag()
     }
 
     func testSidebarEdgeDragPreservesPushedScreenBackGesture() throws {
@@ -846,6 +967,25 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.keyboards.firstMatch.waitForNonExistence(timeout: 3) == true)
     }
 
+    func testClearingADraftRestoresTalkInTheSameSlot() throws {
+        self.launchApp(for: Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        let talk = app.buttons["chat-realtime-control"]
+        let send = app.buttons["chat-send-message"]
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        input.typeText("x")
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        XCTAssertFalse(talk.exists)
+        let primaryX = send.frame.midX
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        XCTAssertFalse(send.exists)
+        XCTAssertEqual(talk.frame.midX, primaryX, accuracy: 1)
+    }
+
     func testChatComposerBlankDraftAreaFocusesInput() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "blank-draft-focus"))
@@ -949,8 +1089,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         XCTAssertFalse(send.isEnabled)
         XCTAssertTrue(app.staticTexts[
-            "Sign-in failed for this model.",
+            "Sign-in failed for this model",
         ].waitForExistence(timeout: 3))
+        // The status strip says it once, with its own Sign in; no banner over the transcript.
+        XCTAssertTrue(app.buttons["Sign in again"].exists)
+        XCTAssertFalse(app.staticTexts["Something went wrong"].exists)
         // No row under the composer: the model chip is the recovery.
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         self.attachScreenshot(named: "chat-composer-model-auth-failed")
@@ -1023,7 +1166,12 @@ extension OpenClawSnapshotUITests {
         effort.tap()
         self.attachScreenshot(named: "chat-effort-tap-active-response")
         // A reply in progress does not lock the levels; a change applies from the next message.
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar"].waitForExistence(timeout: 3))
+        let bar = app.descendants(matching: .any)["chat-effort-bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        let composer = app.otherElements["chat-composer-surface"].frame
+        XCTAssertEqual(bar.frame.minX, composer.minX, accuracy: 1)
+        XCTAssertEqual(bar.frame.maxX, composer.maxX, accuracy: 1)
+        XCTAssertEqual(bar.frame.maxY, composer.minY - 8, accuracy: 1)
         XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].isEnabled)
         XCTAssertFalse(app.descendants(matching: .any)["chat-effort-bar-locked"].exists)
         self.attachScreenshot(named: "chat-effort-bar-active-response")
@@ -1106,7 +1254,7 @@ extension OpenClawSnapshotUITests {
         }
     }
 
-    func testChatActionsAndNewSessionOptionsHaveSeparateEntryPoints() throws {
+    func testChatActionsAndSlashNewOpenSeparateDestinations() throws {
         self.launchApp(for: Self.chatScreenshotTarget)
         let app = try XCTUnwrap(self.app)
         let actions = app.buttons["Chat actions"]
@@ -1129,21 +1277,14 @@ extension OpenClawSnapshotUITests {
         app.buttons["Rename…"].tap()
         app.alerts.buttons["Cancel"].tap()
 
-        // The keyboard is still up. Open the drawer with its native edge gesture.
-        try self.openSidebarWithSlowEdgeDrag()
-        try self.startNewChatFromSidebar()
-        let draft = self.chatMessageInput(in: app)
-        draft.tap()
-        draft.typeText("/new")
-        let options = app.buttons["chat-new-session-options"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
-        options.tap()
-        XCTAssertTrue(app.staticTexts["New Thread"].waitForExistence(timeout: 5))
-        let create = app.buttons["Create Thread"]
-        XCTAssertTrue(create.waitForExistence(timeout: 5))
-        self.waitForEnabled(create)
-        create.tap()
-        XCTAssertTrue(app.staticTexts["New Thread"].waitForNonExistence(timeout: 5))
+        // The keyboard is still up.
+        let identity = app.buttons["chat-agent-identity"]
+        XCTAssertTrue(identity.exists)
+        input.typeText("/new")
+        app.buttons["chat-send-message"].tap()
+        XCTAssertTrue(identity.waitForNonExistence(timeout: 5), "The saved chat header leaves for the new chat page")
+        XCTAssertEqual(self.chatMessageInput(in: app).value as? String ?? "", "")
+        XCTAssertFalse(app.staticTexts["New Thread"].exists)
     }
 
     func testLocalDeviceSettingsWorkWithoutDashboard() throws {

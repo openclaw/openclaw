@@ -14,11 +14,6 @@ import type {
 import { runPluginCleanup } from "./plugin-instance-scope.js";
 import type { MemoryPluginRuntime, MemoryProviderRuntime } from "./registry-contribution-types.js";
 
-/**
- * Presents a file-shaped memory runtime as a backend provider runtime. Opening goes through
- * the same legacy adapter the host uses when such a plugin owns the memory slot, so hit
- * authorization, references, and read limits are identical in both roles.
- */
 export function createLegacyBackendProviderRuntime(
   pluginId: string,
   runtime: MemoryPluginRuntime,
@@ -42,8 +37,6 @@ function legacyCoverageWarning(status: MemoryProviderStatus): string | undefined
   }
   const providerState = status.custom?.providerState;
   if (providerState && typeof providerState === "object" && "mode" in providerState) {
-    // Pending describes this manager's initialization, not stored vector coverage.
-    // Empty and complete indexes remain usable before embeddings initialize.
     const indexState = status.vector?.index?.state;
     if (
       providerState.mode === "pending" &&
@@ -65,7 +58,6 @@ function legacyCoverageWarning(status: MemoryProviderStatus): string | undefined
   if (status.dirty) {
     return "Memory indexing is pending. Search results may be incomplete.";
   }
-  // A deliberately keyword-only provider does not promise semantic coverage.
   if (
     status.provider !== "none" &&
     status.vector?.enabled &&
@@ -76,7 +68,6 @@ function legacyCoverageWarning(status: MemoryProviderStatus): string | undefined
   return undefined;
 }
 
-// Health reaches every operator.read caller; host filesystem layout stays with local status tools.
 function redactLegacyHealthDetails(status: MemoryProviderStatus) {
   const { workspaceDir: _workspaceDir, dbPath: _dbPath, extraPaths: _extraPaths, ...rest } = status;
   if (!rest.vector) {
@@ -86,7 +77,6 @@ function redactLegacyHealthDetails(status: MemoryProviderStatus) {
   return { ...rest, vector };
 }
 
-/** Translate the legacy contract without mutating managers or changing their receiver. */
 export async function adaptLegacyMemoryProvider(
   runtime: MemoryPluginRuntime,
   providerId: string,
@@ -114,9 +104,6 @@ export async function adaptLegacyMemoryProvider(
           cfg: params.cfg,
           agentId: params.agentId,
           requesterSessionKey: session?.sessionKey,
-          // Host and operator callers act for the opened agent without a session, as
-          // `memory.search` v1 and Memory Wiki did; session callers keep requester visibility
-          // plus any recall pass their host granted.
           sandboxed: session?.sandboxed ?? false,
           trustedAgentScope: !session,
           conversationRecall: session?.conversationRecall,
@@ -146,7 +133,6 @@ export async function adaptLegacyMemoryProvider(
         },
       ],
       automaticRecall: {
-        // A project annotation without a usable key never matches an active project.
         eligible:
           hit.source === "memory" &&
           isAutomaticMemoryEntryEligible(hit) &&
@@ -163,13 +149,11 @@ export async function adaptLegacyMemoryProvider(
       return { status, warning: legacyCoverageWarning(status) };
     } catch {
       assertCurrent();
-      // Diagnostics must not discard an otherwise successful, authorized search.
       return {
         warning: "Memory index coverage could not be verified. Search results may be incomplete.",
       };
     }
   };
-  // Automatic recall consumers keep their legacy manager paths, so the adapter enumerates no candidates.
   const provider: MemoryProviderHandle = {
     capabilities: {
       sources: ["memory", "sessions"],
@@ -200,8 +184,6 @@ export async function adaptLegacyMemoryProvider(
       };
     },
     async get(request) {
-      // readFile is the legacy provider's read authorization boundary, including
-      // virtual paths. Search visibility cannot grant a read or replace that policy.
       if (typeof manager.readFile !== "function") {
         throw new Error("memory runtime manager must implement readFile");
       }

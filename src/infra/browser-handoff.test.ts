@@ -1,6 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openUrlPrivately } from "./browser-handoff.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
@@ -24,7 +25,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Remove only handoffs this test passed to the opener.
   const created = openLocalFileMock.mock.calls.map(([filePath]) => path.dirname(filePath));
   await Promise.all(
     created.map((dir) => fs.rm(dir, { recursive: true, force: true }).catch(() => {})),
@@ -55,6 +55,15 @@ it.each([undefined, { browserCommand: ["fixture-browser"] }])(
     expect(content).toContain(`url=${normalized.replaceAll("&", "&amp;")}`);
     expect(content).toContain(`location.replace(${JSON.stringify(normalized)})`);
     expect(content).not.toContain('a"b<c>');
+    const document = JSDOM.fragment(content);
+    expect(document.querySelector("h1")?.textContent).toBe("Opening OpenClaw");
+    expect(document.querySelector('header [role="img"]')?.getAttribute("aria-label")).toBe(
+      "OpenClaw",
+    );
+    expect(document.querySelector('h1 [aria-hidden="true"] svg')).not.toBeNull();
+    expect(document.querySelector("main a")?.getAttribute("href")).toBe(normalized);
+    expect(document.querySelector("main a")?.textContent).toBe("continue to OpenClaw");
+    expect(document.querySelectorAll("[src], link")).toHaveLength(0);
   },
 );
 
@@ -73,7 +82,6 @@ it.runIf(process.platform !== "win32")(
         const close = () => fsSync.closeSync(fd);
         return { fd, close, [Symbol.dispose]: close };
       });
-    // Keep the simulated Windows ACL case on the native host’s actual temp root.
     const root = resolvePreferredOpenClawTmpDir();
     using tmp = vi.spyOn(tmpRoot, "resolvePreferredOpenClawTmpDir");
     tmp.mockReturnValue(root);

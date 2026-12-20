@@ -97,9 +97,7 @@ function signalProcessTree(child: KnipChildProcess, signal: KnipSignal) {
     } else {
       process.kill(-child.pid, signal);
     }
-  } catch {
-    // The child may have exited between the timeout and signal delivery.
-  }
+  } catch {}
 }
 
 function processTreeAlive(child: KnipChildProcess) {
@@ -216,7 +214,6 @@ export async function runKnip(knipArgs: string[], params: KnipRunParams = {}) {
       clearInterval(heartbeatTimer);
       clearTimeout(killTimer);
       cleanupParentSignalHandlers();
-      // A clipped final code point is not malformed child output; leave it out at the byte cap.
       if (!bufferExceeded) {
         const stdoutEnd = stdoutDecoder.end();
         const stderrEnd = stderrDecoder.end();

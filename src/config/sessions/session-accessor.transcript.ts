@@ -31,7 +31,6 @@ export { readTranscriptMutationAtSync } from "./session-accessor.sqlite-transcri
 export {
   inspectTranscriptEventsSync,
   loadLatestAssistantText as readLatestTranscriptAssistantText,
-  loadTranscriptEventRowsAfterSeqSync,
   loadTranscriptEventsSync,
   loadTranscriptHeaderSync,
   readTranscriptStatsSync,
@@ -59,11 +58,6 @@ export { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcrip
 
 export { emitSessionTranscriptUpdate as emitTranscriptUpdate } from "../../sessions/transcript-events.js";
 
-/**
- * Trims a transcript for manual sessions.compact and clears stale token metadata.
- * This is one storage-sized mutation: future stores can trim transcript rows and
- * update entry metadata inside the same backend transaction.
- */
 export async function preflightSessionTranscriptForManualCompact(
   scope: SessionTranscriptRuntimeScope,
   params: { maxLines: number; sessionFile?: string },

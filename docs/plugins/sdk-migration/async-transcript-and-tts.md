@@ -22,26 +22,20 @@ const sessionKey = await resolveTranscriptSessionKeyBySessionIdAsync({
 });
 ```
 
-It returns `Promise<string | undefined>` and accepts the same `agentId`, `env`,
-`sessionId`, and `storePath` fields as the synchronous helper. Pass `storePath`
-when the transcript belongs to a configured or shared store. An absent database
-or unknown identity returns `undefined` without creating a database.
-
-The lookup includes retained historical transcript windows after the current
-session has reset to a new identity. `getSessionEntryByIdAsync` reads current
-session entries and is not a substitute for this historical lookup. The helper
-resolves ownership; callers still enforce their existing authorization before
-disclosing transcript contents.
-
-The synchronous `resolveTranscriptSessionKeyBySessionId` remains available as a
-deprecated adapter. Calls emit a bounded warning directing authors to the
-awaited replacement.
+| Field or behavior | Detail                                                                                                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Returns           | `Promise<string \| undefined>`                                                                                                                                            |
+| Parameters        | `agentId`, `env`, `sessionId`, `storePath` (same as the synchronous helper). Pass `storePath` for a configured or shared store.                                           |
+| Missing data      | An absent database or unknown identity returns `undefined` without creating a database.                                                                                   |
+| History           | Includes retained historical transcript windows after the session reset to a new identity. `getSessionEntryByIdAsync` reads only current entries and is not a substitute. |
+| Authorization     | The helper resolves ownership only. Enforce your own authorization before you disclose transcript contents.                                                               |
+| Deprecated        | Synchronous `resolveTranscriptSessionKeyBySessionId`. It warns and points to the awaited replacement.                                                                     |
 
 ## TTS prompts
 
 For one prompt, await the public `api.runtime.tts.buildSystemPromptHintAsync`
-method. Older hosts may lack this additive capability; report an upgrade
-requirement rather than falling back to a synchronous database read:
+method. Older hosts can lack it; report an upgrade requirement instead of falling
+back to a synchronous database read:
 
 ```ts
 const prepareHint = api.runtime.tts.buildSystemPromptHintAsync;
@@ -54,9 +48,8 @@ const hint = await prepareHint(config, agentId, {
 });
 ```
 
-The result remains `string | undefined`: disabled TTS produces no hint. The
-helper prepares the machine-owned preference path through the state owner and
-preserves explicit configuration and `OPENCLAW_TTS_PREFS` precedence.
+The result is `string | undefined`; disabled TTS produces no hint. Explicit
+configuration and `OPENCLAW_TTS_PREFS` keep their precedence.
 
 The `openclaw/plugin-sdk/tts-runtime` subpath is private to bundled plugins.
 Bundled code that needs several TTS helpers in one turn can prepare once and
@@ -79,20 +72,19 @@ const hint = buildTtsSystemPromptHint(config, agentId, {
 });
 ```
 
-`PreparedTtsPreferences` is a private readonly type. Treat the returned value as a
-turn-scoped preparation and obtain a new one for the next turn. It retains the
-selected machine path, while preference-file contents are read when each helper
-runs. A committed in-process path change is visible to the next preparation.
+`PreparedTtsPreferences` is a private readonly type. It is valid for one turn;
+prepare a new one for the next turn. It keeps the selected machine path, and
+each helper reads preference-file contents when it runs.
 
 The unprepared synchronous overloads of `resolveTtsPrefsPath` and
-`buildTtsSystemPromptHint` retain their existing return values and behavior but
-are deprecated. Use their awaited replacements, or supply the preparation above,
-to avoid synchronous state-database reads and deprecation warnings.
+`buildTtsSystemPromptHint` keep their return values and behavior but are
+deprecated. Use the awaited replacements, or pass the preparation above, to avoid
+synchronous state-database reads and deprecation warnings.
 
 ## Removal timing
 
-These deprecated adapters remain supported through **2026-12-31**, the final
+These deprecated adapters are supported through **2026-12-31**, the final
 compatibility day. Removal ships in the **first January 2027 stable release**,
-without a Plugin SDK major version. The prepared SQL-free TTS overloads remain
+without a Plugin SDK major version. The prepared SQL-free TTS overloads stay
 supported. See the [complete SQLite migration guide](/plugins/sdk-migration/sqlite-async)
 and [removal timeline](/plugins/sdk-migration/removal-timeline).

@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -92,7 +92,6 @@ it.runIf(process.platform !== "win32")(
     const replacementPath = path.join(directory, "replacement.sqlite");
     const alias = path.join(directory, "alias.sqlite");
     await replaceSessionEntry(scope(originalPath), { sessionId, updatedAt: 1 });
-    // Close/checkpoint before copying so both files start with the same durable row and revision.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     fs.copyFileSync(originalPath, replacementPath);
@@ -141,15 +140,11 @@ it("fences new historical-generation work through the Worker commit", async () =
   await seed(historicalSessionId, 1, "historical admission transcript");
   await seed(sessionId, 2);
 
-  const materializationStarted = createDeferred();
-  const materializationGate = createDeferred();
-  archiveMaterializationHook.beforeMaterialize = async () => {
-    materializationStarted.resolve();
-    await materializationGate.promise;
-  };
+  const materializationStartedGate = createEnteredGate();
+  archiveMaterializationHook.beforeMaterialize = materializationStartedGate.wait;
 
   const deletion = remove({ archiveTranscript: true });
-  await materializationStarted.promise;
+  await materializationStartedGate.entered;
   const assertHistoricalGenerationExists = async () => {
     const events = await loadTranscriptEvents(transcript(historicalSessionId));
     if (events.length === 0) {
@@ -174,7 +169,7 @@ it("fences new historical-generation work through the Worker commit", async () =
 
   await setImmediate();
   expect(admissionSettled).toBe(false);
-  materializationGate.resolve();
+  materializationStartedGate.release();
 
   await expect(deletion).resolves.toMatchObject({ deleted: true });
   await expect(admissionOutcome).resolves.toBe("historical generation no longer exists");

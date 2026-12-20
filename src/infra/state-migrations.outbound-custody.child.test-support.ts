@@ -102,7 +102,6 @@ async function runMode(stateDir: string, mode: Mode) {
   if (nativeState.native?.isOpen) {
     nativeState.native.exec("INSERT INTO effects VALUES ('after failed cleanup')");
   }
-  // A fresh process-owner acquisition cannot borrow retained maintenance authority.
   const competitor = tryAcquireGatewayStateOwner(databasePath);
   const blocked = competitor === null;
   competitor?.release();
@@ -138,6 +137,5 @@ for (const mode of selectedModes) {
   reports.push(await runMode(all ? path.join(stateRoot, mode) : stateRoot, mode));
 }
 process.stdout.write(JSON.stringify(all ? reports : reports[0]) + "\n", () => {
-  // A retained inspection has no retryable release handle; ending its owner releases OS custody.
   process.exit(0);
 });

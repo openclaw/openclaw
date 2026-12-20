@@ -37,7 +37,6 @@ function runPublished(root: string, script: string, env: NodeJS.ProcessEnv) {
   const source = readFileSync(PUBLISHED_RUNNER_PATH, "utf8");
   const setup = source.slice(0, source.indexOf("phase storage-preflight"));
   const file = path.join(root, "published-runner.sh");
-  // The Darwin Bash guard replays the complete fixture through /bin/bash.
   writeFileSync(file, `${setup}\ntrap - EXIT ERR INT TERM\n${script}`);
   return spawnSync("bash", [file], {
     encoding: "utf8",

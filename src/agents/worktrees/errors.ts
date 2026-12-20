@@ -6,7 +6,6 @@ import type { PreservedSessionWorktree } from "../../../packages/gateway-protoco
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { WorktreeRegistryPredicate } from "./types.js";
 
-/** Worker and child-process uncertainty both retain artifacts until native settlement. */
 export function hasWorktreeUnknownOutcome(error: unknown): boolean {
   return (
     hasCommandProcessCleanupError(error) ||
@@ -31,7 +30,6 @@ export type WorktreePreservationReason =
   | "repository-corrupt"
   | "permission-denied";
 
-/** The code survives the existing Git worker error transport. */
 export class WorktreePreservationError extends Error {
   constructor(
     readonly code: WorktreePreservationReason,
@@ -65,7 +63,6 @@ export class WorktreeRemovalLockError extends Error {
 
 export class SessionWorktreeSourceChangedError extends Error {}
 
-/** The id names no managed worktree record that the requested operation can act on. */
 export class WorktreeRecordNotFoundError extends Error {}
 
 export class WorktreeRestoreError extends Error {
@@ -87,9 +84,29 @@ export class SessionWorktreeLifecycleError extends Error {
   }
 }
 
+export type WorktreeCapacityRefusal =
+  | "capacity-active-runs"
+  | "capacity-cleanup"
+  | "capacity-pending";
+
+export class WorktreeSlotLimitError extends Error {
+  constructor(
+    message: string,
+    readonly reason: WorktreeCapacityRefusal,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 export class WorktreePendingContentionError extends Error {
-  constructor(readonly worktreeId: string) {
-    super("Managed worktree creation is pending; waiting for its checkout owner");
+  constructor(
+    readonly worktreeId: string,
+    readonly capacityLimit?: () => number,
+  ) {
+    super(
+      "The previous checkout is still reserved. Wait and try again. If it stays reserved, ask an operator to check whether setup is still running.",
+    );
     this.name = "WorktreePendingContentionError";
   }
 }

@@ -18,6 +18,7 @@ import { runClientCredentialOperationAsync } from "./client-credential-async.js"
 import { requestClientCredentialsFromApp } from "./client-credential-ipc.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
+  ClientCredentialBusyError,
   runClientCredentialOperation,
   type ClientCredentialOperation,
 } from "./client-credential-store.js";
@@ -26,7 +27,7 @@ import {
   storedDeviceIdentityToRow,
 } from "./device-identity-material.js";
 import type { ExecApprovalsSnapshot } from "./exec-approvals-core.js";
-import { attachExecApprovalsSocket } from "./exec-approvals-socket.js";
+import { attachExecApprovalsSocket, ensureExecApprovalsSocket } from "./exec-approvals-socket.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import * as workerCpu from "./worker-cpu.js";
@@ -167,7 +168,6 @@ it("reads the committed CLI identity and token while another connection holds th
   });
 });
 
-// The fixture needs a native SIGKILL to leave a hot journal.
 it.skipIf(process.platform === "win32")(
   "recovers a hot rollback journal before returning the committed CLI token",
   async () => {
@@ -235,6 +235,37 @@ it("waits for a short-lived offline owner when no app endpoint exists", async ()
     clearTimeout(timer);
     await (released ?? releaseStore(child));
   }
+});
+
+it("classifies startup preparation contention as a typed busy error", async () => {
+  const { env } = fixture();
+  const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+  await runClientCredentialOperationAsync(env, { kind: "identity.create", identity });
+  const child = await holdStore(env);
+  try {
+    const preparation = prepareStartupClientCredentials({ env });
+    await expect(preparation).rejects.toBeInstanceOf(ClientCredentialBusyError);
+    await expect(preparation).rejects.toMatchObject({
+      name: "ClientCredentialBusyError",
+      message: "Client credentials are busy; retry after the current owner finishes.",
+    });
+  } finally {
+    await releaseStore(child);
+  }
+}, 15_000);
+
+it("stores the default approval socket under an environment-only profile root", async () => {
+  const home = dirs.make("cc-profile-");
+  const root = path.join(home, ".openclaw-work");
+  fs.mkdirSync(root, { mode: 0o700 });
+  const env = { HOME: home, USERPROFILE: home, OPENCLAW_PROFILE: "work" };
+
+  await ensureExecApprovalsSocket(env);
+
+  expect(runClientCredentialOperation(env, { kind: "socket.read" })).toMatchObject({
+    kind: "socket",
+    socket: { socket_path: path.join(root, "exec-approvals.sock") },
+  });
 });
 
 mac("routes approval socket ensure through the captured named-profile app", async () => {
@@ -333,7 +364,6 @@ mac(
 
 mac.each([
   { code: "credential_root_unowned", message: "synthetic refusal", fallback: true },
-  // Released apps without the credential route refuse it before dispatch.
   { code: "invalid_request", message: "Unknown control operation.", fallback: true },
   { code: "invalid_request", message: "synthetic refusal", fallback: false },
 ])(

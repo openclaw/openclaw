@@ -39,7 +39,6 @@ function modelKey(model: Pick<Model, "id" | "provider">): string {
   return `${model.provider}/${model.id}`;
 }
 
-/** Resolves live probe env toggles, defaulting to enabled when unset. */
 export function isLiveModelProbeEnabled(
   env: Record<string, string | undefined>,
   key: string,
@@ -105,7 +104,6 @@ function formatImageProbeText(text: string): string {
   return normalized ? `<non-matching response: ${normalized.length} chars>` : "<empty>";
 }
 
-/** Retries one ambiguous image reply without weakening the strict OK matcher. */
 export async function runLiveModelImageProbeWithRetry(params: {
   run: (attempt: 1 | 2) => Promise<string>;
   onRetry: (firstText: string) => void;

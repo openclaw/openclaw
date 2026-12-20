@@ -6,6 +6,7 @@ import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, saveSettings } from "../../app/settings.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   attachChatRealtimePageActions,
@@ -79,6 +80,7 @@ function preview(nextDeviceId: string, label: string) {
   return stream;
 }
 
+let stopSpy: MockInstance<RealtimeTalkSession["stop"]>;
 let startSpy: MockInstance<RealtimeTalkSession["start"]>;
 let prepareSpy: MockInstance<GatewaySpeechPlayback["prepare"]>;
 
@@ -88,7 +90,7 @@ beforeEach(() => {
     .spyOn(GatewaySpeechPlayback.prototype, "prepare")
     .mockImplementation(() => document.createElement("audio"));
   startSpy = vi.spyOn(RealtimeTalkSession.prototype, "start").mockResolvedValue(undefined);
-  vi.spyOn(RealtimeTalkSession.prototype, "stop").mockResolvedValue(undefined);
+  stopSpy = vi.spyOn(RealtimeTalkSession.prototype, "stop").mockResolvedValue(undefined);
   vi.spyOn(RealtimeTalkSession.prototype, "switchCamera").mockResolvedValue(undefined);
   const realtimeState = {
     client: {
@@ -166,17 +168,15 @@ it.each([false, true])(
       realtimeTalkCameraDevices: [{ deviceId: "old-camera", label: "Old camera" }],
     });
     for (const listener of listeners) {
-      listener({
-        type: "event",
-        event: "talk.voice.change",
-        payload: {
+      listener(
+        gatewayEventFrame("talk.voice.change", {
           sessionKey: "main",
           voiceSessionId: "voice-1",
           voice: "spruce",
           changeId: "change-1",
           phase: "requested",
-        },
-      });
+        }),
+      );
     }
     await vi.waitFor(() => expect(creates).toBe(2));
     expect(state.sessionKey).toBe("main");
@@ -236,6 +236,22 @@ it.each([false, true])("launches with persisted devices (blocked storage: %s)", 
   expect(startSpy).toHaveBeenCalledOnce();
 });
 
+it.each([true, false])(
+  "keeps abort separate from the end chime (user stop: %s)",
+  async (userStopped) => {
+    await start();
+    if (userStopped) {
+      await state.toggleRealtimeTalk();
+    } else {
+      stopChatRealtimeTalk(state, { disposition: "abort" });
+    }
+    expect(stopSpy).toHaveBeenCalledExactlyOnceWith(
+      { disposition: userStopped ? "detach" : "abort" },
+      userStopped,
+    );
+  },
+);
+
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });
   startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());
@@ -274,7 +290,6 @@ it.each(["dismiss", "route", "disconnect", "reconnect", "replacement"] as const)
     }
     const calls = startSpy.mock.calls.length;
     await retry();
-    // A rejected stale activation stays consumed even if the context returns.
     state.connected = true;
     state.sessionKey = "main";
     await retry();

@@ -1,15 +1,3 @@
-/**
- * Capture actual transcript-owner SQL, never copied query text, on two 20k-event sessions.
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-plan-stats.ts --mode plans
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-plan-stats.ts
- *   --mode timing --request recent --iterations 2000 [--baseline-dir <saved-source-root>]
- * Repeat with --mode allocation separately; counterbalance base/candidate timing passes.
- * Requests: recent, visible-tail, previous-indexed, historical, replay.
- * Fixture setup/warmup are excluded. Accept identical results and eliminated payload
- * scans/sorts with lower CPU/read; sampled allocation and traced GC are context only.
- * --mode plans covers no statistics, full ANALYZE, and partial production-shaped stat1.
- * Output is JSON; fixture files stay under .local and are deleted on completion.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
@@ -219,7 +207,6 @@ try {
         }
       }
     }
-    // Warm owner facts can skip later SQL; explain the entire captured union in every state.
     const reports = [];
     for (const statistics of statisticsStates) {
       applyTranscriptPlanStatistics(db, statistics);

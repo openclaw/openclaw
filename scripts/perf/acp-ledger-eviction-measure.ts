@@ -1,4 +1,3 @@
-/** Synthetic ACP stdio -> Gateway flow; observe both processes and their workers. */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";

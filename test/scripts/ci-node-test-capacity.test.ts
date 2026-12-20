@@ -110,7 +110,7 @@ it.each([
     targets: [target],
   })),
   ...qualifiedIsolatedSelections.flatMap(({ family, target }) =>
-    ["hybrid", "pinned"].map((mode) => ({ family, mode, targets: [target] })),
+    ["hybrid", "pinned", "inherited"].map((mode) => ({ family, mode, targets: [target] })),
   ),
 ])(
   "uses 16-class capacity for qualified $family selections ($mode)",
@@ -119,11 +119,17 @@ it.each([
     if (mode === "pinned") {
       delete job.groups[0]!.fallbackMaxWorkers;
       job.groups[0]!.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
+    } else if (mode === "inherited") {
+      delete job.groups[0]!.fallbackMaxWorkers;
+      job.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
     }
     const before = structuredClone(job);
-    expect(resolveSelectedNodeTestRunner(job, mode === "pinned" ? "hybrid" : mode)).toBe(
-      "blacksmith-16vcpu-ubuntu-2404",
-    );
+    expect(
+      resolveSelectedNodeTestRunner(
+        job,
+        mode === "pinned" || mode === "inherited" ? "hybrid" : mode,
+      ),
+    ).toBe("blacksmith-16vcpu-ubuntu-2404");
     expect(job).toEqual(before);
   },
 );
@@ -135,6 +141,11 @@ it.each<[string, Partial<CompactNodeTestShard>, Partial<Group>]>([
   ["dist preparation", {}, { requiresDist: true }],
   ["memory floor", {}, { minTotalMemoryBytes: 28 * 1024 ** 3 }],
   ["explicit large anchor", {}, { runner: "blacksmith-32vcpu-ubuntu-2404" }],
+  [
+    "explicit wide group pin despite a narrow job cap",
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "2" } },
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } },
+  ],
   ["wider worker allowance", {}, { includePatterns: ["first", "second", "third"] }],
   ["whole-config inventory", {}, { includePatterns: undefined }],
   [
