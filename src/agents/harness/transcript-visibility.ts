@@ -8,7 +8,6 @@ import {
 } from "../../sessions/input-provenance.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
-  extractAssistantTranscriptSourceText,
   parseAssistantTextSignature,
   type AssistantPhase,
 } from "../../shared/chat-message-content.js";
@@ -32,14 +31,11 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
     ) &&
     !Array.isArray(Reflect.get(message, ASSISTANT_DISPLAY_CONTENT_FIELD))
   ) {
-    message = Object.assign({}, message, {
-      phase: phase.phase,
-      openclawStreamFallback: {
-        source: "segment",
-        itemId: phase.itemId,
-        replacementText: extractAssistantTranscriptSourceText(message) ?? "",
-      },
-    });
+    message = Object.assign(
+      { openclawStreamFallback: { source: "segment", itemId: phase.itemId } },
+      message,
+      { phase: phase.phase },
+    );
   }
   const inputProvenance =
     params.message.role === "user"
