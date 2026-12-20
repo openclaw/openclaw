@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveSnakeCaseParamKey } from "../../param-key.js";
 import {
   CHANNEL_THREAD_COMMANDS,
   type ChannelMessageActionName,
@@ -14,6 +13,7 @@ export type CliThreadAction = (typeof CHANNEL_THREAD_COMMANDS)[ThreadOperation];
 // SAFETY: the frozen command map has exactly the own string keys in ThreadOperation.
 const operationNames = Object.keys(CHANNEL_THREAD_COMMANDS) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
+const messageIdKeys = ["messageId", "message_id"] as const;
 
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);
@@ -86,7 +86,7 @@ export function resolveCliThreadAction(
       }
       // A translated quote can be a resource. Only an explicit root from
       // resolveTarget owns both message ID spellings and the preview anchor.
-      for (const key of ["messageId", "message_id"]) {
+      for (const key of messageIdKeys) {
         if (messageId || !aliases?.aliases.includes(key)) {
           delete options[key];
         }
@@ -110,15 +110,15 @@ export function resolveCliThreadAction(
     args.dryRun === true &&
     plugin?.actions?.resolveCliActionRequest
   ) {
-    // A native hook can select a root without a typed operation. A declared
-    // alias already has a role and may name the quoted message instead.
-    const field = resolveSnakeCaseParamKey(request.args, "messageId");
+    // Aliases are spelling-specific. A hook can use one ID for the quote
+    // and the other for the root. Prefer camel case only among unclaimed keys.
     const aliases = plugin.actions.messageActionTargetAliases?.[request.action];
-    if (field && !aliases?.aliases.includes(field)) {
-      const root = normalizeOptionalString(request.args[field]);
-      if (root) {
-        return { ...request, args: { ...request.args, cliThreadRootMessageId: root } };
-      }
+    const field = messageIdKeys.find(
+      (key) => Object.hasOwn(request.args, key) && !aliases?.aliases.includes(key),
+    );
+    const root = field && normalizeOptionalString(request.args[field]);
+    if (root) {
+      return { ...request, args: { ...request.args, cliThreadRootMessageId: root } };
     }
   }
   return action === "thread-create" && operations?.create

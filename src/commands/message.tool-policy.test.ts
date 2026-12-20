@@ -133,25 +133,27 @@ it.each([
 );
 
 it.each(["messageId", "message_id"] as const)(
-  "previews a hook-selected %s root unless the plugin declares a resource",
+  "previews a hook-selected %s root unless that field is a resource",
   async (field) => {
     pinConfig({ profile: "full" });
     const dispatch = registerPreviewChannel();
-    for (const resource of [true, false]) {
+    const other = field === "messageId" ? "message_id" : "messageId";
+    for (const resource of [field, undefined, other]) {
+      const ids = { [field]: "007", ...(resource === other ? { [other]: "005" } : {}) };
       const plugin = {
         actions: {
           describeMessageTool: () => ({ actions: [] }),
           messageActionTargetAliases: resource
-            ? { "thread-reply": { aliases: [field] } }
+            ? { "thread-reply": { aliases: [resource] } }
             : undefined,
           resolveCliActionRequest: () => ({
             action: "thread-reply" as const,
-            args: { target: opts.target, [field]: "007" },
+            args: { target: opts.target, ...ids },
           }),
         },
       };
       const live = resolveCliThreadAction(plugin, "thread-reply", { ...opts, dryRun: false });
-      expect(live.args).toStrictEqual({ target: opts.target, [field]: "007" });
+      expect(live.args).toStrictEqual({ target: opts.target, ...ids });
       const { action, args } = resolveCliThreadAction(plugin, "thread-reply", opts);
       const output = createThrowingTestRuntime();
       await messageCommand(
@@ -162,7 +164,7 @@ it.each(["messageId", "message_id"] as const)(
       const report = JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
       expect(report.threadPreview).toStrictEqual({
         target: opts.target,
-        ...(resource ? {} : { rootMessageId: "007" }),
+        ...(resource === field ? {} : { rootMessageId: "007" }),
       });
     }
     expect(dispatch).not.toHaveBeenCalled();
