@@ -46,6 +46,7 @@ import { maybeRepairContextEngineHostCompatibility } from "./shared/context-engi
 import { maybeRepairContextEnginePluginIdSelector } from "./shared/context-engine-plugin-id-selector.js";
 import { scanEmptyAllowlistPolicyWarnings } from "./shared/empty-allowlist-scan.js";
 import { maybeRepairExecSafeBinProfiles } from "./shared/exec-safe-bins.js";
+import { repairGoogleAdaptiveConfig } from "./shared/google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./shared/implicit-openai-primary.js";
 import {
   assertInstalledPluginIdRecoveryCurrent,
@@ -392,6 +393,8 @@ export async function runDoctorRepairSequence(params: {
     );
     const primaryRepair = await preserveImplicitOpenAIPrimary(state.candidate, { env });
     applyMutation(primaryRepair);
+    const googleAdaptiveRepair = await repairGoogleAdaptiveConfig(state.candidate, { env });
+    applyMutation(googleAdaptiveRepair);
     const modelRepair = runWithCurrentPluginMetadata(() =>
       repairStaleAgentModelRefs(state.candidate, {
         modelReplacements: params.modelReplacements,
@@ -490,6 +493,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
   const steps = [
     (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
     (cfg: OpenClawConfig) => preserveImplicitOpenAIPrimary(cfg, { env: params.env }),
+    (cfg: OpenClawConfig) => repairGoogleAdaptiveConfig(cfg, { env: params.env }),
     (cfg: OpenClawConfig) =>
       params.runWithCurrentPluginMetadata(() =>
         repairStaleAgentModelRefs(cfg, {

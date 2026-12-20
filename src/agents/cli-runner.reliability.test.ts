@@ -504,6 +504,19 @@ describe("runCliAgent reliability", () => {
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(3);
   });
 
+  it("withholds prepared context when resuming a different CLI session", async () => {
+    const context = checkpointContext({ cliSessionId: "prepared-session" });
+    context.resumeContext = "Notice for the prepared session";
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "done" }));
+
+    await executePreparedCliRun(context, "other-session");
+
+    const request = supervisorSpawnMock.mock.calls[0]?.[0];
+    assert(request?.mode === "child");
+    expect(request.argv).toContain("other-session");
+    expect(request.argv.join("\n")).not.toContain(context.resumeContext);
+  });
+
   it("keeps the scheduler notice when a no-output timeout retries from the saved checkpoint", async ({
     onTestFinished,
   }) => {

@@ -23,6 +23,7 @@ import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.j
 import {
   resolveCronDeliveryAccountRoute,
   resolveCronDeliveryPlan,
+  withKnownLastChannel,
 } from "../../cron/delivery-plan.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
@@ -156,6 +157,7 @@ export async function assertValidCronUpdatePatch(params: {
   defaultAgentId?: string;
   currentJob: CronStoredJob;
   patch: CronJobPatch;
+  lastChannel?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
@@ -171,15 +173,16 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
+  const previousJob = withKnownLastChannel(params.currentJob, nextJob, params.lastChannel);
   if (params.patch.delivery) {
     clearRetargetedCronDeliveryAccount(
       nextJob.delivery,
       params.patch.delivery,
-      resolveCronDeliveryAccountRoute(params.currentJob),
+      resolveCronDeliveryAccountRoute(previousJob),
       resolveCronDeliveryAccountRoute(nextJob),
     );
   }
-  retargetFailureDelivery(alertDeps, params.currentJob, nextJob, params.patch);
+  retargetFailureDelivery(alertDeps, previousJob, nextJob, params.patch);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

@@ -69,8 +69,14 @@ export async function readConfigGetResponse(params: {
   revisionProjector: GatewayConfigRevisionProjector;
 }): Promise<ConfigGetResponse> {
   const tier = params.disclosure;
+  // Startup and the reload watcher record config health. A read records nothing,
+  // so it never waits behind shared-state writes.
   const readResponse = async () =>
-    createConfigGetResponse(await readConfigFileSnapshot(), tier, params.revisionProjector);
+    createConfigGetResponse(
+      await readConfigFileSnapshot({ observe: false }),
+      tier,
+      params.revisionProjector,
+    );
   const getHotReloadStatus = params.getHotReloadStatus;
   if (!getHotReloadStatus || getHotReloadStatus() !== "active") {
     return readResponse();

@@ -101,6 +101,7 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachments?: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
 };

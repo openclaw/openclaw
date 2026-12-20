@@ -519,6 +519,29 @@ test("honors individual acknowledgements if combining stored results fails", asy
   expect(peekSystemEvents(sessionKey)).toHaveLength(0);
 });
 
+test("splits a burst when the session ID or lifecycle revision changes under the same key", async () => {
+  prepareBatch();
+  const original = { ...target, lifecycleRevision: "first" };
+  const revised = { ...target, lifecycleRevision: "second" };
+  const targets = [original, { ...original }, revised, { ...revised, sessionId: "replacement" }];
+  const burst = targets.map((expectedTarget, index) =>
+    enqueueBatchedSessionEventForHost(`exit ${index}`, {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      expectedTarget,
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(mocks.enqueue.mock.calls.map(([text]) => text)).toEqual([
+    "exit 0\nexit 1",
+    "exit 2",
+    "exit 3",
+  ]);
+  await Promise.all(burst.map((receipt) => receipt.settled));
+  expect(peekSystemEvents(sessionKey)).toEqual([]);
+});
+
 test("coalesces close completions and keeps waking a long task without a human message", async () => {
   prepareBatch();
   // Five exits inside the settle window share one turn.
