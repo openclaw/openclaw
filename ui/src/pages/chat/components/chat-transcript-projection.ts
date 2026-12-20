@@ -182,13 +182,14 @@ export function projectChatTranscript(
     searchFiltering,
   );
   const chatItems = snapshot.items;
+  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const {
     workingIndicator,
     activityRunId,
     activityGroupKey,
     runningActivityGroupKey,
     runOutputTokens,
-  } = projectTranscriptActivity(chatItems, props);
+  } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
   const transcriptChainOptions = {
@@ -369,7 +370,6 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
