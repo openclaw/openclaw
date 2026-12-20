@@ -550,6 +550,7 @@ async function killSelectedSubagentRuns(
     }
     const acceptedTrees = accepted ? trees : [];
     const stopped = await killSubagentRunTree({
+      exactRunSelection: params.exactRunSelection,
       suppressTaskDelivery: params.suppressTaskDelivery,
       onCancelled: params.onCancelled,
       stopRequestCommands: true,

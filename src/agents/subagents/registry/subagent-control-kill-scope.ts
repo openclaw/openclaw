@@ -156,7 +156,9 @@ export async function withSubagentKillScope<T>(
         return (
           requester === parentRunId ||
           requester === parent.entry.runId ||
-          ((!exactParent || requesterRunId === undefined) && requester === requesterRunId) ||
+          ((!exactParent ||
+            (requesterRunId === undefined && isCurrentSubagentRun(parent.entry, params.cfg))) &&
+            requester === requesterRunId) ||
           (accepted && requester === undefined)
         );
       };
@@ -234,8 +236,11 @@ export async function withSubagentKillScope<T>(
       let session: SubagentKillSession | undefined;
       const { childSessionKey } = entry;
       const latest = () => getLatestOwnedSubagentRun(childSessionKey, childOwner, params.cfg);
-      const retirement = subagentRuns.captureRetirement(entry, (candidate) =>
-        isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
+      const retirement = subagentRuns.captureRetirement(
+        entry,
+        (candidate) =>
+          (!exact || candidate.runId === entry.runId || candidate.execution.status !== "queued") &&
+          isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;

@@ -2,6 +2,14 @@
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { enqueueFollowupRun } from "../../../auto-reply/reply/queue.js";
+import {
+  createDrainRecorder,
+  createQueueTestRun,
+  drainRecordedQueue,
+} from "../../../auto-reply/reply/queue.test-helpers.js";
+import { clearSessionQueues } from "../../../auto-reply/reply/queue/cleanup.js";
+import { getExistingFollowupQueue } from "../../../auto-reply/reply/queue/state.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import {
@@ -9,7 +17,10 @@ import {
   withExecRequestOwners,
   withExecRequestTurn,
 } from "../../../infra/exec-request-context.js";
-import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
+import {
+  beginSessionEffect,
+  captureSessionTarget,
+} from "../../../sessions/session-controller.lifecycle.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
@@ -161,10 +172,44 @@ async function adoptChild(
   mergeAcceptedSessionSpawnsForRun(instance, [expectDefined(receipt, "adoption receipt")]);
 }
 
-it.each(["returned", "adopted", "queued follow-up"] as const)(
+it.each(["returned", "adopted", "queued follow-up", "queued during Stop"] as const)(
   "keeps exact Stop with its %s requester child",
   async (state) => {
     const { parent, child } = await seedRequesterChild("custody");
+    const queued = state.startsWith("queued");
+    const target = captureSessionTarget({
+      storeScope: child.storePath,
+      sessionKey: child.sessionKey,
+      agentId: "main",
+      incarnation: child.sessionId,
+    });
+    let followup: ReturnType<typeof createQueueTestRun> | undefined;
+    const addFollowup = async () => {
+      await register("queued-follow-up", child.storePath, {
+        childSessionKey: child.sessionKey,
+        requesterSessionKey: parent.sessionKey,
+        requesterTurnRunId: "another-requester",
+        queued: true,
+      });
+      followup = createQueueTestRun(
+        { prompt: "Queued child follow-up" },
+        {
+          agentId: "main",
+          sessionKey: child.sessionKey,
+          sessionId: child.sessionId,
+          config: getRuntimeConfig(),
+        },
+      );
+      enqueueFollowupRun(
+        child.sessionKey,
+        followup,
+        { mode: "followup", debounceMs: 0 },
+        "none",
+        undefined,
+        false,
+      );
+      expect(getExistingFollowupQueue(child.sessionKey, target)?.items).toContain(followup);
+    };
     const interrupted = vi.fn(() => {
       admission.release();
       return { runId: child.runId };
@@ -186,12 +231,7 @@ it.each(["returned", "adopted", "queued follow-up"] as const)(
         await returnChild(parent, child.runId);
       }
       if (state === "queued follow-up") {
-        await register("queued-follow-up", child.storePath, {
-          childSessionKey: child.sessionKey,
-          requesterSessionKey: parent.sessionKey,
-          requesterTurnRunId: "another-requester",
-          queued: true,
-        });
+        await addFollowup();
       }
       const result = await stopRequester(parent, {
         beforeKill:
@@ -201,16 +241,27 @@ it.each(["returned", "adopted", "queued follow-up"] as const)(
                 await adoptChild(parent, child.runId, "replacement-parent");
                 return true;
               }
-            : undefined,
+            : state === "queued during Stop"
+              ? async () => {
+                  await addFollowup();
+                  return true;
+                }
+              : undefined,
       });
       if (state !== "adopted") {
         expect(result).toMatchObject({ killed: 1 });
         expect(interrupted).toHaveBeenCalledOnce();
-        if (state === "queued follow-up") {
+        if (queued) {
           expect(subagentRuns.get("queued-follow-up")).toMatchObject({
             execution: { status: "queued" },
           });
           expect(subagentRuns.get("queued-follow-up")?.killIntent).toBeUndefined();
+          expect(getExistingFollowupQueue(child.sessionKey, target)?.items).toContain(followup);
+          const input = expectDefined(followup?.controllerInput, "queued follow-up input");
+          const recorder = createDrainRecorder();
+          await drainRecordedQueue(child.sessionKey, recorder.runFollowup, recorder.done);
+          await input.settlement.promise;
+          expect(recorder.calls.map((run) => run.prompt)).toEqual(["Queued child follow-up"]);
         }
       } else {
         expect(interrupted).not.toHaveBeenCalled();
@@ -222,6 +273,7 @@ it.each(["returned", "adopted", "queued follow-up"] as const)(
       }
     } finally {
       admission.release();
+      clearSessionQueues([child.sessionKey, child.sessionId], "reset", target);
     }
     expectControlIdle();
   },
@@ -406,6 +458,7 @@ it.each([
   "foreign late",
   "anonymous late",
   "anonymous exact late",
+  "anonymous newer parent",
   "adopted helper",
   "retired",
   "replacement",
@@ -489,6 +542,13 @@ it.each([
     });
   try {
     await start(child);
+    if (mode === "anonymous newer parent") {
+      await register("newer-parent", child.storePath, {
+        childSessionKey: child.sessionKey,
+        requesterSessionKey: parent.sessionKey,
+        requesterTurnRunId: "another-parent-requester",
+      });
+    }
     if (!late) {
       helper = await addHelper();
     }
@@ -512,8 +572,10 @@ it.each([
             agentId: "main",
           })
         : await stopRequester(parent);
-    expect(result?.killed).toBe(mode === "adopted helper" || mode === "foreign late" ? 1 : 2);
-    if (mode === "adopted helper" || mode === "foreign late") {
+    const spared =
+      mode === "adopted helper" || mode === "foreign late" || mode === "anonymous newer parent";
+    expect(result?.killed).toBe(spared ? 1 : 2);
+    if (spared) {
       expect(interrupted.get(helper!.runId)).not.toHaveBeenCalled();
       expect(subagentRuns.get(helper!.runId)?.killIntent).toBeUndefined();
     } else if (mode === "replacement") {
