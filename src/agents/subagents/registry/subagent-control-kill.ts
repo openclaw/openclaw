@@ -474,6 +474,7 @@ export async function killAllControlledSubagentRuns(params: {
     ? {
         ...params,
         runs: params.requestSelection.runs,
+        exactRunSelection: params.requestSelection.exactRunSelection,
         controller: undefined,
         ownsRoot: params.requestSelection.ownsRoot,
         selectPublishedRoot: params.requestSelection.selectPublishedRoot,

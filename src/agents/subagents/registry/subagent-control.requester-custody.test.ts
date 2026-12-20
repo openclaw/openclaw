@@ -161,7 +161,7 @@ async function adoptChild(
   mergeAcceptedSessionSpawnsForRun(instance, [expectDefined(receipt, "adoption receipt")]);
 }
 
-it.each(["returned", "adopted"] as const)(
+it.each(["returned", "adopted", "queued follow-up"] as const)(
   "keeps exact Stop with its %s requester child",
   async (state) => {
     const { parent, child } = await seedRequesterChild("custody");
@@ -182,8 +182,16 @@ it.each(["returned", "adopted"] as const)(
       onInterrupt: interrupted,
     });
     try {
-      if (state === "returned") {
+      if (state !== "adopted") {
         await returnChild(parent, child.runId);
+      }
+      if (state === "queued follow-up") {
+        await register("queued-follow-up", child.storePath, {
+          childSessionKey: child.sessionKey,
+          requesterSessionKey: parent.sessionKey,
+          requesterTurnRunId: "another-requester",
+          queued: true,
+        });
       }
       const result = await stopRequester(parent, {
         beforeKill:
@@ -195,9 +203,15 @@ it.each(["returned", "adopted"] as const)(
               }
             : undefined,
       });
-      if (state === "returned") {
+      if (state !== "adopted") {
         expect(result).toMatchObject({ killed: 1 });
         expect(interrupted).toHaveBeenCalledOnce();
+        if (state === "queued follow-up") {
+          expect(subagentRuns.get("queued-follow-up")).toMatchObject({
+            execution: { status: "queued" },
+          });
+          expect(subagentRuns.get("queued-follow-up")?.killIntent).toBeUndefined();
+        }
       } else {
         expect(interrupted).not.toHaveBeenCalled();
         expect(subagentRuns.get(child.runId)).toMatchObject({
@@ -389,12 +403,16 @@ it("keeps an unchanged sibling in a captured generated wake after retirement", a
 it.each([
   "captured",
   "late",
+  "foreign late",
   "anonymous late",
+  "anonymous exact late",
   "adopted helper",
   "retired",
   "replacement",
 ] as const)("keeps a returned child's helper cancellation bounded after %s", async (mode) => {
   const { parent, child } = await seedRequesterChild("tree");
+  const late = mode.endsWith("late");
+  const anonymous = mode.startsWith("anonymous");
   type Run = typeof child;
   const admissions: Awaited<ReturnType<typeof beginSessionEffect>>[] = [];
   const retirements: Promise<unknown>[] = [];
@@ -431,7 +449,11 @@ it.each([
   const addHelper = async () => {
     const helper = await seed("tree-helper", {
       requesterSessionKey: child.sessionKey,
-      requesterTurnRunId: mode === "anonymous late" ? undefined : child.runId,
+      requesterTurnRunId: anonymous
+        ? undefined
+        : mode === "foreign late"
+          ? "another-helper-requester"
+          : child.runId,
       expectsCompletionMessage: true,
     });
     await start(helper);
@@ -444,11 +466,7 @@ it.each([
   const termination = vi
     .spyOn(subagentRegistry, "markSubagentRunTerminated")
     .mockImplementation(async (params) => {
-      if (
-        (mode === "late" || mode === "anonymous late") &&
-        params.runId === child.runId &&
-        !helper
-      ) {
+      if (late && params.runId === child.runId && !helper) {
         helper = await addHelper();
       }
       return terminate(params);
@@ -471,7 +489,7 @@ it.each([
     });
   try {
     await start(child);
-    if (mode !== "late" && mode !== "anonymous late") {
+    if (!late) {
       helper = await addHelper();
     }
     if (mode === "adopted helper") {
@@ -494,8 +512,8 @@ it.each([
             agentId: "main",
           })
         : await stopRequester(parent);
-    expect(result?.killed).toBe(mode === "adopted helper" ? 1 : 2);
-    if (mode === "adopted helper") {
+    expect(result?.killed).toBe(mode === "adopted helper" || mode === "foreign late" ? 1 : 2);
+    if (mode === "adopted helper" || mode === "foreign late") {
       expect(interrupted.get(helper!.runId)).not.toHaveBeenCalled();
       expect(subagentRuns.get(helper!.runId)?.killIntent).toBeUndefined();
     } else if (mode === "replacement") {

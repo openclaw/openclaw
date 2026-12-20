@@ -88,6 +88,9 @@ export async function abortControlledSubagents(params: {
     : undefined;
   const requestSelection = {
     runs: selected.runs,
+    get exactRunSelection() {
+      return selected.exactRunSelection;
+    },
     ownsRoot: (entry: (typeof selected.runs)[number]) => selected.ownsRoot(entry),
     selectPublishedRoot:
       preparation || selected.selectPublishedRoot

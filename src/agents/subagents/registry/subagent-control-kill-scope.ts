@@ -156,7 +156,7 @@ export async function withSubagentKillScope<T>(
         return (
           requester === parentRunId ||
           requester === parent.entry.runId ||
-          (!exactParent && requester === requesterRunId) ||
+          ((!exactParent || requesterRunId === undefined) && requester === requesterRunId) ||
           (accepted && requester === undefined)
         );
       };

@@ -181,6 +181,7 @@ export function resolveSubagentController(params: {
 
 export type ExecRequestSubagentSelection = {
   runs: SubagentRunRecord[];
+  exactRunSelection?: boolean;
   ownsRoot: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   sessionGeneration?: SubagentRequestSessionOrigin["target"];
@@ -341,6 +342,7 @@ export function captureExecRequestSubagentSelection(params: {
   }
   return {
     runs: [...selected.values()].map(({ entry }) => entry),
+    exactRunSelection: Boolean(requesterTurnRunId),
     selectPublishedRoot: owners.length > 0 ? selectPublishedRoot : undefined,
     sessionGeneration: selectedByOrigin ? params.sessionOrigin?.target : undefined,
     ownsRoot(entry) {
