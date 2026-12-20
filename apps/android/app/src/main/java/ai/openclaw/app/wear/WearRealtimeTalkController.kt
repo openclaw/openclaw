@@ -747,9 +747,10 @@ internal class WearRealtimeTalkController(
     inputReset: Boolean = false,
   ): List<WearRealtimeTalkEntry> {
     val roles =
-      transcripts.filter { (role, stream) ->
-        if (role == WearRealtimeTalkRole.USER) inputReset else turnId != null && stream.turnId == turnId
-      }.keys
+      transcripts
+        .filter { (role, stream) ->
+          if (role == WearRealtimeTalkRole.USER) inputReset else turnId != null && stream.turnId == turnId
+        }.keys
     if (roles.isEmpty()) return _snapshot.value.conversation
     roles.forEach(::finishTranscript)
     return conversationPreview()
