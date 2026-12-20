@@ -128,26 +128,11 @@ function readHandleProcessStartTime(
     : null;
 }
 
-export function readWindowsProcessStartTimeSync(
+function readWmiProcessStartTime(
   pid: number,
-  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
-  env: NodeJS.ProcessEnv = process.env,
+  deadline: number,
+  env: NodeJS.ProcessEnv,
 ): number | null {
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
-    return null;
-  }
-  const deadline = performance.now() + timeoutMs;
-  const nativeStartTime = readNativeProcessStartTime(pid);
-  if (nativeStartTime !== undefined && nativeStartTime !== "access-denied") {
-    return nativeStartTime;
-  }
-  const handleLast = nativeStartTime === "access-denied";
-  if (!handleLast) {
-    const handleStartTime = readHandleProcessStartTime(pid, deadline, env);
-    if (handleStartTime !== null) {
-      return handleStartTime;
-    }
-  }
   const remainingMs = Math.ceil(deadline - performance.now());
   if (remainingMs <= 0) {
     return null;
@@ -187,9 +172,29 @@ export function readWindowsProcessStartTimeSync(
       windowsHide: true,
     },
   );
-  const cimStartTime =
-    !cim.error && cim.status === 0 ? parseWindowsProcessStartTime(cim.stdout) : null;
-  return cimStartTime === null && handleLast
-    ? readHandleProcessStartTime(pid, deadline, env)
-    : cimStartTime;
+  return !cim.error && cim.status === 0 ? parseWindowsProcessStartTime(cim.stdout) : null;
+}
+
+export function readWindowsProcessStartTimeSync(
+  pid: number,
+  timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
+  env: NodeJS.ProcessEnv = process.env,
+): number | null {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
+    return null;
+  }
+  const deadline = performance.now() + timeoutMs;
+  const nativeStartTime = readNativeProcessStartTime(pid);
+  if (nativeStartTime !== undefined && nativeStartTime !== "access-denied") {
+    return nativeStartTime;
+  }
+  if (nativeStartTime === "access-denied" && timeoutMs >= 2 * DEFAULT_TIMEOUT_MS) {
+    return (
+      readWmiProcessStartTime(pid, deadline - DEFAULT_TIMEOUT_MS, env) ??
+      readHandleProcessStartTime(pid, deadline, env)
+    );
+  }
+  return (
+    readHandleProcessStartTime(pid, deadline, env) ?? readWmiProcessStartTime(pid, deadline, env)
+  );
 }
