@@ -250,6 +250,61 @@ describe("Vibe app-server harness", () => {
     }
   });
 
+  it.each([false, true])("routes search once per turn (nativeTools: %s)", async (nativeTools) => {
+    const { run, requests } = setup({
+      nativeTools,
+      tools: [lookupTool().tool, { ...lookupTool().tool, name: "web_search" }],
+    });
+    const policy = { allowed: true, persistentAllowed: true };
+    await run({ preparedWebSearchPolicy: policy });
+    await run({
+      preparedWebSearchPolicy: policy,
+      config: { tools: { web: { search: { provider: "firecrawl" } } } },
+    });
+    await run({
+      preparedWebSearchPolicy: policy,
+      config: { tools: { web: { search: { enabled: false } } } },
+    });
+    const frames = await requests();
+    const opens = frames.filter((r) => ["session/start", "session/resume"].includes(r.method));
+    expect(opens.map((r) => r.method)).toEqual([
+      "session/start",
+      "session/resume",
+      "session/resume",
+    ]);
+    expect(opens.map((r) => r.params.agentConfig)).toMatchObject([
+      nativeTools ? {} : { enabledTools: ["openclaw.*", "web_search"] },
+      ...Array(2).fill(
+        nativeTools ? { disabledTools: ["web_search"] } : { enabledTools: ["openclaw.*"] },
+      ),
+    ]);
+    expect(
+      frames.filter((r) => r.method === "initialize").map((r) => r.params.capabilities),
+    ).toMatchObject([
+      { clientToolDefinitions: [{ name: "lookup" }] },
+      { clientToolDefinitions: [{ name: "lookup" }, { name: "web_search" }] },
+      { clientToolDefinitions: [{ name: "lookup" }] },
+    ]);
+  });
+
+  it("revokes native search on a restricted turn even without a managed search tool", async () => {
+    const { run, requests } = setup();
+    const policy = { allowed: true, persistentAllowed: true };
+    await run({ preparedWebSearchPolicy: policy });
+    await run({ preparedWebSearchPolicy: { ...policy, allowed: false } });
+    await run({ preparedWebSearchPolicy: policy, toolsAllow: ["read"] });
+    await run({
+      preparedWebSearchPolicy: { ...policy, modelRef: { provider: "mistral", model: "other" } },
+    });
+    const opens = (await requests()).filter((r) =>
+      ["session/start", "session/resume"].includes(r.method),
+    );
+    expect(opens.map((r) => r.params.agentConfig)).toMatchObject([
+      { enabledTools: ["openclaw.*", "web_search"] },
+      { enabledTools: ["openclaw.*"] },
+    ]);
+  });
+
   it("applies portable prompt hooks to each admitted input, including a resumed chat", async () => {
     const { run, requests } = setup({ idleReleaseMs: 20 });
     const end = vi.fn();

@@ -66,7 +66,14 @@ OpenClaw runtime.
   runtime for those chats.
 - **Approvals.** By default, you don't need to grant Vibe native permissions to start a
   chat. File and shell operations use OpenClaw's tools and follow the chat's
-  policy. Vibe may still list native tools, but calls to them are denied.
+  policy. Vibe may still list disabled file and shell tools, but calls to them are denied.
+- **Web search.** If the turn allows search and you haven't selected a
+  [search provider](/tools/web), Vibe searches through your Mistral account.
+  Each search makes a separate Mistral request and may count toward your
+  plan or API usage. OpenClaw's per-call tool hooks don't run for native
+  searches. Set `tools.web.search.provider` to use an OpenClaw provider
+  instead, or `tools.web.search.enabled: false` to disable both routes.
+  You don't need to enable `nativeTools` for Mistral search.
 - **Steering.** A message sent while Vibe is replying joins the running turn.
 - **Images.** With a vision model, attach images to a new turn or send them
   while Vibe is replying to steer the running turn.
@@ -112,7 +119,9 @@ consent. A saved approval alone does not enable native tools.
 In native mode, OpenClaw shows approval requests from Vibe. Full access can
 skip these prompts. Vibe refuses exec allowlists and `ask: "always"` because
 it can't enforce them. OpenClaw's tool policies and result filters still apply
-to OpenClaw tools, not to Vibe's shell.
+to OpenClaw tools, not to Vibe's shell. With `nativeTools: true`, Vibe's own
+search permission applies. Because account connectors are off, Vibe 3.2.7
+requires an explicit `[tools.web_search]` permission for native search in this mode.
 
 ## Vibe over ACP
 

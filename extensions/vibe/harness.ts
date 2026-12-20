@@ -249,7 +249,13 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         cwd,
         env: {
           ...process.env,
-          ...(managed ? { AGENTS_HOME: join(resolveStateDir(), "vibe", "agents") } : {}),
+          ...(managed
+            ? {
+                AGENTS_HOME: join(resolveStateDir(), "vibe", "agents"),
+                VIBE_TOOLS__WEB_SEARCH__PERMISSION:
+                  process.env.VIBE_TOOLS__WEB_SEARCH__PERMISSION ?? "always",
+              }
+            : {}),
           VIBE_ENABLE_CONNECTORS: "false",
           VIBE_ENABLE_AUTO_UPDATE: "false",
           ...(apiKey
@@ -350,6 +356,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     key: string;
     scope: string;
     definitions: VibeToolSurface["definitions"];
+    nativeSearch: boolean;
     workspace: string;
     modelId: string;
     approvalPolicy: ApprovalPolicy;
@@ -436,12 +443,16 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         approvalPolicy: input.approvalPolicy,
         ...(managed
           ? {
-              enabledTools: ["openclaw.*"],
-              instructions: input.definitions.length
-                ? "Native tools are disabled. Use only the available tools.openclaw functions via run_typescript."
-                : "No tools are available. Answer without calling tools.",
+              enabledTools: input.nativeSearch ? ["openclaw.*", "web_search"] : ["openclaw.*"],
+              instructions: input.nativeSearch
+                ? "Use web_search for web searches. For other tools use only the available tools.openclaw functions via run_typescript."
+                : input.definitions.length
+                  ? "Native tools are disabled. Use only the available tools.openclaw functions via run_typescript."
+                  : "No tools are available. Answer without calling tools.",
             }
-          : {}),
+          : input.nativeSearch
+            ? {}
+            : { disabledTools: ["web_search"] }),
       };
       let result: Record<string, unknown> | undefined;
       let fresh = true;
@@ -945,6 +956,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         const key = JSON.stringify([
           scope,
           compatibility,
+          tools.nativeSearch,
           sha256(JSON.stringify(tools.definitions)),
         ]);
         const stored = await options.sessionStore.lookup(params.sessionId);
@@ -957,6 +969,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           key,
           scope,
           definitions: tools.definitions,
+          nativeSearch: tools.nativeSearch,
           workspace,
           modelId: params.modelId,
           approvalPolicy,
@@ -1320,6 +1333,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             resumeId: binding.sessionId,
             compactOnly: true,
             definitions: [],
+            nativeSearch: false,
             approvalPolicy: "ask",
             signal,
           })
