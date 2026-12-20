@@ -18,6 +18,7 @@ import { runClientCredentialOperationAsync } from "./client-credential-async.js"
 import { requestClientCredentialsFromApp } from "./client-credential-ipc.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
+  ClientCredentialBusyError,
   runClientCredentialOperation,
   type ClientCredentialOperation,
 } from "./client-credential-store.js";
@@ -242,7 +243,9 @@ it("classifies startup preparation contention as a typed busy error", async () =
   await runClientCredentialOperationAsync(env, { kind: "identity.create", identity });
   const child = await holdStore(env);
   try {
-    await expect(prepareStartupClientCredentials({ env })).rejects.toMatchObject({
+    const preparation = prepareStartupClientCredentials({ env });
+    await expect(preparation).rejects.toBeInstanceOf(ClientCredentialBusyError);
+    await expect(preparation).rejects.toMatchObject({
       name: "ClientCredentialBusyError",
       message: "Client credentials are busy; retry after the current owner finishes.",
     });
