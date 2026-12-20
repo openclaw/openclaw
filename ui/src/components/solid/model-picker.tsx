@@ -46,8 +46,10 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
         provider?: string;
         description?: string;
         labels: string[];
+        selectedLabel?: string;
       }
     >();
+    const selected = selectedValue();
     for (const option of visible) {
       const key = `${Boolean(option.provider)}:${option.description ?? ""}`;
       let group = groups.get(key);
@@ -58,7 +60,11 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
         group = { key, provider: option.provider, description: option.description, labels: [] };
         groups.set(key, group);
       }
-      group.labels.push(option.label.replace(/[ \t\n\r\f]+/g, " ").replace(/^ | $/g, ""));
+      if (option.value === selected) {
+        group.selectedLabel = option.label;
+      } else {
+        group.labels.push(option.label.replace(/[ \t\n\r\f]+/g, " ").replace(/^ | $/g, ""));
+      }
     }
     return (
       <div class="picker-select__sizer" aria-hidden="true" inert>
@@ -71,6 +77,14 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
                 )}
               </Show>
               <span class="picker-select__copy">
+                {group().selectedLabel && (
+                  <span
+                    class="picker-select__label"
+                    style={{ "font-weight": "var(--control-ui-font-weight-semibold)" }}
+                  >
+                    {group().selectedLabel}
+                  </span>
+                )}
                 <span class="picker-select__label" style={{ "white-space": "pre" }}>
                   {group().labels.join("\n")}
                 </span>
