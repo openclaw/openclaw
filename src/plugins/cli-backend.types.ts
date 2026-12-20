@@ -3,6 +3,7 @@ import type { NormalizedUsage } from "../agents/usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ContextEngineHostCapability } from "../context-engine/types.js";
 import type { CliBackendTurnStatus } from "./cli-backend-turn-status.types.js";
+import type { PluginHookBeforeAgentFinalizeEvent } from "./hook-agent-finalize.types.js";
 
 type CliBackendNoOutputWatchdog = {
   noOutputTimeoutRatio?: number;
@@ -216,6 +217,12 @@ export type CliBackendExecuteContext = {
     request: CliBackendToolPermissionRequest,
   ) => Promise<CliBackendToolPermissionResult>;
   requestUserInput: (request: CliBackendUserInputRequest) => Promise<CliBackendUserInputResult>;
+  runBeforeAgentFinalize?: (
+    stop: Pick<
+      PluginHookBeforeAgentFinalizeEvent,
+      "stopHookActive" | "lastAssistantMessage" | "transcriptPath" | "cwd"
+    >,
+  ) => Promise<{ action: "continue" | "finalize" } | { action: "revise"; reason: string }>;
 };
 
 export type CliBackendWorktreeCapability = Readonly<{

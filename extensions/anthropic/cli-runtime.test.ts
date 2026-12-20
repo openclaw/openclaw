@@ -754,6 +754,40 @@ describe("Claude native stdio boundary", () => {
     expect(context.requestToolPermission).not.toHaveBeenCalled();
   });
 
+  const stop = {
+    stopHookActive: false,
+    lastAssistantMessage: "I'll pick up the tests next.",
+    cwd: expect.any(String),
+  };
+  const revise = { action: "revise", reason: "Finish the promised work." } as const;
+  const block = { decision: "block", reason: revise.reason } as const;
+  it.each([
+    ["revise", "stop-hook", revise, block, [[stop]]],
+    ["continue", "stop-hook", { action: "continue" }, {}, [[stop]]],
+    ["no registered hook", "stop-hook", undefined, {}, []],
+  ] as const)("answers native Stop for %s", async (_, scenario, decision, expected, calls) => {
+    const runBeforeAgentFinalize = decision && vi.fn(async () => decision);
+    const detail = await runDetail(await createContext(scenario, { runBeforeAgentFinalize }));
+    expect(detail.stopDecision).toEqual(expected);
+    expect(runBeforeAgentFinalize?.mock.calls ?? []).toEqual(calls);
+  });
+
+  it.each([
+    ["one answer", "stop-hook-loop", { stops: 4 }, 3],
+    [
+      "each answer of a background-task turn",
+      "stop-hook-loop-reset",
+      { firstStops: 4, stops: 4 },
+      6,
+    ],
+    ["an earlier input's task answer", "stop-hook-loop-prior", { firstStops: 4, stops: 4 }, 6],
+  ])("allows three native Stop revisions for %s", async (_, scenario, stops, calls) => {
+    const runBeforeAgentFinalize = vi.fn(async () => revise);
+    const detail = await runDetail(await createContext(scenario, { runBeforeAgentFinalize }));
+    expect(detail).toMatchObject({ ...stops, lastStopDecision: {} });
+    expect(runBeforeAgentFinalize).toHaveBeenCalledTimes(calls);
+  });
+
   it("ignores replayed records until the current input UUID starts", async () => {
     const context = await createContext("input-lifecycle", {
       requestToolPermission: permission(allowInput),

@@ -440,9 +440,10 @@ expose the same provider-call telemetry. In external harnesses, LLM events
 describe adapter-visible input and output, not necessarily the raw provider
 request or complete native history.
 
-`before_agent_finalize` runs only when a harness is about to accept a natural
-final assistant answer. It is not the `/stop` cancellation path and does not
-run when the user aborts a turn. Return `{ action: "revise", reason }` to ask
+`before_agent_finalize` runs when a harness is about to accept a natural
+assistant answer (usually the final one; see the Claude CLI note below). It is
+not the `/stop` cancellation path and does not run when the user aborts a turn.
+Return `{ action: "revise", reason }` to ask
 the harness for one more model pass before finalization, `{ action:
 "finalize", reason? }` to force finalization, or omit a result to continue.
 Handlers have a 15s default budget; on timeout, OpenClaw logs the failure and
@@ -451,8 +452,13 @@ finalization continues. Multiple `revise` reasons are combined; any `finalize`
 decision overrides revision requests. This hook requires a finalization
 integration: the embedded runner and native hook relay provide it, but the
 Copilot harness does not dispatch it.
-Codex native `Stop` hooks are relayed into this hook as OpenClaw
-`before_agent_finalize` decisions.
+Codex and Claude CLI native `Stop` hooks are relayed into this hook as OpenClaw
+`before_agent_finalize` decisions (Claude CLI runs on a paired node are not
+relayed). Claude CLI relays every native `Stop`, so the hook also sees interim
+answers (for example one written while a background task still runs); each
+answer allows at most three revisions. Claude CLI streams a draft before the
+hook decides, so a channel with streaming on can show a draft that is then
+revised.
 
 #### Presentation on an accepted final
 
@@ -472,8 +478,8 @@ does not accept a late handler result.
 
 Support currently covers natural final answers in the embedded runner. It does
 not create an answer for an empty, silent, failed, canceled or incomplete turn,
-or decorate explicit tool/approval output. The native Codex relay, Copilot and
-settled-tool finalization do not advertise this capability. Missing support must
+or decorate explicit tool/approval output. The native Codex and Claude CLI relays,
+Copilot and settled-tool finalization do not advertise this capability. Missing support must
 not be treated as successful preparation. The flag describes the finalization
 path, not whether the destination renders cards or other structured content.
 
@@ -516,8 +522,8 @@ records for context-retry admission, and sends.
 
 On CLI-backed runtimes such as `claude-cli`, the CLI owns its provider
 requests, so the hook runs where OpenClaw hands text to the CLI: once per CLI
-turn dispatch (including each recovery retry), and once per input steered into
-a live CLI turn. It runs after history reseeding, resume context, and plugin
+turn dispatch (including each recovery retry), once per input steered into
+a live CLI turn, and once per `before_agent_finalize` revision reason. It runs after history reseeding, resume context, and plugin
 input text transforms, before image paths are attached.
 
 Embedded compaction runs the same gate. Summary requests and server-side compaction
