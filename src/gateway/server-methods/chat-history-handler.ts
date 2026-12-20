@@ -275,6 +275,7 @@ export async function handleChatHistoryRequest({
       client,
       agentId: sessionAgentId,
       catalog: defaultModelCatalog,
+      sessionEntry: historyEntry,
     };
     const presentHistory = (
       payload: Parameters<typeof projectOperatorModelRead>[1] & {

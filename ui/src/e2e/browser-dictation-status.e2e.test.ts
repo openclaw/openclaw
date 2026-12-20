@@ -316,6 +316,46 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
+  it.each([true, false])("uses a locked recording model only when visible (%s)", (visible) =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        sessions: [
+          {
+            key: "agent:main:main",
+            sessionId: "voice-demo",
+            modelSelectionLocked: true,
+            ...(visible ? { model: "voice", modelProvider: "demo" } : {}),
+          },
+        ],
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models,
+            modelSelectionPolicy: { restricted: true, defaultModel: "demo/voice" },
+          },
+        },
+      });
+      const picker = page.locator('[data-chat-model-select="true"]');
+      await expect.poll(() => picker.textContent()).toContain(visible ? "Voice" : "Session model");
+      const mic = page.locator(".chat-send-btn--voice");
+      await expect
+        .poll(() => mic.getAttribute("aria-label"))
+        .toBe(visible ? "Record audio" : "Dictation");
+      await mic.click();
+      if (visible) {
+        const send = button(page, "Send", true);
+        await expect.poll(() => send.isEnabled()).toBe(true);
+        await send.click();
+        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+          attachments: [{ type: "native-audio", mimeType: "audio/wav" }],
+        });
+      } else {
+        await gateway.waitForRequest("talk.session.create");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      }
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+    }),
+  );
   it.each([
     { saved: "plain", allowed: "voice", label: "Voice", action: "Record audio" },
     { saved: "voice", allowed: "plain", label: "Text only", action: "Dictation" },

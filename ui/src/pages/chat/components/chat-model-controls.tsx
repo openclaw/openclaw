@@ -348,19 +348,22 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       activeModelOption.contextTokens = sessionContextTokens;
     }
     const triggerRuntime = selectedAgentRuntime ?? defaultRuntime;
-    const committedModelLabel =
-      modelSelectionLocked === true && !currentOverride && !(uninitialized && rowLabel)
-        ? translate("chat.selectors.lockedSessionModel")
-        : resolveChatModelPickerLabel(
-            selectedEntry,
-            formatPickerModelLabel(
-              selectOptions.find((entry) => entry.value === currentOverride)?.label ??
-                (currentCatalogEntry?.name.trim() || rowLabel || currentOverride || defaultLabel),
-            ),
-            currentOverride || defaultModel ? triggerRuntime : null,
-          );
+    const hiddenLockedModel =
+      modelSelectionLocked === true && !currentOverride && !(uninitialized && rowLabel);
+    const committedModelLabel = hiddenLockedModel
+      ? translate("chat.selectors.lockedSessionModel")
+      : resolveChatModelPickerLabel(
+          selectedEntry,
+          formatPickerModelLabel(
+            selectOptions.find((entry) => entry.value === currentOverride)?.label ??
+              (currentCatalogEntry?.name.trim() || rowLabel || currentOverride || defaultLabel),
+          ),
+          currentOverride || defaultModel ? triggerRuntime : null,
+        );
     return {
-      runtimeEntry: resolveModelRuntimeEntry(selectedEntry, triggerRuntime),
+      runtimeEntry: hiddenLockedModel
+        ? undefined
+        : resolveModelRuntimeEntry(selectedEntry, triggerRuntime),
       policy,
       retired,
       uninitialized,

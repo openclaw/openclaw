@@ -27,6 +27,7 @@ import {
   resolveOperatorModelDefault,
 } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -35,7 +36,10 @@ import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { resolveOperatorRolePolicy } from "./operator-role-policy.js";
 import { SerializedJsonArray } from "./serialized-json.js";
-import type { ChatMetadataResult } from "./server-methods/chat-metadata-contract.js";
+import type {
+  ChatMetadataResult,
+  ChatMetadataSessionEntry,
+} from "./server-methods/chat-metadata-contract.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { projectModelFastModeCatalog } from "./session-fast-mode-presentation.js";
 import { getSessionDefaults } from "./session-utils-model.js";
@@ -136,6 +140,7 @@ export function projectOperatorModelRead<
     client: GatewayClient | null;
     agentId: string;
     catalog?: ModelCatalogEntry[];
+    sessionEntry?: ChatMetadataSessionEntry;
   },
   input: T,
 ): T {
@@ -153,7 +158,7 @@ export function projectOperatorModelRead<
   }
   const policy =
     result.defaults || result.metadata
-      ? presentation.forAgent(scope.agentId, scope.catalog)
+      ? presentation.forAgent(scope.agentId, scope.catalog, scope.sessionEntry)
       : undefined;
   return {
     ...result,
@@ -387,7 +392,11 @@ export function prepareOperatorModelPolicyPresentation(params: {
         ...(Object.hasOwn(envelope, "message") ? { message } : {}),
       };
     },
-    forAgent(agentId: string, catalog: ModelCatalogEntry[] = []) {
+    forAgent(
+      agentId: string,
+      catalog: ModelCatalogEntry[] = [],
+      sessionEntry?: ChatMetadataSessionEntry,
+    ) {
       if (!policy) {
         return {
           catalog: (result: ModelsListResult): ModelsListResult => ({
@@ -441,7 +450,14 @@ export function prepareOperatorModelPolicyPresentation(params: {
               ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
             })).allows(ref),
         });
-      const defaultModel = resolveAllowedModel(configuredDefault);
+      const saved = sessionEntry?.modelOverride
+        ? resolveSessionModelRef(cfg, sessionEntry, agentId, { allowPluginNormalization: false })
+        : undefined;
+      const savedModelDenied = saved && !policy.allows(saved);
+      const defaultModel =
+        savedModelDenied && sessionEntry?.modelSelectionLocked
+          ? undefined
+          : resolveAllowedModel(savedModelDenied ? saved : configuredDefault);
       const modelSelectionPolicy = {
         restricted: true as const,
         defaultModel: defaultModel ? modelKey(defaultModel.provider, defaultModel.model) : null,

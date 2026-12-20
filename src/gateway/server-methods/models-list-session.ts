@@ -83,7 +83,7 @@ export async function prepareSessionModelsList({
           policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
           client,
         });
-    const policy = presentation?.forAgent(agentId, projected.models);
+    const policy = presentation?.forAgent(agentId, projected.models, scope?.sessionEntry);
     return {
       catalog: policy ? policy.catalog(projected) : projected,
       restricted: Boolean(policy),

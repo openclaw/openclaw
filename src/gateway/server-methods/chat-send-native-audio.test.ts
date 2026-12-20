@@ -23,6 +23,7 @@ import {
   createModelsListTestContext,
   modelAuthStore,
 } from "./models-list-result.openai-routes.test-support.js";
+import { prepareSessionModelsList } from "./models-list-session.js";
 import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.js";
 
 it.each(
@@ -542,6 +543,79 @@ it.each([
           expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
         );
       }
+    });
+  },
+);
+
+it.each(["plain", "voice"])(
+  "uses the source agent's %s replacement for a denied saved model in both picker and Send",
+  async (preferred) => {
+    await withOpenClawTestState({ label: "source-agent-recording" }, async (state) => {
+      const other = preferred === "plain" ? "voice" : "plain";
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        entries: {
+          ...cfg.agents?.entries,
+          source: { model: { primary: `fixture/${preferred}`, fallbacks: [`fixture/${other}`] } },
+        },
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `fixture/${other}`,
+          models: { "fixture/voice": {}, "fixture/plain": {}, "fixture/old": {} },
+        },
+      };
+      const authority = createTestOperatorAuthority({
+        profileId: "limited-operator",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: { sourceAgent: "source", deny: ["fixture/old"] },
+        }),
+      });
+      const params = attachmentParams("operator-recording", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const entry = {
+        providerOverride: "fixture",
+        modelOverride: "old",
+        modelOverrideSource: "user" as const,
+      };
+      const context = createModelsListTestContext({ cfg, catalog: [] });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      context.readPreparedModelsList = async () => ({
+        models: [
+          { id: "plain", provider: "fixture", name: "Plain", input: ["text"] },
+          { id: "voice", provider: "fixture", name: "Voice", input: ["text", "audio"] },
+          { id: "old", provider: "fixture", name: "Hidden" },
+        ],
+      });
+      const readScope = { agentId: "main", sessionKey: params.sessionKey, sessionEntry: entry };
+      const read = await prepareSessionModelsList({
+        context,
+        client: null,
+        authority,
+        request: {
+          agentId: "main",
+          params: { view: "configured", sessionKey: params.sessionKey },
+          includeManualSelection: true,
+          readScope,
+        },
+        publicationScope: readScope,
+        assertCurrent: () => {},
+      });
+      const picker = read(cfg).catalog;
+      expect(picker.models.map((row) => row.id)).toEqual(["plain", "voice"]);
+      expect(picker.modelSelectionPolicy?.defaultModel).toBe(`fixture/${preferred}`);
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: { provider: "fixture", model: "old" } },
+        admission: { operatorAuthority: authority },
+        abortCleanup: () => {},
+        context,
+      });
+      expect(result.ok).toBe(preferred === "voice");
+      expect(entry.modelOverride).toBe("old");
     });
   },
 );
