@@ -23,6 +23,23 @@ const base: Context = {
 const fact = "Our Atlas database is PostgreSQL.";
 const query = "Which database does Atlas use?";
 function setup() {
+  const complete = vi.fn(async ({ messages }: { messages: { content: string }[] }) => {
+    const { turn, records } = JSON.parse(messages[0]?.content ?? "{}");
+    if (
+      turn === fact ||
+      turn === "Our Atlas database is SQLite." ||
+      turn === "Our Atlas database is Redis."
+    ) {
+      return { text: "SAVE" };
+    }
+    if (!records.length) {
+      return { text: "LOOKUP" };
+    }
+    if (turn === "What was the previous Atlas database?") {
+      return { text: "2" };
+    }
+    return { text: records.length ? String(records.length) : "MISS" };
+  });
   const data = new Map<string, unknown>();
   const observe = vi.fn(async (key: string) => ({
     comparison: JSON.stringify(data.get(key) ?? []),
@@ -44,7 +61,7 @@ function setup() {
   plugin.register(
     createTestPluginApi({
       pluginConfig,
-      runtime: { state: { openKeyedStoreV2 } } as never,
+      runtime: { llm: { complete }, state: { openKeyedStoreV2 } } as never,
       on(hookName, handler) {
         hooks.push({ pluginId: manifest.id, source: "test", hookName, handler });
       },
@@ -61,7 +78,7 @@ function setup() {
         { ...base, ...ctx },
       )
     )?.prependContext;
-  return { ask, pluginConfig, openKeyedStoreV2, observe, compareAndApply, data };
+  return { complete, ask, pluginConfig, openKeyedStoreV2, observe, compareAndApply, data };
 }
 it("ships disabled and requests conversation access without claiming the memory slot", () => {
   expect(manifest.enabledByDefault).toBe(false);
@@ -147,13 +164,6 @@ it("retries a conflicting write and fails closed after an audience change", asyn
     }),
   ).toBeUndefined();
 });
-it("recognizes offline unit hints and flags explicit misses without exposing other notes", async () => {
-  const { ask } = setup();
-  await ask("Our Atlas line speed is 80 Mbps.");
-  expect(await ask("What is the Atlas bandwidth?")).toContain("80 Mbps");
-  expect(await ask("Do you remember the Atlas warranty?")).toMatch(/^No matching Claude-Mem notes/);
-});
-
 it("never uses the combined prompt for a channel, a private audience or tainted local work", async () => {
   const { ask, openKeyedStoreV2 } = setup();
   for (const ctx of [
@@ -167,17 +177,96 @@ it("never uses the combined prompt for a channel, a private audience or tainted 
   expect(openKeyedStoreV2).not.toHaveBeenCalled();
 });
 
-it("retains a bounded timeline and does not capture questions", async () => {
-  const { ask, data, compareAndApply } = setup();
+it.each(["dashboard", "internal-session-effects", "subagent"])(
+  "rejects %s incognito traffic with either audience before any I/O",
+  async (kind) => {
+    const { ask, openKeyedStoreV2, complete } = setup();
+    const sessionKey = "agent:main:" + kind + ":incognito-demo";
+    await ask(fact, { sessionKey });
+    await ask(query, {
+      sessionKey,
+      memoryAudience: { kind: "conversation", agentId: "main", sessionId: "s1", sessionKey },
+    });
+    expect(openKeyedStoreV2).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+  },
+);
+it("does not turn a retried confirmation into a later rollback", async () => {
+  const { ask, complete, data } = setup();
+  await ask(fact, {}, { currentUserMessageId: "a" });
+  await ask(fact, {}, { currentUserMessageId: "b" });
+  await ask("Our Atlas database is SQLite.", { sessionId: "other" }, { currentUserMessageId: "c" });
+  await ask(fact, {}, { currentUserMessageId: "b" });
+  expect(complete).toHaveBeenCalledTimes(3);
+  expect([...data.values()][0]).toMatchObject({ notes: [fact, "Our Atlas database is SQLite."] });
+  expect(await ask(query)).toContain("SQLite");
+});
+it("sends the ordered timeline to the selector and maps only the selected evidence", async () => {
+  const { ask, complete } = setup();
+  for (const value of ["PostgreSQL", "SQLite", "MySQL", "Redis"]) {
+    complete.mockResolvedValueOnce({ text: "SAVE" });
+    await ask("Our Atlas database is " + value + ".");
+  }
+  complete
+    .mockResolvedValueOnce({ text: "LOOKUP" })
+    .mockResolvedValueOnce({ text: "BEFORE 2 1,2,3,4" });
+  const result = await ask("Which Atlas database came immediately before SQLite?");
+  expect(result?.split("\n").at(-1)).toBe(JSON.stringify([fact]));
+  const payload = complete.mock.calls.at(-1)?.[0].messages[0]?.content;
+  assert(payload);
+  expect(JSON.parse(payload).records).toEqual(
+    [
+      fact,
+      "Our Atlas database is SQLite.",
+      "Our Atlas database is MySQL.",
+      "Our Atlas database is Redis.",
+    ].map((text, i) => [i + 1, text]),
+  );
+  for (const text of [
+    "9",
+    "1,1",
+    "0",
+    "2,3,4,1",
+    "made-up note",
+    "BEFORE 1 1,2,3",
+    "BEFORE 4 1,2,3",
+    "PREV 2",
+  ]) {
+    complete.mockResolvedValueOnce({ text: "LOOKUP" }).mockResolvedValueOnce({ text });
+    expect(await ask(query)).toBeUndefined();
+  }
+});
+it("bounds both decisions and receipts and withholds notes with recall disabled", async () => {
+  const { ask, data, complete, pluginConfig } = setup();
   await ask(fact);
   const [key] = data.keys();
   assert(key);
-  data.set(
-    key,
-    Array.from({ length: 512 }, (_, n) => ({ text: "Our Atlas capacity is " + n + "." })),
+  data.set(key, {
+    notes: Array.from({ length: 512 }, (_, n) => String(n)),
+    receipts: Array.from({ length: 512 }, (_, n) => String(n)),
+  });
+  pluginConfig.recall = false;
+  await ask(fact, {}, { currentUserMessageId: "new" });
+  expect(JSON.parse(complete.mock.calls.at(-1)?.[0].messages[0]?.content ?? "{}").records).toEqual(
+    [],
   );
-  await ask("Our Atlas capacity is 512.");
-  expect(data.get(key)).toHaveLength(512);
-  expect(await ask("Which was the first Atlas capacity?")).toContain("capacity is 1.");
-  expect(compareAndApply).toHaveBeenCalledTimes(2);
+  expect(data.get(key)).toMatchObject({ notes: expect.any(Array), receipts: expect.any(Array) });
+  const value = data.get(key) as { notes: string[]; receipts: string[] };
+  expect(value.notes).toHaveLength(512);
+  expect(value.receipts).toHaveLength(512);
+  expect(value.notes[0]).toBe("1");
+});
+it("never admits a result returned after authority was revoked", async () => {
+  const { ask, complete, compareAndApply } = setup();
+  let valid = true;
+  complete.mockImplementationOnce(async () => {
+    valid = false;
+    return { text: "SAVE" };
+  });
+  await ask(fact, {
+    assertMemoryAudienceCurrent() {
+      assert(valid);
+    },
+  });
+  expect(compareAndApply).not.toHaveBeenCalled();
 });
