@@ -270,7 +270,7 @@ describe("handleDiscordAction messaging", () => {
       page: {
         threads: [
           {
-            id: "thread-1",
+            id: "331",
             name: "Old project",
             type: ChannelType.PublicThread,
             parent_id: "C1",
@@ -295,7 +295,7 @@ describe("handleDiscordAction messaging", () => {
       page: {
         threads: [
           {
-            id: "thread-without-archive-timestamp",
+            id: "332",
             name: "Legacy project",
             type: ChannelType.PublicThread,
             parent_id: "C1",
@@ -350,6 +350,40 @@ describe("handleDiscordAction messaging", () => {
     }
   });
 
+  it.each([
+    { invalid: { parent_id: undefined }, more: false },
+    { invalid: { parent_id: undefined }, more: true },
+    { invalid: { id: undefined }, more: false },
+    { invalid: { type: ChannelType.GuildText }, more: false },
+    { invalid: { id: "not-an-id" }, more: true },
+    { invalid: { id: "18446744073709551616" }, more: false },
+  ])("rejects an unresolved public archive row for %o", async ({ invalid, more }) => {
+    fetchChannelInfoDiscord.mockResolvedValueOnce(guildChannel("222"));
+    const row = { parent_id: "222", type: ChannelType.PublicThread };
+    listThreadsDiscord.mockResolvedValueOnce({
+      threads: [
+        { ...row, id: "331" },
+        {
+          ...row,
+          id: "332",
+          thread_metadata: { archive_timestamp: "2026-05-25T17:00:00.000Z" },
+          ...invalid,
+        },
+      ],
+      members: [],
+      has_more: more,
+    });
+    await expect(
+      handleMessagingAction(
+        "threadList",
+        { guildId: "111", channelId: "222", includeArchived: true },
+        {},
+        discordGuildChannelsCfg({ "222": { enabled: true } }),
+      ),
+    ).rejects.toThrow("incomplete thread page");
+    expect(canViewListedThread).not.toHaveBeenCalled();
+  });
+
   it("preserves a public archive cursor after filtering hidden threads and memberships", async () => {
     const cfg = discordGuildChannelsCfg({ "222": { enabled: true }, "335": { enabled: false } });
     fetchChannelInfoDiscord.mockResolvedValueOnce(guildChannel("222"));
@@ -360,6 +394,9 @@ describe("handleDiscordAction messaging", () => {
       { ...start, id: "332", parent_id: "other" },
       { ...start, id: "333", guild_id: "other" },
       { ...start, id: "334", type: ChannelType.PrivateThread },
+      { ...start, id: "3350", type: ChannelType.PrivateThread, parent_id: undefined },
+      { ...start, id: "unresolved", parent_id: "other" },
+      { ...start, id: "foreign", guild_id: "other" },
       { ...start, id: "335", thread_metadata: { archive_timestamp: cursor } },
     ];
     listThreadsDiscord.mockResolvedValueOnce({

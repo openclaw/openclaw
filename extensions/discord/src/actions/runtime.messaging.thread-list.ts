@@ -54,7 +54,7 @@ export function readDiscordChannelType(value: unknown): number | undefined {
 
 const INCOMPLETE_THREAD_PAGE = "Discord returned an incomplete thread page. Retry this listing.";
 
-export function isDiscordActiveThreadCursor(value: string): boolean {
+export function isDiscordThreadId(value: string): boolean {
   return /^\d{1,20}$/.test(value) && BigInt(value) <= 18_446_744_073_709_551_615n;
 }
 
@@ -89,19 +89,18 @@ export async function projectDiscordThreadPage(params: {
     const channelType = readDiscordChannelType(thread);
     if (
       (threadGuildId && threadGuildId !== guildId) ||
-      (parent && parentId && parentId !== parent.channelId)
+      (parent && parentId && parentId !== parent.channelId) ||
+      (archived && channelType === ChannelType.PrivateThread)
     ) {
       continue;
     }
     if (
       !id ||
+      !isDiscordThreadId(id) ||
       !parentId ||
       !isDiscordThreadChannelType(channelType) ||
-      (!archived && (!threadGuildId || !isDiscordActiveThreadCursor(id)))
+      (!archived && !threadGuildId)
     ) {
-      if (archived) {
-        continue;
-      }
       throw new Error(INCOMPLETE_THREAD_PAGE);
     }
     if (
@@ -131,10 +130,7 @@ export async function projectDiscordThreadPage(params: {
     ) {
       continue;
     }
-    if (
-      channelType === ChannelType.PrivateThread &&
-      (archived || !(await params.canViewPrivate(id, parentId)))
-    ) {
+    if (channelType === ChannelType.PrivateThread && !(await params.canViewPrivate(id, parentId))) {
       continue;
     }
     if (!archived && threads.length === params.limit) {
