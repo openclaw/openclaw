@@ -206,6 +206,10 @@ export type AgentSystemPromptParams = {
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
+  /** Effective file-tool containment root when it differs from runtimeCwd
+   * (session or participation root). Reference reachability is judged
+   * against this root, never the agent workspace. */
+  fsReadRoot?: string;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
     level: "minimal" | "extensive";
@@ -412,9 +416,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     if (!trimmed || sandboxedRuntime || params.fsWorkspaceOnly !== true || hasExec) {
       return referencePath;
     }
-    return [params.workspaceDir, runtimeCwd].some((root) => isPathInside(root, trimmed))
-      ? referencePath
-      : undefined;
+    // The read tool is bound to one containment root: the session or
+    // participation root when set, else the working directory. The agent
+    // workspace is not another read root, so a reference inside it but
+    // outside the bound root would still be refused.
+    const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
+    return isPathInside(readRoot, trimmed) ? referencePath : undefined;
   };
   const docsPath = reachableReferencePath(params.docsPath);
   const sourcePath = reachableReferencePath(params.sourcePath);

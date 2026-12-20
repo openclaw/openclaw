@@ -275,6 +275,50 @@ describe("buildAgentSystemPrompt", () => {
       ["Docs: /tmp/repo/docs", "Source: /tmp/repo"],
     ],
     [
+      "drops local docs inside the agent workspace but outside the working directory",
+      {
+        workspaceDir: "/tmp/agent-workspace",
+        runtimeCwd: "/tmp/repo",
+        docsPath: "/tmp/agent-workspace/docs",
+        sourcePath: "/tmp/agent-workspace",
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      },
+      [
+        "Docs: https://docs.openclaw.ai",
+        "Source: https://github.com/openclaw/openclaw",
+        "say the docs could not be checked and mark recall as unverified",
+      ],
+      ["/tmp/agent-workspace/docs", "Docs: /tmp/agent-workspace"],
+    ],
+    [
+      "judges local docs against a narrower session read root",
+      {
+        workspaceDir: "/tmp/agent-workspace",
+        runtimeCwd: "/tmp/repo",
+        fsReadRoot: "/tmp/repo/packages/app",
+        docsPath: "/tmp/repo/docs",
+        sourcePath: "/tmp/repo",
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      },
+      ["Docs: https://docs.openclaw.ai", "Source: https://github.com/openclaw/openclaw"],
+      ["/tmp/repo/docs"],
+    ],
+    [
+      "keeps local docs inside a narrower session read root",
+      {
+        workspaceDir: "/tmp/agent-workspace",
+        runtimeCwd: "/tmp/repo",
+        fsReadRoot: "/tmp/repo/packages/app",
+        docsPath: "/tmp/repo/packages/app/docs",
+        sourcePath: "/tmp/repo/packages/app",
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      },
+      ["Docs: /tmp/repo/packages/app/docs", "Source: /tmp/repo/packages/app"],
+    ],
+    [
       "keeps local docs for workspace-only host runs with exec",
       {
         docsPath: "/opt/openclaw/docs",
