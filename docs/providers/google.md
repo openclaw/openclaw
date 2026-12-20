@@ -345,7 +345,15 @@ OpenClaw maps these models and `gemini-*-latest` alias reasoning controls to
 
 `/think adaptive` is supported only on Gemini 2.5 (`thinkingBudget: -1`).
 Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use discrete `thinkingLevel`
-values. Saved `adaptive` preferences fall back to the supported model default.
+values and do not offer `adaptive`; `openclaw doctor --fix`
+and upgrade/startup migrations rewrite saved `adaptive` settings for those
+models to the fixed level they previously ran (`high` on the official AI
+Studio Interactions route, or Google's server default on Vertex, Gemini CLI,
+and explicit `google-generative-ai` routes: `high` for Neon, Hydrogen,
+Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`,
+and Gemma 4; `minimal` for Gemini 3.1/3.5 Flash-Lite and
+`gemini-flash-lite-latest`; `medium` for Carbon, Argon, and Gemini 3.5-3.8
+Flash) while keeping `adaptive` intact for Gemini 2.5 and non-Google models.
 
 Gemini Hydrogen and Helium default to `high` across `google`, `google-vertex`,
 and `google-gemini-cli`. Gemini Neon, Carbon, and Gemini 3 default to `medium`.

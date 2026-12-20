@@ -510,6 +510,10 @@ import the nested file. Current Doctor leaves it untouched.
 The root-level setup file and workspace attestations remain supported migration
 inputs because July releases still wrote them.
 
+### Google removed `adaptive` thinking migration
+
+Automatic config repair, `openclaw update`, and `openclaw doctor --fix` migrate saved `adaptive` (or `auto`) thinking settings on non-2.5 Google models (`google`, `google-vertex`, `google-gemini-cli`) to the fixed level they previously ran (`high` on the official AI Studio `google-interactions` route; on Vertex, Gemini CLI, and explicit `google-generative-ai` or custom-`baseUrl` routes, `high` for Neon, Hydrogen, Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`, and Gemma 4, `minimal` for Gemini 3.1/3.5 Flash-Lite and `gemini-flash-lite-latest`, and `medium` for Carbon, Argon, and Gemini 3.5-3.8 Flash). When `agents.defaults.thinkingDefault` is `"adaptive"`, Doctor pins per-model `params.thinking` on affected Google models without overwriting shared defaults so `adaptive` remains intact for Gemini 2.5 and non-Google providers such as Claude. Persisted sessions whose selected model resolves to an affected Google model are migrated on `openclaw update` and `openclaw doctor --fix`.
+
 ### Session settings
 
 Global and project `settings.json` readers refuse retired settings before
