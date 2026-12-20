@@ -127,6 +127,7 @@ export async function mutateSubagentRunForKill(
       ? await killSettlement.retireObligations({ killed: false, targetState: targetState() })
       : { killed: false };
     if (
+      !retired.error &&
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {

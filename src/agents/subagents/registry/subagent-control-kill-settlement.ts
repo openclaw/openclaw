@@ -86,11 +86,11 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   };
 
   const canRetireObligations = (entry: SubagentRunRecord) =>
-    isSubagentObligationRetired(entry) ||
-    (params.suppressTaskDelivery === true &&
-      params.isCurrent() &&
-      entry.execution.status === "terminal" &&
-      !isSubagentPausedByYield(entry));
+    params.isCurrent() &&
+    (isSubagentObligationRetired(entry) ||
+      (params.suppressTaskDelivery === true &&
+        entry.execution.status === "terminal" &&
+        !isSubagentPausedByYield(entry)));
 
   const retireObligations = async (
     result: SubagentRunKillResult,

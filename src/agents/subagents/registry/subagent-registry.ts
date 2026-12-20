@@ -1,5 +1,6 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -539,7 +540,18 @@ const testing = {
 } as const;
 
 export const markSubagentRunTerminated = subagentRunManager.markSubagentRunTerminated;
-export const retireSubagentObligations = subagentLifecycleController.retireSubagentObligations;
+export async function retireSubagentObligations(
+  ...args: Parameters<typeof subagentLifecycleController.retireSubagentObligations>
+) {
+  try {
+    return await subagentLifecycleController.retireSubagentObligations(...args);
+  } catch (error) {
+    if (hasSqliteWorkerOutcomeUnknown(error)) {
+      scheduleSubagentRegistrySweep({ delayMs: 0 });
+    }
+    throw error;
+  }
+}
 
 const publicApi = createSubagentRegistryPublicApi({
   runs: subagentRuns,

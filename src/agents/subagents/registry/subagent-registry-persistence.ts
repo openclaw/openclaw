@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertSessionEntryCurrentAdmission } from "../../../config/sessions/session-entry-current-admission.js";
+import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   SqliteWorkerError,
@@ -524,15 +525,26 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
     try {
       const postimages = committed.postimages ?? new Map<string, SubagentRunRecord | null>();
       bindPostimages(postimages, true);
-      options.onCommitted?.(committed.value);
-      authority.assertDatabase();
-      publishRows(runs, postimages, context, () => {
-        published = true;
-        for (const notice of committed.notices ?? []) {
-          enqueueSessionStateNotice(notice);
-        }
-        options.onPublished?.(postimages, committed.value);
-      });
+      const failures: unknown[] = [];
+      try {
+        options.onCommitted?.(committed.value);
+      } catch (error) {
+        failures.push(error);
+      }
+      // A failed cancellation callback does not undo the durable registry write.
+      try {
+        authority.assertDatabase();
+        publishRows(runs, postimages, context, () => {
+          published = true;
+          for (const notice of committed.notices ?? []) {
+            enqueueSessionStateNotice(notice);
+          }
+          options.onPublished?.(postimages, committed.value);
+        });
+      } catch (error) {
+        failures.push(error);
+      }
+      throwCollectedErrors(failures, "Subagent registry commit publication failed");
       return committed.value;
     } catch (error) {
       if (error instanceof SubagentRegistryCommitReceiptError) {
@@ -571,9 +583,12 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
   }
 }
 
-export function restoreUncertainWatchdogWrites(runs: Map<string, SubagentRunRecord>) {
+export function restoreUncertainSubagentWrites(runs: Map<string, SubagentRunRecord>) {
   for (const pending of pendingWrites) {
-    if (pending.uncertain && [...pending.runIds].some((id) => runs.get(id)?.watchdogStopped)) {
+    if (
+      pending.uncertain &&
+      (pending.onReconciled || [...pending.runIds].some((id) => runs.get(id)?.watchdogStopped))
+    ) {
       const context = captureOpenClawStateWorkerContext();
       if (matchesSource(pending, context.admission)) {
         return restoreSubagentRunsFromDisk({ runs, context });

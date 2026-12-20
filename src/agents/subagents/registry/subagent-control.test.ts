@@ -75,11 +75,13 @@ import {
   mutateSubagentRuns,
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-persistence.js";
+import * as registryPersistence from "./subagent-registry-persistence.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
 import * as subagentRegistry from "./subagent-registry.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByChildSessionKey as latestRun,
+  testing,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -339,9 +341,10 @@ describe("killSubagentRunAdmin", () => {
     expect(result).toEqual({ found: false, killed: false });
   });
 
-  it.each([false, true])(
-    "preserves a pending cancellation notice unless suppression is requested (%s)",
-    async (suppressTaskDelivery) => {
+  it.each(["kept", "suppressed", "rejected", "superseded"] as const)(
+    "preserves a pending cancellation notice unless suppression succeeds (%s)",
+    async (mode) => {
+      const suppressTaskDelivery = mode !== "kept";
       const endedAt = Date.now() - 1_000;
       const { run, storePath, childSessionKey } = await storedRun("pending-cancellation-notice", {
         ...adminOwner,
@@ -365,11 +368,48 @@ describe("killSubagentRunAdmin", () => {
           incarnation: "requester-notice",
         }),
       });
+      if (mode === "rejected") {
+        fixture.rejectRegistryWrites(
+          (row) => row.delivery?.status === "not_required",
+          "notice retirement rejected",
+        );
+      }
+      const retire = subagentRegistry.retireSubagentObligations;
+      using mocks = new DisposableStack();
+      if (mode === "superseded") {
+        mocks.use(
+          vi
+            .spyOn(subagentRegistry, "retireSubagentObligations")
+            .mockImplementation(async (...args) => {
+              await addRun(
+                runFixture("notice-successor", {
+                  ...adminOwner,
+                  childSessionKey,
+                  createdAt: Date.now(),
+                  generation: 2,
+                }),
+              );
+              return retire(...args);
+            }),
+        );
+      }
       try {
         expect(hasSubagentControllerInput(run)).toBe(true);
         const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery });
         expect(result).toMatchObject({ found: true, killed: false });
-        expect(notice.abortSignal.aborted).toBe(suppressTaskDelivery);
+        expect(notice.abortSignal.aborted).toBe(mode === "suppressed");
+        if (mode === "rejected") {
+          expect(result).toMatchObject({
+            error: expect.stringContaining("notice retirement rejected"),
+          });
+        }
+        if (mode !== "suppressed") {
+          expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
+          expect(subagentRuns.get(run.runId)?.killReconciliation?.suppressTaskDelivery).not.toBe(
+            true,
+          );
+          expect(result).not.toHaveProperty("continuationRetired");
+        }
       } finally {
         retireSessionControllerInput(notice);
         await notice.settlement.promise;
@@ -499,149 +539,202 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
-  it.each(["before write", "lost receipt", "publication refused"] as const)(
-    "settles requester withdrawal after %s",
-    async (fault) => {
-      const endedAt = Date.now() - 1_000;
-      const { run, storePath, childSessionKey } = await storedRun("withdrawal-outcome", {
-        ...adminOwner,
-        endedAt,
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "completed", capturedAt: endedAt },
-        delivery: { status: "pending" },
-      });
-      const failure = new SqliteWorkerError("withdrawal outcome unknown", "outcome-unknown");
-      let faulted = false;
-      fixture.worker.mockImplementation((context, operation, options) => {
-        let admission: SqliteWorkerOperationAdmission | undefined;
-        const createAdmission = options?.createAdmission;
-        return runSubagentStateWorkerOperation(
-          context,
-          (scope) =>
-            operation({
-              ...scope,
-              execute: async (command, executeOptions) => {
-                const selected = command.type === "subagents.persistChanges" && !faulted;
-                if (selected && fault === "before write") {
-                  faulted = true;
-                  throw failure;
-                }
-                const value = await scope.execute(command, executeOptions);
-                if (selected && fault === "lost receipt") {
-                  faulted = true;
-                  if (!admission?.committed) {
-                    throw new Error("Expected a native committed receipt");
-                  }
-                  Object.defineProperty(admission, "committed", { value: undefined });
-                  throw failure;
-                }
-                return value;
-              },
-            }),
-          {
-            ...options,
-            ...(createAdmission
-              ? {
-                  createAdmission: (nativeOperation) => {
-                    const prepared = createAdmission(nativeOperation);
-                    admission = prepared.admission;
-                    return prepared;
-                  },
-                }
-              : {}),
-          },
-        );
-      });
-      const set = subagentRuns.set.bind(subagentRuns);
-      using publication = vi.spyOn(subagentRuns, "set");
-      publication.mockImplementation((key, row) => {
-        if (
-          fault === "publication refused" &&
-          !faulted &&
-          key === run.runId &&
-          row.delivery?.status === "not_required"
-        ) {
-          faulted = true;
-          throw new Error("local publication refused");
-        }
-        return set(key, row);
-      });
-      let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
-      let probeClaim: ReturnType<typeof tryClaimSessionControllerTask>;
-      const retire = subagentRegistry.retireSubagentObligations;
-      using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
-      retirement.mockImplementation((...args) => {
-        const pending = retire(...args);
-        input = reserveSessionControllerSource(run.requesterSessionKey, {
-          sourceTurnId: subagentCompletionSourceId(run),
-          policy: { mode: "followup" },
-          target: captureSessionTarget({
-            storeScope: run.requesterStorePath ?? storePath,
-            physicalStorePath: run.requesterStorePath,
-            sessionKey: run.requesterSessionKey,
-            agentId: run.requesterAgentId ?? "main",
-            incarnation: "withdrawal-recovery",
+  it.each([
+    "before write",
+    "lost receipt",
+    "readback retry",
+    "publication refused",
+    "withdrawal callback",
+  ] as const)("settles requester withdrawal after %s", async (fault) => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("withdrawal-outcome", {
+      ...adminOwner,
+      endedAt,
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "completed", capturedAt: endedAt },
+      delivery: { status: "pending" },
+    });
+    const failure = new SqliteWorkerError("withdrawal outcome unknown", "outcome-unknown");
+    const uncertain =
+      fault === "before write" || fault === "lost receipt" || fault === "readback retry";
+    let readbackFailed = false;
+    const restore = registryPersistence.restoreUncertainSubagentWrites;
+    using readbackFault = new DisposableStack();
+    if (fault === "readback retry") {
+      readbackFault.use(
+        vi
+          .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+          .mockImplementation((runs) => {
+            if (!readbackFailed) {
+              readbackFailed = true;
+              return Promise.reject(new Error("temporary readback failure"));
+            }
+            return restore(runs);
           }),
-        });
-        return pending;
-      });
-      let restored = false;
-      try {
-        const stop = adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
-        if (fault === "publication refused") {
-          expect(await stop).toMatchObject({
-            error: expect.stringContaining("local publication refused"),
-          });
-        } else {
-          await expect(stop).rejects.toMatchObject({ outcome: "unknown" });
-        }
-        expect(faulted).toBe(true);
-        if (!input) {
-          throw new Error("Expected requester input");
-        }
-        if (fault !== "publication refused") {
-          expect(input.withdrawalHolds).toBe(1);
-          expect(input.abortSignal.aborted).toBe(false);
-          probeClaim = tryClaimSessionControllerTask(input);
-          expect(probeClaim).toBeUndefined();
-        } else {
-          expect(input.abortSignal.aborted).toBe(true);
-        }
-        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
-        publication.mockRestore();
-        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-        restored = true;
-        const committed = fault !== "before write";
-        expect(input.withdrawalHolds).toBe(0);
-        expect(input.abortSignal.aborted).toBe(committed);
-        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
-          committed ? "not_required" : "pending",
-        );
-        probeClaim = tryClaimSessionControllerTask(input);
-        if (committed) {
-          expect(probeClaim).toBeUndefined();
-        } else {
-          expect(probeClaim).toBeDefined();
-        }
-      } finally {
-        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
-        publication.mockRestore();
-        if (!restored) {
-          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-        }
-        if (probeClaim) {
-          releaseSessionControllerClaim(probeClaim);
-          await probeClaim.settlement.promise;
-        }
-        if (input) {
-          retireSessionControllerInput(input);
-          await input.settlement.promise;
-        }
+      );
+    }
+    let faulted = false;
+    fixture.worker.mockImplementation((context, operation, options) => {
+      let admission: SqliteWorkerOperationAdmission | undefined;
+      const createAdmission = options?.createAdmission;
+      return runSubagentStateWorkerOperation(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: async (command, executeOptions) => {
+              const selected = command.type === "subagents.persistChanges" && !faulted;
+              if (selected && fault === "before write") {
+                faulted = true;
+                throw failure;
+              }
+              const value = await scope.execute(command, executeOptions);
+              if (selected && (fault === "lost receipt" || fault === "readback retry")) {
+                faulted = true;
+                if (!admission?.committed) {
+                  throw new Error("Expected a native committed receipt");
+                }
+                Object.defineProperty(admission, "committed", { value: undefined });
+                throw failure;
+              }
+              return value;
+            },
+          }),
+        {
+          ...options,
+          ...(createAdmission
+            ? {
+                createAdmission: (nativeOperation) => {
+                  const prepared = createAdmission(nativeOperation);
+                  admission = prepared.admission;
+                  return prepared;
+                },
+              }
+            : {}),
+        },
+      );
+    });
+    const set = subagentRuns.set.bind(subagentRuns);
+    using publication = vi.spyOn(subagentRuns, "set");
+    publication.mockImplementation((key, row) => {
+      if (
+        fault === "publication refused" &&
+        !faulted &&
+        key === run.runId &&
+        row.delivery?.status === "not_required"
+      ) {
+        faulted = true;
+        throw new Error("local publication refused");
       }
-    },
-  );
+      return set(key, row);
+    });
+    let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+    let probeClaim: ReturnType<typeof tryClaimSessionControllerTask>;
+    const retire = subagentRegistry.retireSubagentObligations;
+    using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
+    retirement.mockImplementation((...args) => {
+      const pending = retire(...args);
+      input = reserveSessionControllerSource(run.requesterSessionKey, {
+        sourceTurnId: subagentCompletionSourceId(run),
+        policy: { mode: "followup" },
+        ...(fault === "withdrawal callback"
+          ? {
+              adapter: {
+                cancel: () => {
+                  faulted = true;
+                  throw new Error("withdrawal callback failed");
+                },
+              },
+            }
+          : {}),
+        target: captureSessionTarget({
+          storeScope: run.requesterStorePath ?? storePath,
+          physicalStorePath: run.requesterStorePath,
+          sessionKey: run.requesterSessionKey,
+          agentId: run.requesterAgentId ?? "main",
+          incarnation: "withdrawal-recovery",
+        }),
+      });
+      return pending;
+    });
+    let restored = false;
+    try {
+      const stop = adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      if (fault === "publication refused" || fault === "withdrawal callback") {
+        expect(await stop).toMatchObject({
+          error: expect.stringContaining(
+            fault === "publication refused" ? "local publication refused" : "withdrawal",
+          ),
+        });
+      } else {
+        await expect(stop).rejects.toMatchObject({ outcome: "unknown" });
+      }
+      expect(faulted).toBe(true);
+      if (!input) {
+        throw new Error("Expected requester input");
+      }
+      if (uncertain) {
+        expect(input.withdrawalHolds).toBe(1);
+        expect(input.abortSignal.aborted).toBe(false);
+        probeClaim = tryClaimSessionControllerTask(input);
+        expect(probeClaim).toBeUndefined();
+      } else {
+        expect(input.abortSignal.aborted).toBe(true);
+      }
+      if (fault === "withdrawal callback") {
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+        await mutateSubagentRuns([run.runId], (rows) => {
+          const current = rows.get(run.runId)!;
+          return {
+            value: undefined,
+            postimages: new Map([[run.runId, { ...current, task: "after callback" }]]),
+          };
+        });
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+      }
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      publication.mockRestore();
+      if (uncertain) {
+        if (fault === "readback retry") {
+          await vi.waitFor(() => expect(readbackFailed).toBe(true));
+          expect(input.withdrawalHolds).toBe(1);
+          await testing.runSweeperTickForTests();
+        }
+        await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 5_000 });
+      } else {
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+      restored = true;
+      const committed = fault !== "before write";
+      expect(input.withdrawalHolds).toBe(0);
+      expect(input.abortSignal.aborted).toBe(committed);
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        committed ? "not_required" : "pending",
+      );
+      probeClaim = tryClaimSessionControllerTask(input);
+      if (committed) {
+        expect(probeClaim).toBeUndefined();
+      } else {
+        expect(probeClaim).toBeDefined();
+      }
+    } finally {
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      publication.mockRestore();
+      if (!restored) {
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+      if (probeClaim) {
+        releaseSessionControllerClaim(probeClaim);
+        await probeClaim.settlement.promise;
+      }
+      if (input) {
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
+      }
+    }
+  });
 
   it("keeps pending delivery while a parent declines Stop", async () => {
     const endedAt = Date.now() - 1_000;
