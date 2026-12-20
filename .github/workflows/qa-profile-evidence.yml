@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check queued input recovery
+    name: Inspect reply queue and child lineage
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == b3a3bc4f75a1a6be16f993971972c1c6cca0b89b && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 4d20d48e1d562d328a4585b74cbfa4c53538cd08 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'e7e1483e57e66cfeacede92702b8ce9ec0ce52e3b5bcb6baf5b6a8cc8868b536  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo 'd122d816707d28c08049fe85e6f3e0a5cc5c6f56687fa44b5919eeea4b01ef39  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,17 +967,17 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "e7e1483e57e66cfeacede92702b8ce9ec0ce52e3b5bcb6baf5b6a8cc8868b536  $box/fixture.patch" | sha256sum -c -
+          echo "d122d816707d28c08049fe85e6f3e0a5cc5c6f56687fa44b5919eeea4b01ef39  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           test ! -e scripts/qa/chaos-claw/lineage-planner.ts && test ! -L scripts/qa/chaos-claw/lineage-planner.ts || exit 1
           install -D -m 0644 "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
           git add -- scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == e6725ac67ed980ba8854b922f0f3192f75822162 ]]
+          [[ "$(git write-tree)" == dd41b310fe3c31b336f9efcd10dabfd507509e5f ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"e6725ac67ed980ba8854b922f0f3192f75822162","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"991ebf4fa99e39b4180f19bd4092f73b620cfc92b569dc85da91c985eacec177","src/gateway/gateway-chat-fixture.test-support.ts":"2957e5394cdb642212a736ca86be5212539a9660b30c48043dc8b553f8dd7d44","src/gateway/session-restart-resume.queue-pair.test-support.ts":"a0b12d0f53577314d45b693c04973e94f4aac77ba61af963599dcd853aed6950","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"preserves accepted followup input identity and FIFO across a selected graceful restart","seed":"cc-queue-clean-v1","report":"CC_QUEUE_REPORT","patch":"e7e1483e57e66cfeacede92702b8ce9ec0ce52e3b5bcb6baf5b6a8cc8868b536"}
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"dd41b310fe3c31b336f9efcd10dabfd507509e5f","file":"src/gateway/session-restart-resume.queued-input.product.test.ts","files":{"src/gateway/session-restart-resume.queued-input.product.test.ts":"5de23d4400c16c8e48b5dadaa9909f466db64719b890827727e4fe5f3a46e2b5","scripts/qa/chaos-claw/surface-study.test-support.ts":"9d4b7e05776558eeb4260d1e6edcdc7627ec0244edbe95afc6c27ec9d0ed836c","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01"},"config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"replans from witnessed payload routes before inspecting reply queue and child identities","seed":"cc-reply-identity-v1/cc-queue-clean-v1/cc-child-settle-v1","report":"CC_SURFACE_REPORT","patch":"d122d816707d28c08049fe85e6f3e0a5cc5c6f56687fa44b5919eeea4b01ef39"}
           SPEC
       - name: Run one offline selector in a private network
         timeout-minutes: 19
@@ -997,7 +997,7 @@ jobs:
           step("environment");
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
           assert.equal(inner.HOSTNAME,"qa-queue");
-          assert.equal(inner.CC_QUEUE_REPORT,"/results/observation.json");
+          assert.equal(inner.CC_SURFACE_REPORT,"/results/observation.json");
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1192,9 +1192,9 @@ jobs:
               LANG:"C.UTF-8",LC_ALL:"C.UTF-8",CI:"1",container:"podman",COREPACK_ENABLE_NETWORK:"0",
               npm_config_manage_package_manager_versions:"false",npm_config_offline:"true",OPENCLAW_BUN_PATH:"/opt/cc/bun",
               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
-              HOSTNAME:"qa-queue",CC_QUEUE_REPORT:"/results/observation.json"
+              HOSTNAME:"qa-queue",CC_SURFACE_REPORT:"/results/observation.json"
             };
-            assert.equal(spec.report,"CC_QUEUE_REPORT");
+            assert.equal(spec.report,"CC_SURFACE_REPORT");
             fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
             const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const hostNS=fs.readlinkSync("/proc/self/ns/net");
@@ -1301,207 +1301,48 @@ jobs:
           def seal(x):return digest(json.dumps(x,separators=(',',':')))
           def hex64(x):return isinstance(x,str) and bool(re.fullmatch('[0-9a-f]{64}',x))
           def exact(x):
-              assert x['version']==3 and x['seed']==spec['seed']=='cc-queue-clean-v1'
-              assert x['senderMarkerControlsPassed'] is True and x['wireShapeControlsPassed'] is True
-              assert x['stage']=='finished' and x['outcome'] in ('bounded_consistency','bounded_consistency_terminal_non_success')
-              runs=x['runs']
-              assert [r['tag'] for r in runs]==['control','selected','replay']
-              assert len(set(r['session'] for r in runs))==3
-              assert all(hex64(r['session']) for r in runs)
-              ids=set()
-              for i,r in enumerate(runs):
-                  assert r['gatewayHomeRemoved'] is True and r['outerRootRemoved'] is True
-                  assert r['gatewayHomeStatus']==r['outerRootStatus']=='absent' and r['stateOwnerError'] is False
-                  assert all(r[k] is True for k in ('fixtureRoutePinned','idleSessionPublished','publishedModelMatched'))
-                  assert 'zeroRequestDiagnostic' not in r and 'unattributedWire' not in r
-                  assert 'stoppedAt' not in r and 'lastRead' not in r
-                  assert r['rootAckMatched'] is True and r['currentPromptMatched'] is True and r['matchedResponseOpen'] is True
-                  assert type(r['providerRequestCount'])==int and 1<=r['providerRequestCount']<=255
-                  assert type(r['providerErrorCount'])==int and r['providerErrorCount']==0
-                  assert r['closed'] is True and r['restartCount']==int(i>0) and r['ackCount']==2
-                  assert r['check']=='exact' and r['predecessorCount']==1
-                  mixed=i>0 and r['decision']['chosen']=='finish-predecessor'
-                  controls=dict(missing='receipt_binding',swapped='receipt_binding',duplicate='occurrence_count',pendingB='not_settled',bareTimeoutB='not_settled',replaced='input_binding')
-                  if mixed:
-                      proof=r['interruption']
-                      assert proof==dict(run=r['prefix'][0]['run'],input=r['prefix'][0]['input'],session=r['session'],code='aborted_for_restart',restartSignal=True,retired=True,ownerSettled=True)
-                      assert all(proof[k] is True for k in ('restartSignal','retired','ownerSettled'))
-                      controls['negatives']=[True]*8
-                      assert all(v is True for v in r['checkerControls']['negatives'])
-                  else:assert 'interruption' not in r
-                  assert r['checkerControls']==controls
-                  assert r['custody']==[dict(origin='gateway',sourceMatches=True,senderMatches=True)]*2
-                  for key in ('prefix','final','dispositions'):
-                      assert [v['alias'] for v in r[key]]==['A','B']
-                  assert r['prefix'][0]['seq']<r['prefix'][1]['seq']
-                  for a,f,d in zip(r['prefix'],r['final'],r['dispositions']):
-                      alias=a['alias']
-                      assert a['sourceMatchesSelf'] is True and a['sourceKind']=='gateway'
-                      assert a['run']==digest('queue-'+r['tag']+'-'+alias)
-                      assert a['content']==digest('Queue proof input '+alias+'.') and hex64(a['approvedEnvelope'])
-                      assert len(f['events'])==1
-                      e=f['events'][0]
-                      # Stock promotes the direct input under its reserved event ID.
-                      assert e['id']==a['input']
-                      for key in (a['run'],a['input']):
-                          assert hex64(key) and key not in ids
-                          ids.add(key)
-                      assert e['content']==a['content'] and hex64(e['parent'])
-                      assert f['receipt']==[dict(consumed=True,event=e['id'])]
-                      assert set(d)=={'alias','status','ended','pendingError','yielded','outcome','state','cause','consumed'}
-                      assert d['cause']=='none' and d['pendingError'] is False and d['yielded'] is False
-                      assert type(d['ended'])==bool and type(d['consumed'])==bool
-                      assert (d['state'],d['consumed']) in [('absent',False),('queued',True)]
-                      if mixed and alias=='A':
-                          # Never relabel the missing wait as completion. The old operation,
-                          # bound separately above, explicitly ended in a restart abort.
-                          assert d['status']=='timeout' and d['ended'] is False and d['outcome']=='unknown'
-                      else:
-                          assert d['status'] in ('ok','error') or d['status']=='timeout' and d['ended']
-                          assert d['outcome'] in ('completed','failed','aborted','cancelled','superseded','blocked','abandoned','hard_timeout','timed_out')
-                          if d['outcome']=='completed':assert d['status']=='ok'
-                          if d['outcome']=='failed':assert d['status']=='error'
-                          if d['outcome']=='timed_out':assert d['status']=='timeout'
-                          assert d['outcome']=='completed'
-                      assert type(a['seq'])==type(e['seq'])==int
-                  first,second=[f['events'][0] for f in r['final']]
-                  assert first['seq']<second['seq']
-                  arm='control'
-                  if i:
-                      q=r['decision']
-                      assert q['eligibleArms']==2 and q['qualifiedArmsWithoutPrefix']==0 and q['frozenMenuWinnerChanged'] is False
-                      assert q['receipt']==seal(r['prefix'])
-                      assert q['priorAttempts']==['finish-predecessor','restart-now','finish-predecessor']
-                      ranks=sorted([dict(id=k,alternatives=1,outstanding=[],knownCutWidth=1,transitions=0,classTries=3,
-                          operandTries=q['priorAttempts'].count(k),tie=seal([x['seed'],3,'two-accepted',k]))
-                          for k in ('restart-now','finish-predecessor')],key=lambda z:(z['operandTries'],z['tie']))
-                      arm=ranks[0]['id']
-                      assert q['ranks']==ranks and q['chosen']==arm
-                      assert not mixed and arm=='restart-now'
-                      assert q['tieOnly']==min(ranks,key=lambda z:z['tie'])['id']=='finish-predecessor'
-                      assert r['mixedObserved']==mixed and r['close']==dict(checked=True,queued=1 if mixed else 2,retained=first['id'] if mixed else '')
-                  else:assert 'close' not in r and 'decision' not in r
-                  assert r['logical']==dict(verdict='exact',arm=arm,dispositions=r['dispositions'],byInput=[dict(count=1,bytes=[True],receipts=[[True,a]]) for a in 'AB'],fifo=True,descends=True,retained=True,**({'operationA':'aborted_for_restart'} if mixed else {}))
-              assert x['outcome']=='bounded_consistency'
-              assert runs[1]['logical']==runs[2]['logical']
-              assert runs[1]['dispositions']==runs[2]['dispositions']
-              assert (x['outcome']=='bounded_consistency')==all(d['outcome']=='completed' for d in runs[1]['dispositions'])
-          WIRE_ENUMS={'reason': ('json_unreadable', 'model_mismatch', 'input_not_array', 'item_barrier', 'parts_barrier', 'no_current_item', 'nonuser_barrier', 'unbound_runtime_part', 'current_not_decoded', 'current_not_marker', 'different_marker'), 'inputForm': ('absent', 'array', 'string', 'other'), 'itemType': ('none', 'missing', 'message', 'function_call', 'function_call_output', 'other'), 'role': ('none', 'user', 'developer', 'system', 'assistant', 'other'), 'contentForm': ('none', 'string', 'empty', 'text_parts', 'other'), 'tailForm': ('none', 'separate_runtime_line', 'bound_runtime_line'), 'envelope': ('none', 'timestamped', 'marked_info', 'assembled', 'runtime_current', 'inline_sender', 'standalone_carrier', 'other_text')}
-          def wire_checked(x):
-              assert type(x['wireShapeControlsPassed']) is bool
-              assert type(x['senderMarkerControlsPassed']) is bool
-              plain=x.copy()
-              plain.pop('wireShapeControlsPassed')
-              plain['runs']=[]
-              for src in x['runs']:
-                  r=src.copy()
-                  plain['runs'].append(r)
-                  counts=('settlementReads','settlementRequests','settlementErrors')
-                  exhausted=x['stage']=='settlement_window' and src is x['runs'][-1]
-                  if exhausted:
-                      assert x['outcome']=='inconclusive' and r['stoppedAt']=='settlement'
-                      assert all(type(r[k]) is int and 0<=r[k]<=255 for k in counts)
-                      for k in counts:r.pop(k)
-                  else:assert not any(k in r for k in counts)
-                  if 'lastRead' in r:
-                      assert x['outcome']=='inconclusive' and src is x['runs'][-1] and r['stoppedAt']=='settlement'
-                      assert 'unattributedWire' not in r and 'zeroRequestDiagnostic' not in r and 'final' not in r
-                      rows=r.pop('lastRead')
-                      assert [item['alias'] for item in rows]==['A','B']
-                      for item in rows:
-                          assert set(item)=={'alias','count','receipts','inputMatches','receiptMatches'}
-                          assert all(type(item[k]) is int and 0<=item[k]<=512 for k in ('count','receipts'))
-                          assert all(type(item[k]) is bool for k in ('inputMatches','receiptMatches'))
-                          assert (not item['inputMatches'] or item['count']==1) and (not item['receiptMatches'] or item['receipts']==1)
-                  if 'unattributedWire' not in r:continue
-                  w=r.pop('unattributedWire')
-                  assert x['outcome']=='inconclusive' and src is x['runs'][-1]
-                  assert x['wireShapeControlsPassed'] and x['senderMarkerControlsPassed']
-                  assert 'zeroRequestDiagnostic' not in r and r['rootAckMatched'] is True
-                  assert all(r[k] is True for k in ('fixtureRoutePinned','idleSessionPublished','publishedModelMatched'))
-                  assert all('zeroRequestDiagnostic' not in v for v in x['runs'])
-                  assert [v['tag'] for v in x['runs']] == ['control','selected','replay'][:len(x['runs'])]
-                  assert all('stoppedAt' not in v for v in x['runs'][:-1])
-                  assert set(w)=={'window','count','samples'} and w['window']==r['stoppedAt']
-                  assert type(w['count']) is int and 1<=w['count']<=255
-                  assert type(w['samples']) is list and len(w['samples'])==min(2,w['count'])
-                  if w['window']=='provider_witness':
-                      assert x['stage']=='provider_wait_timeout' and 'decision' not in r
-                      assert r['currentPromptMatched'] is False and r['matchedResponseOpen'] is None
-                      assert type(r['providerRequestCount']) is int and w['count']<=r['providerRequestCount']<=255
-                      assert r['ackCount']==r['restartCount']==0
-                  else:
-                      assert w['window']==x['stage']=='mixed_window' and r['tag'] in ('selected','replay')
-                      assert r['decision']['chosen']=='finish-predecessor' and r['mixedObserved'] is False
-                      assert r['currentPromptMatched'] is True and r['matchedResponseOpen'] is True
-                      assert r['ackCount']==2 and r['restartCount']==0
-                      assert [v['alias'] for v in r['prefix']]==['A','B']
-                      assert r['decision']['receipt']==seal(r['prefix'])
-                  for s in w['samples']:
-                      assert type(s) is dict and set(s)==set(WIRE_ENUMS)|{'items','skipped','parts'}
-                      assert all(type(s[k]) is int and 0<=s[k]<=31 for k in ('items','skipped','parts'))
-                      assert s['skipped']<=s['items']
-                      assert all(s[k] in allowed for k,allowed in WIRE_ENUMS.items())
-              return sanitized(plain)
-          def diagnostics(x):
-              for r in x['runs']:
-                  assert all(type(r[k]) is bool for k in ('fixtureRoutePinned','idleSessionPublished','publishedModelMatched'))
-                  if 'zeroRequestDiagnostic' not in r:continue
-                  assert x['outcome']=='inconclusive' and x['stage']=='provider_wait_timeout' and r['stoppedAt']=='provider_witness'
-                  assert r['rootAckMatched'] is True and r['providerRequestCount']==r['providerErrorCount']==0
-                  assert r['ackCount']==r['restartCount']==0 and 'decision' not in r
-                  d=r['zeroRequestDiagnostic']
-                  core={'rootPhase','chatTerminal','chatErrorKind','waitRead'}
-                  assert d['rootPhase'] in ('none','waiting_for_state','preparing_workspace','naming_worktree','preparing_worktree_base','creating_worktree','running_setup','provisioning_environment','preparing_context','memory_flushing','starting_model','waiting_for_model')
-                  assert d['chatTerminal'] in ('none','final','error','aborted','conflicting')
-                  assert d['chatErrorKind'] in ('none','refusal','timeout','rate_limit','context_length','state_contention','unknown')
-                  assert d['waitRead'] in ('unavailable','unbound','matched')
-                  if d['waitRead']!='matched':
-                      assert set(d)==core
-                      continue
-                  assert set(d)<=core|{'wait','timeoutPhase','providerStarted'}
-                  if 'timeoutPhase' in d:assert d['timeoutPhase'] in ('queue','preflight','provider','tool_execution','post_turn','gateway_draining')
-                  if 'providerStarted' in d:assert type(d['providerStarted']) is bool
-                  w=d['wait']
-                  assert set(w)=={'status','ended','pendingError','yielded','outcome'}
-                  assert all(type(w[k]) is bool for k in ['ended','pendingError','yielded'])
-                  assert w['status'] in ('ok','error','pending','timeout','accepted','unknown')
-                  assert w['outcome'] in ('pending','unknown','completed','failed','aborted','cancelled','superseded','blocked','abandoned','hard_timeout','timed_out')
-          def sanitized(v):
-              if type(v) in (int,bool):return 0<=v<2**53
-              if isinstance(v,str):return v in VALUES or hex64(v)
-              if isinstance(v,list):return len(v)<=512 and all(sanitized(x) for x in v)
-              return isinstance(v,dict) and all(k in KEYS and (sanitized(x) or (k=='matchedResponseOpen' and x is None)) for k,x in v.items())
-          KEYS=set("""version seed senderMarkerControlsPassed outcome stage runs tag ackCount restartCount closed mixedObserved custody origin sourceMatches
-          fixtureRoutePinned idleSessionPublished publishedModelMatched zeroRequestDiagnostic rootPhase chatTerminal chatErrorKind waitRead wait timeoutPhase providerStarted
-          rootAckMatched providerRequestCount providerErrorCount currentPromptMatched matchedResponseOpen gatewayHomeStatus outerRootStatus stateOwnerError
-          senderMatches prefix alias input run seq content approvedEnvelope sourceKind sourceMatchesSelf session decision chosen tieOnly priorAttempts replaced interruption restartSignal ownerSettled retired code negatives operationA
-          ranks receipt eligibleArms qualifiedArmsWithoutPrefix frozenMenuWinnerChanged id outstanding alternatives knownCutWidth
-          transitions classTries operandTries tie close queued retained checked dispositions status ended state cause consumed
-          final events parent event predecessorCount resumeMarkerInProvider rootResumeUserRows check checkerControls missing swapped
-          gatewayHomeRemoved outerRootRemoved pendingError yielded pendingB bareTimeoutB duplicate logical verdict arm byInput count bytes receipts fifo descends stoppedAt""".split())
-          VALUES=set("""cc-queue-clean-v1 control selected replay bounded_consistency reproduced_checker_mismatch inconclusive initial sender_marker_controls wire_shape_controls wire_shape_binding mixed_owner mixed_claim aborted_for_restart
-          session_publish fixture_route fixture_existing_session idle_session_binding published_model_binding setup_provider_activity
-          waiting_for_state preparing_workspace naming_worktree preparing_worktree_base creating_worktree running_setup provisioning_environment preparing_context memory_flushing starting_model waiting_for_model
-          final conflicting refusal rate_limit context_length state_contention unbound matched queue preflight provider tool_execution post_turn gateway_draining
-          start authenticated_source predecessor_send provider_witness session_read provider_wait_timeout state_owner retained unverified accept prefix mixed_window close_checkpoint settlement finished cleanup home_isolation
-          physical_binding raw_bound event_identity ambiguous_identity two_inputs unsupported_source queued_binding prefix_order
-          decision_check checker_controls database_location predecessor_not_active root_ack root_window physical_isolation input_ack
-          replay_decision both_at_close mixed_at_close reconnect_principal physical_changed wait_binding terminal_cause provider_error
-          settlement_window settlement_snapshot settlement_compare wait_a_rpc wait_b_rpc history_rpc settlement_pause normal_control arm_missing outcome_diverged report_location report_bound gateway channel-owner local-owner
-          channel unavailable unrecognized missing remote-ingress-no-source unauthenticated no-auth-method no-grant device-no-token shared-auth-no-generation decode-failed no-source model-policy channel-model-policy A B restart-now
-          finish-predecessor ok pending timeout error unknown queued cancelled interrupted other absent user-stop delete reset revoked
-          restart-unrecoverable overflow policy-refused failed none queue_order occurrence_count approved_bytes receipt_binding input_binding
-          cleanup_unverified home_retained wait_controls disposition_diverged accepted not_settled completed aborted
-          bounded_consistency_terminal_non_success superseded blocked abandoned hard_timeout timed_out durable_receipt ancestry a_replaced exact""".split())|{''}
+              seed=spec['seed']
+              assert seed=='cc-reply-identity-v1/cc-queue-clean-v1/cc-child-settle-v1' and set(x)=={'seed','trials'} and x['seed']==seed and len(x['trials'])==2
+              def same(actual,expected):
+                  assert json.dumps(actual,sort_keys=True)==json.dumps(expected,sort_keys=True)
+              hist='chat.history'
+              expand='chat.message.get'
+              def tie(step,name):return seal([seed,step,'observed',name])
+              neutral=sorted(['reply','queue','child'],key=lambda i:tie(0,i))
+              assert neutral[0]=='queue'
+              tail=sorted(['queue','child'],key=lambda i:tie(1,i))
+              cases={
+                  'reply':[dict(tag=tag,calls=[hist]*(2 if tag=='A' else 1)+([expand] if i==0 else []),bytes=digest('equal')) for order in ('AB','BA') for i,tag in enumerate(order)],
+                  'child':[[True,False,False,False]]*4,
+                  'queue':dict(pages=[['D'],['B']],states=['consumed','pending','pending','pending'])
+              }
+              seen=set()
+              for trial in x['trials']:
+                  assert set(trial)=={'observations','decision','actions'}
+                  target=trial['observations'][0]['base']['occurrence']
+                  assert hex64(target) and target not in seen
+                  seen.add(target)
+                  evidence=[]
+                  for calls in ([hist],[hist,expand]):
+                      evidence.append({k:dict(calls=calls,bytes=digest('answer '+letter),occurrence=target) for k,letter in [('base','α'),('variant','β')]})
+                  same(trial['observations'],evidence)
+                  receipts=list(map(seal,evidence))
+                  def rank(i,n):
+                      a=n if i=='reply' else 0
+                      return dict(id=i,outstanding=receipts if a==2 else [],alternatives=a,knownCutWidth=a or None,transitions=0,classTries=0,operandTries=0,tie=tie(0,i))
+                  def ranking(n):
+                      order=neutral if n==1 else ['reply']+[i for i in neutral if i!='reply']
+                      return dict(ranks=[rank(i,n) for i in order],chosen=order[0])
+                  same(trial['decision'],dict(before=ranking(1),after=ranking(2),controls=['queue']*4))
+                  same(trial['actions'],[dict(id=i,result=cases[i]) for i in ['reply',*tail]])
           meta=json.loads((out/'container.json').read_bytes())
           assert meta['removed'] and meta['scratchRemoved'] and meta['gatePassed'] and meta['stage']=='reports'
           state={'matched':False,'observed':False}
           try:
               if (box/'observation.json').is_file():
                   obs=read('observation.json')
-                  assert len(json.dumps(obs,separators=(',',':')))<64000 and wire_checked(obs)
-                  diagnostics(obs)
+                  assert len(json.dumps(obs,separators=(',',':')))<32000
+                  exact(obs)
                   retain('observation.json',obs)
                   state['observed']=True
               doc=read('results.json')
