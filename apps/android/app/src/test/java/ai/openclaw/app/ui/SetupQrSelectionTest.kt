@@ -90,11 +90,13 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.common.internal.BarcodeSource
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -678,13 +680,14 @@ class SetupQrSelectionTest {
 
   private fun launchedBrowserLogin(port: Int): ReverseProxyBrowserSessions.Attempt {
     var launched: Intent? = null
-    composeRule.waitUntil(5_000) {
-      if (tlsAttempt.isCompleted) {
-        launched = shadowOf(activity).nextStartedActivity
+    drainWithMainLooper {
+      withTimeout(5_000) {
+        assertEquals("gateway.example.test" to port, tlsAttempt.await())
+        do {
+          launched = withContext(Dispatchers.Main) { shadowOf(activity).nextStartedActivity }
+        } while (launched == null)
       }
-      launched != null
     }
-    runBlocking { assertEquals("gateway.example.test" to port, tlsAttempt.await()) }
     val intent = checkNotNull(launched)
     assertEquals(BrowserSignInActivity::class.java.name, intent.component?.className)
     return checkNotNull(owner.attempt(intent.getStringExtra(BrowserSignInActivity.ATTEMPT_ID)))
