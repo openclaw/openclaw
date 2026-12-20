@@ -11,6 +11,7 @@ import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJobExecutionResult } from "../types.js";
+import { abortActiveCronTaskRuns } from "./active-run-cancellation.js";
 import { locked } from "./locked.js";
 import { stop } from "./ops-lifecycle.js";
 import { enqueueRun, waitForManualRun } from "./ops-run.js";
@@ -156,6 +157,30 @@ it.each([
     }
   },
 );
+
+it("records a write reported during restart before the runner finishes cleanup", async () => {
+  const f = await fixture(false);
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    expect(abortActiveCronTaskRuns()).toBe(1);
+    await timer;
+    expect(f.receipt()).toBeDefined();
+    f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+    await vi.waitFor(() => expect(f.current().state.oneShotEnded).toBe(true));
+    expect(f.current().state.nextRunAtMs).toBeUndefined();
+    expect(f.receipt()).toBeDefined();
+    expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+    f.execution.resolve({ ...done, hadPotentialSideEffects: true });
+    await waitForCronJobRun(f.state, f.job.id);
+    expect(f.receipt()).toBeUndefined();
+    expect(f.finished()).toHaveLength(1);
+    expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+  } finally {
+    await f.cleanup();
+    await timer;
+  }
+});
 
 it("releases the receipt after grace when a timed-out run already reported changes", async () => {
   const f = await fixture();
