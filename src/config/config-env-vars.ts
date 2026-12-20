@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  cloneEnvWithPlatformSemantics as clonePlatformEnv,
   expandEnvNormalizationKeys,
   normalizeZaiEnv,
   resolveEnvNormalizationKeys,
@@ -215,54 +216,7 @@ export function captureConfigReadEnvMutation<T>(
 }
 
 export function cloneEnvWithPlatformSemantics(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  let cloned: NodeJS.ProcessEnv = { ...fsSafeEnvInput(env) };
-  if (process.platform === "win32") {
-    cloned = new Proxy(cloned, {
-      deleteProperty(target, property) {
-        if (typeof property !== "string") {
-          return Reflect.deleteProperty(target, property);
-        }
-        const key = findCaseInsensitiveEnvKey(target, property);
-        return key ? Reflect.deleteProperty(target, key) : true;
-      },
-      get(target, property, receiver) {
-        if (typeof property !== "string") {
-          return Reflect.get(target, property, receiver);
-        }
-        const key = findCaseInsensitiveEnvKey(target, property);
-        return key ? target[key] : Reflect.get(target, property, receiver);
-      },
-      getOwnPropertyDescriptor(target, property) {
-        if (typeof property !== "string") {
-          return Reflect.getOwnPropertyDescriptor(target, property);
-        }
-        const key = findCaseInsensitiveEnvKey(target, property);
-        if (!key) {
-          return undefined;
-        }
-        return {
-          configurable: true,
-          enumerable: true,
-          value: target[key],
-          writable: true,
-        };
-      },
-      has(target, property) {
-        return typeof property === "string"
-          ? findCaseInsensitiveEnvKey(target, property) !== undefined
-          : Reflect.has(target, property);
-      },
-      set(target, property, value) {
-        if (typeof property !== "string") {
-          return Reflect.set(target, property, value);
-        }
-        target[findCaseInsensitiveEnvKey(target, property) ?? property] = value as
-          | string
-          | undefined;
-        return true;
-      },
-    });
-  }
+  const cloned = clonePlatformEnv(fsSafeEnvInput(env));
   appliedConfigEnvOwnership.set(
     captureEnvironmentKey(cloned),
     resolveAppliedConfigEnvOwnership(env),

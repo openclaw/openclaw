@@ -132,7 +132,11 @@ function start(
 ) {
   const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
     stdio: "pipe",
-    env: { ...process.env, ...env, NODE_OPTIONS: "" },
+    env: Object.fromEntries(
+      Object.entries({ ...process.env, ...env, NODE_OPTIONS: "" }).filter(
+        ([, value]) => value !== undefined,
+      ),
+    ),
   });
   let stdout = "";
   let stderr = "";
@@ -691,29 +695,36 @@ describe("resident update launcher", () => {
     },
   );
 
-  it("honors platform casing for dotenv trial selectors", async () => {
-    const { state, prefix, launcher } = await fixture("ready();");
-    const trial = { ...(await pending(prefix)), config: path.join(state, "openclaw.json") };
-    await writeTrial(trial, prefix);
-    const home = path.join(state, "other");
-    const stateDir = path.join(home, ".openclaw");
-    await fs.mkdir(stateDir, { recursive: true });
-    const template = await fs.readFile(new URL("../../.env.example", import.meta.url), "utf8");
-    await fs.writeFile(path.join(stateDir, ".env"), template + `\nopenclaw_state_dir=${state}\n`);
-    const run = start(launcher, undefined, undefined, {
-      HOME: state,
-      OPENCLAW_HOME: home,
-      OPENCLAW_PROFILE: undefined,
-      OPENCLAW_STATE_DIR: undefined,
-      OPENCLAW_CONFIG_PATH: undefined,
-    });
-    await output(run.child, "READY", run.stdout);
-    if (process.platform === "win32") {
-      expect(await readTrial(prefix)).toMatchObject({ phase: "committed", attempts: 1 });
-    } else {
-      expect(await readTrial(prefix)).toEqual(trial);
-    }
-  });
+  it.each(["dotenv", "inherited"])(
+    "honors platform casing for %s trial selectors",
+    async (source) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      const trial = { ...(await pending(prefix)), config: path.join(state, "openclaw.json") };
+      await writeTrial(trial, prefix);
+      const home = path.join(state, "other");
+      const stateDir = path.join(home, ".openclaw");
+      await fs.mkdir(stateDir, { recursive: true });
+      const template = await fs.readFile(new URL("../../.env.example", import.meta.url), "utf8");
+      await fs.writeFile(
+        path.join(stateDir, ".env"),
+        template + (source === "dotenv" ? `\nopenclaw_state_dir=${state}\n` : ""),
+      );
+      const run = start(launcher, undefined, undefined, {
+        HOME: state,
+        OPENCLAW_HOME: home,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        ...(source === "inherited" ? { OpenClaw_State_Dir: state } : {}),
+      });
+      await output(run.child, "READY", run.stdout);
+      if (process.platform === "win32") {
+        expect(await readTrial(prefix)).toMatchObject({ phase: "committed", attempts: 1 });
+      } else {
+        expect(await readTrial(prefix)).toEqual(trial);
+      }
+    },
+  );
 
   it("does not count attempts, commit, or roll back when another Gateway uses the trial slot", async () => {
     const { state, prefix, launcher, clock } = await fixture(`
