@@ -269,6 +269,33 @@ it("keeps stored and subsequent model contexts detached from caller mutations", 
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
   }));
 
+it("measures model payloads only when the context has limits", () =>
+  withOpenClawTestState({ label: "context-payload-sizes" }, async (state) => {
+    const scope = await seedScope(state, "payload-sizes");
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "hello", timestamp: 1 },
+    });
+    const sql = observeHostDataSql();
+    const sizeQueries = () =>
+      sql.queries.filter(
+        (query) => query.includes("model_bytes") && query.includes("octet_length"),
+      );
+    try {
+      const full = readSessionTranscriptModelContext(scope);
+      expect(full.events.at(-1)).toMatchObject({ message: { content: "hello" } });
+      expect(sizeQueries()).toHaveLength(0);
+
+      const bounded = readSessionTranscriptModelContext(scope, undefined, {
+        maxBytes: 4096,
+        maxEvents: 1,
+      });
+      expect(bounded.events).toEqual(full.events);
+      expect(sizeQueries().length).toBeGreaterThan(0);
+    } finally {
+      sql.restore();
+    }
+  }));
+
 it("reuses only unchanged model context without page receipts", () =>
   withOpenClawTestState({ label: "context-without-receipts" }, async (state) => {
     const scope = await seedScope(state, "receipts");
