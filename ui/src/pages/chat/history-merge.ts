@@ -38,9 +38,13 @@ import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
-import type { LocalTerminalReconcile } from "./run-lifecycle.ts";
 import { steerTargetRunId, streamCausalInterval } from "./stream-causal-boundary.ts";
-import { appendTerminalAssistantMessage, pendingStreamReply } from "./stream-reconciliation.ts";
+import {
+  appendTerminalAssistantMessage,
+  pendingStreamReply,
+  unkeyedStreamFallback,
+  type StreamSettlement,
+} from "./stream-reconciliation.ts";
 import type {
   ChatContextHandoff,
   CompactionStatus,
@@ -66,7 +70,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
   ChatReasoningHost & {
     sessionKey: string;
     chatMessages: unknown[];
-    lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
+    lastLocalTerminalReconcile?: StreamSettlement | null;
     chatRunId?: string | null;
     chatHistoryCursor?: ChatHistoryCursor;
     chatSubmissions?: ApplicationChatSubmissions;
@@ -1064,27 +1068,22 @@ export function reduceChatSessionProjection(
         !identity.isImported &&
         !readAssistantStreamSegmentIdentity(message)
       ) {
-        messages = appendTerminalAssistantMessage(messages, message, { persisted: true });
+        messages = appendTerminalAssistantMessage(messages, message, {
+          persistedRunId: recent.runId,
+        });
       }
     }
     // A partial history receipt can match both the leading text and its
     // unsaved tail by run ID. Retain the tail until the answer itself arrives.
     const prefix = recent.pendingReply?.prefix;
     if (prefix && pendingStreamReply(projection.entries, recent.runId, prefix)) {
-      const held = current.entries.findLast(
-        ({ identity, message }) =>
-          identity?.runId === recent.runId &&
-          asNullableRecord(asNullableRecord(message)?.openclawStreamFallback)?.source === "current",
-      );
-      if (
-        held &&
-        !messages.some((message) => {
-          const fallback = asNullableRecord(asNullableRecord(message)?.openclawStreamFallback);
-          return fallback?.runId === recent.runId && fallback?.source === "current";
-        })
-      ) {
+      const runId = recent.runId;
+      const isCurrent = (message: unknown) =>
+        unkeyedStreamFallback(message, runId)?.source === "current";
+      const held = current.messages.findLast(isCurrent);
+      if (held && !messages.some(isCurrent)) {
         const { end } = streamCausalInterval(messages, recent.runId);
-        messages = messages.toSpliced(end, 0, held.message);
+        messages = messages.toSpliced(end, 0, held);
       }
     }
     if (messages !== owner.chatMessages) {

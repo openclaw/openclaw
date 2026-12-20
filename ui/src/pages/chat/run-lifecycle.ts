@@ -45,7 +45,6 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
@@ -55,7 +54,12 @@ import {
   setChatRunOwner,
 } from "./history-merge.ts";
 import { resetChatInputHistoryNavigation, type ChatInputHistoryState } from "./input-history.ts";
-import { materializeVisibleStreamState, pendingStreamReply } from "./stream-reconciliation.ts";
+import {
+  materializeVisibleStreamState,
+  pendingStreamReply,
+  type StreamSettlement,
+  type ToolStreamReconciliationState,
+} from "./stream-reconciliation.ts";
 import type { ToolStreamHost, ToolStreamState } from "./tool-stream-contract.ts";
 import {
   resetToolStream,
@@ -94,7 +98,7 @@ export function chatFailureRunId(
 }
 
 export type ChatRunUiStatus = {
-  phase: "done" | "interrupted";
+  phase: StreamSettlement["phase"];
   runId: string | null;
   sessionKey: string;
   occurredAt: number;
@@ -103,12 +107,8 @@ export type ChatRunUiStatus = {
 
 type TerminalSessionRunStatus = Exclude<SessionRunStatus, "running">;
 
-export type LocalTerminalReconcile = {
-  pendingReply?: { prefix: string | null; seq?: number };
-  sessionKey: string;
+export type LocalTerminalReconcile = StreamSettlement & {
   agentId?: string;
-  runId: string | null;
-  phase: ChatRunUiStatus["phase"];
   sessionStatus: TerminalSessionRunStatus;
   errorMessage?: string;
   suppressErrorNotice?: boolean;
@@ -119,6 +119,7 @@ type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 type RunLifecycleHost = ToolStreamState &
   Omit<Partial<ToolStreamHost>, "sessions"> & {
     sessionKey: string;
+    settings?: { chatPersistCommentary?: boolean; gatewayUrl?: string | null };
     chatRunError?: ChatRunError | null;
     chatRunLifecycleGeneration?: number;
     compactionClearTimer?: TimerHandle | number | null;
@@ -701,8 +702,7 @@ export function reconcileChatRunAfterSessionStatePublication(host: RunLifecycleH
 
 function hasVisibleRunStream(
   host: RunLifecycleHost,
-): host is RunLifecycleHost &
-  Pick<ChatState, "chatMessages" | "chatStream" | "chatStreamStartedAt" | "settings"> {
+): host is RunLifecycleHost & ToolStreamReconciliationState & { chatMessages: unknown[] } {
   return Boolean(
     host.chatMessages &&
     host.chatStream !== undefined &&

@@ -603,6 +603,7 @@ it.each([
   ["corrected", "Hello!", "Hi"],
   ["history", "Hello!", "Hi"],
   ["tool saved", "Before tool\nDraft"],
+  ["tool history", "Before tool\nDraft"],
   ["tool withdrawal", "Before tool\nDraft", ""],
   ["tool prefix", "Before tool\nDraft", "Before tool"],
   ["tool correction", "Before tool\nDraft", "Before tool\nCorrected"],
@@ -616,7 +617,7 @@ it.each([
   ["hidden", "HEARTBEAT_OK"],
 ] as const)(
   "keeps the visible reply until history replaces it after a terminal row %s",
-  async (delivery, stream, text) => {
+  async (delivery, stream, text?: string) => {
     const runId = "run-missed-terminal";
     const active: GatewaySessionRow = {
       key: delivery === "group" ? "agent:main:discord:group:123" : "agent:main:first-reply",
@@ -635,13 +636,23 @@ it.each([
       lastRunId: runId,
       status: "done",
     };
-    const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
+    const prompt = {
+      role: "user",
+      content: "Say hello",
+      __openclaw: { id: "prompt", seq: 1, idempotencyKey: runId + ":user" },
+    };
     const tool = delivery.startsWith("tool ");
     const savedFirst = delivery.startsWith("saved");
-    const savedText = delivery === "tool saved" ? "Before tool\nFinal" : (text ?? "Hello!");
+    const untagged = delivery === "tool history";
+    const savedText =
+      delivery === "tool saved" || untagged ? "Before tool\nFinal" : (text ?? "Hello!");
     const reply = {
-      ...untimedMessage("assistant", savedText, { id: "reply", seq: 2, runId }),
-      stopReason: delivery === "saved toolUse" ? "toolUse" : "stop",
+      ...untimedMessage("assistant", savedText, {
+        id: "reply",
+        seq: 2,
+        ...(untagged ? {} : { runId }),
+      }),
+      stopReason: delivery === "saved toolUse" || untagged ? "toolUse" : "stop",
     };
     const saved = text === "" ? [prompt] : [prompt, reply];
     const host = makeChatHost({

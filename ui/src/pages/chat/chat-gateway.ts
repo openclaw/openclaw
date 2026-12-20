@@ -49,6 +49,7 @@ import {
   appendTerminalAssistantMessage,
   createStreamFallback,
   pendingStreamReply,
+  unkeyedStreamFallback,
   terminalMessageReplacesVisibleStream,
 } from "./stream-reconciliation.ts";
 import {
@@ -69,11 +70,6 @@ export function readInjectedChatMessageId(payload?: ChatEventPayload): string | 
 
 function isPendingLocalChatRun(state: ChatState, runId: string): boolean {
   return state.chatQueue.some((item) => item.sendRunId === runId && item.sendState === "sending");
-}
-
-function unkeyedStreamFallback(message: unknown, runId: string) {
-  const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
-  return fallback?.runId === runId && !fallback.itemId ? fallback : null;
 }
 
 function normalizeAbortedAssistantMessage(message: unknown): Record<string, unknown> | null {
