@@ -10,9 +10,11 @@ import {
   withExecRequestTurn,
 } from "../../../infra/exec-request-context.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
+import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
 import { abortControlledSubagents } from "../cancel-descendants.js";
 import { mutateSubagentRunForKill } from "./subagent-control-kill-runtime.js";
 import { captureExecRequestSubagentSelection } from "./subagent-control-scope.js";
@@ -22,6 +24,8 @@ import {
   controlController,
   expectControlIdle,
 } from "./subagent-control.fixtures.test-support.js";
+import { killAllControlledSubagentRuns } from "./subagent-control.js";
+import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import * as registryRead from "./subagent-registry-read.js";
@@ -259,6 +263,16 @@ it.each(["prepare", "run", "write"] as const)(
       entry,
     );
     const withdraw = vi.fn();
+    const pending =
+      phase === "write"
+        ? expectDefined(
+            await reserveSubagentCompletionControllerSource(entry),
+            "pending completion",
+          )
+        : undefined;
+    if (pending) {
+      expect(hasSubagentControllerInput(entry)).toBe(true);
+    }
     const claim = subagentRegistry.claimSubagentRunKill;
     const claiming = vi
       .spyOn(subagentRegistry, "claimSubagentRunKill")
@@ -302,8 +316,13 @@ it.each(["prepare", "run", "write"] as const)(
       expect(result).toMatchObject({ killed: false, superseded: true });
       expect(loadSubagentRegistryFromSqlite().get(child.runId)?.killIntent).toBeUndefined();
       expect(withdraw).not.toHaveBeenCalled();
+      expect(pending?.abortSignal.aborted ?? false).toBe(false);
     } finally {
       claiming.mockRestore();
+      if (pending) {
+        retireSessionControllerInput(pending);
+        await pending.settlement.promise;
+      }
       await session.release();
     }
     expectControlIdle();
@@ -367,110 +386,163 @@ it("keeps an unchanged sibling in a captured generated wake after retirement", a
   expectControlIdle();
 });
 
-it.each(["captured", "late", "retired", "replacement"] as const)(
-  "keeps a returned child's helper cancellation bounded after %s",
-  async (mode) => {
-    const { parent, child } = await seedRequesterChild("tree");
-    type Run = typeof child;
-    const admissions: Awaited<ReturnType<typeof beginSessionEffect>>[] = [];
-    const retirements: Promise<unknown>[] = [];
-    const interrupted = new Map<string, ReturnType<typeof vi.fn>>();
-    const start = async (run: Run) => {
-      const interrupt = vi.fn(() => {
-        if (mode === "retired" && run.runId === child.runId) {
-          const retirement = mutateSubagentRuns([run.runId], () => ({
-            value: undefined,
-            postimages: new Map([[run.runId, null]]),
-          }));
-          retirements.push(retirement);
-          void retirement.finally(() => admission.release()).catch(() => {});
-        } else {
-          admission.release();
-        }
-        return { runId: run.runId };
-      });
-      const admission = await beginSessionEffect({
-        scope: run.storePath,
-        identities: [run.sessionKey, run.sessionId],
-        run: {
-          runId: run.runId,
-          sessionKey: run.sessionKey,
-          sessionId: run.sessionId,
-          agentId: "main",
-        },
-        assertAllowed() {},
-        onInterrupt: interrupt,
-      });
-      admissions.push(admission);
-      interrupted.set(run.runId, interrupt);
-    };
-    const addHelper = async () => {
-      const helper = await seed("tree-helper", {
-        requesterSessionKey: child.sessionKey,
-        requesterTurnRunId: child.runId,
-        expectsCompletionMessage: true,
-      });
-      await start(helper);
-      return helper;
-    };
-    const terminate = subagentRegistry.markSubagentRunTerminated;
-    const claiming = subagentRegistry.claimSubagentRunKill;
-    let helper: Run | undefined;
-    let leaf: Run | undefined;
-    const termination = vi
-      .spyOn(subagentRegistry, "markSubagentRunTerminated")
-      .mockImplementation(async (params) => {
-        if (mode === "late" && params.runId === child.runId && !helper) {
-          helper = await addHelper();
-        }
-        return terminate(params);
-      });
-    const claim = vi
-      .spyOn(subagentRegistry, "claimSubagentRunKill")
-      .mockImplementation(async (params) => {
-        if (mode === "replacement" && params.runId === leaf?.runId) {
-          await register("replacement-root", child.storePath, {
-            childSessionKey: child.sessionKey,
-            requesterSessionKey: parent.sessionKey,
-            requesterTurnRunId: "replacement-requester",
-            expectsCompletionMessage: true,
-          });
-        }
-        return claiming(params);
-      });
-    try {
-      await start(child);
-      if (mode !== "late") {
-        helper = await addHelper();
-      }
-      if (mode === "replacement") {
-        leaf = await seed("tree-leaf", {
-          requesterSessionKey: helper!.sessionKey,
-          requesterTurnRunId: helper!.runId,
-          expectsCompletionMessage: true,
-        });
-        await start(leaf);
-      }
-      await returnChild(parent, child.runId);
-      const result = await stopRequester(parent);
-      expect(result?.killed).toBe(2);
-      if (mode === "replacement") {
-        expect(interrupted.get(leaf!.runId)).not.toHaveBeenCalled();
-        expect(subagentRuns.get(leaf!.runId)?.killIntent).toBeUndefined();
+it.each([
+  "captured",
+  "late",
+  "anonymous late",
+  "adopted helper",
+  "retired",
+  "replacement",
+] as const)("keeps a returned child's helper cancellation bounded after %s", async (mode) => {
+  const { parent, child } = await seedRequesterChild("tree");
+  type Run = typeof child;
+  const admissions: Awaited<ReturnType<typeof beginSessionEffect>>[] = [];
+  const retirements: Promise<unknown>[] = [];
+  const interrupted = new Map<string, ReturnType<typeof vi.fn>>();
+  const start = async (run: Run) => {
+    const interrupt = vi.fn(() => {
+      if (mode === "retired" && run.runId === child.runId) {
+        const retirement = mutateSubagentRuns([run.runId], () => ({
+          value: undefined,
+          postimages: new Map([[run.runId, null]]),
+        }));
+        retirements.push(retirement);
+        void retirement.finally(() => admission.release()).catch(() => {});
       } else {
-        expect(subagentRuns.get(helper!.runId)?.execution.status).toBe("terminal");
-      }
-    } finally {
-      termination.mockRestore();
-      claim.mockRestore();
-      for (const admission of admissions) {
         admission.release();
       }
-      await Promise.all(retirements);
+      return { runId: run.runId };
+    });
+    const admission = await beginSessionEffect({
+      scope: run.storePath,
+      identities: [run.sessionKey, run.sessionId],
+      run: {
+        runId: run.runId,
+        sessionKey: run.sessionKey,
+        sessionId: run.sessionId,
+        agentId: "main",
+      },
+      assertAllowed() {},
+      onInterrupt: interrupt,
+    });
+    admissions.push(admission);
+    interrupted.set(run.runId, interrupt);
+  };
+  const addHelper = async () => {
+    const helper = await seed("tree-helper", {
+      requesterSessionKey: child.sessionKey,
+      requesterTurnRunId: mode === "anonymous late" ? undefined : child.runId,
+      expectsCompletionMessage: true,
+    });
+    await start(helper);
+    return helper;
+  };
+  const terminate = subagentRegistry.markSubagentRunTerminated;
+  const claiming = subagentRegistry.claimSubagentRunKill;
+  let helper: Run | undefined;
+  let leaf: Run | undefined;
+  const termination = vi
+    .spyOn(subagentRegistry, "markSubagentRunTerminated")
+    .mockImplementation(async (params) => {
+      if (
+        (mode === "late" || mode === "anonymous late") &&
+        params.runId === child.runId &&
+        !helper
+      ) {
+        helper = await addHelper();
+      }
+      return terminate(params);
+    });
+  const claim = vi
+    .spyOn(subagentRegistry, "claimSubagentRunKill")
+    .mockImplementation(async (params) => {
+      if (mode === "adopted helper" && params.runId === helper?.runId) {
+        await adoptChild(child, helper.runId, "replacement-helper-requester");
+      }
+      if (mode === "replacement" && params.runId === leaf?.runId) {
+        await register("replacement-root", child.storePath, {
+          childSessionKey: child.sessionKey,
+          requesterSessionKey: parent.sessionKey,
+          requesterTurnRunId: "replacement-requester",
+          expectsCompletionMessage: true,
+        });
+      }
+      return claiming(params);
+    });
+  try {
+    await start(child);
+    if (mode !== "late" && mode !== "anonymous late") {
+      helper = await addHelper();
     }
-    expectControlIdle();
-  },
-);
+    if (mode === "adopted helper") {
+      await returnChild(child, helper!.runId);
+    }
+    if (mode === "replacement") {
+      leaf = await seed("tree-leaf", {
+        requesterSessionKey: helper!.sessionKey,
+        requesterTurnRunId: helper!.runId,
+        expectsCompletionMessage: true,
+      });
+      await start(leaf);
+    }
+    await returnChild(parent, child.runId);
+    const result =
+      mode === "anonymous late"
+        ? await abortControlledSubagents({
+            cfg: getRuntimeConfig(),
+            sessionKey: parent.sessionKey,
+            agentId: "main",
+          })
+        : await stopRequester(parent);
+    expect(result?.killed).toBe(mode === "adopted helper" ? 1 : 2);
+    if (mode === "adopted helper") {
+      expect(interrupted.get(helper!.runId)).not.toHaveBeenCalled();
+      expect(subagentRuns.get(helper!.runId)?.killIntent).toBeUndefined();
+    } else if (mode === "replacement") {
+      expect(interrupted.get(leaf!.runId)).not.toHaveBeenCalled();
+      expect(subagentRuns.get(leaf!.runId)?.killIntent).toBeUndefined();
+    } else {
+      expect(subagentRuns.get(helper!.runId)?.execution.status).toBe("terminal");
+    }
+  } finally {
+    termination.mockRestore();
+    claim.mockRestore();
+    for (const admission of admissions) {
+      admission.release();
+    }
+    await Promise.all(retirements);
+  }
+  expectControlIdle();
+});
+
+it("detaches a visible child's requester after a legitimate parent handoff", async () => {
+  const parent = await seed("visible-parent");
+  const child = await seed("visible-child", {
+    childSessionKey: "agent:main:dashboard:visible-child",
+    requesterSessionKey: parent.sessionKey,
+    requesterTurnRunId: parent.runId,
+    expectsCompletionMessage: true,
+  });
+  const selection = captureRequesterSelection(parent);
+  const result = await killAllControlledSubagentRuns({
+    cfg: getRuntimeConfig(),
+    controller: controlController,
+    runs: selection.runs,
+    requestSelection: selection,
+    suppressTaskDelivery: true,
+    beforeKill: async () => {
+      await returnChild(parent, child.runId, true);
+      return true;
+    },
+  });
+  expect(result).toMatchObject({ killed: 0, continuationRetired: true });
+  expect(subagentRuns.get(child.runId)).toMatchObject({
+    execution: { status: "running" },
+    expectsCompletionMessage: false,
+  });
+  expect(subagentRuns.get(child.runId)?.requesterSettleWake).toBeUndefined();
+  expectControlIdle();
+});
 
 it("reports the terminal wake it retired after requester custody disappears", async () => {
   const { parent, child } = await seedRequesterChild("terminal");

@@ -89,6 +89,9 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   const retireObligations = async (
     result: SubagentRunKillResult,
   ): Promise<SubagentRunKillResult> => {
+    if (result.superseded && !params.stopAcceptance.accepted) {
+      return result;
+    }
     const current = params.currentEntry();
     if (!current || !isSubagentObligationRetired(current)) {
       return result;
