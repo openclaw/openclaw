@@ -347,6 +347,21 @@ it.each(["retained", "skipped", "rebound"] as const)(
       if (kind === "skipped") {
         fs.unlinkSync(resolveSessionColdArchivePath(database.path, archive!.archive_name));
       }
+      const hotId = "hot-session";
+      const hotKey = "agent:main:hot";
+      const hotPath = path.join(path.dirname(session!.sourcePath), `${hotId}.jsonl`);
+      const hotEvents = transcriptEvents(hotId);
+      fs.writeFileSync(hotPath, jsonl(...hotEvents));
+      await importSqliteSessionRowsBatch([
+        {
+          agentId: "main",
+          env: state.env,
+          storePath: session!.storePath,
+          sessionKey: hotKey,
+          entry: { sessionId: hotId, updatedAt: 123456 },
+          readTranscriptEvents: createTranscriptEventReader(hotPath, hotId),
+        },
+      ]);
       fs.writeFileSync(
         session!.storePath,
         JSON.stringify({
@@ -355,20 +370,21 @@ it.each(["retained", "skipped", "rebound"] as const)(
             sessionFile: path.basename(session!.sourcePath),
             updatedAt: 123456,
           },
+          [hotKey]: { sessionId: hotId, sessionFile: path.basename(hotPath), updatedAt: 123456 },
         }),
       );
       const coldStorage = await import("../config/sessions/session-cold-storage.js");
-      const restoreSpy =
-        kind === "rebound"
-          ? vi.spyOn(coldStorage, "restoreSessionColdTranscript").mockRejectedValue(
-              new coldStorage.SessionColdTurnReboundError({
-                appendedMessages: [],
-                rejectedReason: "session-rebound",
-                sessionEntry: undefined,
-                sessionFile: "",
-              }),
-            )
-          : undefined;
+      const restoreSpy = vi.spyOn(coldStorage, "restoreSessionColdTranscript");
+      if (kind === "rebound") {
+        restoreSpy.mockRejectedValue(
+          new coldStorage.SessionColdTurnReboundError({
+            appendedMessages: [],
+            rejectedReason: "session-rebound",
+            sessionEntry: undefined,
+            sessionFile: "",
+          }),
+        );
+      }
       let report: Awaited<ReturnType<typeof runDoctorSessionSqlite>> | undefined;
       let importError: unknown;
       try {
@@ -380,7 +396,9 @@ it.each(["retained", "skipped", "rebound"] as const)(
       } catch (error) {
         importError = error;
       } finally {
-        restoreSpy?.mockRestore();
+        const restoredIds = restoreSpy.mock.calls.map(([scope]) => scope.sessionId);
+        restoreSpy.mockRestore();
+        expect(restoredIds).toEqual([session!.sessionId]);
       }
       if (kind === "rebound") {
         expect(importError).toBeInstanceOf(coldStorage.SessionColdTurnReboundError);
@@ -399,6 +417,14 @@ it.each(["retained", "skipped", "rebound"] as const)(
         expect(issues).not.toContainEqual(expect.objectContaining({ code }));
       }
       const reopened = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      expect(
+        loadTranscriptEventsSync({
+          agentId: "main",
+          env: state.env,
+          storePath: session!.storePath,
+          sessionId: hotId,
+        }),
+      ).toEqual(hotEvents);
       if (kind === "retained") {
         expect(readSessionColdTranscript(reopened.db, session!.sessionId)).toBeUndefined();
         expect(loadTranscriptEventsSync(session!)).toEqual(session!.canonical);

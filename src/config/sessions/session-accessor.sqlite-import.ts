@@ -1,14 +1,18 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { LegacyAcpMigrationSource } from "../../infra/legacy-acp-migration-source.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   runOpenClawAgentWriteTransaction,
   resolveOpenClawAgentSqlitePath,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { recordLegacyAcpMigrationSources } from "./session-accessor.sqlite-acp-provenance.js";
 import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
 import type { SessionAccessScope, TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -21,6 +25,7 @@ import {
 import { invalidateSessionEntryMaintenanceAgeFact } from "./session-accessor.sqlite-maintenance-age.js";
 import {
   getSessionKysely,
+  resolveSqliteReadScope,
   resolveSqliteScope,
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
@@ -188,12 +193,39 @@ export async function restoreColdSessionTranscriptsForImport(params: {
   if (sessionIds.length === 0) {
     return;
   }
+  params.assertCurrent?.();
+  const context = captureOpenClawStateReadWorkerContext({ env: params.env });
+  context.maintenanceScope?.assertAdmission();
+  context.admission.assertCurrent();
+  let coldSessionIds = sessionIds;
+  try {
+    const cold = withOpenClawAgentDatabaseReadOnly(
+      ({ db }) =>
+        executeSqliteQuerySync(
+          db,
+          getSessionKysely(db)
+            .selectFrom("session_transcript_cold_archives")
+            .select("session_id")
+            .where("session_id", "in", sqliteStringSet(sessionIds)),
+        ).rows,
+      toDatabaseOptions(resolveSqliteReadScope(params)),
+    );
+    const selected = new Set(cold.found ? cold.value.map(({ session_id }) => session_id) : []);
+    coldSessionIds = sessionIds.filter((sessionId) => selected.has(sessionId));
+  } catch {
+    context.maintenanceScope?.assertAdmission();
+    context.admission.assertCurrent();
+    params.assertCurrent?.();
+  }
+  if (coldSessionIds.length === 0) {
+    return;
+  }
   const {
     restoreSessionColdTranscript,
     SessionColdSourceReboundError,
     SessionColdTurnReboundError,
   } = await import("./session-cold-storage.js");
-  for (const sessionId of sessionIds) {
+  for (const sessionId of coldSessionIds) {
     try {
       await restoreSessionColdTranscript(
         {

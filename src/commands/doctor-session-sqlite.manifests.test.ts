@@ -282,9 +282,12 @@ it("checkpoints bulk archive moves without per-file manifest rewrites", async ()
   writePrivateFile(path.join(store.sessionDir, "orphan_collision.jsonl"), "{}\n");
   const expectedSources = fs.readdirSync(store.sessionDir);
   const replaceFileAtomicSync = vi.spyOn(replaceFile, "replaceFileAtomicSync");
+  const coldStorage = await import("../config/sessions/session-cold-storage.js");
+  const restore = vi.spyOn(coldStorage, "restoreSessionColdTranscript");
 
   try {
     const { imported: report, manifest, target } = await importManifest(store);
+    expect(restore).not.toHaveBeenCalled();
     const manifestWrites = replaceFileAtomicSync.mock.calls.filter(([options]) =>
       options.filePath.includes("session-sqlite-migration-runs"),
     ).length;
@@ -318,6 +321,7 @@ it("checkpoints bulk archive moves without per-file manifest rewrites", async ()
     );
     containsObjects(target.plannedMoves, { kind: "trajectory", sourcePath: expectedPointerPath });
   } finally {
+    restore.mockRestore();
     replaceFileAtomicSync.mockRestore();
   }
 });
