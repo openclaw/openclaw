@@ -474,6 +474,12 @@ Register each capability inside `register(api)` alongside your existing
     `sharedEntryCapabilities: ["image"]` preserves configured shared image
     entries without turning legacy shared chat entries into audio selection.
 
+    A provider can set `explicitSelectionOnly` to a list of capabilities, for
+    example `["audio"]`, to stay out of automatic selection for those
+    capabilities. The host then runs it for them only for a
+    `tools.media.models` entry or `--model` that names it. Other capabilities,
+    and omission, keep the existing selection behavior.
+
     Audio providers with their own credential and endpoint contracts can
     implement `transcribeAudioWithContext(request)`. The host calls it after
     loading each audio file. The request includes the audio bytes, filename,

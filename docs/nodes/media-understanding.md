@@ -160,7 +160,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
     The active reply model, when its provider supports the capability.
   </Step>
   <Step title="Provider auth (audio only, before local CLIs)">
-    Audio providers with auth available are tried before local CLIs. Providers listed under `models.providers` come first, in config order. Other providers whose plugin declares an audio auto-detection priority follow, lowest priority first; ties break alphabetically by provider id. Bundled and installed plugins both count. `openclaw capability audio providers` lists the audio providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled ones.
+    Audio providers with auth available are tried before local CLIs. Providers listed under `models.providers` come first, in config order. Other providers whose plugin declares an audio auto-detection priority follow, lowest priority first; ties break alphabetically by provider id. Bundled and installed plugins both count. llmman is the exception: it never joins this order and runs only from an explicit entry. `openclaw capability audio providers` lists the audio providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled ones.
   </Step>
   <Step title="Local CLIs (audio only)">
     Ready local binaries (`whisper-cli`, `sherpa-onnx-offline`, `parakeet-mlx`, and the Python `whisper` CLI, which defaults to the `turbo` model) become an ordered fallback list. See [Audio auto-detection](/nodes/audio#auto-detection-default) for the order and requirements. Explicit CLI entries keep their configured order and flags.
@@ -223,6 +223,7 @@ Run `openclaw infer audio providers` to see providers on this host.
 | `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
 | `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
 | `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `llmman`     | [llmman](/plugins/reference/llmman)         | Included in OpenClaw                                            | Not declared                    |
 | `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
 | `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
 | `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |

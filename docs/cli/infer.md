@@ -240,6 +240,7 @@ openclaw infer audio transcribe --file ./memo.m4a --json
 openclaw infer audio transcribe --agent <id> --file ./memo.m4a --json
 openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "Focus on names and action items" --json
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
+openclaw infer audio transcribe --file ./memo.m4a --model llmman/hf.co/nvidia/nemotron-speech-streaming-en-0.6b --json
 ```
 
 `--model` must be `<provider/model>`. If the matching `tools.media.models` entry names an auth `profile`, transcription uses that profile rather than a provider-wide API key.
