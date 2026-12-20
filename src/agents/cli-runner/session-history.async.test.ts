@@ -166,84 +166,81 @@ it("leaves cold CLI history absent until the approved user-turn writer creates i
 });
 
 it("retains canonical audio and rich model context through CLI recorder persistence and fresh replay", async () => {
-  await withOpenClawTestState({ label: "cli-audio-history" }, async ({ stateDir, workspaceDir }) => {
-    const target = targetIn(stateDir);
-    const sessionEntry = { sessionId: target.sessionId, updatedAt: 1 };
-    await upsertSessionEntryCore(target, sessionEntry);
-    const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
-    const rich =
-      "[Audio]\nTranscript:\nCompare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
-    const media = [
-      { path: "/tmp/current.ogg", contentType: "audio/ogg", transcribed: true },
-      {
-        path: "/tmp/quoted.ogg",
-        contentType: "audio/ogg",
-        transcribed: true,
-        source: "quote" as const,
-      },
-      { path: "/tmp/photo.png", contentType: "image/png" },
-    ];
-    setRuntimeConfigSnapshot({});
-    const recorder = createUserTurnTranscriptRecorder({
-      target: { ...target, sessionEntry },
-      input: { text: canonical, media, idempotencyKey: "audio-input", timestamp: 17 },
-    });
-    await persistApprovedCliUserTurnTranscript({
-      ...target,
-      sessionTarget: target,
-      sessionFile: `sqlite://agents/main/${target.sessionId}`,
-      workspaceDir,
-      prompt: rich,
-      provider: "fixture-cli",
-      runId: "audio-run",
-      timeoutMs: 1000,
-      userTurnTranscriptRecorder: recorder,
-    });
-    recorder.markSentToProvider?.();
-    await persistCliTurnTranscript({
-      ...target,
-      sessionEntry,
-      sessionAgentId: target.agentId,
-      sessionCwd: workspaceDir,
-      config: {},
-      body: rich,
-      transcriptBody: canonical,
-      skipUserTurn: true,
-      result: { payloads: [{ text: "done" }], meta: { durationMs: 0 } },
-    });
-    const first = await SessionManager.openAsync(target);
-    first[sessionManagerReleaseTranscript]();
-    const reopened = await SessionManager.openAsync(target);
-    try {
-      const users = reopened
-        .buildSessionContext()
-        .messages.filter((message) => message.role === "user");
-      expect(users).toHaveLength(1);
-      expect(users[0]).toMatchObject({
-        content: canonical,
-        __openclaw: {
-          media: media.map(({ path, contentType }) =>
-            expect.objectContaining({
-              path,
-              contentType,
-              ...(contentType === "audio/ogg" ? { transcribed: true } : {}),
-            }),
-          ),
-          modelPromptProjection: { version: 1, text: rich },
+  await withOpenClawTestState(
+    { label: "cli-audio-history" },
+    async ({ stateDir, workspaceDir }) => {
+      const target = targetIn(stateDir);
+      const sessionEntry = { sessionId: target.sessionId, updatedAt: 1 };
+      await upsertSessionEntryCore(target, sessionEntry);
+      const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
+      const rich =
+        "[Audio]\nTranscript:\nCompare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
+      const media = [
+        { path: "/tmp/current.ogg", contentType: "audio/ogg", transcribed: true },
+        {
+          path: "/tmp/quoted.ogg",
+          contentType: "audio/ogg",
+          transcribed: true,
+          source: "quote" as const,
         },
+        { path: "/tmp/photo.png", contentType: "image/png" },
+      ];
+      setRuntimeConfigSnapshot({});
+      const recorder = createUserTurnTranscriptRecorder({
+        target: { ...target, sessionEntry },
+        input: { text: canonical, media, idempotencyKey: "audio-input", timestamp: 17 },
       });
-    } finally {
-      reopened[sessionManagerReleaseTranscript]();
-    }
-    const replay = await loadCliSessionPromptContext({
-      sessionTarget: target,
-      allowRawTranscriptReseed: true,
-      rawTranscriptReseedReason: "missing-transcript",
-    });
-    expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
-      { content: rich },
-    ]);
-  });
+      await persistApprovedCliUserTurnTranscript({
+        ...target,
+        sessionTarget: target,
+        sessionFile: `sqlite://agents/main/${target.sessionId}`,
+        workspaceDir,
+        prompt: rich,
+        provider: "fixture-cli",
+        runId: "audio-run",
+        timeoutMs: 1000,
+        userTurnTranscriptRecorder: recorder,
+      });
+      recorder.markSentToProvider?.();
+      await persistCliTurnTranscript({
+        ...target,
+        sessionEntry,
+        sessionAgentId: target.agentId,
+        sessionCwd: workspaceDir,
+        config: {},
+        body: rich,
+        transcriptBody: canonical,
+        skipUserTurn: true,
+        result: { payloads: [{ text: "done" }], meta: { durationMs: 0 } },
+      });
+      const first = await SessionManager.openAsync(target);
+      first[sessionManagerReleaseTranscript]();
+      const reopened = await SessionManager.openAsync(target);
+      try {
+        const users = reopened
+          .buildSessionContext()
+          .messages.filter((message) => message.role === "user");
+        expect(users).toHaveLength(1);
+        expect(users[0]).toMatchObject({
+          content: canonical,
+          __openclaw: {
+            media: media.map(({ source: _source, ...fact }) => fact),
+            modelPromptProjection: { version: 1, text: rich },
+          },
+        });
+      } finally {
+        reopened[sessionManagerReleaseTranscript]();
+      }
+      const replay = await loadCliSessionPromptContext({
+        sessionTarget: target,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      });
+      expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+        { content: rich },
+      ]);
+    },
+  );
 });
 
 it.each(["schema", "owner"] as const)(

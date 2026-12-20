@@ -177,13 +177,7 @@ it.each(["CLI fallback", "ACP fallback"] as const)(
         expect(users[0]).toMatchObject({
           content: canonical,
           __openclaw: {
-            media: media.map(({ path, contentType }) =>
-              expect.objectContaining({
-                path,
-                contentType,
-                ...(contentType === "audio/ogg" ? { transcribed: true } : {}),
-              }),
-            ),
+            media: media.map(({ source: _source, ...fact }) => fact),
             modelPromptProjection: { version: 1, text: rich },
           },
         });
