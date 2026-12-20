@@ -327,6 +327,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const unopened = "agent:main:slack:channel:c1:thread:1712345678.222222";
       const peer = "agent:main:slack:direct:u2";
       const modal = "agent:main:slack:channel:c99";
+      const wrappedModal = "agent:main:subagent:slack:channel:c99";
       const modalThread = "1712345678.123456";
       const threadedModal = `${modal}:thread:${modalThread}`;
       const fork = "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57";
@@ -379,13 +380,14 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         main,
         peer,
         modal,
+        wrappedModal,
         threadedModal,
         fork,
         "agent:main:slack:channel:c1",
       ]) {
         writeSessionEntry(database, sessionKey, {
           lifecycleRevision: "original",
-          sessionId: `interactions-${sessionKey.split(":").at(-1)}`,
+          sessionId: `interactions-${sessionKey.replaceAll(":", "-")}`,
           updatedAt: Date.now(),
         });
       }
@@ -505,7 +507,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               };
             },
           );
-          if (ctx.ChatId === "C99" && ctx.MessageThreadId === modalThread) {
+          if (
+            ctx.ChatId === "C99" &&
+            (ctx.MessageThreadId === modalThread || ctx.OriginatingTo === "channel:C99")
+          ) {
             await dispatcherOptions.deliver({ text: "Received" }, { kind: "final" });
             return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
           }
@@ -604,8 +609,13 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       for (const [senderId, sessionKey] of [
         ["U12345678", "agent:main:discord:channel:123"],
         ["U87654321", "agent:main:telegram:group:456:thread:789"],
+        ["U12345678", "agent:main:subagent:discord:channel:123"],
+        ["U87654321", "agent:main:subagent:discord:channel:123"],
+        ["U12345678", "agent:main:subagent:telegram:group:456:thread:789"],
+        ["U87654321", "agent:main:subagent:telegram:group:456:thread:789"],
       ] as const) {
         enqueue.mockClear();
+        const dispatched = attempts.length;
         const shortcut = instance.run(() =>
           createSlackShortcut({
             runtime: api.runtime,
@@ -637,30 +647,26 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             "verified channel interaction",
           );
           expect(enqueue).not.toHaveBeenCalled();
+          expect(attempts).toHaveLength(dispatched);
         } finally {
           await bindings.unbind({ bindingId: binding.bindingId, reason: "test cleanup" });
           await shortcut.close();
         }
       }
-      for (const { channelId, requested, sessionKey, parent } of [
-        { channelId: "C99", requested: threadedModal, sessionKey: threadedModal },
-        { channelId: undefined, requested: threadedModal, sessionKey: threadedModal },
+      const expectModal = async (
+        sessionKey: string,
         {
-          channelId: "C99",
-          requested: `agent:main:slack:channel:team:t1:channel:c99:thread:${modalThread}`,
-          sessionKey: threadedModal,
-        },
-        { channelId: "C99", requested: fork, sessionKey: fork },
-        { channelId: "C99", requested: main, sessionKey: main },
-        { channelId: "C99", requested: main, sessionKey: main, parent: "plugin" },
-        { channelId: "C99", requested: main, sessionKey: main, parent: "unassigned" },
-        {
-          channelId: "C99",
-          requested: "agent:main:slack:channel:team:T1:channel:C99",
-          sessionKey: modal,
-          parent: "unassigned",
-        },
-      ]) {
+          requested = sessionKey,
+          sessionOnly,
+          parent,
+        }: {
+          requested?: string;
+          sessionOnly?: boolean;
+          parent?: "plugin" | "inactive" | "unassigned";
+        } = {},
+      ) => {
+        const channelId = sessionOnly ? undefined : "C99";
+        const expectedThread = parent === "inactive" ? undefined : modalThread;
         enqueue.mockClear();
         const previous = config;
         if (parent === "unassigned") {
@@ -687,7 +693,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         );
         const bindingIds: string[] = [];
         try {
-          if (parent === "plugin") {
+          if (parent === "plugin" || parent === "inactive") {
             const room = await bindings.bind({
               targetKind: "session",
               targetSessionKey: "agent:main:plugin:room",
@@ -733,7 +739,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 ChatType: "channel",
                 GroupSpace: "T1",
                 SessionKey: sessionKey,
-                MessageThreadId: modalThread,
+                MessageThreadId: expectedThread,
               }),
             }),
           );
@@ -741,7 +747,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             channel,
             accountId,
             to: channelId ? "channel:C99" : undefined,
-            threadId: modalThread,
+            threadId: expectedThread,
           };
           expect(enqueue.mock.calls[0]?.[1].expectedTarget).toBe(
             await captured.mock.results[0]?.value,
@@ -800,7 +806,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               )),
             };
             expect(toolContext.currentChannelProvider).toBe(channel);
-            expect(toolContext.currentThreadTs).toBe(modalThread);
+            expect(toolContext.currentThreadTs).toBe(expectedThread);
             expect
               .soft(resolveImplicitMessageActionTarget(toolContext, "send"))
               .toBe(destination.to);
@@ -844,7 +850,22 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           }
           await form.close();
         }
-      }
+      };
+      await expectModal(threadedModal);
+      await expectModal(threadedModal, { sessionOnly: true });
+      await expectModal(threadedModal, {
+        requested: `agent:main:slack:channel:team:t1:channel:c99:thread:${modalThread}`,
+      });
+      await expectModal(fork);
+      await expectModal(wrappedModal);
+      await expectModal(main);
+      await expectModal(main, { parent: "plugin" });
+      await expectModal(main, { parent: "unassigned" });
+      await expectModal(modal, {
+        requested: "agent:main:slack:channel:team:T1:channel:C99",
+        parent: "unassigned",
+      });
+      await expectModal(modal, { parent: "inactive" });
       const expectCompleted = async (
         receipt: ReturnType<typeof system.enqueueSessionEvent>,
         scenario: string,
@@ -865,6 +886,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         initializeGlobalHookRunner(
           createMockPluginRegistry([{ hookName: "inbound_claim", pluginId, handler: claim }]),
         );
+        await expectModal(modal, { parent: "plugin" });
         for (const stage of ["capture", "thread", "unclaimed", "start", "retry"]) {
           const threadTs = stage === "thread" ? "1712345678.222222" : undefined;
           const before = starts.length;

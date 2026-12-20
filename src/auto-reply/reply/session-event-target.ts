@@ -74,6 +74,7 @@ import {
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
@@ -219,11 +220,13 @@ export async function captureSessionEventTargetForHost(
     assertInteractionRouteAvailable(options.interaction.bindingPluginId);
     const gateway = readChannelContextGatewayContextResolver(context)?.();
     const destinationChannel = parseSessionDeliveryRoute(sessionKey)?.channel;
+    const policyChannel = resolveSessionKeyConversationScope(sessionKey)?.channel;
     if (
       !context.SenderId ||
       !context.AccountId ||
       context.OriginatingChannel !== getPluginRuntimeGatewayRequestScope()?.pluginId ||
       (destinationChannel && destinationChannel !== context.OriginatingChannel) ||
+      (policyChannel && policyChannel !== context.OriginatingChannel) ||
       context.AgentId !== agentId ||
       resolveSessionEventKey(agentId, context.SessionKey) !== sessionKey ||
       !gateway ||

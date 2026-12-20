@@ -619,6 +619,9 @@ describe("Slack interaction lifecycle", () => {
   it.each([
     "unassigned room",
     "plugin room",
+    "claimed room",
+    "claim outage",
+    "unrecognized caller",
     "normalized",
     "local",
     "duplicate",
@@ -631,12 +634,23 @@ describe("Slack interaction lifecycle", () => {
     "wrong room",
   ])("checks the current thread owner for a modal with %s", async (state) => {
     const teamId = "T11111111";
+    const matchingPlugin = ["claimed room", "claim outage", "unrecognized caller"].includes(state);
+    if (matchingPlugin) {
+      canReportRefusal.mockImplementation(({ bindingPluginId }) => {
+        if (state === "claim outage") {
+          throw new Error("Owner unavailable");
+        }
+        return state !== "unrecognized caller" && !bindingPluginId;
+      });
+    }
     const qualified = ["normalized", "local", "duplicate", "ambiguous", "partial outage"].includes(
       state,
     );
     const requested = qualified
       ? `agent:ops:slack:channel:team:${teamId}:channel:C1`
-      : "agent:ops:main";
+      : matchingPlugin
+        ? "agent:main:slack:channel:c1"
+        : "agent:ops:main";
     const local = qualified ? "agent:ops:slack:channel:c1" : requested;
     const normalized = requested.toLowerCase();
     const sessionKey = state === "normalized" ? normalized : local;
@@ -679,7 +693,7 @@ describe("Slack interaction lifecycle", () => {
         if (room ? state === "room outage" : current === "thread outage") {
           return { status: "unavailable" };
         }
-        if (room && state !== "plugin room") {
+        if (room ? state !== "plugin room" && !matchingPlugin : current === "removed thread") {
           return { status: "available", binding: null };
         }
         return {
@@ -729,12 +743,13 @@ describe("Slack interaction lifecycle", () => {
       accountId: "default",
       conversationId: "C1",
     });
-    expect(listed).toHaveBeenCalledTimes(state === "room outage" ? 0 : qualified ? 3 : 1);
+    const unavailable = ["room outage", "claim outage", "unrecognized caller"].includes(state);
+    expect(listed).toHaveBeenCalledTimes(unavailable ? 0 : qualified ? 3 : 1);
     if (
+      unavailable ||
       [
         "ambiguous",
         "partial outage",
-        "room outage",
         "thread outage",
         "plugin thread",
         "stale thread",
@@ -760,6 +775,10 @@ describe("Slack interaction lifecycle", () => {
     );
     const source = captureInteraction.mock.calls[0]?.[2];
     await expect(source?.reauthorize()).resolves.toBeTruthy();
+    if (matchingPlugin) {
+      current = "removed thread";
+      await expect(source?.reauthorize()).resolves.toBe(false);
+    }
     for (current of ["plugin thread", "stale thread", "wrong room"]) {
       if (state === "unassigned room" && current === "plugin thread") {
         await expect(source?.reauthorize()).rejects.toMatchObject({

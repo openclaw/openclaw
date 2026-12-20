@@ -22,7 +22,7 @@ export function registerSlackInteractionEvents(params: {
   trackEvent?: () => void;
 }) {
   const { ctx, trackEvent } = params;
-  const captureRoute = bindSlackInteractionCapture(ctx);
+  const { captureRoute, canUseRoomFallback } = bindSlackInteractionCapture(ctx);
   registerSlackBlockActionHandler({ ...params, captureRoute });
   params.ctx.app.shortcut(/.+/, async (args: SlackShortcutHandlerArgs) => {
     const { ack, body, respond } = args;
@@ -149,6 +149,7 @@ export function registerSlackInteractionEvents(params: {
     registerModalLifecycleHandler({
       ctx,
       captureRoute,
+      canUseRoomFallback,
       trackEvent,
       interactionType,
     });

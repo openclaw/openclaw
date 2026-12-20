@@ -206,14 +206,29 @@ export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
   const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> = runtime.system;
   const capture = system?.captureChannelInteractionTargetV1;
   const canReport = system?.canReportChannelInteractionRefusalV1;
-  return captureSlackInteractionEventRoute.bind(
+  const captureRoute = captureSlackInteractionEventRoute.bind(
     undefined,
     capture ? { runtime, capture, canReport } : undefined,
     bindSlackInteractionPolicyReader(ctx),
   );
+  return {
+    captureRoute,
+    canUseRoomFallback: (bindingPluginId: string) => {
+      try {
+        if (capture && canReport?.({})) {
+          return canReport({ bindingPluginId });
+        }
+      } catch {
+        ctx.runtime.log?.("slack:interaction could not confirm the current room owner");
+      }
+      return undefined;
+    },
+  };
 }
 
-export type SlackInteractionCapture = ReturnType<typeof bindSlackInteractionCapture>;
+export type SlackInteractionCapture = ReturnType<
+  typeof bindSlackInteractionCapture
+>["captureRoute"];
 
 export async function resolveSlackInteractionDestination(
   ctx: SlackMonitorContext,

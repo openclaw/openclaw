@@ -127,6 +127,7 @@ function resolveSlackPluginSystemEventPayload(
 export function registerModalLifecycleHandler(params: {
   ctx: SlackMonitorContext;
   captureRoute: SlackInteractionCapture;
+  canUseRoomFallback: (bindingPluginId: string) => boolean | undefined;
   trackEvent?: () => void;
   interactionType: SlackModalInteractionKind;
 }) {
@@ -349,16 +350,31 @@ export function registerModalLifecycleHandler(params: {
       let target = await resolveTarget();
       if (metadata.sessionKey) {
         const agentId = resolveAgentIdFromSessionKey(metadata.sessionKey);
-        const matches = () =>
-          target &&
-          target !== "unassigned" &&
-          target.agentId === agentId &&
-          keys.has(normalizeSessionKeyForComparison(target.sessionKey));
-        if (!matches()) {
-          if (!target || eventScope || !isRoom || !channelId || threadTs) {
+        const room = !eventScope && isRoom && !threadTs ? channelId : undefined;
+        const matches = () => {
+          if (!target) {
+            return undefined;
+          }
+          if (
+            target === "unassigned" ||
+            target.agentId !== agentId ||
+            !keys.has(normalizeSessionKeyForComparison(target.sessionKey))
+          ) {
+            return false;
+          }
+          return room && target.bindingPluginId
+            ? params.canUseRoomFallback(target.bindingPluginId)
+            : true;
+        };
+        const matched = matches();
+        if (matched === undefined) {
+          return;
+        }
+        if (!matched) {
+          if (!room) {
             return;
           }
-          boundThread = await resolveSlackModalThread(runtimeCtx.accountId, keys, channelId);
+          boundThread = await resolveSlackModalThread(runtimeCtx.accountId, keys, room);
           if (!boundThread) {
             return;
           }
