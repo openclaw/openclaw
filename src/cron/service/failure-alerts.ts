@@ -13,6 +13,7 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
+import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
@@ -115,13 +116,24 @@ function matchFailureAlertTarget(
   if (!to || !primary.to) {
     return to === primary.to ? "recipient" : undefined;
   }
+  const transport:
+    | {
+        configuredDeliveryTargetsMatch?: (
+          params: Pick<Parameters<typeof deliveryRoutesShareConversation>[0], "left" | "right">,
+        ) => boolean | undefined;
+      }
+    | undefined = loadOptionalBundledChannelPublicArtifact({
+    channelId: channel,
+    artifactBasename: "thread-binding-api.js",
+  });
   try {
+    const routes = {
+      left: { to: primary.to, threadId: primary.threadId, transport: true },
+      right: { to, threadId, transport: true },
+    };
     if (
-      deliveryRoutesShareConversation({
-        channel,
-        left: { to: primary.to, threadId: primary.threadId, transport: true },
-        right: { to, threadId, transport: true },
-      })
+      transport?.configuredDeliveryTargetsMatch?.(routes) ||
+      deliveryRoutesShareConversation({ channel, ...routes })
     ) {
       return "conversation";
     }

@@ -3,11 +3,7 @@ import {
   parseTelegramTarget,
   type TelegramTarget,
 } from "./targets.js";
-import {
-  buildTelegramThreadParams,
-  resolveTelegramSendThreadSpec,
-  type TelegramThreadSpec,
-} from "./thread-spec.js";
+import type { TelegramThreadSpec } from "./thread-spec.js";
 
 export type ParsedTelegramTopicConversation = {
   chatId: string;
@@ -136,16 +132,7 @@ export function resolveTelegramDeliveryTarget(params: {
   if (!ref) {
     return null;
   }
-  const target = parseTelegramTarget(ref.conversationId);
-  const thread = buildTelegramThreadParams(
-    resolveTelegramSendThreadSpec({
-      targetMessageThreadId: target.messageThreadId,
-      targetDirectMessagesTopicId: target.directMessagesTopicId,
-      chatType: target.chatType,
-    }),
-  );
-  const threadId = thread?.message_thread_id ?? thread?.direct_messages_topic_id;
-  return threadId === undefined
+  return ref.thread.id == null
     ? { to: ref.chatId }
-    : { to: ref.conversationId, threadId: String(threadId) };
+    : { to: ref.conversationId, threadId: String(ref.thread.id) };
 }

@@ -154,15 +154,6 @@ it("keeps provider-resolved Matrix room casing for child threads", () => {
 
 it.each([
   ["handle casing", { to: "@ExampleChannel" }, { to: "@examplechannel" }, true],
-  ["forum General", { to: "-100:topic:1", transport: true }, { to: "-100", transport: true }, true],
-  ["different forum topic", { to: "-100:topic:42" }, { to: "-100" }, false],
-  [
-    "private topic 1",
-    { to: "123:topic:1", transport: true },
-    { to: "123", transport: true },
-    false,
-  ],
-  ["channel Direct Messages topic 1", { to: "-100:direct-topic:1" }, { to: "-100" }, false],
   ["encoded topic", { to: "-100:topic:462" }, { to: "-100", threadId: 462, transport: true }, true],
   [
     "explicit send thread with encoded forum topic is left to the caller",

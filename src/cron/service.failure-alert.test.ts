@@ -873,30 +873,55 @@ describe("CronService failure alerts", () => {
       name: "encoded topic",
       delivery: { to: "-100123:topic:42" },
       failureAlert: { to: "-100123", threadId: 42 },
+      alerts: 0,
     },
     {
       name: "General topic with an inline address",
       delivery: { to: "-100123" },
       failureAlert: { to: "-100123:topic:1" },
+      alerts: 0,
     },
     {
       name: "General topic with a separate thread",
       delivery: { to: "-100123" },
       failureAlert: { to: "-100123", threadId: 1 },
+      alerts: 0,
     },
-  ])(
-    "does not retry a failed $name or start cooldown for its other spelling",
-    ({ delivery, failureAlert }) =>
-      withAlerts(async ({ cron, addJob, runJob }) => {
-        const job = await addJob("Topic report", {
-          delivery: { ...createTelegramDelivery(), ...delivery, accountId: "bot" },
-          failureAlert: { channel: "telegram", ...failureAlert },
-        });
-        await runJob(job, 0, { status: "ok", delivered: false, deliveryError: "topic closed" });
-        const state = cron.getJob(job.id)?.state;
-        expect(state?.lastDeliveryStatus).toBe("not-delivered");
-        expect(state?.lastFailureAlertAtMs).toBeUndefined();
-      }),
+    {
+      name: "General overriding an inline topic",
+      delivery: { to: "-100123:topic:42", threadId: 1 },
+      failureAlert: { to: "-100123", accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "Direct Messages overriding separate forum threads",
+      delivery: { to: "-100123:direct-topic:77", threadId: 42 },
+      failureAlert: { to: "-100123:direct-topic:77", threadId: 1, accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "a distinct private topic 1",
+      delivery: { to: "123" },
+      failureAlert: { to: "123:topic:1", accountId: "bot" },
+      alerts: 1,
+    },
+    {
+      name: "a distinct Direct Messages topic 1",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123:direct-topic:1", accountId: "bot" },
+      alerts: 1,
+    },
+  ])("routes delivery-failure alerts for $name", ({ delivery, failureAlert, alerts }) =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("Topic report", {
+        delivery: { ...createTelegramDelivery(), ...delivery, accountId: "bot" },
+        failureAlert: { channel: "telegram", ...failureAlert },
+      });
+      await runJob(job, alerts, { status: "ok", delivered: false, deliveryError: "topic closed" });
+      const state = cron.getJob(job.id)?.state;
+      expect(state?.lastDeliveryStatus).toBe("not-delivered");
+      expect(state?.lastFailureAlertAtMs).toEqual(alerts === 0 ? undefined : expect.any(Number));
+    }),
   );
 
   it("groups delivery failures with the job cooldown without an after gate", () =>
