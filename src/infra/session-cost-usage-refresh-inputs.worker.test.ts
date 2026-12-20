@@ -361,11 +361,11 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           cold: false,
         });
 
-        // 5. A sparse tail still fits 117 rows after the 11 retained events on page one.
+        // 5. Appending a sparse tail reuses the cached 11-event prefix, scanning only the new rows.
         runOpenClawAgentWriteTransaction(
           (owner) => {
             const insert = createTranscriptEventInserter(owner.db, sessionId);
-            for (let index = 0; index < 118; index++) {
+            for (let index = 0; index < 129; index++) {
               insert({
                 seq: 4_000_000 + index,
                 createdAt: 4_000,
@@ -386,14 +386,108 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         rangeCalls.length = 0;
         const [sparse] = await collection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 4_000_117 },
-          { afterSeq: 4_000_116, maxSeq: 4_000_117 },
+          { afterSeq: 10, maxSeq: 4_000_128 },
+          { afterSeq: 4_000_127, maxSeq: 4_000_128 },
         ]);
         expect(sparse).toMatchObject({
-          eventCount: 129,
-          maxSeq: 4_000_117,
+          eventCount: 140,
+          maxSeq: 4_000_128,
           sizeBytes: expectedBytes(),
           lastMutationAtMs: 4_000,
+        });
+
+        // 6. When a persisted checkpoint lags behind the in-worker cache, the fresher cached prefix wins;
+        //    an in-place rewrite that bumps rewriteUpdatedAtMs invalidates both and forces a full scan.
+        const laggingCheckpoint = {
+          eventCount: 11,
+          maxSeq: 10,
+          size: fourth[0]!.sizeBytes,
+          mtimeMs: 3_000,
+          generation: "gen-rewrite-1",
+          rewriteUpdatedAtMs: 3_000,
+        };
+        const appendCollection = createUsageCostCollectionAccess({
+          input: {
+            kind: "usage-cost",
+            databases: [targetDatabase],
+            stores: [{ agentId, storePath: database.path, database: targetDatabase }],
+            archiveStorePaths: [database.path],
+            location: {
+              agentId,
+              databasePath: database.path,
+              storePath: database.path,
+              env: process.env,
+            },
+            operation: { kind: "refresh", pricingFingerprint: "test" },
+          },
+          target: () => targetDatabase,
+          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+          yieldRead: async () => {},
+          readCheckpoints: async () => [laggingCheckpoint],
+        });
+        runOpenClawAgentWriteTransaction(
+          (owner) => {
+            const insert = createTranscriptEventInserter(owner.db, sessionId);
+            insert({
+              seq: 4_000_129,
+              createdAt: 5_000,
+              eventJson: JSON.stringify({
+                ...createUsageTranscriptEntry(140),
+                id: "msg-140",
+                parentId: "msg-139",
+              }),
+            });
+            owner.db
+              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+              .run(5_000, sessionId);
+          },
+          { agentId, path: database.path },
+        );
+        rangeCalls.length = 0;
+        const [appended] = await appendCollection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([{ afterSeq: 4_000_128, maxSeq: 4_000_129 }]);
+        expect(appended).toMatchObject({
+          eventCount: 141,
+          maxSeq: 4_000_129,
+          sizeBytes: expectedBytes(),
+          lastMutationAtMs: 5_000,
+        });
+
+        runOpenClawAgentWriteTransaction(
+          (owner) => {
+            const insert = createTranscriptEventInserter(owner.db, sessionId);
+            insert({
+              seq: 4_000_130,
+              createdAt: 6_000,
+              eventJson: JSON.stringify({
+                ...createUsageTranscriptEntry(141),
+                id: "msg-141",
+                parentId: "msg-140",
+              }),
+            });
+            owner.db
+              .prepare(
+                "UPDATE transcript_rewrite_watermarks SET updated_at = ? WHERE session_id = ?",
+              )
+              .run(6_000, sessionId);
+            owner.db
+              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+              .run(6_000, sessionId);
+          },
+          { agentId, path: database.path },
+        );
+        rangeCalls.length = 0;
+        const [rewrittenAndAppended] = await appendCollection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([
+          { afterSeq: -1, maxSeq: 4_000_130 },
+          { afterSeq: 4_000_116, maxSeq: 4_000_130 },
+        ]);
+        expect(rewrittenAndAppended).toMatchObject({
+          eventCount: 142,
+          maxSeq: 4_000_130,
+          sizeBytes: expectedBytes(),
+          lastMutationAtMs: 6_000,
+          rewriteUpdatedAtMs: 6_000,
         });
       } finally {
         prepareSpy.mockRestore();

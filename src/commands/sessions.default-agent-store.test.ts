@@ -124,6 +124,24 @@ describe("sessionsCommand default store agent selection", () => {
     expect(runtime.log.mock.calls[2]?.[0]).toContain("Agent");
   });
 
+  it("keeps each agent's status for a shared bare key after sorting", async () => {
+    const now = Date.now();
+    listSessionEntriesMock
+      .mockReturnValueOnce([
+        { sessionKey: "global", entry: { sessionId: "older", updatedAt: now - 1, status: "done" } },
+      ])
+      .mockReturnValueOnce([
+        { sessionKey: "global", entry: { sessionId: "newer", updatedAt: now, status: "failed" } },
+      ]);
+
+    await sessionsCommand({ allAgents: true, json: true, statusOnly: true }, runtime);
+
+    expect(readJsonOutput().sessions).toEqual([
+      { agentId: "voice", key: "global", status: "failed" },
+      { agentId: "main", key: "global", status: "done" },
+    ]);
+  });
+
   it("applies a global active limit while preserving store order for tied timestamps", async () => {
     const now = Date.now();
     mockStores(

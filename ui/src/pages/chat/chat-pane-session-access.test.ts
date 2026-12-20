@@ -9,6 +9,7 @@ import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createModalDialogTestFixture,
   submitInputDialog,
@@ -413,11 +414,7 @@ it.each([
   const { pane, state, patch } = createPatchPane();
   pane.context.gateway.snapshot.hello = hello();
   patch.mockRejectedValue(
-    new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "label already in use: A new title",
-      details,
-    }),
+    gatewayRequestError("INVALID_REQUEST", "label already in use: A new title", { details }),
   );
   const row = sessionRow({ sessionId: "session-a", sharingRole: "owner" });
   state.sessionsResult = sessionsResult([row], 0);

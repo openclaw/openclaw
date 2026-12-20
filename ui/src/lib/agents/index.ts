@@ -9,6 +9,7 @@ import type {
   GatewayAgentRow,
   ToolsEffectiveResult,
 } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
@@ -307,15 +308,33 @@ export function createAgentCapability(gateway: AgentGateway) {
     if (connectionChanged || accessLost || filesAccessLost) {
       publish();
       if (connectionChanged && connected && !accessLost) {
-        if (!agentsRequest && (hadList || (identityChanged && listeners.size > 0))) {
-          void loadList(true);
-        }
-        if (!identityChanged) {
-          for (const [agentId, status] of files) {
-            if (status.list && !status.request) {
-              void loadFiles(agentId, true);
+        const nextClient = state.client;
+        const previousRead = listRead;
+        const refresh = () => {
+          if (
+            !agentsRequest &&
+            previousRead === listRead &&
+            (hadList || (identityChanged && listeners.size > 0))
+          ) {
+            void loadList(true);
+          }
+          if (!identityChanged) {
+            for (const [agentId, status] of files) {
+              if (status.list && !status.request) {
+                void loadFiles(agentId, true);
+              }
             }
           }
+        };
+        const reply = hadList && nextClient && pendingReconnectReply(nextClient);
+        if (reply) {
+          void reply.then((resume) => {
+            if (resume && state.client === nextClient && state.connected && !disposed) {
+              refresh();
+            }
+          });
+        } else {
+          refresh();
         }
       }
     }

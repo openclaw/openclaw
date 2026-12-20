@@ -103,6 +103,8 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   };
   return {
     ...page.actions,
+    attached: page.attached(),
+    sharedOwnerVerificationUnavailable: page.sharedOwnerVerificationUnavailable,
     gateway: page.context().gateway,
     sessions: page.context().sessions,
     conversationAgentId: modelAgentId,
@@ -118,13 +120,23 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     jobs: page.cron().cronJobs,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
+    transferConflict: cron.cronTransferConflict?.job,
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
     unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
     error: getCronFeedback(cron, "cronError") ?? page.deliveryDirectory.error,
-    notice: getCronFeedback(cron, "cronNotice"),
+    notice:
+      cron.cronTransferConflict === undefined
+        ? getCronFeedback(cron, "cronNotice")
+        : t(
+            {
+              current: "cron.form.transferDraftChanged",
+              unavailable: "cron.form.transferDraftUnavailable",
+              missing: "cron.form.transferDraftMissing",
+            }[cron.cronTransferConflict.status],
+          ),
     busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
     toggleSavingJobId:
       cron.cronEditingJob && cron.cronMutations.get(cron.cronEditingJob.id) === "toggle"
@@ -148,7 +160,11 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsSortDir: page.cron().cronRunsSortDir,
     eventSource,
     fieldErrors,
-    canSubmit: page.cron().connected && !eventSource.loading && !hasCronFormErrors(fieldErrors),
+    canSubmit:
+      page.cron().connected &&
+      cron.cronTransferConflict === undefined &&
+      !eventSource.loading &&
+      !hasCronFormErrors(fieldErrors),
     agentsList,
     models,
     timezoneSuggestions,

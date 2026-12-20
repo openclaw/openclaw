@@ -3,6 +3,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   expectFeedback,
   configServerTransport,
@@ -117,11 +118,7 @@ it.each(["save", "apply", "patch"] as const)(
 
 it.each([
   new Error("connection closed after dispatch"),
-  new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: rejectionMessage,
-    details: { issues },
-  }),
+  gatewayRequestError("INVALID_REQUEST", rejectionMessage, { details: { issues } }),
 ])("does not report an unconfirmed patch failure as a validation rejection", async (error) => {
   const { runtimeConfig } = await validationEditor(async () => error, undefined, ["config.patch"]);
   const onValidationRejected = vi.fn();

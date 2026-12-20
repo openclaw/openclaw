@@ -7,12 +7,14 @@ import {
   registerAgentDatabaseReaderCloser,
 } from "../../infra/agent-database-readers.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   enableNodeSqliteKyselyStatementCache,
 } from "../../infra/kysely-sync.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { retainSnapshotTempDirectory } from "../../infra/sqlite-readonly-location-cleanup.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
@@ -177,8 +179,15 @@ export function acquireAuthProfileReadDatabase(
     db = openReadOnlyDatabase(resolvedPath, {
       timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
     });
-  } catch {
+  } catch (error) {
     releaseSnapshot?.();
+    if (
+      collectNestedErrorCandidates(error).some(
+        (failure) => failure instanceof SqliteSnapshotCleanupError,
+      )
+    ) {
+      throw error;
+    }
     return isMissingDatabasePath(resolvedPath) ? { status: "missing" } : { status: "unreadable" };
   }
   const candidate: AuthProfileReadHandle = {

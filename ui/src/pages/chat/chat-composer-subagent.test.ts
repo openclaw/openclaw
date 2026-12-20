@@ -16,6 +16,7 @@ import {
 } from "./chat-composer.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { refreshChatMetadata, retireChatMetadataRequests } from "./chat-state-refresh.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import {
   installTranscriptDomMocks,
@@ -563,12 +564,10 @@ describe("subagent composer", () => {
       );
       state.chatLoading = false;
       state.chatMessages = [
-        {
-          role: "assistant",
-          content: "The workspace review is complete.",
-          timestamp: 1_000,
-          __openclaw: { id: "review-result", seq: 1 },
-        },
+        nativeMessage("assistant", "The workspace review is complete.", 1_000, {
+          id: "review-result",
+          seq: 1,
+        }),
       ];
       const container = document.body.appendChild(createComposerContainer());
       try {

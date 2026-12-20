@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -69,15 +70,11 @@ const identityChanged = expect.objectContaining({
   payload: { reason: "profile-identity" },
 });
 function readGate() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    entered: entered.promise,
-    release: () => release.resolve(),
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    entered: enteredGate.entered,
+    release: () => enteredGate.release(),
+    wait: enteredGate.wait,
   };
 }
 function check(id: number, name: string) {

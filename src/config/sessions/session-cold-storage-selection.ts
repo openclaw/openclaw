@@ -108,6 +108,16 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
         .select("session_id")
         .where("updated_at", "<", beforeMs)
         .where("transcript_updated_at", "<", beforeMs)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "session_windows.session_id"),
+            ),
+          ),
+        )
         .limit(1),
     ),
   );
@@ -115,23 +125,31 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
 
 export function isColdStoreIdle(
   options: SessionColdBatchInput["databaseOptions"],
-  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation">,
+  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation"> &
+    Pick<SessionColdBatchInput, "cleanupIdleFingerprint">,
 ) {
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
         database.db,
-        () =>
-          !isPostgresSqlConnection(database.db) &&
-          !hasOldWindow(database, input.beforeMs) &&
-          !executeSqliteQueryTakeFirstSync(
-            database.db,
-            getNodeSqliteKysely<DB>(database.db)
-              .selectFrom("session_transcript_cold_archives")
-              .select("session_id")
-              .limit(1),
-          ) &&
-          (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0),
+        () => {
+          const cleanupIdle =
+            input.cleanupIdleFingerprint !== undefined &&
+            input.cleanupIdleFingerprint === readSessionColdCleanupFingerprint(database);
+          return (
+            !isPostgresSqlConnection(database.db) &&
+            !hasOldWindow(database, input.beforeMs) &&
+            !executeSqliteQueryTakeFirstSync(
+              database.db,
+              getNodeSqliteKysely<DB>(database.db)
+                .selectFrom("session_transcript_cold_archives")
+                .select("session_id")
+                .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
+                .limit(1),
+            ) &&
+            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0)
+          );
+        },
         { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
       ),
     options,

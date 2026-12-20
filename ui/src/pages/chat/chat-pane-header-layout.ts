@@ -292,8 +292,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
         ? captureChatDetailsSnapshot(state)
         : undefined;
-    const conversationMain =
-      (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
+    const mainSlot = sidebarMainPanel(sidebarLayout)?.slot ?? "conversation";
+    const conversationMain = mainSlot === "conversation";
     const toolGrantRevoke = selectedSession ? this.sessionToolGrantRevoke(selectedSession) : {};
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
@@ -436,10 +436,12 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
-            this.deferredSessionHydration !== null ||
+            this.transcriptHydrationPending ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
           presentation:
-            this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
+            this.sessionPresentation === "desktop"
+              ? isSidebarSlotVisible(sidebarLayout, mainSlot) && headerPresentation
+              : panePresentation,
           conversationVisible,
           conversationMain,
           emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,

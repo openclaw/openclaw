@@ -9,7 +9,6 @@ import type {
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   getContextNoticeViewModel,
-  latestAssistantProvider,
   type ContextNoticeProps,
 } from "./chat-composer-context-model.ts";
 import { ChatComposerContextPanel } from "./chat-composer-context-panel.tsx";
@@ -30,9 +29,7 @@ export function ContextNotice(props: ContextNoticeProps) {
     ),
   );
   const providers = createMemo(() => {
-    const currentProvider = (
-      props.session?.modelProvider?.trim() || latestAssistantProvider(props.messages)
-    )?.toLowerCase();
+    const currentProvider = props.session?.modelProvider?.trim().toLowerCase();
     return currentProvider
       ? (props.providerUsage?.modelAuthStatusResult?.providers ?? []).filter((provider) =>
           [provider.provider, provider.usage?.providerId].some(

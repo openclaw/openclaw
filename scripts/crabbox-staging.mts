@@ -68,6 +68,7 @@ import {
   type FrozenSource,
   type SourceWitness,
 } from "./crabbox-staging-witness.mts";
+import { hasUnjoinedWork } from "./lib/managed-child-process.mts";
 
 const prefix = stagingPrefix;
 const manifestName = "manifest.json";
@@ -2418,8 +2419,9 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       );
     }
     const generations = recoveryMetadata(root, source, manifest.artifacts);
+    await witness.revalidate();
     if (options.dryRun) {
-      witness.revalidate();
+      witness.assertCurrent();
       assertCurrentReceipt();
       return {
         id,
@@ -2433,7 +2435,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       };
     }
     saveReceipt({ ...receipt, state: "removing", hold: undefined, witness: selectedWitness });
-    witness.revalidate();
+    witness.assertCurrent();
     assertCurrentReceipt();
     rmSync(join(root, "payload"), { recursive: true, force: true });
     rmSync(join(root, manifestName));
@@ -2463,6 +2465,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         "Independent retained source, diagnostics, and native claims verified; abandoned staging removed.",
     };
   } catch (error) {
+    unsettled ||= hasUnjoinedWork(error);
     const reason =
       (error as NodeJS.ErrnoException).code === "EEXIST"
         ? "Another or interrupted recovery owns this copy; its recovery lock must remain protected."
