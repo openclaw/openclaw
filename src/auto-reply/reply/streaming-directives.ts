@@ -154,8 +154,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     }
     if (!protocolResolved) {
       pendingProtocol += prepared;
-      // Locate the actual envelope closer; model framing markers such as
-      // <channel|> inside the body are not the closer.
       let close = -1;
       if (insideFinalEnvelope) {
         for (

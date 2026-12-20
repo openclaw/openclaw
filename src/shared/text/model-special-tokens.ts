@@ -9,8 +9,6 @@ const TOKEN_START_RE = /<[|｜]|<(?:thought|channel|turn)\|>/i;
 const HALF_MARKERS = ["<thought|>", "<channel|>", "<turn|>"];
 
 function activationSuffix(text: string): string {
-  // Only the last 10 chars can be a partial half marker; case-fold just
-  // that bounded suffix instead of the whole accumulated reply.
   const tail = text.slice(-10);
   const lower = tail.toLowerCase();
   for (let length = tail.length; length > 0; length--) {
@@ -140,10 +138,6 @@ function createModelSpecialTokenProjector(): (input: TextProjection) => TextProj
     }
     inputLength = input.text.length;
     output += appended;
-    // The previous text did not end in an incomplete token (that state
-    // takes the full-projection path above), so any incomplete suffix now
-    // lies inside the appended delta. Scanning the whole reply here made
-    // ordinary appends quadratic after a leaked token.
     pendingPrefix = endsWithIncompleteTokenPrefix(appended);
     tildeCarry = input.text.slice(-2);
     return { text: output, delta: appended };

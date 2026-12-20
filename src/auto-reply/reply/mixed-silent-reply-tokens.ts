@@ -17,16 +17,10 @@ function consumeFramingMarkers(
   codeSpans: Array<[number, number]>,
   start = 0,
 ): FramingScan {
-  // Scan by offset in the original text, never by trimming: trimming would
-  // erase the blank line and indentation that make a later marker or token
-  // an indented code example instead of model framing. Every piece of
-  // content the scan reaches (a marker, the silent token, or a partial
-  // marker in a stream) keeps its Markdown code ownership, so code-owned
-  // content after a leading framing marker stays visible.
   let index = start;
   let framed = false;
   for (;;) {
-    while (index < text.length && /\s/u.test(text[index])) {
+    while (index < text.length && /\s/u.test(text.charAt(index))) {
       index++;
     }
     const codeOwned = codeSpans.some(
@@ -42,9 +36,6 @@ function consumeFramingMarkers(
 }
 
 function codeSpansFor(text: string): Array<[number, number]> {
-  // Framing inside a code example (inline, fenced, or indented) is literal
-  // text the user asked to see, not model framing around a silent reply.
-  // Reuse the Markdown code-region ownership the delivery stripping uses.
   return /[`~\t]| {4}/u.test(text) ? findMarkdownCodeSpans(text) : [];
 }
 
@@ -126,12 +117,10 @@ export function stripTrailingSilentReplyLine(text: string): string {
   if (!match) {
     return text;
   }
-  // A trailing token inside an indented or fenced code example is literal
-  // text, not a silent-reply line to strip. Only those shapes can own a
-  // token at the start of the last line, so only they need a code scan.
-  const tokenIndex = match.index + 1 + match[1].length;
+  const indent = match[1] ?? "";
+  const tokenIndex = match.index + 1 + indent.length;
   if (
-    (/[\t]| {4}/u.test(match[1]) || /```|~~~/u.test(text)) &&
+    (/[\t]| {4}/u.test(indent) || /```|~~~/u.test(text)) &&
     codeSpansFor(text).some(([start, end]) => tokenIndex >= start && tokenIndex < end)
   ) {
     return text;

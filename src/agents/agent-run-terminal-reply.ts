@@ -13,7 +13,6 @@ import {
   stripTrailingSilentReplyLine,
 } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
-import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 
@@ -92,9 +91,6 @@ export function prepareAgentRunTerminalReply(params: {
 }): PreparedAgentRunTerminalReply {
   const rawText = params.rawText ?? "";
   const tagged = readTaggedReplyControl(rawText);
-  // The tagged reader already classified the original envelope body once;
-  // its prepared remainder is visible by contract and must not be
-  // reclassified here.
   const text = tagged
     ? tagged.text
     : isSilentAfterClosedReasoning(rawText)
