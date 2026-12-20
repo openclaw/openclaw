@@ -72,6 +72,7 @@ type PromptCacheTracker = {
   requestedAt: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
+  measuredHistoryLength?: number;
   toolPinChanged?: boolean;
   systemPromptRebuilt?: boolean;
 };
@@ -364,6 +365,11 @@ export function beginPromptCacheObservation(
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const prefixUnchanged =
+    previous !== undefined &&
+    divergence < 0 &&
+    immediate.length === 0 &&
+    !previous.declaredRewrites?.has("compaction");
   const tracker: PromptCacheTracker = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey?.trim(),
@@ -377,6 +383,7 @@ export function beginPromptCacheObservation(
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
     pendingChanges: pendingChanges.length > 0 ? pendingChanges : null,
+    measuredHistoryLength: prefixUnchanged ? previous.measuredHistoryLength : undefined,
   };
   trackers.delete(key);
   trackers.set(key, tracker);
@@ -418,7 +425,8 @@ export function beginPromptCacheObservation(
   }
   return {
     snapshot,
-    prefixUnchanged: previous !== undefined && divergence < 0,
+    prefixUnchanged,
+    measuredHistoryLength: tracker.measuredHistoryLength,
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,
@@ -542,15 +550,16 @@ export function completePromptCacheObservation(
   const changes = tracker.pendingChanges;
   tracker.pendingChanges = null;
 
+  const contextUsage = params.usage?.contextUsage;
+  if (contextUsage?.state === "available" && contextUsage.totalTokens > 0) {
+    tracker.measuredHistoryLength = tracker.history.length;
+  }
   const cacheRead = params.usage?.cacheRead;
   if (
     params.usage?.cacheTelemetry?.state === "unavailable" ||
     cacheRead === undefined ||
     ((params.usage?.input ?? 0) + cacheRead + (params.usage?.cacheWrite ?? 0) === 0 &&
-      !(
-        params.usage?.contextUsage?.state === "available" &&
-        params.usage.contextUsage.promptTokens > 0
-      ))
+      !(contextUsage?.state === "available" && contextUsage.promptTokens > 0))
   ) {
     tracker.unmeasuredChanges = changes;
     return null;
@@ -562,7 +571,6 @@ export function completePromptCacheObservation(
   const previousProviderPrompt = tracker.lastProviderPrompt;
   tracker.lastCacheRead = cacheRead;
   tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
-  const contextUsage = params.usage?.contextUsage;
   const reusable = cacheRead + tracker.lastCacheWrite;
   tracker.lastReusable =
     (contextUsage?.state === "unavailable" &&

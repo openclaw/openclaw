@@ -53,9 +53,15 @@ import type { StreamFn } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
+  createAssistantResultStream,
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import {
+  clearPromptCacheObservations,
+  declarePromptHistoryRewrite,
+  declarePromptSystemPromptRebuild,
+} from "../prompt-cache-observability.js";
 import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
@@ -101,6 +107,83 @@ function createFixture(
     options,
   );
 }
+
+describe("context measurements after compaction", () => {
+  afterEach(() => clearPromptCacheObservations("stream-custody"));
+
+  it.each(["unavailable", "available"] as const)(
+    "reuses fresh usage with %s cache telemetry",
+    async (state) => {
+      const fixture = await createFixture(() =>
+        createAssistantResultStream(createAssistant(testModel, "Done")),
+      );
+      const { streamGuards, attempt } = fixture;
+      const request = (systemPrompt = "stable") =>
+        streamGuards.onModelRequest(testModel, { systemPrompt, messages: [] });
+      const complete = async (totalTokens: number) => {
+        await (await fixture.open()).result();
+        streamGuards.onModelUsage({
+          input: totalTokens - 1,
+          cacheRead: 0,
+          cacheTelemetry: { state },
+          contextUsage: { state: "available", promptTokens: totalTokens - 1, totalTokens },
+        });
+      };
+
+      await request();
+      await complete(30_000);
+      declarePromptHistoryRewrite({
+        sessionId: attempt.sessionId,
+        sessionKey: attempt.sessionKey,
+        reason: "compaction",
+      });
+      expect((await request()).previousRequest).toBeUndefined();
+      await complete(5_000);
+      expect((await request()).previousRequest?.contextTokens).toBe(5_000);
+      await complete(6_000);
+      if (state === "unavailable") {
+        expect(streamGuards.getPromptCacheObservation()?.changes).toContainEqual(
+          expect.objectContaining({ code: "compaction" }),
+        );
+      }
+      declarePromptSystemPromptRebuild(attempt);
+      expect((await request("changed")).previousRequest).toBeUndefined();
+    },
+  );
+
+  it.each(["absent", "not persisted", "persisted"] as const)(
+    "checks the pinned turn against the post-compaction answer (%s)",
+    async (answerState) => {
+      const open = () =>
+        createFixture(() => createAssistantResultStream(createAssistant(testModel, "Done")));
+      const first = await open();
+      const older = createAssistant(testModel, "Earlier", "stop", 30_000);
+      const context = { messages: [older] };
+      await first.streamGuards.onModelRequest(testModel, context);
+      declarePromptHistoryRewrite({ ...first.attempt, reason: "compaction" });
+      await first.streamGuards.onModelRequest(testModel, context);
+      const answer = createAssistant(testModel, "Later", "stop", 4_999);
+      if (answerState !== "absent") {
+        await (await first.open()).result();
+        first.streamGuards.onModelUsage({
+          ...answer.usage,
+          cacheRead: 0,
+          cacheTelemetry: { state: "unavailable" },
+        });
+      }
+      if (answerState === "persisted") {
+        context.messages.push(answer);
+      }
+
+      const next = await open();
+      next.input.prepared.sessionRuntime.state.systemPromptSeries = "pinned";
+      const request = await next.streamGuards.onModelRequest(testModel, context);
+      expect(request.previousRequest?.contextTokens).toBe(
+        answerState === "persisted" ? 5_000 : undefined,
+      );
+    },
+  );
+});
 
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {
