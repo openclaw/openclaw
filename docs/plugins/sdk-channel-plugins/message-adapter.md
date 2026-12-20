@@ -132,6 +132,8 @@ Use the same ID on entries returned by `listPeers` or `listGroups`, in the inbou
 
 When handling `send` in a plugin, forward `ctx.transcriptRoute` to `sendDurableMessageBatch`. Core saves the route's `threadOwnerId` with the prepared batch and passes it to the send adapter on each attempt. Check it before each platform request, including retries. If the owner changed, report that the message was not dispatched. Keep the same identity when only the credential changes.
 
+A separate thread ID can also mean an ordinary reply chain. When sending still requires the original bot, return a non-secret `deliveryThreadOwnerId` with the live `allowed` result from `message.durableFinal.admitDeferredDelivery`. Core uses it for dispatch and retries when the route has no owner. It does not add the address to the directory or change who owns the conversation history.
+
 For a malformed parent or a disabled chat, throw `params.inputError(message)` from either directory callback. The Gateway returns `INVALID_REQUEST`. Let provider and storage failures propagate so callers receive `UNAVAILABLE` and can retry.
 
 Open plugin state stores inside `prepareThreadListing` and pass its `assertCurrent` guard to `openKeyedStoreV2`. The Gateway runs the returned callbacks after the plugin call ends. Use the prepared store in `onRegistered` to record successful backfill and in `notice` to claim a reminder for the authenticated operator. The Gateway calls `onRegistered` only after it resolves every in-scope candidate to the expected thread and verifies that the agent can see every address, including those beyond the current page.

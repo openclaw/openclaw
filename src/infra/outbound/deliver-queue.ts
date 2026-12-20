@@ -309,6 +309,7 @@ async function runOutboundDeliveryWithQueue(
       `Required durable message send is unsupported for ${channel}: unknown-send reconciliation requires exactly one payload`,
     );
   }
+  let deliveryThreadOwnerId: string | undefined;
   if (params.deferredDeliveryAdmissionPassed !== true) {
     let admission: ChannelMessageDeferredDeliveryAdmissionResult;
     try {
@@ -335,6 +336,7 @@ async function runOutboundDeliveryWithQueue(
       emitPreQueueFailure();
       throw new Error(admission.reason);
     }
+    deliveryThreadOwnerId = admission.deliveryThreadOwnerId;
   }
   if (!params.skipQueue && params.accountId === undefined) {
     const plugin = await resolveOutboundChannelPluginAsync({
@@ -394,6 +396,11 @@ async function runOutboundDeliveryWithQueue(
       // Only a live producer has the original delivery bindings. Never certify
       // a reused batch or a migration that prepared already persisted content.
       preparedBatch.deliveryBindingsApplied = true;
+      // A known route wins, including its explicit default namespace. Never
+      // assign today's sender to a recovered batch or a migrated reply.
+      if (preparedBatch.threadOwnerId === undefined && deliveryThreadOwnerId !== undefined) {
+        preparedBatch.deliveryThreadOwnerId = deliveryThreadOwnerId;
+      }
     }
     await stablePreparationOwner?.markPrepared();
   } catch (error) {

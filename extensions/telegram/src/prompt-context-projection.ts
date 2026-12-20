@@ -6,6 +6,12 @@ import {
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
+import { parseTelegramThreadId } from "./outbound-params.js";
+import { matchesTelegramTopicAddress, parseTelegramTarget } from "./targets.js";
+import { resolveTelegramAccountBotId } from "./token.js";
+import { resolveTelegramDeliveryThread } from "./topic-conversation.js";
 
 export type TelegramPromptContextSource = { transcriptMessageId: string };
 export type TelegramPromptContextProjection = TelegramPromptContextSource & {
@@ -264,7 +270,24 @@ function isUnattributedForkRecap(
 
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
-  admitDeferredDelivery: ({ phase, threadId, queued }) => {
+  admitDeferredDelivery: ({ cfg, to, accountId, phase, threadId, queued }) => {
+    if (phase === "live" && threadId != null) {
+      const target = parseTelegramTarget(to);
+      const thread = resolveTelegramDeliveryThread(target, parseTelegramThreadId(threadId));
+      // A separate DM ID can also be an ordinary reply chain. Pin its sender
+      // before hooks run, without claiming that Telegram confirmed a topic.
+      if (thread.scope === "dm" && !matchesTelegramTopicAddress(target, thread.id)) {
+        const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
+        const owner = telegramTopicOwnerId(
+          "dm",
+          telegramApiEndpointId(mergeTelegramAccountConfig(cfg, account).apiRoot),
+          resolveTelegramAccountBotId(cfg, account, "inspect"),
+        );
+        if (owner) {
+          return { status: "allowed", deliveryThreadOwnerId: owner };
+        }
+      }
+    }
     if (
       phase === "recovery" &&
       threadId != null &&

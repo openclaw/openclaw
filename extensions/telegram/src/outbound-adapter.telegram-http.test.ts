@@ -702,7 +702,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       return warn;
     }
 
-    async function selectTopic(to = "123:topic:89") {
+    async function selectTopic(to = "123:topic:89", separate = false) {
       const tokenFile = path.join(mediaDir, "route.bot");
       const useBot = (token: string) => fs.writeFile(tokenFile, token, { mode: 0o600 });
       await useBot(cfg.channels.telegram.botToken);
@@ -714,9 +714,14 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         accountId,
         agentId: "main",
         target: to,
+        ...(separate && { threadId: 89 }),
       });
       assert(transcriptRoute);
-      expect(transcriptRoute.threadOwnerId).toBeDefined();
+      if (separate) {
+        expect(transcriptRoute.threadOwnerId).toBeUndefined();
+      } else {
+        expect(transcriptRoute.threadOwnerId).toBeDefined();
+      }
       return { useBot, account, route: { to, threadId: 89, transcriptRoute } };
     }
 
@@ -758,11 +763,23 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
-    it.each(["renewed", "replaced", "moved", "forum"] as const)(
-      "keeps the selected thread owner across hook replacement and queue recovery (%s)",
-      async (change) => {
+    it.each([
+      ["addressed", "123:topic:89", "renewed"],
+      ["addressed", "123:topic:89", "replaced"],
+      ["addressed", "123:topic:89", "moved"],
+      ["addressed", "-1001:topic:89", "forum"],
+      ["split", "123", "renewed"],
+      ["split", "123", "replaced"],
+      ["split", "123", "moved"],
+      ["split", "123:topic:77", "renewed"],
+      ["split", "123:topic:77", "replaced"],
+      ["split", "123:topic:77", "moved"],
+    ] as const)(
+      "keeps the selected thread owner across hook replacement and queue recovery (%s at %s, %s)",
+      async (source, to, change) => {
         const forum = change === "forum";
-        const { useBot, account, route } = await selectTopic(forum ? "-1001:topic:89" : undefined);
+        const separate = source === "split";
+        const { useBot, account, route } = await selectTopic(to, separate);
         const registry = telegramRegistry();
         const rewrite = vi.fn(() => ({ payload: { text: "Ready" } }));
         addTestHook({
@@ -780,11 +797,27 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           {
             retryAmbiguousFinalText: true,
             preparedBatch: {
-              threadOwnerId: route.transcriptRoute.threadOwnerId,
               entries: [{ payload: { text: "Ready" } }],
             },
           },
         ]);
+        if (separate) {
+          const endpoint = createHash("sha256")
+            .update(new URL(account.apiRoot.replace(/\/+$/u, "") + "/").href)
+            .digest("hex")
+            .slice(0, 32);
+          expect(entries[0]).toHaveProperty(
+            "preparedBatch.deliveryThreadOwnerId",
+            `123456.${endpoint}`,
+          );
+          expect(entries[0]).not.toHaveProperty("preparedBatch.threadOwnerId");
+        } else {
+          expect(entries[0]).toHaveProperty(
+            "preparedBatch.threadOwnerId",
+            route.transcriptRoute.threadOwnerId,
+          );
+          expect(entries[0]).not.toHaveProperty("preparedBatch.deliveryThreadOwnerId");
+        }
         expect(entries[0]).not.toHaveProperty("preparedBatch.entries.0.payload.channelData");
         expect(JSON.stringify(entries)).not.toContain(cfg.channels.telegram.botToken);
         if (change === "moved") {
@@ -808,6 +841,46 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           ]);
           expectFields({ chat_id: forum ? "-1001" : "123", message_thread_id: 89, text: "Ready" });
         }
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it.each(["123", "123:topic:77"])(
+      "checks a separately addressed private thread before live dispatch (%s)",
+      async (to) => {
+        const { useBot, route } = await selectTopic(to, true);
+        const registry = telegramRegistry();
+        const replace = vi.fn(async () => {
+          await useBot("654321:replacement");
+          return { payload: { text: "Ready" } };
+        });
+        addTestHook({
+          registry,
+          pluginId: "edit",
+          hookName: "reply_payload_sending",
+          handler: replace,
+        });
+        initializeGlobalHookRunner(registry);
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          ...route,
+          replyPayloadSendingHook: {
+            kind: "final",
+            channel: "telegram",
+            context: { channelId: "telegram", accountId: "default", conversationId: to },
+          },
+          payloads: [{ text: "Draft" }],
+        });
+        expect(replace).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({
+          status: "failed",
+          error: expect.objectContaining({
+            message: expect.stringContaining("Telegram bot changed"),
+          }),
+        });
+        expect(requests).toEqual([]);
         expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
       },
     );
@@ -1091,6 +1164,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         if (identity === "unattributed") {
           expect(entries[0]).not.toHaveProperty(data + "expectedBotUserId");
           expect(entries[0]).not.toHaveProperty(data + "expectedApiEndpointId");
+          // An older SDK send has neither a payload binding nor a saved sender.
+          // Clearing payload fields alone still leaves a newly admitted delivery.
+          restorePreBindingBatch(entries[0]?.id);
         } else {
           expect(entries[0]).toHaveProperty(data + "expectedBotUserId", 123456);
           expect(entries[0]).toHaveProperty(
@@ -1120,20 +1196,39 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
+    it("protects a fresh private delivery even without a payload binding", async () => {
+      const { account, prepared } = await preparePrivateRecap();
+      const payload = prepared.formatRecap!("Private copy");
+      payload.channelData = { telegram: { linkPreview: false } };
+      const entries = await queueForRecovery(payload, { to: "123", threadId: 89 });
+      expect(entries[0]).toHaveProperty("preparedBatch.deliveryThreadOwnerId");
+      expect(entries[0]).not.toHaveProperty("preparedBatch.threadOwnerId");
+      expect(entries[0]).not.toHaveProperty(
+        "preparedBatch.entries.0.payload.channelData.telegram.expectedBotUserId",
+      );
+      account.botToken = "654321:replacement";
+      const warn = await drainRecap();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Telegram bot changed"));
+      expect(requests).toEqual([]);
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    });
+
     function restorePreBindingBatch(id: unknown) {
       assert(typeof id === "string");
       const { db } = openOpenClawStateDatabase();
       const result = db
         .prepare(
           `UPDATE delivery_queue_entries
-          SET entry_json = json_remove(entry_json, '$.preparedBatch.deliveryBindingsApplied')
+          SET entry_json = json_remove(entry_json,
+            '$.preparedBatch.deliveryBindingsApplied',
+            '$.preparedBatch.deliveryThreadOwnerId')
           WHERE id = ? AND status = 'pending'`,
         )
         .run(id);
       expect(result.changes).toBe(1);
-      expect(readQueuedDeliveryEntriesForTest(state.stateDir)[0]).not.toHaveProperty(
-        "preparedBatch.deliveryBindingsApplied",
-      );
+      const saved = readQueuedDeliveryEntriesForTest(state.stateDir)[0];
+      expect(saved).not.toHaveProperty("preparedBatch.deliveryBindingsApplied");
+      expect(saved).not.toHaveProperty("preparedBatch.deliveryThreadOwnerId");
     }
 
     it("recovers an older plain SDK reply with a hook footer on a forum fork", async () => {

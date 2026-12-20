@@ -206,7 +206,10 @@ export async function deliverOutboundPayloadsCore(
   const createHandler = (mediaSources: readonly string[]) =>
     createChannelHandler({
       ...resolveChannelHandlerParams(params, reply, mediaSources),
-      threadOwnerId: preparedBatch.threadOwnerId,
+      threadOwnerId:
+        preparedBatch.threadOwnerId !== undefined
+          ? preparedBatch.threadOwnerId
+          : preparedBatch.deliveryThreadOwnerId,
       cfg,
       channel,
       to,

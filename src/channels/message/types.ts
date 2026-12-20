@@ -289,7 +289,11 @@ export type ChannelMessageUnknownSendReconciliationResult =
     };
 
 export type ChannelMessageDeferredDeliveryAdmissionResult =
-  | { status: "allowed" }
+  | {
+      status: "allowed";
+      /** Non-secret transport identity for a new send. Does not establish a conversation. */
+      deliveryThreadOwnerId?: string;
+    }
   | { status: "permanent_rejection"; reason: string };
 
 export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawConfig> = {
