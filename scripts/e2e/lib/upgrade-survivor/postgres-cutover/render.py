@@ -54,6 +54,9 @@ assert.equal(execFileSync("git", ["rev-parse", "HEAD"], {cwd:repo, encoding:"utf
     transform = section(transform, "fs.appendFileSync", 'patch(\n  "scripts/lib/sqlite-schema-inputs.mts",\n  `for (const version')
     transform, _ = split(transform, 'patch(\n  "src/state/openclaw-schema-versions.ts",\n  `export const OPENCLAW_AGENT_SCHEMA_VERSION =')
     transform += r"""
+patch("scripts/generate-postgres-schema.mts",
+  `name === "state" && stateSchemaVersion === ${previous.schema}`,
+  `name === "state" && (stateSchemaVersion === ${previous.schema} || stateSchemaVersion === ${schema})`);
 const insertion = "  ];\n}\n\nexport const stateEngineSchema:";
 patch("src/state/openclaw-state-db-engine.ts", insertion,
   `    {

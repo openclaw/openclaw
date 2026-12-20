@@ -2243,12 +2243,13 @@ it.each([
   expect(witnessProjection(dir)).toEqual(expected);
 });
 
-it("records per-attempt migration witness entry and the observer's own failure without changing either exit", () => {
-  const f = fixture("witness-entry");
+function projectCutoverFixture(label: string) {
+  const f = fixture(label);
   const kit = path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover");
   const files = [
     "package.json",
     "src/state/openclaw-schema-versions.ts",
+    "scripts/generate-postgres-schema.mts",
     "scripts/lib/sqlite-schema-inputs.mts",
     "src/infra/database-engine/state-port-descriptor.ts",
     "src/state/openclaw-state-db-engine.ts",
@@ -2271,6 +2272,60 @@ it("records per-attempt migration witness entry and the observer's own failure w
       REPO: path.resolve("."),
     }).status,
   ).toBe(0);
+  return { f, kit };
+}
+
+it("retains the serving PostgreSQL layout when generating the cutover successor", () => {
+  const { f } = projectCutoverFixture("successor-layout");
+  for (const name of ["extensions", "packages", "node_modules"]) {
+    symlinkSync(path.resolve(name), f.file("tree/" + name), "dir");
+  }
+  for (const directory of [
+    "src/state",
+    "src/infra/database-engine",
+    "src/infra",
+    "src",
+    "scripts/lib",
+  ]) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const name = path.join(directory, entry.name);
+      const target = f.file("tree/" + name);
+      if (!existsSync(target)) {
+        symlinkSync(path.resolve(name), target, entry.isDirectory() ? "dir" : "file");
+      }
+    }
+  }
+  const result = f.run(
+    'node --import "$TSX" tree/scripts/generate-postgres-schema.mts --out generated',
+    {
+      TSX: path.resolve("scripts/tsx.mjs"),
+      TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const previous = JSON.parse(readFileSync("package.json", "utf8")).openclaw.schemaVersions;
+  const next = JSON.parse(f.read("tree/package.json")).openclaw.schemaVersions;
+  expect(next).toEqual({ ...previous, state: previous.state + 1 });
+  expect(f.read("generated/sqlite-state-catalogs.ts")).toContain(
+    `// state, state-before-v${next.state}\n`,
+  );
+  expect(f.read("tree/src/state/openclaw-state-db-engine.ts")).toContain(
+    `statePostgresVersionSql(${next.state}) +`,
+  );
+  expect(f.read("tree/src/state/openclaw-state-db-engine.ts")).toContain(
+    "'proof.cutover.migrated', 'true'",
+  );
+  const changed = ["state.postgres.sql", "state-port.json"].filter(
+    (name) =>
+      !readFileSync(f.file("generated/" + name)).equals(
+        readFileSync("src/state/postgres-schema.generated/" + name),
+      ),
+  );
+  expect(changed).toEqual([]);
+});
+
+it("records per-attempt migration witness entry and the observer's own failure without changing either exit", () => {
+  const { f, kit } = projectCutoverFixture("witness-entry");
   const server = f.read("tree/src/gateway/server-start.ts");
   const hook = server.slice(
     server.indexOf("    if (process.env.OPENCLAW_LAUNCHER_IPC"),
