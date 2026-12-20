@@ -2593,11 +2593,6 @@
           "running": "Listing browser tabs",
           "done": "Listed browser tabs"
         },
-        "requestLogin": {
-          "action": "Ask you to sign in",
-          "running": "Asking you to sign in",
-          "done": "Asked you to sign in"
-        },
         "open": {
           "action": "Open browser tab",
           "running": "Opening browser tab",

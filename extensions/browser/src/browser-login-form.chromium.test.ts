@@ -153,9 +153,11 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
               '<input name="passengerName" value="Test traveler"><input name="shipping" value="123 Main St"><input name="otp" value="654321">',
             );
           });
+          await page.locator("[name=user]").fill("test member");
           await page.locator("[name=pass]").fill("secret-pw");
           await page.locator("[name=pass]").evaluate((input) => input.setAttribute("type", "text"));
           await clearLoginInputs(login.tab);
+          expect.soft(await page.locator("[name=user]").inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           expect(await page.locator("[name=otp]").inputValue()).toBe("");
           expect(await page.locator("[name=shipping]").inputValue()).toBe("123 Main St");
@@ -185,7 +187,11 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(await attempt).toBeNull();
 
           login.manual = true;
-          await page.locator("[name=user]").fill("test member");
+          await page.locator("[name=user]").evaluate((input) => {
+            input.setAttribute("type", "email");
+            input.setAttribute("name", "identifier");
+          });
+          await page.locator("[name=identifier]").fill("member@example.test");
           await page.locator("[name=pass]").fill("test password");
           await page.evaluate(() =>
             document.body.insertAdjacentHTML("beforeend", '<input name="totp" value="123456">'),
@@ -199,7 +205,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           }
           await expect.poll(() => state.browserLoginForTab(targetId)).toBeUndefined();
           expect.soft(await page.locator("[name=pass]").inputValue()).toBe("");
-          expect.soft(await page.locator("[name=user]").inputValue()).toBe("");
+          expect.soft(await page.locator("[name=identifier]").inputValue()).toBe("");
           expect(await page.locator("[name=totp]").inputValue()).toBe("");
         },
       );

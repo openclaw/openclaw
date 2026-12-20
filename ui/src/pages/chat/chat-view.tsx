@@ -8,7 +8,6 @@ import { createSkillFileHovercard } from "../../components/skill-file-hovercard.
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -64,9 +63,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
-const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"), {
-  export: "BrowserSignIn",
-});
+const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -100,31 +97,7 @@ function ChatFooterContent(
   const parentPresented = useContext(ContentPresentation);
   const sessionArtifactKey = () =>
     scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
-  const application = useOptionalApplication();
-  const gateway = application && projectGateway(application.gateway);
-  const signInScope = createMemo(
-    () => {
-      const snapshot = gateway?.read().snapshot;
-      const client = snapshot?.client;
-      const sessionKey = sessionArtifactKey();
-      if (
-        !application ||
-        !snapshot ||
-        !client ||
-        !isBrowserPanelAvailable(snapshot) ||
-        !sessionKey ||
-        !input.presented ||
-        !parentPresented()
-      ) {
-        return null;
-      }
-      return { client, sessionKey, source: application.gateway, hello: snapshot.hello };
-    },
-    {
-      equals: (a, b) =>
-        a?.client === b?.client && a?.sessionKey === b?.sessionKey && a?.hello === b?.hello,
-    },
-  );
+  const gateway = input.application && projectGateway(input.application.gateway);
   const pullRequestRows = () => ({
     pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
     branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
@@ -133,17 +106,17 @@ function ChatFooterContent(
   });
   return (
     <>
-      <Show when={signInScope()} keyed>
-        {(scope) => (
-          <ChatLazyBoundary>
-            <BrowserSignIn
-              {...scope}
-              recover={
-                latestBrowserTabCards(input.props.messages, input.props.toolMessages).size > 0
-              }
-            />
-          </ChatLazyBoundary>
-        )}
+      <Show
+        when={
+          input.presented &&
+          parentPresented() &&
+          gateway &&
+          isBrowserPanelAvailable(gateway.read().snapshot)
+        }
+      >
+        <ChatLazyBoundary>
+          <BrowserSignIn chat={input.props} sessionKey={sessionArtifactKey()} />
+        </ChatLazyBoundary>
       </Show>
       <Show when={pendingInputs()?.error}>
         <div class="chat-pending-inputs" role="status">

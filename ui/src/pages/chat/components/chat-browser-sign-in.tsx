@@ -1,18 +1,49 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
 import { BROWSER_PANEL_TOGGLE_EVENT } from "../../../components/panel-toggle-contract.ts";
 import { registerBrowserEnglish } from "../../../i18n/locales/en-browser.ts";
+import { latestBrowserTabCards } from "../../../lib/chat/browser-tab-preview.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../../lib/gateway-availability.ts";
 import { createPageRequestDelay } from "../../../lib/page-request.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
+import type { ChatProps } from "../chat-view-frame.ts";
 import { ChatActionCard } from "./chat-action-card.tsx";
 
 registerEnglishCatalog(registerBrowserEnglish);
 
 type SignIn = { id: string; site?: string; canSubmit: boolean };
+
+export default function ChatBrowserSignIn(props: { chat: ChatProps; sessionKey: string }) {
+  const source = useApplication().gateway;
+  const gateway = projectGateway(source);
+  const scope = createMemo(
+    () => {
+      const { client, hello } = gateway.read().snapshot;
+      return client && props.sessionKey ? { client, hello, sessionKey: props.sessionKey } : null;
+    },
+    {
+      equals: (a, b) =>
+        a?.client === b?.client && a?.hello === b?.hello && a?.sessionKey === b?.sessionKey,
+    },
+  );
+  return (
+    <Show when={scope()} keyed>
+      {(session) => (
+        <BrowserSignIn
+          client={session.client}
+          source={source}
+          sessionKey={session.sessionKey}
+          recover={latestBrowserTabCards(props.chat.messages, props.chat.toolMessages).size > 0}
+        />
+      )}
+    </Show>
+  );
+}
 
 export function BrowserSignIn(props: {
   client: GatewayBrowserClient;

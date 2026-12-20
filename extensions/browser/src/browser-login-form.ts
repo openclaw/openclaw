@@ -26,7 +26,9 @@ const submissionSchema = z.strictObject({
 const POST_LOGIN_BLOCKER_SELECTOR =
   'input[type="password"]:visible, input[autocomplete~="one-time-code"]:visible, input[name="otp" i]:visible, input[name="code" i]:visible, input[name="totp" i]:visible, [role="alert"]:visible';
 
-const SENSITIVE_INPUT_SELECTOR = `input[type="password"], input[${SNAPSHOT_FIELD_POLICY.passwordMarker}], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[autocomplete~="one-time-code"], input[name="pass" i], input[name*="password" i], input[name*="passwd" i], input[name*="passcode" i], input[name*="passphrase" i], input[name="totp" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])`;
+const PASSWORD_INPUT_SELECTOR = `input[type="password"], input[${SNAPSHOT_FIELD_POLICY.passwordMarker}], input[autocomplete~="current-password"], input[autocomplete~="new-password"], input[name="pass" i], input[name*="password" i], input[name*="passwd" i], input[name*="passcode" i], input[name*="passphrase" i]`;
+const VERIFICATION_INPUT_SELECTOR =
+  'input[autocomplete~="one-time-code"], input[name="totp" i], input[name="otp" i], input[name="code" i]:is([type="tel"],[type="number"],[inputmode="numeric"],[maxlength])';
 
 function interactWithLoginForm(params: {
   origin: string;
@@ -139,21 +141,23 @@ export async function clearLoginInputs(tab: BrowserLoginRequest["tab"]): Promise
     await Promise.all(
       page.frames().map((frame) =>
         frame
-          .evaluate((selector) => {
-            for (const el of document.querySelectorAll<HTMLInputElement>(selector)) {
-              if (el.type === "password") {
+          .evaluate(
+            ({ passwords, codes }) => {
+              for (const el of document.querySelectorAll<HTMLInputElement>(passwords)) {
                 const user = el.form?.querySelector<HTMLInputElement>(
-                  'input[autocomplete~="username"],input[name="user" i],input[name="username" i],input[name="email" i],input[name="login" i]',
+                  'input[type="email"],input[autocomplete~="username"],input[name="user" i],input[name="username" i],input[name="email" i],input[name="login" i]',
                 );
                 if (user) {
                   user.value = "";
                 }
-              }
-              if (el.value) {
                 el.value = "";
               }
-            }
-          }, SENSITIVE_INPUT_SELECTOR)
+              for (const code of document.querySelectorAll<HTMLInputElement>(codes)) {
+                code.value = "";
+              }
+            },
+            { passwords: PASSWORD_INPUT_SELECTOR, codes: VERIFICATION_INPUT_SELECTOR },
+          )
           .catch(() => {}),
       ),
     );
