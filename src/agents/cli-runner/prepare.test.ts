@@ -2132,7 +2132,7 @@ describe("prepareCliRunContext", () => {
     // A binding saved by an earlier version still resumes the same native session.
     const upgraded = await fixture.prepare({
       cliSessionBindingFacts: userFacts,
-      cliSessionBinding: binding(hashCliSessionText(userFacts.extraSystemPromptStatic)),
+      cliSessionBinding: binding(hashCliSessionText(userFacts.extraSystemPromptStatic)!),
     });
 
     expect(user.extraSystemPromptHash).toBe(hashCliSessionText("Persistent policy."));
