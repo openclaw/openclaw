@@ -170,6 +170,40 @@ describe("Google Live Duplex relay", () => {
     await closed;
   });
 
+  it("drains the last committed words through the lazy provider before completing", async () => {
+    const { socket, providerConfig } = setup();
+    const seen: string[] = [];
+    const bridge = createLazyGoogleRealtimeVoiceProvider().createBridge({
+      providerConfig,
+      onAudio: () => seen.push("audio"),
+      onToolCall: () => seen.push("tool"),
+      onClearAudio: vi.fn(),
+      onTranscript: (_role, text, final) => seen.push(`${final ? "final" : "partial"} ${text}`),
+      onClose: (reason) => seen.push(reason),
+    });
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    socket.events.write({
+      event_type: "output.transcript.start",
+      transcript_id: "u",
+      source: "user",
+    });
+    const closed = bridge.close();
+    await vi.waitFor(() => expect(socket.complete).toHaveBeenCalledOnce());
+    socket.events.write({ event_type: "output.audio.append", data: "AAA=" });
+    socket.events.write({ event_type: "function_call", call_id: "ignored", name: "ignored" });
+    socket.events.write({
+      event_type: "output.transcript.delta",
+      transcript_id: "u",
+      text: "bye",
+      transcription_type: "final",
+    });
+    socket.events.write({ event_type: "output.transcript.stop", transcript_id: "u" });
+    socket.events.end({ event_type: "interaction.completed" });
+    await closed;
+    expect(seen).toEqual(["final bye", "completed"]);
+  });
+
   it("reports a missing completion and cancels the outstanding interaction", async () => {
     const { bridge, socket, onClose, onError } = setup();
     socket.events.write({ event_type: "interaction.connected" });

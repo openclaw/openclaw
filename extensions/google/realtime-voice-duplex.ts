@@ -163,7 +163,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
             case "error":
               throw new DuplexError(`Gemini Live Duplex returned ${event.event_type}`);
             default:
-              if (!this.closing) {
+              // Google may commit the final words between complete() and its acknowledgement.
+              if (!this.closing || event.event_type.startsWith("output.transcript.")) {
                 this.receive(event);
               }
           }
@@ -305,7 +306,9 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
             track.committed = snapshot;
             track.bytes += bytes;
           }
-          this.req.onTranscript?.(track.role, snapshot, false, { textMode: "snapshot" });
+          if (!this.closing) {
+            this.req.onTranscript?.(track.role, snapshot, false, { textMode: "snapshot" });
+          }
         }
         break;
       }
@@ -350,6 +353,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       }
       if (this.connected && this.session) {
         this.stopClock();
+        this.output.reset();
         this.setDeadline(COMPLETE_MS, "Gemini Live Duplex did not acknowledge completion");
         try {
           await this.session.complete();
