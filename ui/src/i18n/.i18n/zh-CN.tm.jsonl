@@ -10197,6 +10197,7 @@
 ["modelProviders.probe.status.no_model","No models available","没有可用模型","2026-09-04T07:25:58.731Z"]
 ["modelProviders.probe.status.ok","Access verified","访问已验证","2026-11-04T16:14:50.503Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","访问已验证，但有警告","2026-11-04T16:14:50.503Z"]
+["modelProviders.probe.status.skipped","Not checked","未检查","2026-12-20T21:48:26.330Z"]
 ["modelProviders.probe.status.unknown","Access check failed","访问检查失败","2026-12-09T08:04:56.996Z"]
 ["modelProviders.probe.test","Test access","测试访问","2026-11-04T16:14:50.503Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","请更新 OpenClaw 以测试提供商访问。","2026-11-04T16:14:50.503Z"]

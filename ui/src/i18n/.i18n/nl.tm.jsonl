@@ -10194,6 +10194,7 @@
 ["modelProviders.probe.status.ok","Access verified","Toegang geverifieerd","2026-11-04T16:54:31.887Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Toegang geverifieerd met waarschuwingen","2026-11-04T16:54:31.887Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","Verzoek- of capaciteitslimiet","2026-12-09T08:12:54.176Z"]
+["modelProviders.probe.status.skipped","Not checked","Niet gecontroleerd","2026-12-20T21:48:52.494Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Toegangscontrole mislukt","2026-12-09T08:12:54.176Z"]
 ["modelProviders.probe.test","Test access","Toegang testen","2026-11-04T16:54:31.887Z"]
 ["modelProviders.probe.testing","Testing…","Bezig met testen…","2026-09-04T10:35:58.156Z"]

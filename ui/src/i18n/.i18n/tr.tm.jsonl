@@ -10189,6 +10189,7 @@
 ["modelProviders.probe.status.no_model","No models available","Kullanılabilir model yok","2026-09-04T09:01:03.993Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","Erişim doğrulandı","2026-11-04T16:35:17.670Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Erişim uyarılarla doğrulandı","2026-11-04T16:35:17.670Z"]
+["modelProviders.probe.status.skipped","Not checked","Kontrol edilmedi","2026-12-20T21:48:43.044Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Erişim kontrolü başarısız oldu","2026-12-09T08:08:35.923Z"]
 ["modelProviders.probe.test","Test access","Erişimi test et","2026-11-04T16:35:17.670Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Sağlayıcı erişimini test etmek için OpenClaw uygulamasını güncelleyin.","2026-11-04T16:35:17.670Z"]

@@ -10219,6 +10219,7 @@
 ["modelProviders.probe.status.no_model","No models available","कोई मॉडल उपलब्ध नहीं है","2026-09-04T08:57:39.870Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","ऐक्सेस सत्यापित","2026-11-04T16:35:08.953Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","चेतावनियों के साथ ऐक्सेस सत्यापित","2026-11-04T16:35:08.953Z"]
+["modelProviders.probe.status.skipped","Not checked","जाँच नहीं की गई","2026-12-20T21:48:38.331Z"]
 ["modelProviders.probe.status.unknown","Access check failed","पहुँच की जाँच विफल रही","2026-12-09T08:07:52.902Z"]
 ["modelProviders.probe.test","Test access","ऐक्सेस की जाँच करें","2026-11-04T16:35:08.953Z"]
 ["modelProviders.probe.testing","Testing…","जाँच जारी है…","2026-09-04T08:57:31.063Z"]

@@ -10204,6 +10204,7 @@
 ["modelProviders.probe.status.no_model","No models available","Aucun modèle disponible","2026-09-04T08:14:02.359Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","Accès vérifié","2026-11-04T16:26:46.483Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Accès vérifié avec des avertissements","2026-11-04T16:26:46.483Z"]
+["modelProviders.probe.status.skipped","Not checked","Non vérifié","2026-12-20T21:48:36.820Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Échec de la vérification de l’accès","2026-12-09T08:07:08.484Z"]
 ["modelProviders.probe.test","Test access","Tester l’accès","2026-11-04T16:26:46.483Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Mettez à jour OpenClaw pour tester l’accès au fournisseur.","2026-11-04T16:26:46.483Z"]

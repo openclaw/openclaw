@@ -10223,6 +10223,7 @@
 ["modelProviders.probe.status.ok","Access verified","تم التحقق من الوصول","2026-11-04T16:33:48.327Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","تم التحقق من الوصول مع وجود تحذيرات","2026-11-04T16:33:48.327Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","حد معدل الطلبات أو السعة","2026-12-09T08:08:16.987Z"]
+["modelProviders.probe.status.skipped","Not checked","لم يتم التحقق","2026-12-20T21:48:39.618Z"]
 ["modelProviders.probe.status.unknown","Access check failed","فشل التحقق من إمكانية الوصول","2026-12-09T08:08:16.987Z"]
 ["modelProviders.probe.test","Test access","اختبار الوصول","2026-11-04T16:33:48.327Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","حدّث OpenClaw لاختبار الوصول إلى المزوّد.","2026-11-04T16:33:48.327Z"]

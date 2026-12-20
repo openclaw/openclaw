@@ -10222,6 +10222,7 @@
 ["modelProviders.probe.status.no_model","No models available","利用可能なモデルがありません","2026-09-04T08:13:20.824Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","アクセス確認済み","2026-11-04T16:25:47.489Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","アクセス確認済み（警告あり）","2026-11-04T16:25:47.489Z"]
+["modelProviders.probe.status.skipped","Not checked","未確認","2026-12-20T21:48:34.648Z"]
 ["modelProviders.probe.status.unknown","Access check failed","アクセス確認に失敗しました","2026-12-09T08:06:55.786Z"]
 ["modelProviders.probe.test","Test access","アクセスをテスト","2026-11-04T16:25:47.489Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","プロバイダーへのアクセスをテストするには、OpenClaw を更新してください。","2026-11-04T16:25:47.489Z"]

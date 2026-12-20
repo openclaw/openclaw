@@ -10263,6 +10263,7 @@
 ["modelProviders.probe.status.no_model","No models available","No hi ha models disponibles","2026-10-31T20:56:56.977Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","Accés verificat","2026-11-04T17:05:21.968Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Accés verificat amb advertiments","2026-11-04T17:05:21.968Z"]
+["modelProviders.probe.status.skipped","Not checked","No comprovat","2026-12-20T21:48:57.831Z"]
 ["modelProviders.probe.status.unknown","Access check failed","La comprovació d’accés ha fallat","2026-12-09T08:13:15.507Z"]
 ["modelProviders.probe.test","Test access","Prova l’accés","2026-11-04T17:05:21.968Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Actualitza OpenClaw per provar l’accés al proveïdor.","2026-11-04T17:05:21.968Z"]

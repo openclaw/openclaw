@@ -10200,6 +10200,7 @@
 ["modelProviders.probe.status.no_model","No models available","사용 가능한 모델 없음","2026-09-04T08:11:23.031Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","접근 확인됨","2026-11-04T16:23:58.227Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","접근 확인됨(경고 있음)","2026-11-04T16:23:58.227Z"]
+["modelProviders.probe.status.skipped","Not checked","확인하지 않음","2026-12-20T21:48:35.839Z"]
 ["modelProviders.probe.status.unknown","Access check failed","접근 확인 실패","2026-12-09T08:06:44.937Z"]
 ["modelProviders.probe.test","Test access","접근 테스트","2026-11-04T16:23:58.227Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","제공업체 접근을 테스트하려면 OpenClaw를 업데이트하세요.","2026-11-04T16:23:58.227Z"]

@@ -10250,6 +10250,7 @@
 ["modelProviders.probe.status.no_model","No models available","Inga modeller tillgängliga","2026-10-19T23:48:08.177Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","Åtkomst verifierad","2026-11-04T17:04:26.586Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Åtkomst verifierad med varningar","2026-11-04T17:04:26.586Z"]
+["modelProviders.probe.status.skipped","Not checked","Inte kontrollerad","2026-12-20T21:48:56.579Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Åtkomstkontrollen misslyckades","2026-12-09T08:12:55.158Z"]
 ["modelProviders.probe.test","Test access","Testa åtkomst","2026-11-04T17:04:26.586Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Uppdatera OpenClaw för att testa åtkomst till leverantören.","2026-11-04T17:04:26.586Z"]

@@ -10214,6 +10214,7 @@
 ["modelProviders.probe.status.ok","Access verified","Доступ подтверждён","2026-11-04T16:57:18.701Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Доступ подтверждён с предупреждениями","2026-11-04T16:57:18.701Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","Ограничение частоты запросов или доступных ресурсов","2026-12-09T08:11:53.132Z"]
+["modelProviders.probe.status.skipped","Not checked","Не проверено","2026-12-20T21:48:55.143Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Не удалось проверить доступ","2026-12-09T08:11:53.132Z"]
 ["modelProviders.probe.test","Test access","Проверить доступ","2026-11-04T16:57:18.701Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Обновите OpenClaw, чтобы проверить доступ к провайдеру.","2026-11-04T16:57:18.701Z"]

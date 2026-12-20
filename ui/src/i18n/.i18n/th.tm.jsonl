@@ -10220,6 +10220,7 @@
 ["modelProviders.probe.status.ok","Access verified","ยืนยันการเข้าถึงแล้ว","2026-11-04T16:47:15.845Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","ยืนยันการเข้าถึงแล้ว แต่มีคำเตือน","2026-11-04T16:47:15.845Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","ถึงขีดจำกัดอัตราการเรียกใช้หรือความจุ","2026-12-09T08:10:08.861Z"]
+["modelProviders.probe.status.skipped","Not checked","ยังไม่ได้ตรวจสอบ","2026-12-20T21:48:49.451Z"]
 ["modelProviders.probe.status.unknown","Access check failed","การตรวจสอบสิทธิ์การเข้าถึงล้มเหลว","2026-12-09T08:10:08.861Z"]
 ["modelProviders.probe.test","Test access","ทดสอบการเข้าถึง","2026-11-04T16:47:15.845Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","อัปเดต OpenClaw เพื่อทดสอบการเข้าถึงผู้ให้บริการ","2026-11-04T16:47:15.845Z"]

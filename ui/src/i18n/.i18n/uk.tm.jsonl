@@ -10203,6 +10203,7 @@
 ["modelProviders.probe.status.no_model","No models available","Немає доступних моделей","2026-09-04T09:47:08.174Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","Доступ підтверджено","2026-11-04T16:44:30.327Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Доступ підтверджено з попередженнями","2026-11-04T16:44:30.327Z"]
+["modelProviders.probe.status.skipped","Not checked","Не перевірено","2026-12-20T21:48:44.088Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Не вдалося перевірити доступ","2026-12-09T08:09:24.694Z"]
 ["modelProviders.probe.test","Test access","Перевірити доступ","2026-11-04T16:44:30.327Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Оновіть OpenClaw, щоб перевірити доступ до постачальника.","2026-11-04T16:44:30.327Z"]

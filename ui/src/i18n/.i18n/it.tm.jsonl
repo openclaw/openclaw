@@ -10205,6 +10205,7 @@
 ["modelProviders.probe.status.ok","Access verified","Accesso verificato","2026-11-04T16:35:40.675Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Accesso verificato con avvisi","2026-11-04T16:35:40.675Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","Limite di frequenza o capacità","2026-12-09T08:08:30.292Z"]
+["modelProviders.probe.status.skipped","Not checked","Non verificato","2026-12-20T21:48:41.279Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Verifica dell'accesso non riuscita","2026-12-09T08:08:30.292Z"]
 ["modelProviders.probe.test","Test access","Verifica l’accesso","2026-11-04T16:35:40.675Z"]
 ["modelProviders.probe.testing","Testing…","Verifica in corso…","2026-09-04T08:59:20.608Z"]

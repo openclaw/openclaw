@@ -10203,6 +10203,7 @@
 ["modelProviders.probe.status.ok","Access verified","Acceso verificado","2026-11-04T16:23:50.020Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Acceso verificado con advertencias","2026-11-04T16:23:50.020Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","Límite de solicitudes o de capacidad","2026-12-09T08:06:38.282Z"]
+["modelProviders.probe.status.skipped","Not checked","Sin comprobar","2026-12-20T21:48:32.763Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Error al comprobar el acceso","2026-12-09T08:06:38.282Z"]
 ["modelProviders.probe.test","Test access","Probar acceso","2026-11-04T16:23:50.020Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Actualiza OpenClaw para probar el acceso al proveedor.","2026-11-04T16:23:50.020Z"]

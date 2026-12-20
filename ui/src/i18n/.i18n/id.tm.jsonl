@@ -10203,6 +10203,7 @@
 ["modelProviders.probe.status.no_model","No models available","Tidak ada model yang tersedia","2026-09-04T09:43:23.798Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","Akses terverifikasi","2026-11-04T16:44:45.711Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Akses terverifikasi dengan peringatan","2026-11-04T16:44:45.711Z"]
+["modelProviders.probe.status.skipped","Not checked","Belum diperiksa","2026-12-20T21:48:45.280Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Pemeriksaan akses gagal","2026-12-09T08:10:02.120Z"]
 ["modelProviders.probe.test","Test access","Uji akses","2026-11-04T16:44:45.711Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Perbarui OpenClaw untuk menguji akses penyedia.","2026-11-04T16:44:45.711Z"]

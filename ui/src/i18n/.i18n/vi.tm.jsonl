@@ -10214,6 +10214,7 @@
 ["modelProviders.probe.status.ok","Access verified","Đã xác minh quyền truy cập","2026-11-04T16:55:09.137Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","Đã xác minh quyền truy cập nhưng có cảnh báo","2026-11-04T16:55:09.137Z"]
 ["modelProviders.probe.status.rate_limit","Rate or capacity limit","Giới hạn tần suất hoặc năng lực xử lý","2026-12-09T08:11:23.141Z"]
+["modelProviders.probe.status.skipped","Not checked","Chưa kiểm tra","2026-12-20T21:48:50.688Z"]
 ["modelProviders.probe.status.unknown","Access check failed","Kiểm tra quyền truy cập thất bại","2026-12-09T08:11:23.141Z"]
 ["modelProviders.probe.test","Test access","Kiểm tra quyền truy cập","2026-11-04T16:55:09.137Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","Cập nhật OpenClaw để kiểm tra quyền truy cập nhà cung cấp.","2026-11-04T16:55:09.137Z"]

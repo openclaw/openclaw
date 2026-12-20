@@ -10213,6 +10213,7 @@
 ["modelProviders.probe.status.no_model","No models available","هیچ مدلی در دسترس نیست","2026-09-04T10:40:26.422Z","chat.modelControls.noModelsAvailable"]
 ["modelProviders.probe.status.ok","Access verified","دسترسی تأیید شد","2026-11-04T16:55:55.086Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","دسترسی با هشدارهایی تأیید شد","2026-11-04T16:55:55.086Z"]
+["modelProviders.probe.status.skipped","Not checked","بررسی نشده","2026-12-20T21:48:53.496Z"]
 ["modelProviders.probe.status.unknown","Access check failed","بررسی دسترسی ناموفق بود","2026-12-09T08:11:32.317Z"]
 ["modelProviders.probe.test","Test access","آزمایش دسترسی","2026-11-04T16:55:55.086Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","برای آزمایش دسترسی به ارائه‌دهنده، OpenClaw را به‌روزرسانی کنید.","2026-11-04T16:55:55.086Z"]

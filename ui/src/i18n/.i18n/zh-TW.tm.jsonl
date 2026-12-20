@@ -10207,6 +10207,7 @@
 ["modelProviders.probe.status.no_model","No models available","無可用模型","2026-09-04T07:28:24.462Z"]
 ["modelProviders.probe.status.ok","Access verified","存取驗證成功","2026-11-04T16:16:00.150Z"]
 ["modelProviders.probe.status.partial","Access verified with warnings","存取驗證成功，但有警告","2026-11-04T16:16:00.150Z"]
+["modelProviders.probe.status.skipped","Not checked","尚未檢查","2026-12-20T21:48:28.653Z"]
 ["modelProviders.probe.status.unknown","Access check failed","存取檢查失敗","2026-12-09T08:05:09.190Z"]
 ["modelProviders.probe.test","Test access","測試存取","2026-11-04T16:16:00.150Z"]
 ["modelProviders.probe.unavailable","Update OpenClaw to test provider access.","請更新 OpenClaw 以測試供應商存取權限。","2026-11-04T16:16:00.150Z"]
