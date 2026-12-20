@@ -84,6 +84,17 @@ vi.mock("../../commands/daemon-install-runtime-warning.js", async (importOrigina
   ...(await importOriginal<typeof import("../../commands/daemon-install-runtime-warning.js")>()),
   emitNodeRuntimeWarning: mocks.emitNodeRuntimeWarning,
 }));
+const containerFiles = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
+      typeof file === "string" && file.startsWith("/run/.")
+        ? containerFiles.has(file)
+        : actual.existsSync(file),
+  };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -186,6 +197,45 @@ describe("runNodeDaemonInstall", () => {
     mocks.isSystemdUserServiceAvailable.mockResolvedValue(true);
     mocks.resolveSystemdUserServiceAccount.mockReturnValue("pi");
     mocks.readSystemdUserLingerStatus.mockResolvedValue({ user: "pi", linger: "no" });
+  });
+
+  describe("inside a distrobox container", () => {
+    beforeEach(() => {
+      useLinuxPlatform();
+      containerFiles.add("/run/.containerenv");
+      vi.stubEnv("DISTROBOX_ENTER_PATH", "/usr/bin/distrobox-enter");
+      vi.stubEnv("CONTAINER_ID", "dev-box");
+    });
+
+    afterEach(() => {
+      containerFiles.clear();
+    });
+
+    it("refuses a new node service before any install work", async () => {
+      await runNodeDaemonInstall({});
+
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Node install blocked: OpenClaw is running inside the distrobox container "dev-box"',
+        ),
+      );
+      expect(pinMigrationMock).not.toHaveBeenCalled();
+      expect(mocks.service.install).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a wrapper starts it", { OPENCLAW_WRAPPER: "/home/test/.local/bin/openclaw-dev-box" }, null],
+      ["the service already exists", {}, { programArguments: ["/opt/node", "node", "run"] }],
+    ])("installs when %s", async (_case, env, existing) => {
+      for (const [key, value] of Object.entries(env)) {
+        vi.stubEnv(key, value);
+      }
+      mocks.service.readCommand.mockResolvedValue(existing);
+
+      await runNodeDaemonInstall({ force: true });
+
+      expect(installedCommand().length).toBeGreaterThan(0);
+    });
   });
 
   it.each([

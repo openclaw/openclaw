@@ -1,20 +1,32 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
 
-const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+const { runGlobalPackageUpdateSteps, containerFiles } = vi.hoisted(() => ({
   runGlobalPackageUpdateSteps: vi.fn(),
+  containerFiles: new Set<string>(),
 }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
+      typeof file === "string" && file.startsWith("/run/.")
+        ? containerFiles.has(file)
+        : actual.existsSync(file),
+  };
+});
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: no npm prefix probe may spawn on the test host.
@@ -669,5 +681,48 @@ describe("runDaemonInstall", () => {
       expect(env[key]).toBeUndefined();
     }
     expect(env.PATH).not.toContain("/tmp/doctor-bin");
+  });
+});
+
+describe("runDaemonInstall inside a distrobox container", () => {
+  setupInstallTests();
+
+  beforeEach(() => {
+    mockProcessPlatform("linux");
+    containerFiles.add("/run/.containerenv");
+    vi.stubEnv("DISTROBOX_ENTER_PATH", "/usr/bin/distrobox-enter");
+    vi.stubEnv("CONTAINER_ID", "dev-box");
+  });
+
+  afterEach(() => {
+    containerFiles.clear();
+  });
+
+  it("refuses a new service before any install work and names the wrapper route", async () => {
+    await runDaemonInstall({ json: true });
+
+    expectFailure('OpenClaw is running inside the distrobox container "dev-box"');
+    expect(actionState.failed[0]?.hints?.[0]).toContain("/usr/bin/distrobox-enter -n dev-box --");
+    expectNoCalls(
+      pinMigrationMock,
+      readConfigFileSnapshotMock,
+      buildGatewayInstallPlanMock,
+      installDaemonServiceAndEmitMock,
+    );
+  });
+
+  it("installs a service that a wrapper starts", async () => {
+    await runDaemonInstall({ json: true, wrapper: "/home/test/.local/bin/openclaw-dev-box" });
+
+    expect(actionState.failed).toEqual([]);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps reinstalling a service that already exists", async () => {
+    loadedService();
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
   });
 });
