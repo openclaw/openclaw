@@ -14,6 +14,7 @@ import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
 import * as preparedCatalog from "../agents/prepared-model-catalog.js";
+import { bindPreparedModelRuntimeAuth } from "../agents/prepared-model-runtime-auth.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
@@ -170,6 +171,27 @@ describe("prepared status", () => {
     vi.restoreAllMocks();
     clearRuntimeConfigSnapshot();
     await state.cleanup();
+  });
+
+  it("renders session status without a configured model", async () => {
+    const cfg = {};
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [], routeVariants: [] },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+
+    await expectText(
+      render({
+        cfg,
+        provider: "",
+        model: "",
+        modelAuthOverride: undefined,
+        activeModelAuthOverride: undefined,
+      }),
+      ["Session: agent:main:main"],
+      ["🔑 Auth:"],
+    );
   });
 
   it.each([undefined, "auto"])(
