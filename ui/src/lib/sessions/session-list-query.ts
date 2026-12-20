@@ -703,7 +703,7 @@ function searchedSessionListExcludesChange(
       isSubagentSessionKey(change.key)) ||
     ((filters.excludeCron || filters.excludeCronKeys) && isCronSessionDisplayKey(change.key)) ||
     change.reason === "activity-summary";
-  return Boolean(
+  return (
     excluded &&
     !result.sessions.some(createExistingSessionMatcher(change.key, change.agentId)) &&
     hasSessionChangedAncestorCoverage(result.sessions, change.key, [
@@ -711,7 +711,7 @@ function searchedSessionListExcludesChange(
       typeof row.controlOwnerSessionKey === "string" ? row.controlOwnerSessionKey : undefined,
       typeof row.spawnedBy === "string" ? row.spawnedBy : undefined,
       typeof row.sidebarParentKey === "string" ? row.sidebarParentKey : undefined,
-    ]),
+    ])
   );
 }
 
