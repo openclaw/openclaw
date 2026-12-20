@@ -13,9 +13,9 @@ tool results after the command has already run.
 It changes the returned `tool_result`, not the command itself. Tokenjuice does
 not rewrite shell input, rerun commands, or change exit codes.
 
-Tokenjuice only compacts eligible OpenClaw shell tool results. It does not
-compact native Codex or Vibe shell output. Vibe supports tool-result middleware
-but does not expose OpenClaw's `exec` tool.
+Tokenjuice compacts eligible OpenClaw shell tool results, including those from
+OpenClaw's `exec` tool in [Vibe](/plugins/vibe) chats by default. It leaves
+native Codex shell output and Vibe's opt-in native shell output unchanged.
 
 Codex `PostToolUse` events run the middleware only when a matching
 `after_tool_call` hook can observe the compacted result.
