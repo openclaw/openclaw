@@ -189,7 +189,18 @@ export function resolveServiceEntrypoint(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
   checkDeadline?: () => void,
 ): string | undefined {
-  const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
+  return resolveServiceEntrypointWithIndex(
+    command,
+    resolveServiceEntrypointIndex(command.programArguments),
+    checkDeadline,
+  );
+}
+
+function resolveServiceEntrypointWithIndex(
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+  entrypointIndex: number | undefined,
+  checkDeadline?: () => void,
+): string | undefined {
   if (entrypointIndex === undefined) {
     return undefined;
   }
@@ -217,7 +228,7 @@ export function resolveServiceEntrypoint(
 
 export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {
   const index = resolveServiceEntrypointIndex(programArguments);
-  const entrypoint = resolveServiceEntrypoint({ programArguments });
+  const entrypoint = resolveServiceEntrypointWithIndex({ programArguments }, index);
   return index !== undefined && entrypoint
     ? programArguments.with(index, entrypoint)
     : programArguments;
@@ -306,17 +317,22 @@ export async function resolveGatewayServicePackage(
   checkDeadline?: () => void,
 ) {
   const rawIndex = resolveServiceEntrypointIndex(command.programArguments);
+  checkDeadline?.();
   const rawEntry = rawIndex === undefined ? undefined : command.programArguments[rawIndex];
   const cwd = command.workingDirectory?.trim();
-  const resolvedCommand =
+  let resolvedCommand = command;
+  if (
     rawEntry &&
     !path.isAbsolute(rawEntry) &&
     !path.win32.isAbsolute(rawEntry) &&
     cwd &&
     path.isAbsolute(cwd)
-      ? { ...command, workingDirectory: await tryRealpath(cwd) }
-      : command;
-  const entrypoint = resolveServiceEntrypoint(resolvedCommand, checkDeadline);
+  ) {
+    const realCwd = await tryRealpath(cwd);
+    checkDeadline?.();
+    resolvedCommand = { ...command, workingDirectory: realCwd };
+  }
+  const entrypoint = resolveServiceEntrypointWithIndex(resolvedCommand, rawIndex, checkDeadline);
   checkDeadline?.();
   const entrypointReal = await tryRealpath(entrypoint);
   checkDeadline?.();
@@ -465,7 +481,7 @@ export async function gatewayServiceCommandHasSeparateInaccessibleRoot(
     await fs.realpath(unnormalized);
     return false;
   } catch (err) {
-    if (!hasNodeErrorCode(err, "EACCES") && !hasNodeErrorCode(err, "EPERM")) {
+    if (!isInaccessibleServiceProbeError(err)) {
       return false;
     }
   }
@@ -483,7 +499,7 @@ export async function gatewayServiceCommandHasSeparateInaccessibleRoot(
       st = await fs.lstat(next);
     } catch (err) {
       separate =
-        (hasNodeErrorCode(err, "EACCES") || hasNodeErrorCode(err, "EPERM")) &&
+        isInaccessibleServiceProbeError(err) &&
         lastStat.uid !== uid &&
         !isPosixInside(current, rootReal) &&
         !isPosixInside(rootReal, current);

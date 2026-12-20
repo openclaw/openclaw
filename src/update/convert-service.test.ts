@@ -281,152 +281,105 @@ type InaccessibleRootOptions = {
   uid?: number;
   blockedUid?: number;
   denyRuntimeManifest?: boolean;
+  programArguments?: string[];
 };
 
-function mockInaccessibleForeignRoot({
-  entry = "dist/index.js",
-  mode = 0o700,
-  symlink = false,
-  serviceUser = foreignMismatch.serviceUser,
-  uid = 1001,
-  blockedUid = 1002,
-  denyRuntimeManifest = false,
-}: InaccessibleRootOptions = {}) {
+function mockForeignUnit(hostUnit: typeof foreignMismatch, staleUnit = hostUnit) {
+  mocks.readCommand.mockImplementation(async (_env, opts) => {
+    throw new SystemdServiceAccountRefusalError(opts?.requireHostLauncher ? hostUnit : staleUnit);
+  });
+}
+
+function expectNoServiceMutation() {
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
+}
+
+async function expectAccountRefusal(conversion: Promise<unknown>) {
+  await expect(conversion).rejects.toMatchObject({ reason: "systemd-account-refused" });
+  expectNoServiceMutation();
+}
+
+const accessDenied = () => Object.assign(new Error("denied"), { code: "EACCES" });
+const nodeArgs = (file = "dist/index.js", runtime = "/runtime/node") => [runtime, file, "gateway"];
+
+function mockInaccessibleForeignRoot(options: InaccessibleRootOptions = {}) {
   mockProcessPlatform("linux");
+  const { uid = 1001, blockedUid = 1002, mode = 0o700, denyRuntimeManifest } = options;
   Object.defineProperty(process, "geteuid", { value: () => uid, configurable: true });
   const runningRoot = "/caller/private/openclaw";
-  const { workingDirectory } = foreignMismatch;
-  const denied = Object.assign(new Error("denied"), { code: "EACCES" });
+  const denied = accessDenied();
   const missing = Object.assign(new Error("missing"), { code: "ENOENT" });
-  if (denyRuntimeManifest) {
-    mocks.standaloneError.current = denied;
-  }
   const directories = new Map([
     ["/", { uid: 0, mode: 0o040755 }],
     ["/caller", { uid: 0, mode: 0o040755 }],
     ["/caller/private", { uid: 1001, mode: 0o040000 | mode }],
     [runningRoot, { uid: 1001, mode: 0o040755 }],
-    ["/other", { uid: blockedUid, mode: symlink ? 0o120777 : 0o040700 }],
+    ["/other", { uid: blockedUid, mode: options.symlink ? 0o120777 : 0o040700 }],
   ]);
-  vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
-    if (target === runningRoot || target === path.resolve(runningRoot)) {
-      return runningRoot;
-    }
-    throw denied;
-  });
+  vi.spyOn(fs, "realpath").mockImplementation((target) =>
+    target === runningRoot || target === path.resolve(runningRoot)
+      ? Promise.resolve(runningRoot)
+      : Promise.reject(denied),
+  );
   vi.spyOn(fs, "stat").mockRejectedValue(missing);
   vi.spyOn(fs, "lstat").mockImplementation(async (target) => {
-    if (target === workingDirectory) {
-      throw denied;
-    }
     const dir = directories.get(String(target));
     if (!dir) {
-      throw missing;
+      throw target === foreignMismatch.workingDirectory ? denied : missing;
     }
     return Object.assign(Object.create(Stats.prototype) as Stats, dir);
   });
-  mocks.readCommand.mockRejectedValue(
-    new SystemdServiceAccountRefusalError({
-      ...foreignMismatch,
-      serviceUser,
-      programArguments: [
-        denyRuntimeManifest ? "/other/node/bin/node" : "/runtime/node",
-        entry,
-        "gateway",
-      ],
-    }),
-  );
+  mocks.standaloneError.current = denyRuntimeManifest ? denied : mocks.standaloneError.current;
+  const runtime = denyRuntimeManifest ? "/other/node/bin/node" : undefined;
+  const serviceUser = options.serviceUser ?? foreignMismatch.serviceUser;
+  const programArguments = options.programArguments ?? nodeArgs(options.entry, runtime);
+  mockForeignUnit({ ...foreignMismatch, serviceUser, programArguments });
   mocks.matches.mockResolvedValue(null);
   return { ...params, runningRoot };
 }
 
-it.each(["/other/openclaw/dist/index.js", "dist/index.js"])(
-  "skips an inaccessible foreign unit when the running root has a private ancestor (%s)",
-  async (entry) => {
-    const conversion = stageReleaseService(mockInaccessibleForeignRoot({ entry }));
-    await expect(conversion).resolves.toBeUndefined();
-    expect(mocks.reconcile).not.toHaveBeenCalled();
-    expect(mocks.stage).not.toHaveBeenCalled();
-  },
-);
-
-it("skips a foreign unit with an unreadable runtime manifest and a 0700 ancestor", async () => {
-  await expect(
-    stageReleaseService(mockInaccessibleForeignRoot({ denyRuntimeManifest: true })),
-  ).resolves.toBeUndefined();
-  expect(mocks.reconcile).not.toHaveBeenCalled();
-  expect(mocks.stage).not.toHaveBeenCalled();
+it.each<[string, InaccessibleRootOptions]>([
+  ["absolute entry", { entry: "/other/openclaw/dist/index.js" }],
+  ["relative entry", { entry: "dist/index.js" }],
+  ["unreadable runtime manifest", { denyRuntimeManifest: true }],
+])("skips a foreign unit with a 0700 ancestor (%s)", async (_case, options) => {
+  await expect(stageReleaseService(mockInaccessibleForeignRoot(options))).resolves.toBeUndefined();
+  expectNoServiceMutation();
 });
 
 it("propagates an invalid standalone runtime manifest error", async () => {
-  mocks.standaloneError.current = new Error(
-    "Invalid standalone runtime manifest: /other/node/bin/manifest.json",
-  );
-  await expect(stageReleaseService(mockInaccessibleForeignRoot())).rejects.toThrow(
-    "Invalid standalone runtime manifest",
-  );
+  const message = "Invalid standalone runtime manifest: /other/node/bin/manifest.json";
+  mocks.standaloneError.current = new Error(message);
+  await expect(stageReleaseService(mockInaccessibleForeignRoot())).rejects.toThrow(message);
 });
 
-it("keeps refusing an unreadable standalone runtime named node without a script", async () => {
-  const p = mockInaccessibleForeignRoot({ denyRuntimeManifest: true });
-  mocks.readCommand.mockRejectedValue(
-    new SystemdServiceAccountRefusalError({
-      ...foreignMismatch,
-      programArguments: ["/other/node/bin/node", "gateway"],
-    }),
-  );
-  await expect(stageReleaseService(p)).rejects.toMatchObject({ reason: "systemd-account-refused" });
-});
-
-it("matches the installation root against the verified host unit", async () => {
+it.each([false, true])("checks the verified host unit (overlap=%s)", async (overlap) => {
   mockProcessPlatform("linux");
   vi.spyOn(fs, "realpath").mockImplementation(async (target) => String(target));
   vi.spyOn(fs, "stat").mockRejectedValue(new Error("missing"));
-  const staleUnit = { ...foreignMismatch, workingDirectory: "/stale/same" };
-  const hostUnit = { ...foreignMismatch, workingDirectory: "/verified/other" };
-  mocks.readCommand.mockImplementation(async (_env, opts) => {
-    throw new SystemdServiceAccountRefusalError(opts?.requireHostLauncher ? hostUnit : staleUnit);
-  });
+  const runningRoot = overlap ? path.resolve("/shared/openclaw") : params.runningRoot;
+  const programArguments = overlap ? nodeArgs() : foreignMismatch.programArguments;
+  const workingDirectory = overlap ? runningRoot : "/verified/other";
+  const hostUnit = { ...foreignMismatch, programArguments, workingDirectory };
+  const staleUnit = { ...hostUnit, workingDirectory: overlap ? "/verified/other" : "/stale/same" };
+  mockForeignUnit(hostUnit, staleUnit);
   mocks.matches.mockImplementation(async (_root, cmd) => cmd?.workingDirectory === "/stale/same");
-
-  await expect(stageReleaseService(params)).resolves.toBeUndefined();
-  expect(mocks.matches).toHaveBeenCalledWith(params.runningRoot, expect.objectContaining(hostUnit));
-  expect(mocks.reconcile).not.toHaveBeenCalled();
-  expect(mocks.stage).not.toHaveBeenCalled();
-});
-
-it("refuses when the verified host unit uses the running tree", async () => {
-  mockProcessPlatform("linux");
-  vi.spyOn(fs, "realpath").mockImplementation(async (target) => String(target));
-  vi.spyOn(fs, "stat").mockRejectedValue(new Error("missing"));
-  const shared = path.resolve("/shared/openclaw");
-  const hostUnit = {
-    ...foreignMismatch,
-    programArguments: ["/runtime/node", "dist/index.js", "gateway"],
-    workingDirectory: shared,
-  };
-  mocks.readCommand.mockImplementation(async (_env, opts) => {
-    throw new SystemdServiceAccountRefusalError(
-      opts?.requireHostLauncher ? hostUnit : { ...hostUnit, workingDirectory: "/verified/other" },
-    );
-  });
-  mocks.matches.mockResolvedValue(false);
-
-  await expect(stageReleaseService({ ...params, runningRoot: shared })).rejects.toMatchObject({
-    reason: "systemd-account-refused",
-  });
-  expect(mocks.matches).not.toHaveBeenCalled();
-  expect(mocks.reconcile).not.toHaveBeenCalled();
-  expect(mocks.stage).not.toHaveBeenCalled();
+  const conversion = stageReleaseService({ ...params, runningRoot });
+  if (overlap) {
+    await expectAccountRefusal(conversion);
+    expect(mocks.matches).not.toHaveBeenCalled();
+  } else {
+    await expect(conversion).resolves.toBeUndefined();
+    expect(mocks.matches).toHaveBeenCalledWith(runningRoot, expect.objectContaining(hostUnit));
+    expectNoServiceMutation();
+  }
 });
 
 it.each<[string, InaccessibleRootOptions]>([
   ["a 0750 ancestor", { mode: 0o750 }],
   ["a 0755 ancestor", { mode: 0o755 }],
-  [
-    "an inaccessible runtime manifest and a 0755 ancestor",
-    { mode: 0o755, denyRuntimeManifest: true },
-  ],
+  ["an unreadable manifest and a 0755 ancestor", { mode: 0o755, denyRuntimeManifest: true }],
   ["a relative entry containing ..", { entry: "dist/../dist/index.js" }],
   ["a symlink before the blocked path", { symlink: true }],
   ['service user "root"', { serviceUser: "root" }],
@@ -434,13 +387,13 @@ it.each<[string, InaccessibleRootOptions]>([
   ["an empty service user", { serviceUser: "" }],
   ["effective UID 0", { uid: 0 }],
   ["a blocked directory owned by the caller", { blockedUid: 1001 }],
-])("keeps refusing an inaccessible foreign unit with %s", async (_case, options) => {
-  await expect(stageReleaseService(mockInaccessibleForeignRoot(options))).rejects.toMatchObject({
-    reason: "systemd-account-refused",
-  });
-  expect(mocks.reconcile).not.toHaveBeenCalled();
-  expect(mocks.stage).not.toHaveBeenCalled();
-});
+  [
+    "an unreadable standalone runtime named node without a script",
+    { denyRuntimeManifest: true, programArguments: ["/other/node/bin/node", "gateway"] },
+  ],
+])("keeps refusing an inaccessible foreign unit with %s", (_case, options) =>
+  expectAccountRefusal(stageReleaseService(mockInaccessibleForeignRoot(options))),
+);
 
 it("still fails on other service read errors", async () => {
   mockProcessPlatform("linux");
@@ -503,125 +456,65 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  "preserves the forwarding marker for a foreign unit with a symlinked cwd (unreadableRuntime=%s)",
-  async (unreadableRuntime) => {
-    const base = await fs.realpath(dirs.make("openclaw-convert-symlink-cwd-"));
-    const shared = path.join(base, "shared");
-    await writePackageRoot(shared, "2026.11.8");
-    const sub = path.join(shared, "sub");
-    await fs.mkdir(sub);
-    await fs.mkdir(path.join(shared, "dist"), { recursive: true });
-    await fs.writeFile(path.join(shared, "dist/index.js"), "");
-    const marker = path.join(shared, ".openclaw-launcher");
-    const previousLauncher = "/srv/openclaw/git-install/openclaw-launcher.mjs\n";
-    await fs.writeFile(marker, previousLauncher);
+async function makePackageDir(dir: string) {
+  await writePackageRoot(dir, "2026.11.8");
+  await fs.mkdir(path.join(dir, "dist"), { recursive: true });
+  await fs.writeFile(path.join(dir, "dist/index.js"), "");
+}
 
-    const decoy = path.join(base, "decoy");
-    await writePackageRoot(decoy, "2026.11.8");
-    await fs.mkdir(path.join(decoy, "dist"), { recursive: true });
-    await fs.writeFile(path.join(decoy, "dist/index.js"), "");
-    const link = path.join(decoy, "link");
-    await fs.symlink(sub, link, process.platform === "win32" ? "junction" : "dir");
-    const prefix = path.join(base, "prefix");
-    await fs.mkdir(prefix, { recursive: true });
+async function attachWithActualRootMatching(runningRoot: string) {
+  const layout = await vi.importActual<typeof ServiceLayout>("../daemon/service-layout.js");
+  mocks.matches.mockImplementation(layout.gatewayServiceCommandMatchesRoot);
+  const prefix = dirs.make("openclaw-convert-prefix-");
+  const { env, warn } = params;
+  return attachLauncher({ runningRoot, prefix, selected: "openclaw", env, warn });
+}
 
-    mockProcessPlatform("linux");
-    if (unreadableRuntime) {
-      mocks.standaloneError.current = Object.assign(new Error("denied"), { code: "EACCES" });
-    }
-    const actualLayout = await vi.importActual<typeof ServiceLayout>("../daemon/service-layout.js");
-    mocks.matches.mockImplementation((root, cmd) =>
-      actualLayout.gatewayServiceCommandMatchesRoot(root, cmd),
-    );
-    const hostUnit = {
-      ...foreignMismatch,
-      programArguments: [
-        unreadableRuntime ? "/other/node/bin/node" : "/runtime/node",
-        "../dist/index.js",
-        "gateway",
-      ],
-      workingDirectory: link,
-    };
-    mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(hostUnit));
+it.each([false, true])("keeps the marker with a symlinked cwd (denied=%s)", async (denied) => {
+  const base = await fs.realpath(dirs.make("openclaw-convert-symlink-cwd-"));
+  const shared = path.join(base, "shared");
+  const sub = path.join(shared, "sub");
+  const link = path.join(base, "decoy/link");
+  await Promise.all([makePackageDir(shared), makePackageDir(path.dirname(link))]);
+  await fs.mkdir(sub);
+  await fs.symlink(sub, link, process.platform === "win32" ? "junction" : "dir");
+  const marker = path.join(shared, ".openclaw-launcher");
+  const previousLauncher = "/srv/openclaw/git-install/openclaw-launcher.mjs\n";
+  await fs.writeFile(marker, previousLauncher);
+  mockProcessPlatform("linux");
+  mocks.standaloneError.current = denied ? accessDenied() : undefined;
+  const hostUnit = {
+    ...foreignMismatch,
+    programArguments: nodeArgs("../dist/index.js", denied ? "/other/node/bin/node" : undefined),
+    workingDirectory: link,
+  };
+  mockForeignUnit(hostUnit);
+  await expectAccountRefusal(attachWithActualRootMatching(shared));
+  expect(await fs.readFile(marker, "utf8")).toBe(previousLauncher);
+  if (!denied) {
+    const layout = await vi.importActual<typeof ServiceLayout>("../daemon/service-layout.js");
+    await expect(layout.gatewayServiceCommandUsesTree(shared, hostUnit)).resolves.toBe(true);
+  }
+});
 
-    await expect(
-      attachLauncher({
-        runningRoot: shared,
-        prefix,
-        selected: "openclaw",
-        env: params.env,
-        warn: params.warn,
-      }),
-    ).rejects.toMatchObject({ reason: "systemd-account-refused" });
-    expect(mocks.reconcile).not.toHaveBeenCalled();
-    expect(mocks.stage).not.toHaveBeenCalled();
-    expect(await fs.readFile(marker, "utf8")).toBe(previousLauncher);
-    if (!unreadableRuntime) {
-      await expect(actualLayout.gatewayServiceCommandUsesTree(shared, hostUnit)).resolves.toBe(
-        true,
-      );
-    }
-  },
-);
+async function makePackageCommand(dir: string, runtime?: string) {
+  await makePackageDir(dir);
+  return { ...command, programArguments: nodeArgs(path.join(dir, "dist/index.js"), runtime) };
+}
 
-it.each(["direct", "managed"] as const)(
-  "propagates runtime manifest EACCES for an owned service before writing a forwarding marker (%s)",
-  async (kind) => {
-    const base = await fs.realpath(dirs.make("openclaw-convert-owned-eacces-"));
-    const ownRoot = path.join(base, "own");
-    await writePackageRoot(ownRoot, "2026.11.8");
-    await fs.mkdir(path.join(ownRoot, "dist"), { recursive: true });
-    await fs.writeFile(path.join(ownRoot, "dist/index.js"), "");
-    const prefix = path.join(base, "prefix");
-    await fs.mkdir(prefix, { recursive: true });
-
-    const actualLayout = await vi.importActual<typeof ServiceLayout>("../daemon/service-layout.js");
-    mocks.matches.mockImplementation((root, cmd) =>
-      actualLayout.gatewayServiceCommandMatchesRoot(root, cmd),
-    );
-    mocks.standaloneError.current = (exe) =>
-      exe?.startsWith("/unreadable/")
-        ? Object.assign(new Error("denied"), { code: "EACCES" })
-        : undefined;
-    const ownedCommand = {
-      ...command,
-      programArguments: [
-        "/unreadable/node/bin/node",
-        path.join(ownRoot, "dist/index.js"),
-        "gateway",
-      ],
-    };
-    if (kind === "direct") {
-      mocks.readCommand.mockResolvedValue(ownedCommand);
-    } else {
-      const relRoot = path.join(base, "rel");
-      await writePackageRoot(relRoot, "2026.11.8");
-      await fs.mkdir(path.join(relRoot, "dist"), { recursive: true });
-      await fs.writeFile(path.join(relRoot, "dist/index.js"), "");
-      mocks.readCommand.mockResolvedValue({
-        ...command,
-        programArguments: ["/runtime/node", path.join(relRoot, "dist/index.js"), "gateway"],
-        managedDefinition: ownedCommand,
-      });
-    }
-
-    await expect(
-      attachLauncher({
-        runningRoot: ownRoot,
-        prefix,
-        selected: "openclaw",
-        env: params.env,
-        warn: params.warn,
-      }),
-    ).rejects.toMatchObject({ code: "EACCES" });
-    expect(mocks.reconcile).not.toHaveBeenCalled();
-    expect(mocks.stage).not.toHaveBeenCalled();
-    await expect(fs.stat(path.join(ownRoot, ".openclaw-launcher"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-  },
-);
+it.each(["direct", "managed"])("propagates owned runtime manifest EACCES (%s)", async (kind) => {
+  const base = await fs.realpath(dirs.make("openclaw-convert-owned-eacces-"));
+  const ownRoot = path.join(base, "own");
+  const owned = await makePackageCommand(ownRoot, "/unreadable/node/bin/node");
+  const managed = kind === "managed" && (await makePackageCommand(path.join(base, "rel")));
+  mocks.readCommand.mockResolvedValue(managed ? { ...managed, managedDefinition: owned } : owned);
+  mocks.standaloneError.current = (exe) =>
+    exe?.startsWith("/unreadable/") ? accessDenied() : undefined;
+  await expect(attachWithActualRootMatching(ownRoot)).rejects.toMatchObject({ code: "EACCES" });
+  expectNoServiceMutation();
+  const marker = path.join(ownRoot, ".openclaw-launcher");
+  await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
   mockProcessPlatform("win32");

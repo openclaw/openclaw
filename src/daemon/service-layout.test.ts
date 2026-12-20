@@ -82,6 +82,40 @@ describe("summarizeGatewayServiceLayout", () => {
     },
   );
 
+  it("stops after resolving the working directory without re-probing the runtime manifest", async () => {
+    const root = dirs.make("service-cwd-deadline-");
+    const runtimeDir = path.join(root, "runtime");
+    const runtimeExe = path.join(runtimeDir, "node");
+    const workDir = path.join(root, "work");
+    const manifest = path.join(runtimeDir, "manifest.json");
+    await Promise.all([fs.mkdir(runtimeDir), fs.mkdir(workDir)]);
+    await fs.writeFile(runtimeExe, "");
+    const realRealpath = fs.realpath.bind(fs);
+    const realpathSpy = vi.spyOn(fs, "realpath").mockImplementation(async (target, ...rest) => {
+      const resolved = await realRealpath(target, ...rest);
+      if (path.resolve(String(target)) === path.resolve(workDir)) {
+        await fs.writeFile(manifest, "{");
+      }
+      return resolved;
+    });
+    const statPackage = vi.spyOn(fs, "readFile");
+    const programArguments = [runtimeExe, "dist/index.js", "gateway"];
+    const command = { programArguments, workingDirectory: workDir };
+    const checkDeadline = () => {
+      const probes = realpathSpy.mock.calls;
+      if (probes.some(([target]) => path.resolve(String(target)) === path.resolve(workDir))) {
+        throw new Error("expired");
+      }
+    };
+    await expect(resolveGatewayServicePackage(command, checkDeadline)).rejects.toThrow("expired");
+    expect(statPackage).not.toHaveBeenCalled();
+    await fs.rm(manifest, { force: true });
+    await expect(resolveGatewayServicePackage(command)).resolves.toHaveProperty(
+      "entrypoint",
+      path.join(await realRealpath(workDir), "dist/index.js"),
+    );
+  });
+
   it("identifies the standalone executable as the entrypoint even when it is named bun", async () => {
     const root = dirs.make("standalone-service-layout-");
     const executable = path.join(root, "bun");
