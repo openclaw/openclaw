@@ -396,6 +396,28 @@ try {
   };
   assert(shape.rows >= sessions && shape.parented > 100 && shape.archived > 100);
   assert(shape.worktrees > 100 && shape.retainedRuns > 100 && shape.groups > 0);
+  if (values["scan-workload"]) {
+    const owned = shapeRows.find(
+      (row) =>
+        row.entry?.owner?.actor.id === profileId &&
+        row.key.startsWith("agent:") &&
+        !row.key.includes(":cron:"),
+    );
+    assert(owned, "tool search needs an owned session");
+    scanQueries.push({
+      name: "owner-tool-key",
+      opts: {
+        ownerId: profileId,
+        search: owned.key,
+        limit: 100,
+        archived: "all",
+        activeOnly: false,
+        excludeSubagents: false,
+        includeUnknown: true,
+        includeGlobal: true,
+      },
+    });
+  }
   const results = [];
   const golden: Record<string, string> = {};
   const responseRequests = new Map<string, Parameters<typeof lists.listProjectedSessions>[0]>();
@@ -449,14 +471,17 @@ try {
   for (const workload of selectedWorkloads) {
     const { name, client } = workload;
     const search = workload.opts.search;
-    const opts: SessionsListParams = {
-      source: search === undefined ? "agent-roster" : "sessions-page",
-      rowMode: search === undefined ? "sidebar" : "compact",
-      archived: "all",
-      limit: 50,
-      excludeDock: true,
-      ...workload.opts,
-    };
+    const toolPage = name === "owner-tool-key";
+    const opts: SessionsListParams = toolPage
+      ? workload.opts
+      : {
+          source: search === undefined ? "agent-roster" : "sessions-page",
+          rowMode: search === undefined ? "sidebar" : "compact",
+          archived: "all",
+          limit: 50,
+          excludeDock: true,
+          ...workload.opts,
+        };
     if (baseLists) {
       responseRequests.set(name, { projection, opts, client });
     }
@@ -466,8 +491,9 @@ try {
         : [opts];
     const prepare = (listOwner = lists, request = opts): SessionListFilterParams => {
       const current = projection!;
-      if (values["selection-workload"]) {
+      if (values["selection-workload"] || toolPage) {
         return listOwner.prepareProjectedSessionList({
+          ...(toolPage ? { pageOnly: true, searchIdentities: identities } : {}),
           projection: current,
           opts: request,
           client,
@@ -497,7 +523,7 @@ try {
         projectActiveRun: (key: string) => presentation.active(prepared.getTarget(key)!)!,
       };
     };
-    const window = { offset: 0, limit: 50, ownerLimit: 0 };
+    const window = { offset: 0, limit: opts.limit, ownerLimit: 0 };
     const createArm = (
       armName: string,
       listOwner: typeof lists,
@@ -570,6 +596,12 @@ try {
         assert(
           first.totalCount > expected.totalCount && expected.totalCount > 0,
           "typing narrows the result set",
+        );
+      }
+      if (toolPage) {
+        assert(
+          expected.entries.some(([key]) => key === search),
+          "tool page must find its own key",
         );
       }
       if (search === "running" || search === "idle") {

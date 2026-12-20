@@ -232,6 +232,19 @@ export function projectSessionActor(
   return { type: actor.type, id, ...projectSessionParticipant(identity, profiles, cfg) };
 }
 
+function sessionOwnerActor(entry: SessionEntry | undefined) {
+  return entry?.owner?.actor ?? resolveSessionCreatorActor(entry?.createdActor);
+}
+
+function normalizedOwnerId(actor: SessionActor | undefined) {
+  const id = normalizeOptionalString(actor?.id);
+  return id && actor?.type === "agent" ? normalizeAgentId(id) : id;
+}
+
+export function sessionOwnerCandidateId(entry: SessionEntry) {
+  return normalizedOwnerId(sessionOwnerActor(entry));
+}
+
 export function projectAssignableSessionOwner(
   actor: SessionActor | undefined,
   userProfileIdentityById: Map<string, SessionActorProfileIdentity | undefined>,
@@ -242,11 +255,10 @@ export function projectAssignableSessionOwner(
   if (!actor || (actor.type !== "human" && actor.type !== "agent")) {
     return undefined;
   }
-  const rawId = normalizeOptionalString(actor.id);
-  if (!rawId) {
+  const id = normalizedOwnerId(actor);
+  if (!id) {
     return undefined;
   }
-  const id = actor.type === "agent" ? normalizeAgentId(rawId) : rawId;
   if (actor.type === "agent" && !(configuredAgentIds ?? new Set(listAgentIds(cfg))).has(id)) {
     return undefined;
   }
@@ -269,7 +281,7 @@ export function projectSessionOwner(
   const persisted = entry?.owner;
   const identities = userProfileIdentityById ?? new Map();
   const actor = projectAssignableSessionOwner(
-    persisted?.actor ?? resolveSessionCreatorActor(entry?.createdActor),
+    sessionOwnerActor(entry),
     identities,
     cfg,
     configuredAgentIds,
