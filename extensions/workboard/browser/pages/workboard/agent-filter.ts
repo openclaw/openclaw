@@ -154,7 +154,8 @@ export function buildAssignableAgentPickerOptions(
       agentsById.set(id, agent);
     }
   }
-  return [
+  const labelCounts = new Map<string, number>();
+  const options = [
     {
       id: "",
       label: t("workboard.agentFilterUnassigned", {
@@ -180,14 +181,28 @@ export function buildAssignableAgentPickerOptions(
   ].map((option) => {
     const effectiveId = option.id || defaultAgentId;
     const agent = agentsById.get(effectiveId);
+    const label = agentDisplayName(
+      agent,
+      option.id ? option.label : defaultAgentId || option.label,
+    );
+    if (option.id) {
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
     return {
       value: option.id,
-      label: agentDisplayName(agent, option.id ? option.label : defaultAgentId || option.label),
+      label,
       badge: !option.id && defaultAgentId ? t("workboard.defaultAgentBadge") : undefined,
       agent: effectiveId ? (agent ?? { id: effectiveId }) : undefined,
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
+  for (const option of options) {
+    const id = option.value || defaultAgentId;
+    if (id && option.label !== id && (labelCounts.get(option.label) ?? 0) > 1) {
+      option.label = `${option.label} (${id})`;
+    }
+  }
+  return options;
 }
 
 export function normalizeActiveAgentFilter(
