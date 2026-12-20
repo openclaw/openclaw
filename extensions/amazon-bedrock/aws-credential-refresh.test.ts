@@ -1273,7 +1273,7 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
 
     await expect(hasAwsCredentials({}, loader)).resolves.toBe(true);
     expect(loader).toHaveBeenCalledTimes(1);
-    expect(observedInits).toEqual([{ ignoreCache: true }]);
+    expect(observedInits).toEqual([{ timeout: 1_000, maxRetries: 0, ignoreCache: true }]);
   });
 
   it.each(["stream", "embedding", "control-plane"] as const)(
@@ -1488,6 +1488,51 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining("Multiple credential sources detected"),
       );
+    });
+  });
+
+  it("preserves non-EC2 container probe single-attempt limits while keeping runtime SDK retries", async () => {
+    await setupEmptyAwsEnv("bedrock-container-probe-limit-");
+    let containerRequests = 0;
+    let failAll = true;
+    let failCount = 0;
+    const containerHandler: RequestListener = (_req, res) => {
+      containerRequests += 1;
+      if (failAll || containerRequests <= failCount) {
+        res.writeHead(500);
+        res.end("Internal Server Error");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          AccessKeyId: "TEST_CONTAINER_RETRY",
+          SecretAccessKey: "synthetic-container-secret",
+          Token: "synthetic-container-token",
+          Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      );
+    };
+
+    await withAwsServer(containerHandler, "AWS_CONTAINER_CREDENTIALS_FULL_URI", async () => {
+      await expect(hasAwsCredentials()).resolves.toBe(false);
+      expect(containerRequests).toBe(2);
+
+      containerRequests = 0;
+      failAll = false;
+      failCount = 1;
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const result = await streamSimpleBedrock(
+          bedrockModel({ baseUrl, reasoning: false }),
+          userContext(),
+        ).result();
+        expect(result.stopReason).toBe("stop");
+        expect(containerRequests).toBe(2);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_RETRY\//,
+        );
+      });
     });
   });
 });

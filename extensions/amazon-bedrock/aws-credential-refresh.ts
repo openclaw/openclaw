@@ -185,6 +185,7 @@ const REFRESH_WINDOW_MS = 5 * 60_000;
 const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
 const MAX_CACHE_ENTRIES = 16;
 const IMDS_TIMEOUT_MS = 2_000;
+const PROBE_BYPASS_TIMEOUT_MS = 1_000;
 const IMDS_ATTEMPT_GRACE_MS = 500;
 const IMDS_RETRY_BASE_DELAY_MS = 150;
 const RUNTIME_RETRY_POLICY: BedrockRetryPolicy = {
@@ -632,10 +633,11 @@ async function resolveSharedBedrockCredentials(
   const explicitProfile =
     init.profile || options?.callerClientConfig?.profile || process.env.AWS_PROFILE || undefined;
   if (shouldBypassSharedImdsCache(init, explicitProfile)) {
-    return await raceWithAbortSignal(
-      defaultProviderFn({ ...init, ignoreCache: true })(options),
-      signal,
-    );
+    const bypassInit =
+      policy.name === "probe"
+        ? { timeout: PROBE_BYPASS_TIMEOUT_MS, maxRetries: 0, ...init, ignoreCache: true }
+        : { ...init, ignoreCache: true };
+    return await raceWithAbortSignal(defaultProviderFn(bypassInit)(options), signal);
   }
   const key = await raceWithAbortSignal(
     resolveImdsCacheKey(init, options, explicitProfile),
