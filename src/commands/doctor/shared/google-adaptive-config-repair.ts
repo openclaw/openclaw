@@ -127,9 +127,37 @@ function parseGoogleModelRef(
   };
 }
 
+function buildConfiguredProfilePinMap(
+  rawRefs: readonly string[],
+  aliases?: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const pins = new Map<string, string | null>();
+  for (const rawRef of rawRefs) {
+    const ref = parseGoogleModelRef(rawRef, aliases);
+    if (!ref) {
+      continue;
+    }
+    const existing = pins.get(ref.key);
+    const nextPin = ref.profile ?? null;
+    if (existing === undefined) {
+      pins.set(ref.key, nextPin);
+    } else if (existing !== nextPin) {
+      pins.set(ref.key, null);
+    }
+  }
+  const resolved = new Map<string, string>();
+  for (const [key, pin] of pins) {
+    if (pin) {
+      resolved.set(key, pin);
+    }
+  }
+  return resolved;
+}
+
 function resolveReplacementForRef(params: {
   rawRef: string;
   aliases?: ReadonlyMap<string, string>;
+  configuredPins?: ReadonlyMap<string, string>;
   agentId?: string;
   resolveRoute: GoogleAdaptiveRouteResolver;
 }): { ref: GoogleModelRef; level: "minimal" | "medium" | "high" } | null {
@@ -137,11 +165,12 @@ function resolveReplacementForRef(params: {
   if (!ref) {
     return null;
   }
+  const pinnedProfileId = ref.profile ?? params.configuredPins?.get(ref.key);
   const route = params.resolveRoute({
     provider: ref.provider,
     modelId: ref.model,
     agentId: params.agentId,
-    pinnedProfileId: ref.profile,
+    pinnedProfileId,
   });
   const level = resolveRemovedGoogleAdaptiveThinkingLevel({
     provider: ref.provider,
@@ -261,6 +290,7 @@ function migrateModelParamsMap(params: {
   modelsRecord: Record<string, unknown>;
   scopeLabel: string;
   agentId?: string;
+  configuredPins?: ReadonlyMap<string, string>;
   resolveRoute: GoogleAdaptiveRouteResolver;
   changes: string[];
 }): Record<string, unknown> | null {
@@ -274,6 +304,7 @@ function migrateModelParamsMap(params: {
     }
     const resolved = resolveReplacementForRef({
       rawRef: key,
+      configuredPins: params.configuredPins,
       agentId: params.agentId,
       resolveRoute: params.resolveRoute,
     });
@@ -367,11 +398,16 @@ export function migrateGoogleAdaptiveConfig(params: {
   let defaultsChanged = false;
 
   const defaultsModels = asObjectRecord(defaults?.models);
+  const defaultConfiguredPins = buildConfiguredProfilePinMap(
+    defaultModelRefs,
+    buildAliasMap(defaultsModels),
+  );
   if (defaultsModels) {
     const migratedDefaultsModels = migrateModelParamsMap({
       modelsRecord: defaultsModels,
       scopeLabel: "agents.defaults.models",
       agentId: defaultAgentId,
+      configuredPins: defaultConfiguredPins,
       resolveRoute,
       changes,
     });
@@ -424,11 +460,17 @@ export function migrateGoogleAdaptiveConfig(params: {
     const nextEntry: Record<string, unknown> = { ...entry };
     let changed = false;
     const entryModels = asObjectRecord(entry.models);
+    const effectiveRefs = readEffectiveAgentModelRefs(entry, defaults).refs;
+    const entryConfiguredPins = buildConfiguredProfilePinMap(
+      effectiveRefs,
+      buildAliasMap(asObjectRecord(nextDefaults?.models), entryModels),
+    );
     if (entryModels) {
       const migratedModels = migrateModelParamsMap({
         modelsRecord: entryModels,
         scopeLabel: `${scopePrefix}.models`,
         agentId: effectiveAgentId,
+        configuredPins: entryConfiguredPins,
         resolveRoute,
         changes,
       });
@@ -440,7 +482,6 @@ export function migrateGoogleAdaptiveConfig(params: {
     const currentDefaultModels = asObjectRecord(nextDefaults?.models);
     const currentEntryModels = asObjectRecord(nextEntry.models);
     const aliases = buildAliasMap(currentDefaultModels, currentEntryModels);
-    const effectiveRefs = readEffectiveAgentModelRefs(entry, defaults).refs;
 
     if (isAdaptiveValue(entry.thinkingDefault)) {
       if (defaultsAdaptive) {
@@ -475,6 +516,7 @@ export function migrateGoogleAdaptiveConfig(params: {
             const resolved = resolveReplacementForRef({
               rawRef: key,
               aliases,
+              configuredPins: entryConfiguredPins,
               agentId: effectiveAgentId,
               resolveRoute,
             });

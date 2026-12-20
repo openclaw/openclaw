@@ -99,9 +99,6 @@ export function repairGoogleAdaptiveSessionEntry(
     return false;
   }
   const sessionAuthProfile = entry.authProfileOverride?.trim() || undefined;
-  if (!hasExplicitThinking && !sessionAuthProfile) {
-    return false;
-  }
   const selected = resolveSelectedSessionModel({
     entry,
     sessionKey: options?.sessionKey,
@@ -140,9 +137,6 @@ export function repairGoogleAdaptiveSessionEntry(
     return true;
   }
 
-  if (selected.provider !== "google" || !sessionAuthProfile) {
-    return false;
-  }
   const sourceCfg = options?.preMigrationCfg ?? options?.cfg;
   if (!sourceCfg) {
     return false;
@@ -160,7 +154,7 @@ export function repairGoogleAdaptiveSessionEntry(
     provider: selected.provider,
     modelId: selected.model,
     agentId: options?.agentId,
-    pinnedProfileId: sessionAuthProfile,
+    pinnedProfileId: sessionAuthProfile ?? selected.profile,
   });
   const sessionReplacement = resolveRemovedGoogleAdaptiveThinkingLevel({
     provider: selected.provider,
@@ -183,25 +177,12 @@ export function repairGoogleAdaptiveSessionEntry(
         }),
       )
     : undefined;
-  let effectivePostLevel: string | undefined =
-    postInherited && postInherited !== "adaptive" ? postInherited : undefined;
-  if (!effectivePostLevel) {
-    const agentRoute = resolveRoute({
-      provider: selected.provider,
-      modelId: selected.model,
-      agentId: options?.agentId,
-      pinnedProfileId: selected.profile,
-    });
-    effectivePostLevel = resolveRemovedGoogleAdaptiveThinkingLevel({
-      provider: selected.provider,
-      modelId: selected.model,
-      api: agentRoute.api,
-      baseUrl: agentRoute.baseUrl,
-      thinkingLevelMap: agentRoute.thinkingLevelMap,
-    });
-  }
-  if (!effectivePostLevel || effectivePostLevel === sessionReplacement) {
-    return false;
+  if (postInherited && postInherited !== "adaptive") {
+    if (postInherited === sessionReplacement) {
+      return false;
+    }
+    entry.thinkingLevel = sessionReplacement;
+    return true;
   }
   entry.thinkingLevel = sessionReplacement;
   return true;

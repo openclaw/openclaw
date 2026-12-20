@@ -242,6 +242,7 @@ describe("google adaptive session and persisted config migration", () => {
         entries: { main: {} },
         defaults: {
           model: "anthropic/claude-opus-4-7",
+          thinkingDefault: "adaptive",
         },
       },
     };
@@ -286,6 +287,18 @@ describe("google adaptive session and persisted config migration", () => {
       modelOverride: "claude-opus-4-7",
       thinkingLevel: "adaptive",
     });
+    await replaceSessionEntry(scope("inherited-neon-override"), {
+      sessionId: "s-inherited-neon",
+      updatedAt: 1_700_000_000_000,
+      providerOverride: "google",
+      modelOverride: "gemini-4-neon",
+    });
+    await replaceSessionEntry(scope("inherited-gemini25-override"), {
+      sessionId: "s-inherited-g25",
+      updatedAt: 1_700_000_000_000,
+      providerOverride: "google",
+      modelOverride: "gemini-2.5-flash",
+    });
 
     const dryRun = await maybeRepairCodexSessionRoutes({
       cfg,
@@ -307,6 +320,10 @@ describe("google adaptive session and persisted config migration", () => {
     expect(loadSessionEntryReadOnly(scope("stale-history"))?.thinkingLevel).toBe("adaptive");
     expect(loadSessionEntryReadOnly(scope("gemini25"))?.thinkingLevel).toBe("adaptive");
     expect(loadSessionEntryReadOnly(scope("claude"))?.thinkingLevel).toBe("adaptive");
+    expect(loadSessionEntryReadOnly(scope("inherited-neon-override"))?.thinkingLevel).toBe("high");
+    expect(
+      loadSessionEntryReadOnly(scope("inherited-gemini25-override"))?.thinkingLevel,
+    ).toBeUndefined();
 
     const rerun = await maybeRepairCodexSessionRoutes({
       cfg,
@@ -491,6 +508,12 @@ describe("google adaptive session and persisted config migration", () => {
           "pinned-api": {
             model: "google/gemini-3.5-flash-lite@google:api",
           },
+          "pinned-local-param": {
+            model: "google/gemini-3.5-flash-lite@google:api",
+            models: {
+              "google/gemini-3.5-flash-lite": { params: { thinking: "adaptive" } },
+            },
+          },
         },
       },
     };
@@ -526,6 +549,27 @@ describe("google adaptive session and persisted config migration", () => {
         key: "test-api-key",
       },
       agentDir: resolveAgentDir(legacyConfig, "pinned-api", state.env),
+    });
+    const pinnedLocalAgentDir = resolveAgentDir(legacyConfig, "pinned-local-param", state.env);
+    await upsertAuthProfileAsync({
+      profileId: "google:sub",
+      credential: {
+        type: "oauth",
+        provider: "google",
+        access: "sub-access",
+        refresh: "sub-refresh",
+        expires: Date.now() + 3_600_000,
+      },
+      agentDir: pinnedLocalAgentDir,
+    });
+    await upsertAuthProfileAsync({
+      profileId: "google:api",
+      credential: {
+        type: "api_key",
+        provider: "google",
+        key: "test-api-key",
+      },
+      agentDir: pinnedLocalAgentDir,
     });
 
     const scope = (key: string, agentId = "main") => ({
@@ -583,6 +627,11 @@ describe("google adaptive session and persisted config migration", () => {
       expect(
         after.config.agents?.entries?.["pinned-api"]?.models?.["google/gemini-3.5-flash-lite"]
           ?.params?.thinking,
+      ).toBe("minimal");
+      expect(
+        after.config.agents?.entries?.["pinned-local-param"]?.models?.[
+          "google/gemini-3.5-flash-lite"
+        ]?.params?.thinking,
       ).toBe("minimal");
       expect(loadSessionEntryReadOnly(scope("inherited-pinned-api"))?.thinkingLevel).toBe(
         "minimal",
