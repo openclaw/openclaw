@@ -334,7 +334,9 @@ it.each([
         expect.objectContaining({
           userMessage: deferred
             ? `User: ${message}\nAssistant: The release needs a staged rollout with monitoring.`
-            : message.slice(0, 240),
+            : message.length > 240
+              ? `${message.slice(0, 237)}...`
+              : message,
         }),
       );
       await finish("Release rollout planning");
