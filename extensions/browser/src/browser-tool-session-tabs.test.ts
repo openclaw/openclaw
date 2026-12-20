@@ -124,6 +124,22 @@ describe("browser tool tab persistence", () => {
     });
   });
 
+  it("leaves the target unset on an existing-session profile without looking up the registry", async () => {
+    sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValue("OWN-TAB");
+    const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });
+
+    await tool.execute("call-1", {
+      action: "navigate",
+      profile: "user",
+      url: "https://example.com/",
+    });
+
+    expect(browserActionsMocks.browserNavigate.mock.calls[0]?.[1]).toMatchObject({
+      targetId: undefined,
+    });
+    expect(sessionTabRegistryMocks.latestSessionBrowserTabTargetId).not.toHaveBeenCalled();
+  });
+
   it("closes the session's own tab when close carries no targetId", async () => {
     sessionTabRegistryMocks.latestSessionBrowserTabTargetId.mockResolvedValueOnce("OWN-TAB");
     const tool = createBrowserTool({ agentSessionKey: "agent:main:main" });

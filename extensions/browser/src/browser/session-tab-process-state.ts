@@ -37,6 +37,7 @@ export function sameVolatileSessionTab(
 }
 
 const volatileStateSymbol = Symbol.for("openclaw.browser.session-tabs.volatile");
+const sessionSelectionStateSymbol = Symbol.for("openclaw.browser.session-tabs.selection");
 const volatileCleanupStateSymbol = Symbol.for("openclaw.browser.session-tabs.volatile-cleanup");
 const activeDurableStateSymbol = Symbol.for("openclaw.browser.session-tabs.active-durable-keys");
 const coldNativeActivityStateSymbol = Symbol.for(
@@ -45,6 +46,18 @@ const coldNativeActivityStateSymbol = Symbol.for(
 
 export function activeDurableStorageKeys(): Set<string> {
   return resolveGlobalSingleton(activeDurableStateSymbol, () => new Set<string>());
+}
+
+export type SessionTabSelection = { targetId: string; lastUsedAt: number };
+
+export function sessionTabSelectionKey(
+  identity: Pick<SessionTabInteractionIdentity, "sessionKey" | "route" | "profile">,
+): string {
+  return `${identity.sessionKey}\u0000${browserSessionTabRouteKey(identity.route)}\u0000${identity.profile ?? ""}`;
+}
+
+export function sessionTabSelections(): Map<string, SessionTabSelection> {
+  return resolveGlobalMap(sessionSelectionStateSymbol);
 }
 
 export function volatileTabsBySession(): Map<string, Map<string, VolatileSessionTab>> {

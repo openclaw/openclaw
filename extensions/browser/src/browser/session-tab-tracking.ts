@@ -29,6 +29,8 @@ import {
   type SessionTabInteractionIdentity as InteractionIdentity,
   type VolatileSessionTab as VolatileTab,
   volatileSessionTabTargetKey,
+  sessionTabSelectionKey,
+  sessionTabSelections,
   volatileTabsBySession,
 } from "./session-tab-process-state.js";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
@@ -183,6 +185,12 @@ export async function latestSessionBrowserTabTargetId(
   const route = params.route ?? { kind: "browser-control" };
   const profile = normalizeOptionalLowercaseString(params.profile);
   const candidates: Array<{ targetId: string; lastUsedAt: number }> = [];
+  const selected = sessionTabSelections().get(
+    sessionTabSelectionKey({ sessionKey, route, profile }),
+  );
+  if (selected) {
+    candidates.push(selected);
+  }
   for (const tab of volatileTabsBySession().get(sessionKey)?.values() ?? []) {
     if (
       browserSessionTabRouteKey(tab.route) === browserSessionTabRouteKey(route) &&
@@ -501,6 +509,10 @@ export async function touchSessionBrowserTab(
     return;
   }
   const now = params.now ?? Date.now();
+  sessionTabSelections().set(sessionTabSelectionKey(identity), {
+    targetId: identity.targetId,
+    lastUsedAt: now,
+  });
   const volatile = resolveVolatile(identity);
   if (volatile) {
     volatileTabsBySession()
@@ -563,6 +575,10 @@ export async function untrackSessionBrowserTab(input: SessionTabParams): Promise
   const identity = resolveInteractionIdentity(params);
   if (!identity) {
     return;
+  }
+  const selectionKey = sessionTabSelectionKey(identity);
+  if (sessionTabSelections().get(selectionKey)?.targetId === identity.targetId) {
+    sessionTabSelections().delete(selectionKey);
   }
   const initialVolatile = resolveVolatile(identity);
   if (isVolatileRoute(identity.route) || !getOptionalBrowserSessionTabStore()) {

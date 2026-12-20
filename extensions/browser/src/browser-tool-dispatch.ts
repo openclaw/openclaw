@@ -187,6 +187,17 @@ const SESSION_IMPLICIT_TARGET_ACTIONS = new Set([
   "act",
 ]);
 
+function usesExistingSessionDriver(context: {
+  proxyRequest: BrowserProxyRequest | null;
+  isUserBrowserProfile: boolean;
+}): boolean {
+  if (!context.proxyRequest) {
+    return context.isUserBrowserProfile;
+  }
+  const route = context.proxyRequest.route();
+  return route.status === "resolved" && route.driver === "existing-session";
+}
+
 async function readSessionImplicitTargetId(context: {
   action: string;
   params: Record<string, unknown>;
@@ -195,11 +206,16 @@ async function readSessionImplicitTargetId(context: {
   baseUrl?: string;
   profile?: string;
   proxyRequest: BrowserProxyRequest | null;
+  isUserBrowserProfile: boolean;
   toolTimeoutMs?: number;
   signal?: AbortSignal;
   sessionTabs: { latest: () => Promise<string | undefined> };
 }): Promise<string | undefined> {
-  if (!SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) || context.boundTargetId) {
+  if (
+    !SESSION_IMPLICIT_TARGET_ACTIONS.has(context.action) ||
+    context.boundTargetId ||
+    usesExistingSessionDriver(context)
+  ) {
     return undefined;
   }
   const explicit =

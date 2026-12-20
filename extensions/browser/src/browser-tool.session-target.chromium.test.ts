@@ -172,5 +172,50 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         server.close();
       }
     }, 90_000);
+    it("follows an explicit focus on a tab the session never opened", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const session = createBrowserTool({
+          agentSessionKey: "agent:main:session-a",
+          allowLocalLoopback: true,
+          assertInvocationCurrent: () => {},
+          assertLocalLoopbackCurrent: () => {},
+        });
+        await session.execute("start", { action: "start", profile: PROFILE });
+        const opened = await session.execute("open", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const openedTab = (opened.details as { targetId?: string }).targetId as string;
+        const before = await listPageTargetIds(cdpPort);
+        await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/u`)}`, {
+          method: "PUT",
+        });
+        const focusedTab = (await listPageTargetIds(cdpPort)).find((id) => !before.includes(id));
+        expect(focusedTab).toBeTypeOf("string");
+        await session.execute("focus", { action: "focus", targetId: focusedTab, profile: PROFILE });
+
+        const navigated = await session.execute("nav", {
+          action: "navigate",
+          url: `${origin}/u-next`,
+          profile: PROFILE,
+        });
+
+        expect(navigated.details).toMatchObject({
+          targetId: focusedTab,
+          url: `${origin}/u-next`,
+        });
+        expect(focusedTab).not.toBe(openedTab);
+      } finally {
+        server.close();
+      }
+    }, 90_000);
   },
 );
