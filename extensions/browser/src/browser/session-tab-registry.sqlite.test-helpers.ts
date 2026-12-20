@@ -56,6 +56,9 @@ export type RegistryModule = {
   trackSessionBrowserTab(params: TabIdentity & { now?: number }): Promise<DurableTab | undefined>;
   touchSessionBrowserTab(params: TabIdentity & { now?: number }): Promise<void>;
   untrackSessionBrowserTab(params: TabIdentity): Promise<void>;
+  latestSessionBrowserTabTargetId(
+    params: Pick<TabIdentity, "sessionKey" | "route" | "profile">,
+  ): Promise<string | undefined>;
   closeTrackedBrowserTabsForSessions(
     params: CleanupParams & { sessionKeys: Array<string | undefined>; now?: number },
   ): Promise<number>;

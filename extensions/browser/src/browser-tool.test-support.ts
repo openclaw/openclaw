@@ -59,7 +59,11 @@ vi.mock("./browser/client.js", async (importOriginal) => {
 });
 
 const browserActionsMocks = vi.hoisted(() => ({
-  browserAct: vi.fn(async (): Promise<Record<string, unknown>> => ({ ok: true })),
+  browserAct: vi.fn(
+    async (_target?: unknown, _request?: unknown): Promise<Record<string, unknown>> => ({
+      ok: true,
+    }),
+  ),
   browserArmDialog: vi.fn(async () => ({ ok: true })),
   browserArmFileChooser: vi.fn(async () => ({ ok: true })),
   browserConsoleMessages: vi.fn(async () =>
@@ -73,7 +77,11 @@ const browserActionsMocks = vi.hoisted(() => ({
     observation({ text: "Page prose", truncated: false }),
   ),
   browserEmulateSetting: vi.fn(async (..._args: unknown[]) => ({ ok: true, targetId: "t1" })),
-  browserNavigate: vi.fn(async (): Promise<Record<string, unknown>> => ({ ok: true })),
+  browserNavigate: vi.fn(
+    async (_target?: unknown, _params?: unknown): Promise<Record<string, unknown>> => ({
+      ok: true,
+    }),
+  ),
   browserDownload: vi.fn(async () => downloadResult("report.pdf")),
   browserPdfSave: vi.fn(async () => ({ ok: true, path: "/tmp/test.pdf" })),
   browserScreenshotAction: mockResult<BrowserActionPathResult>(() => ({

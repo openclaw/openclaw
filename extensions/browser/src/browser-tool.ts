@@ -369,6 +369,7 @@ export function createBrowserTool(
             signal,
             opts,
             sessionTabs: {
+              latest: async () => undefined,
               touch: async () => {},
               untrack: async () => {},
               trackOpened: async () => {
