@@ -429,11 +429,13 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         const prior = previousParent;
         previousParent = row;
         if (
-          prior &&
-          selected.row?.modelOverrideSource === "inherited" &&
-          (prior.modelProvider !== row?.modelProvider ||
-            prior.model !== row?.model ||
-            prior.sessionModelRevision !== row?.sessionModelRevision)
+          selected.row &&
+          (selected.row.modelOverrideSource == null ||
+            selected.row.modelOverrideSource === "inherited") &&
+          (prior?.modelProvider !== row?.modelProvider ||
+            prior?.model !== row?.model ||
+            prior?.modelOverrideSource !== row?.modelOverrideSource ||
+            prior?.sessionModelRevision !== row?.sessionModelRevision)
         ) {
           invalidateChatMetadataStore(
             client,

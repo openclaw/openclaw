@@ -166,6 +166,7 @@ export function projectOperatorModelRead<
     agentId: string;
     catalog?: ModelCatalogEntry[];
     sessionEntry?: ChatMetadataReadParams["sessionEntry"];
+    turnModel?: ChatMetadataReadParams["turnModel"];
   },
   input: T,
 ): T {
@@ -189,9 +190,10 @@ export function projectOperatorModelRead<
           {
             sessionEntry: scope.sessionEntry,
             turnModel:
-              input.sessionInfo?.modelProvider && input.sessionInfo.model
+              scope.turnModel ??
+              (input.sessionInfo?.modelProvider && input.sessionInfo.model
                 ? { provider: input.sessionInfo.modelProvider, model: input.sessionInfo.model }
-                : undefined,
+                : undefined),
           },
           result.metadata?.modelSelectionPolicy,
         )

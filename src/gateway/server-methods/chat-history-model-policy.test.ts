@@ -216,6 +216,55 @@ describe("historical model disclosure", () => {
     });
   });
 
+  it.each(["voice", "plain"])(
+    "keeps the permitted %s fallback when an operator cannot retry the primary",
+    async (fallback) => {
+      await withHistoryState(async (state) => {
+        const f = fixture();
+        const other = fallback === "voice" ? "plain" : "voice";
+        const primary = "denied";
+        f.cfg.agents = {
+          ...f.cfg.agents,
+          defaults: {
+            model: {
+              primary: `example/${primary}`,
+              fallbacks: [`example/${other}`, `example/${fallback}`],
+            },
+            models: { "example/denied": {}, "example/voice": {}, "example/plain": {} },
+          },
+        };
+        f.setPolicy(f.cfg, [`example/${other}`, `example/${fallback}`]);
+        await state.writeConfig(f.cfg);
+        setRuntimeConfigSnapshot(f.cfg);
+        const scope = await seedHistorySession(`blocked-retry-${fallback}`, {
+          createdActor: { type: "human", source: "profile", id: f.person.id },
+          providerOverride: "example",
+          modelOverride: fallback,
+          modelOverrideSource: "auto",
+          modelOverrideFallbackOriginProvider: "example",
+          modelOverrideFallbackOriginModel: primary,
+        });
+        const context = await createHistoryReadContext({
+          getRuntimeConfig: () => f.cfg,
+          getCommittedRuntimeConfig: () => f.cfg,
+        });
+        context.readChatStartupProjection = async () => ({ metadata: { swarmEnabled: false } });
+        const rpc = historyRpc(context, scope.sessionKey);
+        for (const method of ["chat.startup", "chat.history"] as const) {
+          const result = response(await rpc(method, {}, { client: f.client }));
+          expect.soft(result.defaults).toMatchObject({ modelProvider: "example", model: fallback });
+          if (method === "chat.startup") {
+            expect.soft(result.metadata).toMatchObject({
+              modelSelectionPolicy: { restricted: true, defaultModel: `example/${fallback}` },
+            });
+          }
+          expect(result.sessionInfo).not.toHaveProperty("probeFallback");
+        }
+        expect(loadSessionEntry(scope)?.modelOverride).toBe(fallback);
+      });
+    },
+  );
+
   it("keeps unrestricted startup history encoded between restricted viewers", async () => {
     await withHistoryState(async () => {
       const f = fixture();

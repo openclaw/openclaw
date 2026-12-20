@@ -286,6 +286,12 @@ export async function handleChatHistoryRequest({
       agentId: sessionAgentId,
       catalog: defaultModelCatalog,
       sessionEntry: historyEntry,
+      get turnModel() {
+        const record = selection.currentRecord;
+        return historyEntry && record?.entry?.sessionId === historyEntry.sessionId
+          ? record.materialized?.source.selectedModel
+          : undefined;
+      },
     };
     const presentHistory = (
       payload: Parameters<typeof projectOperatorModelRead>[1] & {

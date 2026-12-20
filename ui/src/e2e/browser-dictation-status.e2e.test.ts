@@ -317,65 +317,81 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
-  it("refreshes an open inherited recording target on a parent-only model change", () =>
-    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-      const parent = {
-        key: "agent:main:parent",
-        sessionId: "parent",
-        agentId: "main",
-        modelProvider: "demo",
-        model: "voice",
-        sessionModelRevision: "p1",
-        updatedAt: 10,
-      };
-      const child = {
-        key: "agent:main:main",
-        sessionId: "child",
-        agentId: "main",
-        parentSessionKey: parent.key,
-        modelProvider: "demo",
-        model: "voice",
-        modelOverrideSource: "inherited" as const,
-        sessionModelRevision: "c1",
-        updatedAt: 10,
-      };
-      const { gateway } = await openDictation(page, {
-        ...recordingScenario,
-        sessions: [child, parent],
-        methodResponses: {
-          "models.list": { models: recordingScenario.models, sessionModelRevision: "c1" },
-        },
-      });
-      const mic = page.locator(".chat-send-btn--voice");
-      await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
-      const count = async () =>
-        (await gateway.getRequests("models.list")).filter(
-          (r) => asNullableRecord(r.params)?.sessionKey === child.key,
-        ).length;
-      const before = await count();
-      const next = { ...child, model: "plain", sessionModelRevision: "c2", updatedAt: 20 };
-      const changed = { ...parent, model: "plain", sessionModelRevision: "p2", updatedAt: 20 };
-      await gateway.setMethodResponse("sessions.describe", {
-        cases: [
-          { match: { key: child.key }, response: { session: next } },
-          { match: { key: parent.key }, response: { session: changed } },
-        ],
-      });
-      await gateway.setMethodResponse("models.list", {
-        models: recordingScenario.models,
-        sessionModelRevision: "c2",
-      });
-      await gateway.emitGatewayEvent("sessions.changed", {
-        key: parent.key,
-        sessionKey: parent.key,
-        agentId: "main",
-        reason: "patch",
-        session: changed,
-      });
-      await expect.poll(count).toBeGreaterThan(before);
-      await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
-      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-    }));
+  it.each(["inherited", null] as const)(
+    "refreshes an open inherited recording target on a parent-only model change (initial: %s)",
+    (initial) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const parent = {
+          key: "agent:main:parent",
+          sessionId: "parent",
+          agentId: "main",
+          modelProvider: "demo",
+          model: "voice",
+          modelOverrideSource: initial ? ("user" as const) : null,
+          sessionModelRevision: "p1",
+          updatedAt: 10,
+        };
+        const child = {
+          key: "agent:main:main",
+          sessionId: "child",
+          agentId: "main",
+          parentSessionKey: parent.key,
+          modelProvider: "demo",
+          model: "voice",
+          modelOverrideSource: initial,
+          sessionModelRevision: "c1",
+          updatedAt: 10,
+        };
+        const { gateway } = await openDictation(page, {
+          ...recordingScenario,
+          sessions: [child, parent],
+          methodResponses: {
+            "models.list": { models: recordingScenario.models, sessionModelRevision: "c1" },
+          },
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        const count = async () =>
+          (await gateway.getRequests("models.list")).filter(
+            (r) => asNullableRecord(r.params)?.sessionKey === child.key,
+          ).length;
+        const before = await count();
+        const next = {
+          ...child,
+          modelOverrideSource: "inherited" as const,
+          model: "plain",
+          sessionModelRevision: "c2",
+          updatedAt: 20,
+        };
+        const changed = {
+          ...parent,
+          modelOverrideSource: "user" as const,
+          model: "plain",
+          sessionModelRevision: "p2",
+          updatedAt: 20,
+        };
+        await gateway.setMethodResponse("sessions.describe", {
+          cases: [
+            { match: { key: child.key }, response: { session: next } },
+            { match: { key: parent.key }, response: { session: changed } },
+          ],
+        });
+        await gateway.setMethodResponse("models.list", {
+          models: recordingScenario.models,
+          sessionModelRevision: "c2",
+        });
+        await gateway.emitGatewayEvent("sessions.changed", {
+          key: parent.key,
+          sessionKey: parent.key,
+          agentId: "main",
+          reason: "patch",
+          session: changed,
+        });
+        await expect.poll(count).toBeGreaterThan(before);
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      }),
+  );
 
   it.each([
     { locked: true, typed: true },
