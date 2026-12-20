@@ -489,7 +489,7 @@ export async function executeSessionsSend(
         }
       }
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
-      const inputProvenance = {
+      const forwarded = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
@@ -498,7 +498,7 @@ export async function executeSessionsSend(
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, deliveryKey, targetSessionEntry),
       };
-      let dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
+      let dispatchMessage = annotateInterSessionPromptText(message, forwarded);
       let targetAcpMeta = await readAcpSessionMetaForEntryAsync({
         sessionKey: targetSession.canonicalKey,
         agentId: targetSession.agentId,
@@ -525,14 +525,6 @@ export async function executeSessionsSend(
           ? undefined
           : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
       const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
-      const senderNote =
-        senderLabel &&
-        formatSystemTurnPrompt(
-          `This request came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}. For this request, tools are limited to what ${senderLabel} allows; the user can ask you directly.`,
-        );
-      if (senderNote) {
-        dispatchMessage = `${senderNote}\n\n${dispatchMessage}`;
-      }
       const source = {
         agentId: requesterSession.agentId,
         sessionKey: requesterSession.canonicalKey,
@@ -567,7 +559,9 @@ export async function executeSessionsSend(
           addressedJob,
           message,
           dispatchMessage,
-          inputProvenance,
+          senderPermissionLabel: senderLabel,
+          inputProvenance: forwarded,
+          allowWorkerMessage: mode !== "notify" && mode !== "resume" && params.user === undefined,
           access: {
             sandboxed: opts?.sandboxed,
             requesterOwned: !runKey && visibleSession.requesterOwned,
@@ -632,7 +626,7 @@ export async function executeSessionsSend(
                   `This notice came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}.`,
                 )}\n\n${message}`
               : message,
-            inputProvenance,
+            inputProvenance: forwarded,
             sessionKey: deliveryKey,
             targetAgentId,
             runId,
@@ -640,8 +634,10 @@ export async function executeSessionsSend(
             assertCurrent: communication.assertCurrent,
           });
         }
+        const { workerMessageOwner } = communication;
+        const inputProvenance = communication.inputProvenance ?? forwarded;
         const sendParams = buildSessionsSendAgentParams({
-          message: dispatchMessage,
+          message: communication.dispatchMessage,
           agentId: targetAgentId,
           sessionKey: deliveryKey,
           idempotencyKey: runId,
@@ -699,6 +695,7 @@ export async function executeSessionsSend(
           mode: deliveryMode,
           ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
+          workerMessageOwner,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: deliveryKey,
@@ -813,6 +810,7 @@ export async function executeSessionsSend(
           targetSession,
           cfg,
           requesterAgentId,
+          workerMessageOwner,
           promptedAt,
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,

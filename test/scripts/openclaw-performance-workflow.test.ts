@@ -203,6 +203,7 @@ describe("OpenClaw performance workflow", () => {
       options: [
         "qa-lab",
         "vitest-pair",
+        "ui-worker-pilot",
         "node-cache-diagnostics",
         "node-cache-workload-qualification",
         "node-cache-qualified-measurement",

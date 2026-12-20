@@ -150,7 +150,7 @@ openclaw doctor --fix --full-integrity-check
 ```
 
 The default can miss an index/table mismatch in an untouched table. See
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 ### Client credentials
 
@@ -282,7 +282,7 @@ stay out of the default summary. Hiding a notice does not delete its recovery
 copy or acknowledge it.
 
 To see full structured findings and recovery-copy locations, use
-`openclaw --log-level debug doctor` (see [Logging](/logging)). For read-only
+`openclaw --log-level debug doctor` (see [Logging](/gateway/logging)). For read-only
 structured checks, use `openclaw doctor --lint --all --json --severity-min info`;
 that report does not run repair-time migrations.
 

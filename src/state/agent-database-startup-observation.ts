@@ -8,9 +8,10 @@ import {
   assertAgentDatabaseAdmitted,
   readAgentDatabaseAdmissionRefusal,
 } from "./agent-database-admission.js";
-import type {
-  AgentDatabasePreparation,
-  AgentInputRecoveryAdmission,
+import {
+  isExecResultHandoff,
+  type AgentDatabasePreparation,
+  type AgentInputRecoveryAdmission,
 } from "./agent-database-preparation-context.js";
 import type { PendingAgentDatabaseRecovery } from "./agent-database-startup.types.js";
 
@@ -20,8 +21,12 @@ export function createAgentDatabaseStartupObservation(
 ): AgentDatabasePreparation {
   const inputs = new Map<string, AgentInputRecoveryAdmission>();
   const retireWhenComplete = (key: string, recovery: AgentInputRecoveryAdmission) => {
-    const retire = () => {
-      if (!recovery.deferred?.size && inputs.get(key) === recovery) {
+    const retire = async () => {
+      const deferred = recovery.deferred;
+      if (deferred?.pending?.size) {
+        await Promise.allSettled(deferred.pending);
+      }
+      if (!deferred?.size && !deferred?.pending?.size && inputs.get(key) === recovery) {
         inputs.delete(key);
       }
     };
@@ -66,6 +71,17 @@ export function createAgentDatabaseStartupObservation(
               if (resume) {
                 const replay = resume().then(() => retireWhenComplete(key, recovery));
                 await racePromiseWithAbortSignal(replay, signal);
+              }
+              // A saved message behind a command cannot be admitted until that handoff finishes.
+              const waiting =
+                sessionKey && !isExecResultHandoff(sessionKey)
+                  ? recovery.deferred?.waiting?.get(sessionKey)
+                  : undefined;
+              if (waiting) {
+                const failure = await racePromiseWithAbortSignal(waiting, signal);
+                if (failure) {
+                  throw failure.error;
+                }
               }
             })
           : undefined;

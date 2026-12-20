@@ -352,11 +352,11 @@ it.each(["push", "pull_request", "workflow_dispatch"] as const)(
   },
 );
 
-it("keeps repository check memory and retry routing independent", () => {
-  const repositoryChecks = readCiWorkflow().jobs["checks-repository-checks"];
+it("keeps baseline memory and retry routing independent", () => {
+  const baseline = readCiWorkflow().jobs["checks-baseline-ratchets"];
   for (const attempt of [1, 2]) {
     expect(
-      evaluateWorkflowExpression(repositoryChecks["runs-on"], {
+      evaluateWorkflowExpression(baseline["runs-on"], {
         eventName: "pull_request",
         repository: "openclaw/openclaw",
         headRepository: "openclaw/openclaw",

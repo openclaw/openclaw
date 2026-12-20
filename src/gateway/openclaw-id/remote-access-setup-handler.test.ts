@@ -186,6 +186,7 @@ const service = {
   connectionIdentity: vi.fn(async () => ({ kind: "none" })),
   ownerDeviceCount: vi.fn(async () => 1),
   status: vi.fn(() => ({ state: "on" })),
+  unavailableV2Status: async () => undefined,
 };
 const logGateway = { info: vi.fn(), warn: vi.fn() };
 

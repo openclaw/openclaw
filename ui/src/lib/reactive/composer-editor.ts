@@ -6,6 +6,9 @@ import { useOptionalApplication } from "./context.ts";
 import { elementRef } from "./element-ref.ts";
 import { listen } from "./listener.ts";
 
+type ReferenceComposerFeature =
+  typeof import("../../pages/chat/components/composer-editor-references.ts");
+
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -22,11 +25,7 @@ export function createReferenceComposerBinding(
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
-    let editor:
-      | ReturnType<
-          typeof import("../../pages/chat/components/composer-editor-references.ts").mountReferenceComposerEditor
-        >
-      | undefined;
+    let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>;
     let skillProbe:
       | ReturnType<typeof import("../chat/skill-references.ts").createNativeSkillProbe>
       | undefined;
@@ -38,29 +37,32 @@ export function createReferenceComposerBinding(
       },
     );
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
-    async function activate(forTransfer = false) {
-      try {
-        const feature = await loader.load();
-        if (!native.signal.aborted && !composing) {
-          editor = feature.mountReferenceComposerEditor(
-            node,
-            getMentions,
-            application,
-            entryHistory,
-            avatarUrls,
-            forTransfer,
-            editingSkillValue,
-            previousInput,
-          );
-          if (editor) {
-            entryHistory = previousInput = undefined;
-            editingSkillValue = undefined;
-            native.abort();
-            skillsLoader.dispose();
-            skillProbe?.dispose();
-            skillProbe = undefined;
-          }
+    function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
+      if (!native.signal.aborted && !composing) {
+        editor = feature.mountReferenceComposerEditor(
+          node,
+          getMentions,
+          application,
+          entryHistory,
+          avatarUrls,
+          reason,
+          editingSkillValue,
+          previousInput,
+        );
+        if (editor) {
+          entryHistory = previousInput = undefined;
+          editingSkillValue = undefined;
+          native.abort();
+          skillsLoader.dispose();
+          skillProbe?.dispose();
+          skillProbe = undefined;
         }
+      }
+      return editor !== undefined;
+    }
+    async function activate(reason?: "transfer") {
+      try {
+        mount(await loader.load(), reason);
       } catch {}
     }
     const snapshot = () => ({
@@ -103,18 +105,26 @@ export function createReferenceComposerBinding(
       if (editor) {
         editor.sync();
       } else if (!composing) {
+        const slashSkill = node.value.trimStart().startsWith("/s_");
         if (
           mentions().length ||
           node.value.includes("/chat?session=") ||
+          (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editingSkillValue)
         ) {
           void activate();
-        } else if (!skillProbe && node.value.includes("$")) {
+        } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {
           void skillsLoader.load().catch(() => undefined);
         }
       }
     }
-    const stopActivation = registerComposerActivation(node, requestActivation);
+    const stopActivation = registerComposerActivation(node, {
+      request: requestActivation,
+      prepare: async () => {
+        const feature = await loader.load();
+        return () => mount(feature, "completion");
+      },
+    });
     const observer = new MutationObserver(requestActivation);
     observer.observe(node, { attributes: true });
     type Transfer = { text: string; raw: string };
@@ -127,7 +137,7 @@ export function createReferenceComposerBinding(
         return;
       }
       event.preventDefault();
-      await activate(true);
+      await activate("transfer");
       if (editor) {
         editor.transfer(copied.text, copied.raw, drop);
       } else if (!native.signal.aborted) {

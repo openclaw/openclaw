@@ -1,3 +1,4 @@
+import { emitGatewayStartupDiagnostic } from "../infra/gateway-boot-restart.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
 import type { GatewayStartupTrace } from "./server-startup-trace.js";
 import { announceGatewayInstallationReady } from "./stale-install.js";
@@ -54,6 +55,7 @@ export async function logGatewaySidecarsReady(
     ["postReadySidecarCount", params.postReadySidecarCount],
   ]);
   params.startupTrace?.mark("sidecars.ready");
+  emitGatewayStartupDiagnostic();
   await logGatewayReady(params);
 }
 

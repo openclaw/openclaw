@@ -76,13 +76,14 @@ function mergeCatalogEntries(
   models: ModelCatalogEntry[],
   entries: ModelCatalogEntry[],
   options?: {
+    identityKeyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
     catalogRoutes?: ModelCatalogRouteVariantCollector;
     routeVariantIndex?: Map<string, number>;
     preserveBaseCompat?: boolean;
     matchSupplementalRoutes?: boolean;
   },
 ): void {
-  const identityKeyOf = createModelCatalogIdentityKeyResolver();
+  const identityKeyOf = options?.identityKeyOf ?? createModelCatalogIdentityKeyResolver();
   const keyOf = options?.routeVariantIndex
     ? (entry: ModelCatalogEntry) => catalogRouteVariantKey(entry, identityKeyOf(entry))
     : identityKeyOf;
@@ -348,11 +349,14 @@ export async function buildPreparedModelCatalogSnapshot(
     });
     models.push(model);
   }
+  const manifestKeyOf = createModelCatalogIdentityKeyResolver();
   const orderedRegistryModels = assignProviderModelOrder(models, declaredManifestModels, {
     appendUnknown: false,
+    identityKeyOf: manifestKeyOf,
   });
   models.splice(0, models.length, ...orderedRegistryModels);
   mergeCatalogEntries(routeVariants.entries, orderedRegistryModels, {
+    identityKeyOf: manifestKeyOf,
     routeVariantIndex: routeVariants.indexByKey,
   });
   const dynamicManifestKeys = new Set(
@@ -370,7 +374,6 @@ export async function buildPreparedModelCatalogSnapshot(
         : [],
     ),
   ]);
-  const manifestKeyOf = createModelCatalogIdentityKeyResolver();
   const discoveredKeys = new Set(models.map(manifestKeyOf));
   const discoveredByRoute = new Map(
     orderedRegistryModels.map((entry) => [
@@ -391,9 +394,10 @@ export async function buildPreparedModelCatalogSnapshot(
       : entry;
   });
   mergeCatalogEntries(routeVariants.entries, enrichedManifestModels, {
+    identityKeyOf: manifestKeyOf,
     routeVariantIndex: routeVariants.indexByKey,
   });
-  mergeCatalogEntries(models, enrichedManifestModels);
+  mergeCatalogEntries(models, enrichedManifestModels, { identityKeyOf: manifestKeyOf });
   logStage("manifest-models-merged", `entries=${models.length}`);
   const configuredCatalogParams = {
     cfg,

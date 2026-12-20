@@ -366,6 +366,7 @@ export function createGatewayBroadcaster(params: {
         !params.clients.has(c) ||
         opts?.excludeConnIds?.has(c.connId) ||
         !isOpen(c) ||
+        (event === "presence" && c.presenceDeferred) ||
         (modelWaitStatus &&
           !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS)) ||
         (opts?.excludeClientCapability &&

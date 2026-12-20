@@ -11,6 +11,7 @@ import {
   RUNTIME_CONTEXT_BEGIN_MARKER,
   RUNTIME_CONTEXT_END_MARKER,
 } from "../../../llm/types.js";
+import { readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../../../sessions/input-provenance.js";
 import { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
 import { buildLateMediaAttachedProjection } from "../../../sessions/user-turn-transcript.js";
@@ -217,6 +218,7 @@ export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy)
     const arrival = policy.timezone && readSenderArrival(recorded);
     const projected = projectUserContent(
       message,
+      recorded,
       arrival ? arrival.timestamp : timestamp,
       arrival ? { ...policy, timezone: arrival.timezone } : policy,
     );
@@ -424,6 +426,7 @@ export function installModelPromptProjection(params: {
   recorder?: UserTurnTranscriptRecorder;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
+  recordPromptProjectionWait?: (startedAt: number) => void;
   assertCurrent?: SessionSourceAssertion;
 }): () => void {
   if (
@@ -579,10 +582,14 @@ export function installModelPromptProjection(params: {
           let { text } = projection;
           const captureProjection = recorder?.captureModelPromptProjection;
           if (frozen === undefined && captureProjection) {
+            const startedAt = params.recordPromptProjectionWait ? Date.now() : undefined;
             const capture = () => captureProjection(text, assertCurrent);
             const captured = await (params.withTranscriptWrite
               ? params.withTranscriptWrite(capture)
               : capture());
+            if (startedAt !== undefined) {
+              params.recordPromptProjectionWait?.(startedAt);
+            }
             assertCurrent();
             const capturedText = readModelPromptProjection(captured);
             if (capturedText === undefined) {
@@ -665,12 +672,19 @@ function messageRuntimeTimestampMatchesCurrentUserOverride(
 
 function projectUserContent(
   message: UserMessage,
+  recorded: UserMessage,
   messageTimestamp: unknown,
   policy: UserProjectionPolicy,
 ): AgentMessage {
   const { content } = message;
-  const injectMediaText = !hasNonBlankUserText(content) && hasPersistedMedia(message);
+  const audioOnly =
+    !hasNonBlankUserText(recorded.content) &&
+    readPersistedMediaFacts(recorded)?.some((fact) => fact.nativeAudio);
+  const injectMediaText = !audioOnly && !hasNonBlankUserText(content) && hasPersistedMedia(message);
   const transformText = (raw: string): string => {
+    if (audioOnly && raw === MEDIA_ONLY_USER_TEXT) {
+      return "";
+    }
     const sourceText =
       injectMediaText && !raw.trim()
         ? (buildLateMediaAttachedProjection(message).text ?? MEDIA_ONLY_USER_TEXT)

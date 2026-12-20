@@ -10,6 +10,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
@@ -443,16 +444,14 @@ describe("plugin management service", () => {
 
     await setManagedPluginEnabled({ pluginId: "workboard", enabled: true, env: {} });
 
-    expect(mocks.replaceConfig).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sourceConfig: {
-          plugins: {
-            allow: [],
-            entries: { workboard: { enabled: true } },
-          },
+    expectPartialCall(mocks.replaceConfig, {
+      sourceConfig: {
+        plugins: {
+          allow: [],
+          entries: { workboard: { enabled: true } },
         },
-      }),
-    );
+      },
+    });
   });
 
   it("retains files and tracking when authority is revoked during drain", async () => {
@@ -513,13 +512,11 @@ describe("plugin management service", () => {
       ]);
       expect(mocks.applyUninstall).not.toHaveBeenCalled();
       expect(mocks.commitRecords).not.toHaveBeenCalled();
-      expect(mocks.replaceConfig).toHaveBeenCalledWith(
-        expect.objectContaining({
-          writeOptions: expect.objectContaining({
-            afterWrite: { mode: "none", reason: "plugin lifecycle applies runtime" },
-          }),
+      expectPartialCall(mocks.replaceConfig, {
+        writeOptions: expect.objectContaining({
+          afterWrite: { mode: "none", reason: "plugin lifecycle applies runtime" },
         }),
-      );
+      });
     } finally {
       release.resolve();
     }

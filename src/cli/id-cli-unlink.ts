@@ -76,8 +76,17 @@ export async function runUnlink(
   }
   const authority = (params: Record<string, unknown>) =>
     callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
-  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape.
-  const preview = (await authority({ action: "unlink_preview" })) as UnlinkPreview;
+  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape, or the v2 account unlink URL.
+  const preview = (await authority({ action: "unlink_preview" })) as
+    | UnlinkPreview
+    | { accountUnlinkUrl: string };
+  if ("accountUnlinkUrl" in preview) {
+    write(
+      { unlinked: false, accountUnlinkUrl: preview.accountUnlinkUrl },
+      `Sign in to OpenClaw ID and confirm Unlink: ${sanitizeTerminalText(preview.accountUnlinkUrl)}`,
+    );
+    return;
+  }
   if (!opts.json) {
     process.stdout.write(`${describeUnlinkWarning(preview)}\n`);
   }

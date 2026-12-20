@@ -40,7 +40,6 @@ import {
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readRestartSentinelRowSync } from "../infra/restart-sentinel-store.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { canSettleInterruptedUpdate } from "../infra/update-run-interruption-store.js";
@@ -106,7 +105,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
     registeredDatabases: registered,
   });
   await assertConfiguredWorkspaceStateReady({ cfg: config.sourceConfig, env });
-  const sharedCleanClose = readSqliteDatabaseCleanClose(statePath);
   using shared = openNodeSqliteDatabase(statePath, { readOnly: true });
   assertExistingOpenClawStateRuntimeSchema(shared, statePath);
   assert.equal(
@@ -224,10 +222,8 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
     return { store, state };
   };
   const agents = [];
-  const agentCleanClose = [];
   for (const agentId of listAgentIds(config.sourceConfig).toSorted()) {
     const pathname = resolveOpenClawAgentSqlitePath({ agentId, env });
-    agentCleanClose.push({ agentId, cleanClose: readSqliteDatabaseCleanClose(pathname) });
     let version: number;
     {
       using native = openNodeSqliteDatabase(pathname, { readOnly: true });
@@ -336,8 +332,6 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
   };
   return {
     diagnostics: {
-      sharedCleanClose,
-      agentCleanClose,
       wizardRun: { lastRunAt, lastRunVersion, lastRunCommit, lastRunCommand, lastRunMode },
     },
     state: normalizeFixture(

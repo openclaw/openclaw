@@ -155,7 +155,7 @@ session, not total queued work.
 Queue metrics use a closed `lane` vocabulary: `main`, `system-agent`,
 `system-agent-inference`, `cron`, `cron-nested`, `hook-dispatch`, `background`,
 `restart-recovery`, `subagent`, `active-memory`, `nested`, `session`, `cli`,
-`context-engine-turn-maintenance`, `dreaming-narrative`, `voice`, `talk`,
+`context-engine-turn-maintenance`, `voice`, `talk`,
 `workboard`, `facetime`, and `unknown`. `openclaw_queue_lane_size` is the last
 observed depth of one lane in a class, not the sum of all lanes.
 
@@ -606,5 +606,5 @@ OpenClaw supports both surfaces independently. You can run either, both, or neit
 - [Prometheus metric catalog](/gateway/prometheus-metrics) — every core metric family, generated from source
 - [Diagnostics export](/gateway/diagnostics) — local diagnostics zip for support bundles
 - [Health and readiness](/gateway/health) — `/healthz` and `/readyz` checks
-- [Logging](/logging) — file-based logging
+- [Logging](/gateway/logging) — file-based logging
 - [OpenTelemetry export](/gateway/opentelemetry) — OTLP push for traces, metrics, and logs

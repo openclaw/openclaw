@@ -1,7 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
-import { splitMediaOutput } from "./parse-output.js";
+import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
+import { createInlineMediaExtractor, splitMediaOutput } from "./parse-output.js";
 
 function scanFileLinks(text: string, keepFileLink?: (destination: string) => boolean) {
   const links = findMarkdownFileLinkSpans(text);
@@ -65,25 +66,26 @@ export function splitMediaFromOutput(
   const extractFileLinks = options.extractMediaDirectives !== false;
   return splitMediaOutput(
     raw,
-    options,
+    {
+      ...options,
+      extractAudioDirectives:
+        options.extractAudioDirectives === false ? false : parseInlineDirectives,
+    },
     extractMarkdownImages || extractFileLinks
-      ? {
-          scan: (text) => {
-            const spans = [
-              ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
-              ...(extractFileLinks ? scanFileLinks(text, options.keepFileLink) : []),
-            ].toSorted((left, right) => left.start - right.start);
-            let end = 0;
-            return spans.filter((span) => {
-              if (span.start < end) {
-                return false;
-              }
-              end = span.end;
-              return true;
-            });
-          },
-          allowlist: options.markdownImageAllowlist,
-        }
+      ? createInlineMediaExtractor((text) => {
+          const spans = [
+            ...(extractMarkdownImages ? findMarkdownImageSpans(text) : []),
+            ...(extractFileLinks ? scanFileLinks(text, options.keepFileLink) : []),
+          ].toSorted((left, right) => left.start - right.start);
+          let end = 0;
+          return spans.filter((span) => {
+            if (span.start < end) {
+              return false;
+            }
+            end = span.end;
+            return true;
+          });
+        }, options)
       : undefined,
   );
 }
