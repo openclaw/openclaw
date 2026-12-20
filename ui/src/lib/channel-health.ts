@@ -18,14 +18,14 @@ export function channelHealthAccounts(channel: Record<string, unknown>) {
   return accountCandidates.length > 0 ? accountCandidates : [channel];
 }
 
-export function channelCredentialsUnavailable(account: Record<string, unknown>): boolean {
+function channelCredentialsUnavailable(account: Record<string, unknown>): boolean {
   return (
     CHANNEL_AUTH_STATUS_KEYS.some((key) => account[key] === "configured_unavailable") ||
     account.apiCredentialStatus === "configured_unavailable"
   );
 }
 
-export function channelStopped(account: Record<string, unknown>): boolean {
+function channelStopped(account: Record<string, unknown>): boolean {
   return (
     account.running === false &&
     account.restartPending === false &&

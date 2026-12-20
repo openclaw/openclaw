@@ -282,6 +282,16 @@ export function SidebarIssueItem(props: {
     const action = props.item.action;
     return action.kind === "navigate" ? action : null;
   });
+  const actionLabel = createMemo(() => {
+    const action = props.item.action;
+    if (action.kind === "gatewayHealth") {
+      return action.canAsk ? t("attention.gatewayHealth.investigate") : undefined;
+    }
+    if (action.kind === "openClawIdRecovery" || action.kind === "openClawIdBrowserApproval") {
+      return action.label;
+    }
+    return undefined;
+  });
   const visibleFacts = createMemo(() => {
     const action = props.item.action;
     if (action.kind === "gatewayHealth") {
@@ -323,12 +333,7 @@ export function SidebarIssueItem(props: {
                 <For each={visibleFacts()}>{(fact) => <li>{fact}</li>}</For>
               </ul>
             ) : null}
-            <Show
-              when={
-                props.item.action.kind !== "openClawIdStandby" &&
-                (props.item.action.kind !== "gatewayHealth" || props.item.action.canAsk)
-              }
-            >
+            <Show when={actionLabel()}>
               <div class="sidebar-issues-panel__actions">
                 <Show when={props.item.inlineAction}>
                   {(action) => (
@@ -351,12 +356,7 @@ export function SidebarIssueItem(props: {
                   ]}
                   onClick={() => props.handlers.onOpen(props.item)}
                 >
-                  {props.item.action.kind === "openClawIdRecovery" ||
-                  props.item.action.kind === "openClawIdBrowserApproval"
-                    ? props.item.action.label
-                    : props.item.action.kind === "gatewayHealth"
-                      ? t("attention.gatewayHealth.investigate")
-                      : askBrandLabel()}
+                  {actionLabel()}
                 </button>
                 <Show when={props.item.action.kind === "gatewayHealth" ? props.item.action : null}>
                   {(health) => (

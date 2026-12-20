@@ -32,10 +32,13 @@ export const page = definePage({
         hash: "",
       });
     }
-    return redirect({
-      ...sessionNavigationTarget({ context, face: "chat", ...target, focusComposer: true }).options,
-      hash: "",
-    });
+    const { pathname, search = "" } = sessionNavigationTarget({
+      context,
+      face: "chat",
+      ...target,
+      focusComposer: true,
+    }).options;
+    return redirect({ pathname, search, hash: "" });
   },
   component: async () => ({ renderSolid: () => null }),
 });

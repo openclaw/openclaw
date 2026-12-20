@@ -16,9 +16,6 @@ openclaw-assistant-panel-content {
     display: flex;
     min-height: 0;
     flex: 1 1 0;
-  }
-
-  > openclaw-home-session {
     flex-direction: column;
     min-width: 0;
   }

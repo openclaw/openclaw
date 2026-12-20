@@ -76,18 +76,6 @@ export function channelSnapshotEntryIsActive(
   );
 }
 
-export function channelSnapshotHasActiveChannel(snapshot: ChannelsStatusSnapshot | null): boolean {
-  if (!snapshot) {
-    return false;
-  }
-  const channelIds = new Set([
-    ...snapshot.channelOrder,
-    ...Object.keys(snapshot.channels),
-    ...Object.keys(snapshot.channelAccounts),
-  ]);
-  return [...channelIds].some((channelId) => channelSnapshotEntryIsActive(snapshot, channelId));
-}
-
 export function resolveChannelConfigValue(
   configForm: Record<string, unknown> | null | undefined,
   channelId: string,

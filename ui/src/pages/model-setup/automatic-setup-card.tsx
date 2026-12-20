@@ -89,7 +89,7 @@ function SignInWizard(props: { setup: () => AutomaticModelSetup; actions: Automa
   );
 }
 
-export function AutomaticSetupCard(props: {
+function AutomaticSetupCard(props: {
   owner: AutomaticModelSetup;
   revision: () => number;
   onDismiss?: () => void;
