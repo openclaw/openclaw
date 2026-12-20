@@ -613,13 +613,14 @@ async function main() {
 }
 `;
 
-export function createRemoteWorkspaceManifestScript(
+export function createWorkspaceManifestProcessScript(
+  program: string,
   maxHashMemoBytes = MAX_WORKSPACE_HASH_MEMO_BYTES,
 ): string {
   return String.raw`const childProcess = require("node:child_process");
 const MAX_WORKSPACE_HASH_MEMO_BYTES = ${maxHashMemoBytes};
 const manifestFilesystem = require("node:fs");
-${WORKSPACE_MANIFEST_PROGRAM}
+${program}
 function readManifestInput() { return fs.readFileSync(0, "utf8"); }
 function assertManifestCurrent() {}
 async function readManifestGit(root, args, maxBuffer) {
@@ -633,6 +634,12 @@ function reportFailure(error) {
   process.exitCode = 1;
 }
 main().catch(reportFailure);`;
+}
+
+export function createRemoteWorkspaceManifestScript(
+  maxHashMemoBytes = MAX_WORKSPACE_HASH_MEMO_BYTES,
+): string {
+  return createWorkspaceManifestProcessScript(WORKSPACE_MANIFEST_PROGRAM, maxHashMemoBytes);
 }
 
 export const REMOTE_WORKSPACE_MANIFEST_JS = createRemoteWorkspaceManifestScript();

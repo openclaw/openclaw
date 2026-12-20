@@ -2,7 +2,10 @@
 /* oxlint-disable curly -- Preserve the shared remote program inside each invocation. */
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-export async function runWorkspaceManifestProgram(
+export async function runWorkspaceManifestProgram(...bindings) {
+  return initializeWorkspaceManifestProgram(...bindings)();
+}
+export function initializeWorkspaceManifestProgram(
   process,
   readManifestInput,
   assertManifestCurrent,
@@ -989,5 +992,5 @@ export async function runWorkspaceManifestProgram(
     }
   }
 
-  return main();
+  return main;
 }
