@@ -940,6 +940,25 @@ it("drops invisible assistant attempts without pending recovery", () => {
   ).toEqual([user]);
 });
 
+it.each([
+  ["an uncovered tail", [{ type: "text", text: "Example Noo" }]],
+  ["nothing uncovered", []],
+])("keeps the stopped row with %s so its Interrupted label survives", (_name, display) => {
+  const rows = projectChatDisplayMessages([
+    {
+      role: "assistant",
+      content: [text("Checking orders."), text("[Response interrupted]")],
+      openclawDisplayContent: display,
+      openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      idempotencyKey: "run-1:assistant",
+      stopReason: "stop",
+    },
+  ]);
+  expect(rows).toEqual([
+    expect.objectContaining({ openclawAbort: expect.objectContaining({ aborted: true }) }),
+  ]);
+});
+
 it.each([false, true])(
   "retains completed material without settling pending recovery (earlier page=%s)",
   (assistantErrorPending) => {

@@ -669,6 +669,11 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
   if (entry.display === false) {
     return true;
   }
+  if (readRecord(entry.openclawAbort)?.aborted === true) {
+    // A stopped row whose text is fully covered by imported segments keeps
+    // only its Interrupted marker; dropping it would lose that label.
+    return false;
+  }
   if (entry.display === true || readTerminalSourceReplyDeliveryMirror(entry)) {
     return false;
   }
