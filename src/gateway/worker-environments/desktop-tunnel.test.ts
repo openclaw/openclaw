@@ -508,7 +508,6 @@ describe("worker desktop tunnels", () => {
     const attached = observer(manager, false, 1, close);
     attached?.release();
     await vi.advanceTimersByTimeAsync(59_999);
-    expect(fake.starts[0]?.process.stopCount).toBe(0);
     const replacement = observer(manager, false, 1, close);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fake.starts[0]?.process.stopCount).toBe(0);
