@@ -446,7 +446,7 @@ suite.define(() => {
           ...model,
           manualSelectionAllowed: model.id === allowed,
         }));
-        await openDictation(page, {
+        const { gateway } = await openDictation(page, {
           ...recordingScenario,
           agentModel: `demo/${allowed}`,
           models,
@@ -467,6 +467,24 @@ suite.define(() => {
         await expect
           .poll(() => page.locator(".chat-send-btn--voice").getAttribute("aria-label"))
           .toBe(allowed === "voice" ? "Record audio" : "Dictation");
+        if (stale) {
+          await button(page, "Record audio", true).click();
+          const send = button(page, "Send", true);
+          await expect.poll(() => send.isEnabled()).toBe(true);
+          await send.click();
+          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+            message: "",
+            attachments: [
+              {
+                type: "native-audio",
+                mimeType: "audio/wav",
+                content: expect.stringMatching(/^UklGR/u),
+              },
+            ],
+          });
+          expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+          expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+        }
       }),
   );
   it("keeps the displayed replacement when clearing a hidden model's runtime pin", () =>

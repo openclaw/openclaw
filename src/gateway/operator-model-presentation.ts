@@ -508,7 +508,6 @@ export function prepareOperatorModelPolicyPresentation(params: {
           ? resolveSessionCatalogRuntime(sessionEntry, {
               cfg,
               provider: defaultModel.provider,
-              previousProvider: saved.provider,
             })
           : undefined;
       const sessionModels = (rows: ModelChoice[]) => {

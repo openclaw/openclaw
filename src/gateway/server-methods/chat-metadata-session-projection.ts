@@ -179,9 +179,9 @@ export async function prepareChatMetadataModelProjection(params: {
 
 export function resolveSessionCatalogRuntime(
   entry: ChatMetadataSessionEntry | undefined,
-  replacement?: { cfg: OpenClawConfig; provider: string; previousProvider: string },
+  replacement?: { cfg: OpenClawConfig; provider: string },
 ) {
-  if (replacement && replacement.provider !== replacement.previousProvider) {
+  if (replacement) {
     return resolveSessionRuntimeOverrideForProvider({
       cfg: replacement.cfg,
       provider: replacement.provider,

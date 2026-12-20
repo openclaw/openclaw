@@ -1,3 +1,4 @@
+import { hasLegacyAutoFallbackWithoutOrigin } from "../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   readSessionRuntimeOwnership,
@@ -34,8 +35,8 @@ function resolveSessionChannelModelRef(
   if (
     !cfg.channels?.modelByChannel ||
     !entry ||
-    entry.modelOverride?.trim() ||
-    entry.providerOverride?.trim() ||
+    ((entry.modelOverride?.trim() || entry.providerOverride?.trim()) &&
+      !hasLegacyAutoFallbackWithoutOrigin(entry)) ||
     isModelSelectionLocked(entry)
   ) {
     return undefined;
@@ -104,7 +105,11 @@ export function resolveSessionSelectedModelRef(
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
   });
-  if (!storedOverride) {
+  const staleAutomatic =
+    storedOverride?.source === "session" &&
+    !isModelSelectionLocked(params.source.entry) &&
+    hasLegacyAutoFallbackWithoutOrigin(params.source.entry);
+  if (!storedOverride || staleAutomatic) {
     const selected =
       resolveSessionChannelModelRef({
         cfg: params.cfg,

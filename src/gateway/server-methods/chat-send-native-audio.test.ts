@@ -6,6 +6,7 @@ import { resolveAttemptProviderInput } from "../../agents/model-input.js";
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
+import { resolveReplyStoredModelSelection } from "../../auto-reply/reply/stored-model-override.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
 import { selectAttachments } from "../../media-understanding/attachments.select.js";
@@ -13,6 +14,8 @@ import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcri
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { persistInboundImagesForTranscript } from "../chat-attachments.js";
 import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { buildGatewaySessionRow } from "../session-utils-row.js";
+import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import {
   attachmentConfig,
   attachmentParams,
@@ -653,12 +656,14 @@ it.each([
 
 it.each([
   { saved: "voice", allowed: "plain", withRole: false },
+  { saved: "plain", allowed: "voice", withRole: false, runtime: "codex" },
+  { saved: "plain", allowed: "voice", withRole: true, runtime: "codex" },
   { saved: "plain", allowed: "voice", withRole: false },
   { saved: "voice", allowed: "plain", withRole: true },
   { saved: "plain", allowed: "voice", withRole: true },
 ])(
-  "resets an agent-denied recording model $saved to $allowed (permissive operator: $withRole)",
-  async ({ saved, allowed, withRole }) => {
+  "resets an agent-denied recording model $saved to $allowed (permissive operator: $withRole, runtime: $runtime)",
+  async ({ saved, allowed, withRole, runtime }) => {
     await withOpenClawTestState({ label: "agent-only-recording" }, async (state) => {
       const cfg = enabledConfig(state, { mode: "off" });
       cfg.agents = {
@@ -680,6 +685,7 @@ it.each([
           })
         : undefined;
       const entry = {
+        agentRuntimeOverride: runtime,
         providerOverride: "fixture",
         modelOverride: saved,
         modelOverrideSource: "user" as const,
@@ -716,6 +722,94 @@ it.each([
         },
       });
       expect(result.ok).toBe(allowed === "voice");
+      expect(entry.modelOverride).toBe(saved);
+    });
+  },
+);
+
+it.each([
+  { saved: "voice", primary: "plain", origin: false, locked: false },
+  { saved: "plain", primary: "voice", origin: false, locked: false },
+  { saved: "voice", primary: "plain", origin: true, locked: false },
+  { saved: "voice", primary: "plain", origin: false, locked: true },
+])(
+  "matches reply selection for an automatic $saved pin (origin: $origin, locked: $locked)",
+  async ({ saved, primary, origin, locked }) => {
+    await withOpenClawTestState({ label: "auto-recording" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: `fixture/${primary}`,
+          models: { "fixture/voice": {}, "fixture/plain": {} },
+        },
+      };
+      const params = attachmentParams("auto-recording", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const entry = {
+        sessionId: "auto",
+        updatedAt: 1,
+        modelOverride: saved,
+        providerOverride: "fixture",
+        modelOverrideSource: "auto" as const,
+        modelSelectionLocked: locked,
+        ...(origin
+          ? {
+              modelOverrideFallbackOriginProvider: "fixture",
+              modelOverrideFallbackOriginModel: primary,
+            }
+          : {}),
+      };
+      const sessionKey = params.sessionKey;
+      const store = { [sessionKey]: entry };
+      const reply = await resolveReplyStoredModelSelection({
+        sessionEntry: entry,
+        sessionStore: store,
+        sessionKey,
+        defaultProvider: "fixture",
+        defaultModel: primary,
+        primaryProvider: "fixture",
+        primaryModel: primary,
+        sessionModelSelectionLocked: locked,
+        hasResolvedTurnModelOverride: false,
+      });
+      const expected = reply.modelOverride?.model ?? primary;
+      expect(expected).toBe(origin || locked ? saved : primary);
+      const model = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        sessionKey,
+        agentId: "main",
+        entry,
+      });
+      const row = buildGatewaySessionRow({
+        cfg,
+        agentId: "main",
+        key: sessionKey,
+        entry,
+        store,
+        storePath: "",
+        skipTranscriptUsageFallback: true,
+        lightweightListRow: true,
+      });
+      expect([row.model, model?.model]).toEqual([expected, expected]);
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: model },
+        abortCleanup: () => {},
+        context: {
+          getRuntimeConfig: () => cfg,
+          logGateway: createSubsystemLogger("test/native-audio"),
+          readPreparedModelsList: async () => ({
+            models: [
+              { id: "voice", provider: "fixture", name: "Voice", input: ["text", "audio"] },
+              { id: "plain", provider: "fixture", name: "Plain", input: ["text"] },
+            ],
+          }),
+        },
+      });
+      expect(result.ok).toBe(expected === "voice");
       expect(entry.modelOverride).toBe(saved);
     });
   },

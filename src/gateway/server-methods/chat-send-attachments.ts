@@ -134,11 +134,12 @@ export async function prepareChatSendAttachments(params: {
       }
       const { provider, model } = selection;
       const row = findModelInCatalog(models, provider, model);
-      const runtime = resolveSessionCatalogRuntime(sessionEntry, {
-        cfg,
-        provider,
-        previousProvider: resolvedSessionModel.provider,
-      });
+      const replacement =
+        provider !== resolvedSessionModel.provider || model !== resolvedSessionModel.model;
+      const runtime = resolveSessionCatalogRuntime(
+        sessionEntry,
+        replacement ? { cfg, provider } : undefined,
+      );
       const selected =
         isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
           ? row
