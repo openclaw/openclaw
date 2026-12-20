@@ -45,6 +45,7 @@ import type {
   CronRunErrorClassification,
   CronStoredJob,
 } from "../types.js";
+import { normalizeHttpWebhookUrl } from "../webhook-url.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
@@ -155,6 +156,20 @@ function hasFailureRepairOwner(
   );
 }
 
+function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accountId?: string }>(
+  route: T | undefined,
+  hasWebhookUrl: boolean,
+): T | undefined {
+  if (route?.mode !== "webhook" || normalizeOptionalString(route.to) || hasWebhookUrl) {
+    return route;
+  }
+  const routable = { ...route };
+  delete routable.mode;
+  delete routable.to;
+  delete routable.accountId;
+  return routable;
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -184,8 +199,23 @@ export function resolveFailureAlert(
     job,
     state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
   );
-  const globalConfig = resolveCronFailureAlertDefaults(defaults);
-  const jobConfig = job.failureAlert === false ? undefined : job.failureAlert;
+  const globalDefaults = resolveCronFailureAlertDefaults(defaults);
+  const jobAlert = job.failureAlert === false ? undefined : job.failureAlert;
+  const hasWebhookUrl = [
+    globalDefaults?.to,
+    jobAlert?.to,
+    job.delivery?.failureDestination?.to,
+  ].some((to) => normalizeHttpWebhookUrl(to) !== null);
+  const globalConfig = withoutUnroutableWebhook(globalDefaults, hasWebhookUrl);
+  const jobConfig = withoutUnroutableWebhook(jobAlert, hasWebhookUrl);
+  const failureDestination = withoutUnroutableWebhook(
+    job.delivery?.failureDestination,
+    hasWebhookUrl,
+  );
+  const routedJob =
+    job.delivery && failureDestination !== job.delivery.failureDestination
+      ? { ...job, delivery: { ...job.delivery, failureDestination } }
+      : job;
 
   if (job.failureAlert === false) {
     return null;
@@ -202,7 +232,7 @@ export function resolveFailureAlert(
       jobConfig.mode !== undefined),
   );
   const alternateRoute = resolveFailureDestination(
-    job,
+    routedJob,
     globalConfig,
     hasJobRoute ? jobConfig : undefined,
   );
@@ -238,14 +268,14 @@ export function resolveFailureAlert(
   const hasAnnounceRouteSelector =
     jobConfig?.channel !== undefined ||
     jobConfig?.to !== undefined ||
-    job.delivery?.failureDestination?.channel !== undefined ||
-    job.delivery?.failureDestination?.to !== undefined ||
+    failureDestination?.channel !== undefined ||
+    failureDestination?.to !== undefined ||
     globalConfig?.channel !== undefined ||
     globalConfig?.to !== undefined;
   const hasAlertRouteSelector =
     hasAnnounceRouteSelector ||
     jobConfig?.accountId !== undefined ||
-    job.delivery?.failureDestination?.accountId !== undefined ||
+    failureDestination?.accountId !== undefined ||
     globalConfig?.accountId !== undefined;
   const channel =
     mode === "announce" && !hasAnnounceRouteSelector && primaryChannel
@@ -269,7 +299,7 @@ export function resolveFailureAlert(
     match &&
     sameAccount &&
     (alternateRoute === null ||
-      !job.delivery?.failureDestination ||
+      !failureDestination ||
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =
@@ -727,6 +757,11 @@ function maybeEmitFailureAlert(
   ].some(
     (route) =>
       route &&
+      !(
+        route.mode === "webhook" &&
+        !normalizeOptionalString(route.to) &&
+        alertConfig.mode === "announce"
+      ) &&
       (route.channel !== undefined ||
         route.to !== undefined ||
         route.threadId !== undefined ||
