@@ -911,13 +911,39 @@ describe("CronService failure alerts", () => {
       failureAlert: { to: "-100123:direct-topic:1", accountId: "bot" },
       alerts: 1,
     },
-  ])("routes delivery-failure alerts for $name", ({ delivery, failureAlert, alerts }) =>
+    {
+      name: "the resolved default account",
+      delivery: { to: "-100123", accountId: undefined },
+      failureAlert: { to: "-100123:topic:1", accountId: "default" },
+      resolved: { ok: true, channel: "telegram", to: "-100123" },
+      alerts: 0,
+    },
+    {
+      name: "a different resolved account",
+      delivery: { to: "-100123", accountId: undefined },
+      failureAlert: { to: "-100123:topic:1", accountId: "default" },
+      resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "work" },
+      alerts: 1,
+    },
+  ])("routes delivery-failure alerts for $name", ({ delivery, failureAlert, alerts, resolved }) =>
     withAlerts(async ({ cron, addJob, runJob }) => {
       const job = await addJob("Topic report", {
-        delivery: { ...createTelegramDelivery(), ...delivery, accountId: "bot" },
+        delivery: { ...createTelegramDelivery(), accountId: "bot", ...delivery },
         failureAlert: { channel: "telegram", ...failureAlert },
       });
-      await runJob(job, alerts, { status: "ok", delivered: false, deliveryError: "topic closed" });
+      await runJob(job, alerts, {
+        status: "ok",
+        delivered: false,
+        deliveryError: "topic closed",
+        ...(resolved
+          ? {
+              delivery: {
+                intended: { channel: "telegram", to: delivery.to },
+                resolved,
+              },
+            }
+          : {}),
+      });
       const state = cron.getJob(job.id)?.state;
       expect(state?.lastDeliveryStatus).toBe("not-delivered");
       expect(state?.lastFailureAlertAtMs).toEqual(alerts === 0 ? undefined : expect.any(Number));

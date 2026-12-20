@@ -24,6 +24,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
+import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
@@ -209,6 +210,7 @@ export function resolveFailureAlert(
       >
     > &
     Partial<Pick<CronStoredJob, "createdActor">>,
+  resolvedPrimary?: CronDeliveryTrace["resolved"],
 ): ResolvedFailureAlert | null {
   const prepared = state.preparedFailureAlert;
   if (prepared) {
@@ -262,8 +264,24 @@ export function resolveFailureAlert(
   const primaryRoute = hasCanonicalCronDeliveryMode(job.delivery)
     ? resolveCronDeliveryPlan(job, defaults)
     : undefined;
-  const primaryAnnounceRoute =
+  const configuredPrimaryRoute =
     primaryRoute?.mode === "announce" && primaryRoute.requested ? primaryRoute : undefined;
+  const resolvedChannel = normalizeOptionalString(resolvedPrimary?.channel);
+  const resolvedTo = normalizeOptionalString(resolvedPrimary?.to);
+  const hasResolvedPrimary =
+    configuredPrimaryRoute !== undefined &&
+    resolvedPrimary?.ok === true &&
+    resolvedChannel !== undefined &&
+    resolvedTo !== undefined;
+  const primaryAnnounceRoute = hasResolvedPrimary
+    ? {
+        ...configuredPrimaryRoute,
+        channel: resolvedChannel,
+        to: resolvedTo,
+        accountId: normalizeOptionalString(resolvedPrimary.accountId),
+        threadId: normalizeOptionalThreadValue(resolvedPrimary.threadId),
+      }
+    : configuredPrimaryRoute;
   const explicitlyConfigured = jobConfig !== undefined || globalConfig !== undefined;
   if (
     !alternateRoute &&
@@ -317,7 +335,9 @@ export function resolveFailureAlert(
   const accountId =
     normalizeOptionalString(route?.accountId) ??
     (match ? primaryAnnounceRoute?.accountId : undefined);
-  const sameAccount = accountId === primaryAnnounceRoute?.accountId;
+  const sameAccount = hasResolvedPrimary
+    ? (accountId ?? DEFAULT_ACCOUNT_ID) === (primaryAnnounceRoute?.accountId ?? DEFAULT_ACCOUNT_ID)
+    : accountId === primaryAnnounceRoute?.accountId;
   const primaryThreadFallbackMatches =
     match &&
     sameAccount &&
