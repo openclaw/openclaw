@@ -1,6 +1,7 @@
 import { findCodeRegions } from "./code-ranges.js";
 import type { findCodeOwnership } from "./code-regions.js";
-const MODEL_SPECIAL_TOKEN_RE = /<[|｜][^|｜\s]*[|｜]>/g;
+const MODEL_SPECIAL_TOKEN_RE =
+  /<[|｜][^|｜\s]*[|｜]>|<\|(?:thought|channel|turn)>|<(?:thought|channel|turn)\|>/gi;
 
 function findLastBlankLine(text: string): number {
   let lastBlank = -1;
