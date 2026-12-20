@@ -482,7 +482,10 @@ describe("registered Discord metadata reads", () => {
                 accessToken: "synthetic-provider-fixture",
               },
             },
-            bindings: catalogChannels.map(({ id }) => ({ agentId: "main", match: { channel: id } })),
+            bindings: catalogChannels.map(({ id }) => ({
+              agentId: "main",
+              match: { channel: id },
+            })),
           },
           agentId: "main",
           currentChannelProvider,
