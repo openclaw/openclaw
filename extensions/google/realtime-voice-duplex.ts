@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { InteractionWebSocketConnection, ServerEvent } from "@google/genai";
+import type { InteractionWebSocketConnection } from "@google/genai";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
   RealtimeVoiceBridge,
@@ -13,6 +13,11 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
+import {
+  GoogleDuplexError as DuplexError,
+  parseGoogleDuplexEvent,
+  type GoogleDuplexEvent,
+} from "./realtime-voice-duplex-events.js";
 import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
@@ -33,8 +38,6 @@ type DuplexConfig = RealtimeVoiceBridgeCreateRequest & {
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
   automaticActivityDetectionDisabled?: boolean;
 };
-
-class DuplexError extends Error {}
 
 function safeDuplexError(cause: unknown): Error {
   if (cause instanceof DuplexError) {
@@ -67,6 +70,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   private chunk?: Buffer;
   private session?: InteractionWebSocketConnection;
   private running?: Promise<void>;
+  private closeTask?: Promise<void>;
   private deadline?: NodeJS.Timeout;
   private clock?: NodeJS.Timeout;
   private connected = false;
@@ -105,6 +109,11 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     let id: string | undefined;
     const req = this.req;
     try {
+      const generationConfig = {
+        audio_config: { input_stream: "audio/pcm;rate=16000" },
+        speech_config: [{ voice: req.voice ?? "Fola", language: req.language }],
+        thinking_level: req.thinkingLevel === "minimal" ? undefined : req.thinkingLevel,
+      };
       const interaction = await this.interactions.create(
         {
           model: GOOGLE_LIVE_DUPLEX_MODEL,
@@ -112,11 +121,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
           api_version: API_VERSION,
           system_instruction: buildGoogleRealtimeSystemInstruction(req.instructions, req.language),
           tools: req.tools,
-          generation_config: {
-            audio_config: { input_stream: "audio/pcm;rate=16000" },
-            speech_config: [{ voice: req.voice ?? "Fola", language: req.language }],
-            thinking_level: req.thinkingLevel === "minimal" ? undefined : req.thinkingLevel,
-          },
+          generation_config: generationConfig,
         },
         { timeout_ms: CONNECT_MS },
       );
@@ -136,8 +141,12 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
         }
         this.setDeadline(CONNECT_MS, "Gemini Live Duplex did not acknowledge the connection");
         let reconnect = false;
-        for await (const event of socket.receive()) {
-          req.onEvent?.({ direction: "server", type: event.event_type });
+        for await (const frame of socket.receive()) {
+          req.onEvent?.({ direction: "server", type: frame.event_type });
+          const event = parseGoogleDuplexEvent(frame);
+          if (!event) {
+            continue;
+          }
           switch (event.event_type) {
             case "interaction.connected":
               if (!this.closing && !this.connected) {
@@ -162,8 +171,17 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               this.output.flush();
               return;
             case "interaction.requires_reconnection":
+              if (this.closing) {
+                throw new DuplexError(
+                  "Gemini Live Duplex disconnected before acknowledging completion",
+                );
+              }
               reconnect = true;
               this.stopClock();
+              this.setDeadline(
+                CONNECT_MS,
+                "Gemini Live Duplex did not finish draining its transport",
+              );
               this.reattaching ??= createDeferred<InteractionWebSocketConnection | undefined>();
               break;
             case "interaction.cancelled":
@@ -243,7 +261,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
   }
 
   sendAudio(audio: Buffer): void {
-    if (this.closing || !audio.length) {
+    if (this.closeTask || this.closing || !audio.length) {
       return;
     }
     const pcm = this.input.convert(audio);
@@ -270,7 +288,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
       .catch((cause: unknown) => this.fail(safeDuplexError(cause)));
   }
 
-  private receive(event: ServerEvent): void {
+  private receive(event: GoogleDuplexEvent): void {
     switch (event.event_type) {
       case "output.audio.append": {
         const data = event.data && canonicalizeGoogleProviderBase64(event.data);
@@ -282,7 +300,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
         break;
       }
       case "output.transcript.start":
-        if (!event.transcript_id || this.transcripts.size >= 16) {
+        if (this.transcripts.size >= 16) {
           throw new DuplexError("Gemini Live Duplex returned an invalid transcript stream");
         }
         this.transcripts.set(event.transcript_id, {
@@ -301,7 +319,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
         if (event.event_type === "output.transcript.stop") {
           this.transcripts.delete(id);
           if (track.committed) {
-            this.req.onTranscript?.(track.role, track.committed, true);
+            this.req.onTranscript?.(track.role, track.committed, true, { textMode: "snapshot" });
           }
         } else if (event.text !== undefined) {
           const bytes = Buffer.byteLength(event.text);
@@ -320,7 +338,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
         break;
       }
       case "function_call":
-        if (!event.call_id || !event.name || this.calls.size >= 1024) {
+        if (this.calls.size >= 1024) {
           throw new DuplexError("Gemini Live Duplex returned an invalid tool call");
         }
         if (!this.calls.has(event.call_id)) {
@@ -367,7 +385,14 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     }
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return (this.closeTask ??= this.finishInteraction());
+  }
+
+  private async finishInteraction(): Promise<void> {
+    if (this.reattaching) {
+      await this.reattaching.promise;
+    }
     if (!this.closing) {
       this.closing = true;
       if (!this.running) {

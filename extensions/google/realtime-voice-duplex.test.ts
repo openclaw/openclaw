@@ -127,8 +127,8 @@ describe("Google Live Duplex relay", () => {
       arguments: { x: 1 },
     });
     await vi.waitFor(() => expect(onToolCall).toHaveBeenCalledOnce());
-    expect(onTranscript).toHaveBeenCalledWith("user", "yes", true);
-    expect(onTranscript).toHaveBeenCalledWith("assistant", "hi", true);
+    expect(onTranscript).toHaveBeenCalledWith("user", "yes", true, { textMode: "snapshot" });
+    expect(onTranscript).toHaveBeenCalledWith("assistant", "hi", true, { textMode: "snapshot" });
     expect(onAudio).toHaveBeenCalledWith(pcm);
     await expect(bridge.submitToolResult("call", {}, { willContinue: true })).rejects.toThrow(
       "final result",
@@ -231,6 +231,39 @@ describe("Google Live Duplex relay", () => {
     expect(seen).toEqual(["final bye", "completed"]);
   });
 
+  it("drains accepted caller audio on the replacement leg after a close request", async () => {
+    const { bridge, socket } = setup();
+    const next = makeSocket();
+    interactions.connect.mockResolvedValueOnce(socket).mockResolvedValueOnce(next);
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    socket.events.end({ event_type: "interaction.requires_reconnection" });
+    await vi.waitFor(() => expect(interactions.connect).toHaveBeenCalledTimes(2));
+    bridge.sendAudio(Buffer.alloc(960, 1));
+    const closed = bridge.close();
+    void Promise.resolve(closed).catch(() => {});
+    next.events.write({ event_type: "interaction.connected" });
+    await vi.waitFor(() => expect(next.complete).toHaveBeenCalledOnce());
+    expect(Buffer.from(next.send.mock.calls[0]?.[0].data ?? "", "base64")).toHaveLength(640);
+    next.events.end({ event_type: "interaction.completed" });
+    await closed;
+  });
+
+  it("fails a closing interaction when the server drains without acknowledging completion", async () => {
+    const { bridge, socket } = setup();
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    const closed = bridge.close();
+    void Promise.resolve(closed).catch(() => {});
+    socket.events.write({ event_type: "interaction.requires_reconnection" });
+    try {
+      await vi.waitFor(() => expect(interactions.cancel).toHaveBeenCalledOnce());
+      await expect(closed).rejects.toThrow("completion");
+    } finally {
+      socket.events.end();
+    }
+  });
+
   it("reports a missing completion and cancels the outstanding interaction", async () => {
     const { bridge, socket, onClose, onError } = setup();
     socket.events.write({ event_type: "interaction.connected" });
@@ -245,6 +278,20 @@ describe("Google Live Duplex relay", () => {
       { api_version: "v1beta" },
       expect.anything(),
     );
+  });
+
+  it("ignores new event types and rejects malformed fields on consumed events", async () => {
+    const { bridge, socket, onAudio, onError } = setup();
+    socket.events.write({ event_type: "interaction.connected" });
+    await bridge.connect();
+    socket.events.write({ event_type: "output.audio.start", opaque: true });
+    socket.events.write({ event_type: "output.audio.append", data: 42 });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(onError.mock.calls[0]?.[0].message).toContain(
+      "Invalid Gemini Live Duplex output.audio.append event",
+    );
+    expect(onAudio).not.toHaveBeenCalled();
+    await expect(bridge.close()).rejects.toThrow("output.audio.append");
   });
 
   it("does not expose unsupported text operations or mint a Bidi token", async () => {

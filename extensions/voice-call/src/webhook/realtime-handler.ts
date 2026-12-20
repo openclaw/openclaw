@@ -1033,7 +1033,7 @@ export class RealtimeCallHandler {
           }
         : {}),
       audioSink: audioController.audioSink,
-      onTranscript: (role, text, isFinal) => {
+      onTranscript: (role, text, isFinal, metadata) => {
         const owner = nativeConsultOwner;
         if (
           outboundGreeting.isBlocked() ||
@@ -1086,11 +1086,16 @@ export class RealtimeCallHandler {
           });
         }
         if (!isFinal) {
-          if (role === "user" && text.trim()) {
+          if (role === "user" && (text.trim() || metadata?.textMode === "snapshot")) {
             const state = userTranscriptOwner;
             const partial = (state.partial ??= { text: "" });
-            partial.text = limitPartialUserTranscript(appendTranscriptText(partial.text, text));
-            partial.raw = limitPartialUserTranscript(`${partial.raw ?? ""}${text}`);
+            const snapshot = metadata?.textMode === "snapshot";
+            partial.text = limitPartialUserTranscript(
+              snapshot ? text : appendTranscriptText(partial.text, text),
+            );
+            partial.raw = limitPartialUserTranscript(
+              snapshot ? text : `${partial.raw ?? ""}${text}`,
+            );
             partial.updatedAt = Date.now();
           }
           return;
@@ -1100,11 +1105,14 @@ export class RealtimeCallHandler {
         let consultTranscript: TranscriptSnapshot | undefined;
         if (role === "user") {
           const state = userTranscriptOwner;
-          transcript = resolveFinalTranscriptText({
-            partial: state.partial?.text,
-            rawPartial: state.partial?.raw,
-            final: text,
-          });
+          transcript =
+            metadata?.textMode === "snapshot"
+              ? text
+              : resolveFinalTranscriptText({
+                  partial: state.partial?.text,
+                  rawPartial: state.partial?.raw,
+                  final: text,
+                });
           const buffer = state.partial ?? { text: transcript };
           buffer.text = transcript;
           state.partial = undefined;
