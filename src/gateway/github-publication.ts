@@ -3,6 +3,7 @@ import type {
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { worktreePathExists } from "../agents/worktrees/git.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -267,7 +268,9 @@ export function createGitHubPublicationCoordinator(params: {
             assertAction: assertCurrent,
             prepareSource: () => Promise.reject(new Error("Publication execution has no source.")),
           });
-          const lease = await acquireWorktreeRunLease(row.worktree_id);
+          const lease = await acquireWorktreeRunLease(row.worktree_id, {
+            allowMissingCheckout: true,
+          });
           let releaseRequester: (() => void) | undefined;
           try {
             using owner = await readGitHubPublicationWorktreeOwner({
@@ -279,6 +282,11 @@ export function createGitHubPublicationCoordinator(params: {
             if (owner.worktree.id !== row.worktree_id) {
               throw new GitHubPublicationWorkspaceChangedError(
                 "The session worktree changed after the request",
+              );
+            }
+            if (!(await worktreePathExists(owner.worktree.path))) {
+              throw new GitHubPublicationRecoveryPendingError(
+                "GitHub publication checkout is unavailable; retry recovery after restoring it.",
               );
             }
             let requester: GitHubPublicationRequesterV2 | undefined = admittedRequester;
