@@ -45,6 +45,12 @@ vi.mock("./openclaw-plugin-tools.js", () => ({
   resolveOpenClawPluginToolsForOptions: () => [],
 }));
 
+const switches = vi.hoisted(() => ({ portals: true }));
+vi.mock(import("../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+
 type CreateOpenClawToolsOptions = NonNullable<Parameters<typeof createOpenClawTools>[0]>;
 beforeEach(() => setRuntimeConfigSnapshot({}));
 afterEach(() => clearRuntimeConfigSnapshot());
@@ -973,6 +979,17 @@ describe("gateway client capability tool filtering", () => {
       expect(callers).toEqual([sessionKey]);
     } else {
       expect(call).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([true, false])("registers the portal tool with portals=%s", (portals) => {
+    switches.portals = portals;
+    try {
+      const names = createFastToolNames({ agentSessionKey: "agent:main:main" });
+      expect(names.includes("portal")).toBe(portals);
+      expect(names).toEqual(expect.arrayContaining(["nodes", "mobile_ui", "terminal"]));
+    } finally {
+      switches.portals = true;
     }
   });
 

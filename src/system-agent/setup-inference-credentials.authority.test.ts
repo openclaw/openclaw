@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import * as oauthLocks from "../agents/auth-profiles/oauth-profile-lock.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import * as runtimePluginInstall from "../commands/runtime-plugin-install.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -32,7 +33,7 @@ it.each([false, true])("fences credential writes after OAuth lock (revoked=%s)",
     const config: OpenClawConfig = { agents: { entries: { main: {} } } };
     const existing = { type: "api_key" as const, provider: "fixture", key: "existing-fixture-key" };
     await state.writeAuthProfiles({ version: 1, profiles: { "fixture:existing": existing } });
-    const lockEntered = createDeferred();
+    const lockEntered = createTestCheckpoint();
     const releaseLock = createDeferred();
     const withLocks = oauthLocks.withOAuthProfileLocks;
     vi.spyOn(oauthLocks, "withOAuthProfileLocks").mockImplementation(
@@ -65,11 +66,7 @@ it.each([false, true])("fences credential writes after OAuth lock (revoked=%s)",
     });
     const settled = saving.catch(() => undefined);
     try {
-      await awaitGateBeforeSettlement(
-        lockEntered.promise,
-        settled,
-        "credential did not reach OAuth lock",
-      );
+      await lockEntered.waitBefore(settled, "credential did not reach OAuth lock");
       expect(beforePersistentEffect).toHaveBeenCalledOnce();
       revoked = revoke;
       releaseLock.resolve();

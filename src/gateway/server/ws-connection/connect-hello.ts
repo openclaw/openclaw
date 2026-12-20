@@ -18,6 +18,7 @@ import {
 } from "../../../infra/device-pairing-node.js";
 import { recordPairedDeviceAccess } from "../../../infra/device-pairing.js";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
+import { gatewaySubsystems } from "../../../infra/gateway-subsystems.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../../../infra/node-commands.js";
 import { commitPresence } from "../../../infra/system-presence.js";
 import { getGatewaySuspendAdmissionPhase } from "../../../process/gateway-work-admission.js";
@@ -274,11 +275,14 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.NODE_WORKER_LAUNCH_TOOL_NAMES,
         GATEWAY_SERVER_CAPS.NODE_WORKER_NATIVE_INFERENCE,
         WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM,
+        ...(gatewaySubsystems.portals ? [GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM] : []),
         GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
         GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
         GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
         GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC,
+        ...(activityClient?.presenceDeferred !== undefined
+          ? [GATEWAY_SERVER_CAPS.PRESENCE_ON_DEMAND]
+          : []),
         GATEWAY_SERVER_CAPS.PROFILE_BINDING,
         GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,

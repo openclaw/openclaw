@@ -1,3 +1,4 @@
+import type { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import type { CoreGatewayMethodSpec } from "./core-descriptor-types.js";
 import { CORE_GATEWAY_METHOD_SPECS } from "./core-descriptors.js";
@@ -75,9 +76,16 @@ export function isCoreGatewayMethodClassified(method: string): boolean {
   return CORE_GATEWAY_METHOD_SPEC_BY_NAME.has(method);
 }
 
-export function isGatewayMethodAvailable(name: string, services: GatewayMethodServices): boolean {
+export function isGatewayMethodAvailable(
+  name: string,
+  subsystems: typeof gatewaySubsystems,
+  services?: GatewayMethodServices,
+): boolean {
+  if (!subsystems.portals && name.startsWith("portal.")) {
+    return false;
+  }
   const spec = CORE_GATEWAY_METHOD_SPEC_BY_NAME.get(name);
-  if (!spec) {
+  if (!spec || !services) {
     return true;
   }
   if (spec.family === "sessions-dispatch") {
