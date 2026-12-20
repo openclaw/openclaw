@@ -28,6 +28,21 @@ suite.define(() => {
     });
   });
 
+  it("returns to the original Appearance target from the phone Back button", async () => {
+    await suite.withPage({ ...phone, reducedMotion: "reduce" }, async ({ page }) => {
+      await installMockGateway(page);
+      const url =
+        suite.server.baseUrl + "settings/appearance?section=__appearance__#appearance.lobsterdex";
+      await page.goto(url);
+      const link = page.getByRole("link", { name: /^Lobsterdex/ });
+      await link.tap();
+      await page.getByRole("button", { name: "Back", exact: true }).tap();
+      await expect(page).toHaveURL(url);
+      await expect(link).toBeFocused();
+      await expect(link).toBeInViewport({ ratio: 1 });
+    });
+  });
+
   it("starts a new Settings page at its heading without losing the previous visit", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page);

@@ -97,22 +97,21 @@ export function SettingsTargetArrival(props: {
         previousPage &&
         page &&
         previousPage !== page &&
-        PANE_PAGES.has(page) &&
-        !next.hash &&
-        !next.search
+        PANE_PAGES.has(page)
       ) {
         if (
           previousPage === "lobsterdex" &&
           page === "appearance" &&
-          visit.index === previousVisit.index - 1
+          visit.index === previousVisit.index - 1 &&
+          !next.hash
         ) {
           targetId = "appearance.lobsterdex";
-        } else {
+        } else if (!next.hash && !next.search) {
           pending.restore(pane, positions.get(visit) ?? 0);
         }
       }
       if (targetId) {
-        pending.request(targetId, !next.hash);
+        pending.request(targetId, targetId === "appearance.lobsterdex");
         pending.commit();
         observer.observe(root, { childList: true, subtree: true, attributeFilter: ["id"] });
         timer = setTimeout(() => {

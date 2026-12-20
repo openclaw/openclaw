@@ -3,6 +3,7 @@ import {
   isSessionRouteId,
   pluginSlugCandidate,
   pluginTabSlugFromPath,
+  routeIdFromPath,
   sameRouteLocation,
 } from "../app-route-paths.ts";
 import { isRouteId, type RouteId } from "../app-routes.ts";
@@ -373,7 +374,7 @@ export class ShellNavigationOwner {
         if (
           previous?.sameDocument &&
           previous.url &&
-          sameRouteLocation(new URL(previous.url), parentLocation)
+          routeIdFromPath(new URL(previous.url).pathname, basePath) === parentRoute
         ) {
           window.history.back();
           return;

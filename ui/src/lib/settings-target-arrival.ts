@@ -178,7 +178,10 @@ function arriveAtSettingsTarget(
       }
       target.tabIndex = -1;
     }
-    target.focus({ preventScroll: !returning });
+    if (returning) {
+      target.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+    target.focus({ preventScroll: true });
   };
   let settledFrames = 0;
   let frames = 0;
