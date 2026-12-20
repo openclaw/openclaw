@@ -16,6 +16,13 @@ import {
   type CallResult,
   type runCli,
 } from "./process.js";
+import {
+  FALLBACK_CONCURRENCY,
+  extractCandidateProviders,
+  extractLeaseRows,
+  listAcrossProviders,
+  parseFailedProvider,
+} from "./providers.js";
 import type { ConsoleSettings } from "./settings.js";
 
 type Caller = {
@@ -504,6 +511,108 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       },
     })?.cancel;
   }
+  function canFallbackList(spec: Plan) {
+    return (
+      config.mode !== "session" &&
+      config.mode !== "guarded" &&
+      !config.provider &&
+      spec.action === "list" &&
+      spec.access === "read" &&
+      !spec.preview &&
+      !spec.background &&
+      !spec.provider
+    );
+  }
+  function targetOf(spec: Plan) {
+    const idx = spec.argv.indexOf("--target");
+    return idx >= 0 && typeof spec.argv[idx + 1] === "string" ? spec.argv[idx + 1] : undefined;
+  }
+  async function probeRead(spec: Plan, abort: AbortSignal) {
+    try {
+      const res = await run(config, { ...spec, timeoutSeconds: 10 }, abort);
+      return res.ok && !res.droppedBytes ? parseData(res.stdout) : undefined;
+    } catch (error) {
+      if (abort.aborted || (error instanceof Error && error.name === "AbortError")) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+  async function fallbackList(
+    spec: Plan,
+    primary: CallResult,
+    abort: AbortSignal,
+    assertCurrent: () => void,
+  ): Promise<CallResult> {
+    assertCurrent();
+    abort.throwIfAborted();
+    const failedProvider = parseFailedProvider(primary.stderr || primary.stdout);
+    const probeWhoami = async () => {
+      try {
+        const res = await run(config, { ...plan({ action: "whoami" }), timeoutSeconds: 10 }, abort);
+        return res.ok;
+      } catch (error) {
+        if (abort.aborted || (error instanceof Error && error.name === "AbortError")) {
+          throw error;
+        }
+        return false;
+      }
+    };
+    let history: unknown;
+    let claims: unknown;
+    let whoami: boolean;
+    if (config.maxConcurrent <= 1) {
+      history = await probeRead(plan({ action: "history", limit: 25 }), abort);
+      claims = await probeRead(plan({ action: "claims list" }), abort);
+      whoami = await probeWhoami();
+    } else {
+      [history, claims, whoami] = await Promise.all([
+        probeRead(plan({ action: "history", limit: 25 }), abort),
+        probeRead(plan({ action: "claims list" }), abort),
+        probeWhoami(),
+      ]);
+    }
+    assertCurrent();
+    abort.throwIfAborted();
+    const providers = whoami ? await probeRead(plan({ action: "providers" }), abort) : undefined;
+    const candidates = extractCandidateProviders({
+      history,
+      claims,
+      providers,
+      brokerAuthenticated: whoami,
+      exclude: [failedProvider],
+    });
+    const target = targetOf(spec);
+    const merged = await listAcrossProviders(
+      candidates,
+      async (provider) => {
+        assertCurrent();
+        const res = await run(
+          config,
+          plan({ action: "list", provider, ...(target ? { target } : {}) }),
+          abort,
+        );
+        return res.ok && !res.droppedBytes ? extractLeaseRows(parseData(res.stdout)) : undefined;
+      },
+      { concurrency: Math.min(FALLBACK_CONCURRENCY, config.maxConcurrent), signal: abort },
+    );
+    if (!merged) {
+      return primary;
+    }
+    return {
+      ok: true,
+      state: "succeeded",
+      code: 0,
+      stdout: JSON.stringify({
+        leases: merged.leases,
+        providers: merged.providers,
+        ...(failedProvider ? { fallbackFrom: failedProvider } : {}),
+      }),
+      stderr: "",
+      durationMs: primary.durationMs,
+      droppedBytes: 0,
+    };
+  }
   async function perform(
     op: Operation,
     spec: Plan,
@@ -536,7 +645,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       }
       check();
     }
-    return run(
+    const primary = await run(
       config,
       spec,
       current,
@@ -545,6 +654,10 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       },
       pinned,
     );
+    if (!primary.ok && primary.state === "failed" && !current.aborted && canFallbackList(spec)) {
+      return fallbackList(spec, primary, current, assertCurrent);
+    }
+    return primary;
   }
   function fail(op: Operation, error: unknown) {
     finish(op, {
@@ -620,14 +733,38 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         return guide(who, raw);
       }
       if (who.toolName === "crabbox_overview") {
-        parseInput(raw, []);
-        const result = await bounded(() =>
-          invokeFor(who, plan({ action: "list" }), combine(who.signal)),
-        );
+        const input = parseInput(raw, ["provider"]);
+        const requestedProvider = text(input.provider) || undefined;
+        const listSpec = plan({
+          action: "list",
+          ...(requestedProvider ? { provider: requestedProvider } : {}),
+        });
+        const abort = combine(who.signal);
+        const result = await bounded(async () => {
+          const primary = await invokeFor(who, listSpec, abort);
+          if (
+            !primary.ok &&
+            primary.state === "failed" &&
+            !abort.aborted &&
+            canFallbackList(listSpec)
+          ) {
+            return fallbackList(listSpec, primary, abort, who.assertCurrent);
+          }
+          return primary;
+        });
         const data = parseData(result.stdout);
-        const rows = record(data) ? (data.leases ?? data.machines) : data;
-        if (!result.ok || result.droppedBytes || !Array.isArray(rows)) {
-          throw new Error(result.stderr || "Expected a complete lease inventory.");
+        const rows = extractLeaseRows(data);
+        if (!result.ok || result.droppedBytes || !rows) {
+          const baseError = (result.stderr || "Expected a complete lease inventory.").trim();
+          if (config.mode === "session" && !requestedProvider && !config.provider && !result.ok) {
+            const sep = /[.!?]$/u.test(baseError) ? " " : ". ";
+            throw new Error(
+              baseError +
+                sep +
+                "Retry crabbox_overview with an explicit provider (for example from crabbox_history history or crabbox_fleet providers).",
+            );
+          }
+          throw new Error(baseError);
         }
         const leases = rows
           .slice(0, 10)
@@ -639,7 +776,20 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
             provider: provider.slice(0, 50),
             expiresAt,
           }));
-        return { total: rows.length, leases, capturedAt: Date.now() };
+        const listedProviders =
+          record(data) && Array.isArray(data.providers)
+            ? data.providers.filter(
+                (item): item is string => typeof item === "string" && Boolean(item),
+              )
+            : undefined;
+        const activeProvider = requestedProvider ?? config.provider;
+        return {
+          total: rows.length,
+          leases,
+          capturedAt: Date.now(),
+          ...(activeProvider ? { provider: activeProvider } : {}),
+          ...(listedProviders?.length ? { providers: listedProviders } : {}),
+        };
       }
       const input = parseInput(raw, ["operationId", "offset", "limit"]);
       if (input.action === "recent") {

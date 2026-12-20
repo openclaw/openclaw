@@ -43,6 +43,8 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
+const ACTIVITY_SEARCH_DEBOUNCE_MS = 200;
+
 type SessionActivityViewProps = {
   filters: SessionActivityFilters;
   searchInputValue: string;
@@ -257,8 +259,26 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       return online ? Object.assign({}, person, online, { count: person.count }) : person;
     }),
   );
+  let pendingSearch: { query: string; scope: string } | undefined;
+  const searchTimer = createTimeout(() => {
+    if (pendingSearch?.scope === scope()) {
+      changeFilters({});
+    }
+    pendingSearch = undefined;
+  }, ACTIVITY_SEARCH_DEBOUNCE_MS);
   function changeFilters(changes: Partial<SessionActivityFilters>) {
-    props.onFiltersChange({ ...props.filters, query: props.searchInputValue, ...changes });
+    const query = pendingSearch?.scope === scope() ? pendingSearch.query : props.searchInputValue;
+    pendingSearch = undefined;
+    searchTimer.cancel();
+    props.onFiltersChange({ ...props.filters, query, ...changes });
+  }
+  function changeSearch(query: string) {
+    if (!query) {
+      changeFilters({ query });
+      return;
+    }
+    pendingSearch = { query, scope: scope() };
+    searchTimer.schedule();
   }
   function selectTime(time: SessionActivityFilters["time"]) {
     changeFilters({ time });
@@ -293,7 +313,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       class="activity-feed__search"
       label={label()}
       value={props.searchInputValue}
-      onInput={(query) => changeFilters({ query })}
+      onInput={changeSearch}
     />
   );
   const feedbackRegion = () => (

@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createTerminalLaunchPolicy } from "../terminal/launch.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
@@ -554,13 +555,11 @@ describe("terminal gateway policy", () => {
       expect.any(Object),
       expect.objectContaining({ nodeId: "node-1", approvedCommands: [command] }),
     );
-    expect(policyMocks.applyPluginNodeInvokePolicy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nodeSession: node,
-        command,
-        params: { threadId: "thread", cols: 100, rows: 30 },
-      }),
-    );
+    expectPartialCall(policyMocks.applyPluginNodeInvokePolicy, {
+      nodeSession: node,
+      command,
+      params: { threadId: "thread", cols: 100, rows: 30 },
+    });
     expect(sessions.open).toHaveBeenCalledOnce();
     const openRequest = (
       sessions.open.mock.calls.at(0) as unknown as
@@ -568,13 +567,11 @@ describe("terminal gateway policy", () => {
         | undefined
     )?.at(0);
     await openRequest?.createBackend?.();
-    expect(invoke).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nodeId: "node-1",
-        expectedConnId: "conn-node",
-        expectedPairingGeneration: "generation-node",
-      }),
-    );
+    expectPartialCall(invoke, {
+      nodeId: "node-1",
+      expectedConnId: "conn-node",
+      expectedPairingGeneration: "generation-node",
+    });
   });
 
   it.each(["commands removed", "connection replaced", "pairing promoted"])(

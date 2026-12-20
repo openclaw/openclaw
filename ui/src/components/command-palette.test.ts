@@ -143,7 +143,8 @@ describe("CommandPalette search", () => {
 
     await searchPalette(palette, "CAFÉ");
     await vi.waitFor(() => expect(findPaletteOption(palette, "Cafe\u0301 model")).toBeDefined());
-    expect(palette.textContent).toContain("Searching commands");
+    expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+    expect(palette.textContent).not.toContain("Searching commands");
     findPaletteOption(palette, "Cafe\u0301 model")?.click();
     expect(palette.onNavigate).toHaveBeenCalledWith("model-providers");
 
