@@ -27,6 +27,7 @@ import {
   prepareSqliteReadOnlyLocation,
   prepareSqliteReadOnlyLocationSync,
 } from "./sqlite-snapshot-source.js";
+import { configureSqliteSnapshotPragmas } from "./sqlite-wal.js";
 
 export async function backupDoctorSqliteRepair(
   pathname: string,
@@ -39,6 +40,7 @@ export async function backupDoctorSqliteRepair(
     | "media-persistence"
     | "cold-navigation"
     | "transcript-directives",
+  options?: { prepareSnapshot?: (database: DatabaseSync) => Promise<void> },
 ): Promise<string> {
   const signal = resolveSqliteInspectionSignal();
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
@@ -52,6 +54,15 @@ export async function backupDoctorSqliteRepair(
       stagingRoot: path.dirname(sourceLocation),
       signal,
     });
+    if (options?.prepareSnapshot) {
+      const snapshot = openNodeSqliteDatabase(location);
+      try {
+        await options.prepareSnapshot(snapshot);
+        configureSqliteSnapshotPragmas(snapshot);
+      } finally {
+        snapshot.close();
+      }
+    }
     const directory = await createPrivateSqliteTempDirectory(
       path.dirname(pathname),
       `openclaw-${repair}-recovery-`,

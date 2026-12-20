@@ -24,7 +24,7 @@ export async function planDoctorStartupMigrations(params: {
 }): Promise<readonly DoctorStartupMigration[]> {
   const { cfg, env } = params;
   if (resolveStateDir(env) !== resolveStateDir(process.env)) {
-    return ["cron-payloads"].map((id): DoctorStartupMigration => ({
+    return ["cron-payloads", "session-legacy-worker-prompts"].map((id): DoctorStartupMigration => ({
       id,
       pending: "undecidable",
       databasePaths: [],
@@ -47,8 +47,8 @@ export async function planDoctorStartupMigrations(params: {
         (await hasLegacyCronStoreRepairWork({ cfg, state, recoverQuarantinedScheduleJobs: true }))
       ? "work"
       : "none";
-  const failedMemory = (error: unknown): DoctorStartupMigration => ({
-    id: "retired-memory-state",
+  const failedMigration = (id: string, error: unknown): DoctorStartupMigration => ({
+    id,
     pending: "work",
     databasePaths: [],
     apply: async () => {
@@ -60,7 +60,14 @@ export async function planDoctorStartupMigrations(params: {
     const { planRetiredMemoryStartup } = await import("./doctor-retired-memory.js");
     memory = await planRetiredMemoryStartup(cfg, env);
   } catch (error) {
-    memory = failedMemory(error);
+    memory = failedMigration("retired-memory-state", error);
+  }
+  let workerPrompts: DoctorStartupMigration;
+  try {
+    const { planLegacyWorkerPrompts } = await import("./doctor-session-legacy-worker-prompts.js");
+    workerPrompts = await planLegacyWorkerPrompts(params);
+  } catch (error) {
+    workerPrompts = failedMigration("session-legacy-worker-prompts", error);
   }
   const workspace = memory;
   let deferred: DoctorStartupMigration | undefined;
@@ -89,7 +96,7 @@ export async function planDoctorStartupMigrations(params: {
         try {
           backup = await workspace?.prepareBackup?.();
         } catch (error) {
-          deferred = failedMemory(error);
+          deferred = failedMigration("retired-memory-state", error);
         }
         const result = await applyLegacyCronStoreRepair({
           cfg,
@@ -103,5 +110,6 @@ export async function planDoctorStartupMigrations(params: {
       },
     },
     ...(workspace ? [{ ...workspace, apply: () => (deferred ?? workspace).apply() }] : []),
+    workerPrompts,
   ];
 }
