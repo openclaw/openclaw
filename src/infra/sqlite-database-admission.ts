@@ -295,9 +295,16 @@ function publishFact<T>(
   ) {
     return;
   }
-  state.registry.publish(record);
-  if (key.writer !== "connection") {
-    exchange(record);
+  try {
+    state.registry.publish(record);
+    if (key.writer !== "connection") {
+      exchange(record);
+    }
+  } catch (error) {
+    if (value.mapUpdate && !value.mapUpdate.preserveExisting) {
+      revokeSqliteDatabaseAdmissionFacts(record);
+    }
+    throw error;
   }
 }
 

@@ -787,6 +787,54 @@ it.each([false, true])(
 const key = { name: "test.engine-admission", read: (value: unknown) => value };
 const schemaKey = { ...key, name: "test.engine-schema-admission", schemaDependent: true };
 
+it("rereads committed rows when a worker publication cannot reach its owner", async () => {
+  using fixture = databaseFixture("sqlite-lost-map-publication-");
+  const { database, location } = fixture;
+  const mapKey = { ...schemaKey, name: "test.committed-map", mapCapacity: 128 };
+  publishFact(database, mapKey, new Map([["row", 42]]));
+  const relay = createSqliteDatabaseAdmissionRelay(() => {});
+  const script = admissionWorker(`
+    const { publishSqliteDatabaseAdmission } = await import(workerData.admission);
+    await exchange(async () => {
+      const database = openNodeSqliteDatabase(workerData.location);
+      database.prepare("UPDATE proof SET value = 84").run();
+      let failure;
+      try {
+        withSqliteDatabaseAdmissionExchange(() => {
+          throw new Error("publication unavailable");
+        }, () => publishSqliteDatabaseAdmission(database,
+          { name: workerData.key, schemaDependent: true, mapCapacity: 128 },
+          new Map([["row", 84]])));
+      } catch (error) {
+        failure = error.message;
+      }
+      const released = new Promise((resolve) => parentPort.once("message", resolve));
+      parentPort.postMessage(failure);
+      await released;
+      database.close();
+    });
+    workerData.port.close();
+  `);
+  const worker = new Worker(script, workerOptions(location, relay.port, { key: mapKey.name }));
+  const exited = once(worker, "exit");
+  void exited.catch(() => {});
+  try {
+    expect(await once(worker, "message")).toEqual(["publication unavailable"]);
+    expect(
+      loadFact(
+        location,
+        mapKey,
+        () => new Map([["row", database.prepare("SELECT value FROM proof").get()?.value]]),
+      ),
+    ).toEqual(new Map([["row", 84]]));
+    worker.postMessage("release");
+    expect(await exited).toEqual([0]);
+  } finally {
+    await worker.terminate();
+    await relay.finish();
+  }
+});
+
 it("borrows a legacy host admission until the host retires it", () => {
   using fixture = databaseFixture("sqlite-legacy-admission-");
   const { database, location } = fixture;
