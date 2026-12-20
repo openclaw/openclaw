@@ -122,7 +122,7 @@ it("stops inputs claimed during marker persistence without stopping another Gate
   }
 });
 
-it("persists restart markers through a slow writer before cancelling its turns", async () => {
+it.each([true, false])("persists markers before cancelling turns (budget: %s)", async (budgeted) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   const writer = createDeferredCore();
   const persist = vi.fn(async (signal: AbortSignal) => {
@@ -135,7 +135,7 @@ it("persists restart markers through a slow writer before cancelling its turns",
     cancelReceivedWork,
   });
   const closing = runWithProcessCleanupBudget(
-    { deadline: performance.now() + 83_000, warn() {} },
+    budgeted ? { deadline: performance.now() + 83_000, warn() {} } : undefined,
     () => closeGateway(params, { reason: "restart", restartExpectedMs: 1500 }),
   );
   void closing.catch(() => {});
@@ -153,10 +153,11 @@ it("persists restart markers through a slow writer before cancelling its turns",
 });
 
 it.each(
-  ["session persistence", "subagent settlement"].flatMap((step) =>
-    ["rejected", "slow", "timed out"].map((outcome) => ({ step, outcome })),
-  ),
-)("closes its listener and resources after $step $outcome", async ({ step, outcome }) => {
+  ["session persistence", "subagent settlement"].flatMap((step) => [
+    ...["rejected", "slow", "timed out"].map((outcome) => ({ step, outcome, budgeted: true })),
+    { step, outcome: "timed out", budgeted: false },
+  ]),
+)("closes resources after $step $outcome (budget: $budgeted)", async ({ step, outcome, budgeted }) => {
   const { listener, releaseListener, claim } = await reserveTestPortListener({
     offsets: [0],
     createListener: () => createServer(),
@@ -179,19 +180,22 @@ it.each(
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   const markerTimeout = marker && outcome === "timed out";
   const closing = runWithProcessCleanupBudget(
-    { deadline: performance.now() + (marker ? 85_000 : 3_000), warn() {} },
-    () => closeGateway(params).catch((error: unknown) => error),
+    budgeted ? { deadline: performance.now() + (marker ? 85_000 : 3_000), warn() {} } : undefined,
+    () =>
+      closeGateway(params, { reason: "test", exitAfterClose: !budgeted }).catch(
+        (error: unknown) => error,
+      ),
   );
   try {
     await vi.advanceTimersByTimeAsync(500);
     await vi.advanceTimersByTimeAsync(
-      markerTimeout ? 74_500 : outcome === "timed out" ? 2_500 : 1_500,
+      markerTimeout && budgeted ? 74_500 : outcome === "timed out" ? 2_500 : 1_500,
     );
     committed.resolve();
     const expected =
       outcome === "rejected"
         ? "store refused"
-        : `Shutdown ${step} did not settle within ${marker ? 75_000 : 2_500}ms`;
+        : `Shutdown ${step} did not settle within ${budgeted ? (marker ? 75_000 : 2_500) : 1_000}ms`;
     expect(await closing).toMatchObject(
       outcome === "slow" ? { warnings: [] } : new Error(expected),
     );

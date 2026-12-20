@@ -32,12 +32,13 @@ export async function prepareGatewayRunShutdown(
   params: GatewayRunShutdownParams & {
     warnings: string[];
   },
+  exitAfterClose = false,
 ) {
   const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
   const inspectDetails = () => ({ effects: effects.describePending() });
   const prepared = await measureGatewayCloseStep(
     "restart.close.session-abort",
-    () => settleGatewayRunShutdown(params, effects),
+    () => settleGatewayRunShutdown(params, effects, exitAfterClose),
     undefined,
     inspectDetails,
   );
@@ -47,6 +48,7 @@ export async function prepareGatewayRunShutdown(
 async function settleGatewayRunShutdown(
   params: GatewayRunShutdownParams & { warnings: string[] },
   effects: ReturnType<typeof captureGatewaySessionWorkAdmissionInterruption>,
+  exitAfterClose: boolean,
 ) {
   const sources = listRpcSourceEntries().filter(([, entry]) =>
     hasGatewayContextOwner(entry.input, params.resolveGatewayContext),
@@ -64,13 +66,19 @@ async function settleGatewayRunShutdown(
   const persistence = new AbortController();
   const notices: RestartResumeNotice[] = [];
   const budget = getProcessCleanupBudget();
+  const settleRequiredWork = (
+    run: () => Promise<void>,
+    timeoutMs: number,
+    onTimeout: () => never,
+  ) =>
+    budget || exitAfterClose ? raceWithTimeout(run, timeoutMs, onTimeout, { ref: false }) : run();
   const remainingCleanupMs = () =>
     budget ? Math.max(0, budget.deadline - performance.now()) : 1_000;
   const remainingMs = remainingCleanupMs();
   const persistenceMs = budget ? remainingMs - resolveShutdownReserveMs(remainingMs) : remainingMs;
   let failure: { error: unknown } | undefined;
   try {
-    await raceWithTimeout(
+    await settleRequiredWork(
       () =>
         measureGatewayCloseStep("restart.close.session-markers", async () =>
           params.persistRunningSessionsForRestart?.(persistence.signal, (notice) =>
@@ -85,7 +93,6 @@ async function settleGatewayRunShutdown(
         persistence.abort(error);
         throw error;
       },
-      { ref: false },
     );
   } catch (error) {
     persistence.abort(error);
@@ -134,13 +141,12 @@ async function settleGatewayRunShutdown(
   const interrupted = effects.interrupt(reason);
   const subagentMs = Math.min(10_000, remainingCleanupMs());
   try {
-    await raceWithTimeout(
+    await settleRequiredWork(
       () => subagents,
       subagentMs,
       () => {
         throw new Error(`Shutdown subagent settlement did not settle within ${subagentMs}ms`);
       },
-      { ref: false },
     );
   } catch (error) {
     shutdownLog.warn(`Subagent settlement failed: ${String(error)}`);

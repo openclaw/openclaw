@@ -239,7 +239,7 @@ export async function prepareGatewayClose(
   };
 
   const prepareRuns = async () => {
-    const admissions = await prepareGatewayRunShutdown({ ...params, warnings });
+    const admissions = await prepareGatewayRunShutdown({ ...params, warnings }, exitAfterClose);
     void shutdownStep(
       "session-admissions",
       () => admissions.released,
