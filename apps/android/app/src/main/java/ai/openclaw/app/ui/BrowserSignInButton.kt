@@ -4,6 +4,7 @@ import ai.openclaw.app.BrowserSignInActivity
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -26,6 +27,12 @@ import ai.openclaw.app.gateway.gatewayProxyDestination as browserDestination
 
 internal typealias LaunchBrowserSignIn = (String) -> Unit
 
+private enum class BrowserConfirmation {
+  Enroll,
+  Replace,
+  SignOut,
+}
+
 @Composable
 internal fun BrowserSignInButton(
   viewModel: MainViewModel,
@@ -39,7 +46,7 @@ internal fun BrowserSignInButton(
   val app = activity.application as NodeApp
   var changing by remember(target) { mutableStateOf(false) }
   var error by remember(target) { mutableStateOf<String?>(null) }
-  var confirmReplacement by remember(target) { mutableStateOf(false) }
+  var confirmation by remember(target) { mutableStateOf<BrowserConfirmation?>(null) }
 
   fun launch() {
     error = null
@@ -49,19 +56,54 @@ internal fun BrowserSignInButton(
     }
   }
 
-  if (confirmReplacement) {
+  fun signOut() {
+    changing = true
+    error = null
+    app.launchRuntimeTask {
+      try {
+        viewModel.signOutBrowserSession(target)
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        withContext(Dispatchers.Main.immediate) { error = nativeString("Could not sign out. Try again.") }
+      } finally {
+        withContext(Dispatchers.Main.immediate) { changing = false }
+      }
+    }
+  }
+
+  confirmation?.let { action ->
     FoldAwarePrompt(
-      onDismissRequest = { confirmReplacement = false },
-      title = nativeString("Replace browser sign-in?"),
+      onDismissRequest = { confirmation = null },
+      title =
+        when (action) {
+          BrowserConfirmation.Enroll -> nativeString("Use browser sign-in?")
+          BrowserConfirmation.Replace -> nativeString("Replace browser sign-in?")
+          BrowserConfirmation.SignOut -> nativeString("Sign out of browser session?")
+        },
       text = {
-        Text(nativeString("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact."))
+        Text(
+          when (action) {
+            BrowserConfirmation.Enroll -> nativeString("Signing in clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
+            BrowserConfirmation.Replace -> nativeString("This signs you out of the current browser session. Signing in again clears local chats, unsent drafts, and device access for Gateways sharing this login. Server history stays intact.")
+            BrowserConfirmation.SignOut -> nativeString("Signing out clears local chats, unsent drafts, and device access for all Gateways sharing this login. Server history stays intact.")
+          },
+        )
       },
       actions = {
-        TextButton(onClick = { confirmReplacement = false }) { Text(nativeString("Cancel")) }
+        TextButton(onClick = { confirmation = null }) { Text(nativeString("Cancel")) }
         TextButton(onClick = {
-          confirmReplacement = false
-          launch()
-        }) { Text(nativeString("Replace sign-in")) }
+          confirmation = null
+          if (action == BrowserConfirmation.SignOut) signOut() else launch()
+        }) {
+          Text(
+            when (action) {
+              BrowserConfirmation.Enroll -> nativeString("Sign in")
+              BrowserConfirmation.Replace -> nativeString("Replace sign-in")
+              BrowserConfirmation.SignOut -> nativeString("Sign out")
+            },
+          )
+        }
       },
     )
   }
@@ -71,7 +113,11 @@ internal fun BrowserSignInButton(
       enabled = enabled && !changing,
       text = nativeString("Sign in with browser"),
       onClick = {
-        if (app.browserSessions.hasSession(target)) confirmReplacement = true else launch()
+        when {
+          app.browserSessions.hasSession(target) -> confirmation = BrowserConfirmation.Replace
+          app.browserSessions.ownsAccountData(target.browserSessionOrigin()) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> confirmation = BrowserConfirmation.Enroll
+          else -> launch()
+        }
       },
       modifier = Modifier.fillMaxWidth(),
     )
@@ -79,21 +125,7 @@ internal fun BrowserSignInButton(
       ClawSecondaryButton(
         text = nativeString("Sign out of saved browser session"),
         enabled = !changing,
-        onClick = {
-          changing = true
-          error = null
-          app.launchRuntimeTask {
-            try {
-              viewModel.signOutBrowserSession(target)
-            } catch (cancelled: CancellationException) {
-              throw cancelled
-            } catch (_: Exception) {
-              withContext(Dispatchers.Main.immediate) { error = nativeString("Could not sign out. Try again.") }
-            } finally {
-              withContext(Dispatchers.Main.immediate) { changing = false }
-            }
-          }
-        },
+        onClick = { confirmation = BrowserConfirmation.SignOut },
         modifier = Modifier.fillMaxWidth(),
       )
     }

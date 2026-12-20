@@ -834,7 +834,10 @@ class MainViewModel internal constructor(
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
 
-  internal fun usesDirectGatewayLogin(stableId: String): Boolean = prefs.usesDirectGatewayLogin(stableId)
+  internal fun usesBrowserLogin(
+    stableId: String,
+    origin: String?,
+  ): Boolean = origin != null && nodeApp.browserSessions.ownsAccountData(origin) && !prefs.usesDirectGatewayLogin(stableId) && prefs.gatewayProxyPrincipal(stableId) == null
 
   internal fun hasGatewayProxyCredentials(stableId: String): Boolean = prefs.hasGatewayProxyCredentials(stableId)
 

@@ -73,6 +73,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.Base64
 import java.util.UUID
 
@@ -200,6 +202,14 @@ class GatewaySettingsScreenTest {
       assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
       composeRule.onNodeWithText("Sign out of saved browser session").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Sign out of saved browser session").performClick()
+      composeRule.onNodeWithText("Sign out of browser session?").assertIsDisplayed()
+      composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
+      capture("confirm-browser-signout", dialog = true)
+      composeRule.onNodeWithText("Cancel").performClick()
+      assertTrue(owner.hasSession(target))
+      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
+      composeRule.onNodeWithText("Sign out of saved browser session").performClick()
+      composeRule.onNodeWithText("Sign out").performClick()
       drainWithMainLooper {
         withTimeout(10_000) {
           while (owner.hasSession(target) || app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()] != "") delay(10)
@@ -215,6 +225,13 @@ class GatewaySettingsScreenTest {
       assertNull(app.chatShareDraftQueue.ownerOf(104L))
       assertEquals("Unrelated", model.chatComposerState.textDrafts[otherOwner])
       composeRule.onNodeWithText("Sign in with browser").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("Proxy authentication: Browser sign-in (signed out)").assertIsDisplayed()
+      capture("signed-out-browser")
+      composeRule.onNodeWithText("Sign in with browser").performClick()
+      composeRule.onNodeWithText("Use browser sign-in?").assertIsDisplayed()
+      capture("confirm-browser-enrollment", dialog = true)
+      composeRule.onNodeWithText("Cancel").performClick()
+      assertFalse(owner.hasSession(target))
     } finally {
       composeRule.runOnIdle {
         owner.signOut(target)
@@ -355,6 +372,49 @@ class GatewaySettingsScreenTest {
     }
     code.performTextReplacement("correcting the code")
     error.assertDoesNotExist()
+  }
+
+  @Test fun changingToHttpRetiresThePreviousBrowserAccount() = switchBrowserGatewayToHttp(GatewayProxyAuthAction.Keep)
+
+  @Test fun choosingNoneWhenChangingToHttpRetiresThePreviousBrowserAccount() = switchBrowserGatewayToHttp(GatewayProxyAuthAction.Remove)
+
+  private fun switchBrowserGatewayToHttp(action: GatewayProxyAuthAction) {
+    showGateway()
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+      val endpoint = GatewayEndpoint.manual("127.0.0.1", server.localPort, true, "/team")
+      val target = gatewayProxyDestination(endpoint).toHttpUrl()
+      val draft = ChatComposerOwner(endpoint.stableId, "main", "main")
+      try {
+        composeRule.runOnIdle {
+          ReflectionHelpers.setField(owner, "profiles", BrowserSessionLifecycleTest.Profiles())
+          prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+          val login = owner.begin(target, endpoint)
+          login.cookies.setCookie(target.toString(), "session=synthetic")
+          val grant = checkNotNull(owner.authorization(endpoint))
+          runBlocking {
+            grant.authorizeUpgrade(Request.Builder().url(target).build())
+            assertTrue(grant.admitGatewayRole("operator") { true })
+          }
+          owner.cancel(login)
+          model.chatComposerState.textDrafts[draft] = "Browser account"
+          val config = GatewayConnectConfig(endpoint.host, endpoint.port, false, "", "", "", endpoint.contextPath)
+          model.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_ENDPOINT, action))
+        }
+        drainWithMainLooper {
+          withTimeout(10_000) { prefs.gatewayRegistry.entries.first { entries -> entries.any { it.stableId == endpoint.stableId && !it.tls } } }
+        }
+        assertEquals("", model.chatComposerState.textDrafts[draft])
+        assertFalse(owner.hasSession(target))
+      } finally {
+        runtime.disconnect()
+        composeRule.runOnIdle {
+          owner.signOut(target)
+          ReflectionHelpers.setField(owner, "profiles", platform)
+        }
+      }
+    }
   }
 
   @Test

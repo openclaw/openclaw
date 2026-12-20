@@ -61,6 +61,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -366,6 +367,10 @@ class SetupQrSelectionTest {
       composeRule.onNodeWithText("Browser sign-in").assertIsSelected()
       composeRule.onNodeWithText("Connect").performClick()
       assertEquals(GatewayProxyAuthAction.Keep, selected)
+      composeRule.runOnIdle { owner.signOut(target) }
+      capture("signed-out-proxy-review")
+      composeRule.onNodeWithText("Browser sign-in").assertIsSelected()
+      composeRule.onNodeWithText("Sign in with browser").assertIsDisplayed()
       composeRule.onNodeWithText("None").performClick().assertIsSelected()
       composeRule.onNodeWithText("Connect").performClick()
       assertEquals(GatewayProxyAuthAction.Remove, selected)
@@ -373,6 +378,30 @@ class SetupQrSelectionTest {
       owner.signOut(target)
       ReflectionHelpers.setField(owner, "profiles", platform)
     }
+  }
+
+  @Test
+  fun firstBrowserEnrollmentOnAPairedGatewayExplainsDraftRemovalBeforeLaunching() {
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true, "/team")
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, "Saved", endpoint.host, endpoint.port, true, contextPath = endpoint.contextPath))
+    val config = GatewayConnectConfig(endpoint.host, endpoint.port, true, "", "", "", endpoint.contextPath)
+    var launches = 0
+    composeRule.setContent {
+      if (mounted.value) {
+        ClawDesignTheme(dark = true) {
+          GatewayProxyConnectionReview(model, GatewayConnectPlan(config, GatewaySavedAuthAction.PRESERVE), onCancel = {}) { _, _ -> launches++ }
+        }
+      }
+    }
+    composeRule.onNodeWithText("Browser sign-in").performClick()
+    composeRule.onNodeWithText("Sign in with browser").performClick()
+    assertEquals(0, launches)
+    composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
+    composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Sign in")))).performClick()
+    assertEquals(0, launches)
+    composeRule.onNodeWithText("Sign in with browser").performClick()
+    composeRule.onNodeWithText("Sign in").performClick()
+    assertEquals(1, launches)
   }
 
   @Test

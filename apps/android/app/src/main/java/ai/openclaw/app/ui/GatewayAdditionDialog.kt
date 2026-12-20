@@ -288,7 +288,7 @@ internal fun GatewayAdditionDialog(
           is GatewayAdditionStep.Review -> {
             val config = current.config
             val endpoint = GatewayEndpoint.manual(config.host, config.port, config.tls, config.contextPath)
-            var proxyAction by remember(config) { mutableStateOf<GatewayProxyAuthAction>(GatewayProxyAuthAction.Keep) }
+            var proxyAction by rememberGatewayProxyAction(viewModel, endpoint, config)
             GatewayProxyAuthentication(viewModel, endpoint, proxyAction, { proxyAction = it }, enabled = !handoff.pending)
             Text(nativeString("Connect to this gateway?"), style = ClawTheme.type.section)
             Text((if (config.tls) "wss://" else "ws://") + formatGatewayAuthority(config.host, config.port) + config.contextPath, modifier = Modifier.testTag("gateway-add-preview"))

@@ -21,6 +21,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,9 +47,9 @@ internal fun GatewayProxyConnectionReview(
   onCancel: () -> Unit,
   onConnect: (GatewayConnectPlan, LaunchBrowserSignIn?) -> Unit,
 ) {
-  var action by remember(plan) { mutableStateOf<GatewayProxyAuthAction>(GatewayProxyAuthAction.Keep) }
   val config = plan.config
   val endpoint = GatewayEndpoint.manual(config.host, config.port, config.tls, config.contextPath)
+  var action by rememberGatewayProxyAction(viewModel, endpoint, config)
   FoldAwarePrompt(
     onDismissRequest = onCancel,
     title = nativeString("Connect to this Gateway?"),
@@ -69,6 +70,18 @@ internal fun GatewayProxyConnectionReview(
   )
 }
 
+@Composable
+internal fun rememberGatewayProxyAction(
+  viewModel: MainViewModel,
+  endpoint: GatewayEndpoint,
+  config: GatewayConnectConfig,
+): MutableState<GatewayProxyAuthAction> {
+  val signedIn by viewModel.signedInBrowserOrigins.collectAsState()
+  val origin = remember(endpoint) { runCatching { canonicalGatewayProxyDestination(endpoint).browserSessionOrigin() }.getOrNull() }
+  val requiresLogin = origin !in signedIn && viewModel.usesBrowserLogin(endpoint.stableId, origin)
+  return remember(config, requiresLogin) { mutableStateOf(if (requiresLogin) GatewayProxyAuthAction.Browser else GatewayProxyAuthAction.Keep) }
+}
+
 /** One staged form shared by onboarding, addition, and saved Gateway editing. */
 @Composable
 internal fun GatewayProxyAuthentication(
@@ -82,7 +95,6 @@ internal fun GatewayProxyAuthentication(
   var editing by remember(endpoint) { mutableStateOf(false) }
   val principal = viewModel.gatewayProxyPrincipal(endpoint.stableId)
   val savedConfigured = viewModel.hasGatewayProxyCredentials(endpoint.stableId)
-  val signedIn by viewModel.signedInBrowserOrigins.collectAsState()
   val username = (action as? GatewayProxyAuthAction.Save)?.credentials?.username ?: principal?.username
   val configured = action is GatewayProxyAuthAction.Save || (action == GatewayProxyAuthAction.Keep && savedConfigured)
   Text(nativeString("Proxy authentication"), style = ClawTheme.type.section)
@@ -92,7 +104,7 @@ internal fun GatewayProxyAuthentication(
       runCatching { canonicalGatewayProxyDestination(endpoint) }.getOrNull()
     }
   val destinationSupported = destination != null
-  val savedBrowser = principal == null && destination?.browserSessionOrigin() in signedIn && !viewModel.usesDirectGatewayLogin(endpoint.stableId)
+  val savedBrowser = viewModel.usesBrowserLogin(endpoint.stableId, destination?.browserSessionOrigin())
   val browserSelected = action == GatewayProxyAuthAction.Browser || (action == GatewayProxyAuthAction.Keep && savedBrowser)
   var basicSelected by remember(endpoint, configured, browserSelected) { mutableStateOf(configured) }
   Column(Modifier.selectableGroup()) {

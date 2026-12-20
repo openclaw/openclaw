@@ -1,10 +1,13 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayExternalAuthorizationException
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
+import ai.openclaw.app.gateway.gatewayProxyDestination
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.runBlocking
@@ -116,6 +119,34 @@ class SecurePrefsCommitTest {
     assertFalse(prefs.saveBrowserSessionProfile("https://gateway.example.test:443", "replacement-profile", "replacement-epoch"))
     assertEquals("synthetic-profile", prefs.loadBrowserSessionProfiles()["https://gateway.example.test:443"])
     assertEquals("synthetic-epoch", prefs.loadBrowserCredentialEpoch("synthetic-profile"))
+  }
+
+  @Test
+  fun failedBrowserCommitDoesNotRetireThePreviousAccountBeforeRetry() {
+    val (prefs, backing) = fixture()
+    ReflectionHelpers.setField(prefs, "plainPrefs", backing)
+    val endpoint = GatewayEndpoint.manual("gateway.example.test", 443, true)
+    val target = gatewayProxyDestination(endpoint)
+    val previous = GatewayCredentials(token = "synthetic-original")
+    val replacement = GatewayCredentials(token = "synthetic-replacement")
+    prefs.saveGatewayCredentials(endpoint.stableId, previous)
+    val owner = ReverseProxyBrowserSessions(prefs, BrowserSessionLifecycleTest.Profiles())
+    var retirements = 0
+    val login = owner.begin(target, endpoint, replacement) { retirements++ }
+    login.cookies.setCookie(target.toString(), "session=synthetic")
+    val grant = checkNotNull(owner.authorization(endpoint))
+    drainWithMainLooper {
+      grant.authorizeUpgrade(Request.Builder().url(target).build())
+      backing.failNextCommit = true
+      assertTrue(runCatching { grant.admitGatewayRole("operator") { true } }.exceptionOrNull() is IllegalStateException)
+      assertFalse(owner.hasSession(target))
+      assertEquals(0, retirements)
+      assertEquals(previous, prefs.loadGatewayCredentials(endpoint.stableId))
+      assertTrue(grant.admitGatewayRole("operator") { true })
+      assertEquals(1, retirements)
+      assertEquals(replacement, prefs.loadGatewayCredentials(endpoint.stableId))
+      assertTrue(owner.isAdmitted(login))
+    }
   }
 
   private fun fixture(): Pair<SecurePrefs, CommitControlledPreferences> {

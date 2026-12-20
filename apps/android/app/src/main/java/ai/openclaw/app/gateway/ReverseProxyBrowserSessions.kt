@@ -174,7 +174,7 @@ internal class ReverseProxyBrowserSessions(
       if (previouslyConfigured) {
         emptySet()
       } else {
-        existingGateways.filter { it.stableId != endpoint.stableId && it.browserOrigin() == origin }.mapTo(mutableSetOf()) { it.stableId }
+        existingGateways.filter { it.stableId == endpoint.stableId || it.browserOrigin() == origin }.mapTo(mutableSetOf()) { it.stableId }
       }
     check(prefs.saveBrowserSessionProfile(origin, "", directGateways = direct)) { "Could not start browser sign-in securely." }
     sessions.remove(origin)?.let(::retire)
@@ -211,23 +211,30 @@ internal class ReverseProxyBrowserSessions(
 
     fun current() = pendingByOrigin[origin] === attempt && attempt.credentialEpoch === epoch && proofIsCurrent()
     if (!current()) return false
-    attempt.beforeAdmission?.let { prepare ->
-      val keepScope = attempt.endpoint.stableId + ".browser." + attempt.profileName + "." + epoch.id
-      withContext(Dispatchers.Default) { prepare(keepScope) }
-      if (!current()) return false
-      attempt.beforeAdmission = null
-    }
+    val stableId = attempt.endpoint.stableId
+    val direct = prefs.usesDirectGatewayLogin(stableId)
     attempt.cookies.flush()
-    attempt.replacement?.let { credentials ->
-      val stableId = attempt.endpoint.stableId
-      prefs.saveGatewayCredentials(stableId, credentials)
-      credentials.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
-      attempt.replacement = null
+    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, stableId)) { "Could not save the browser session securely." }
+    try {
+      attempt.beforeAdmission?.let { prepare ->
+        val keepScope = stableId + ".browser." + attempt.profileName + "." + epoch.id
+        withContext(Dispatchers.Default) { prepare(keepScope) }
+        if (!current()) return false
+        attempt.beforeAdmission = null
+      }
+      attempt.replacement?.let { credentials ->
+        prefs.saveGatewayCredentials(stableId, credentials)
+        credentials.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
+        attempt.replacement = null
+      }
+      pendingByOrigin.remove(origin, attempt)
+      attempt.onCancelled = null
+      sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
+    } finally {
+      if (!isAdmitted(attempt) && prefs.loadBrowserSessionProfiles()[origin] == attempt.profileName) {
+        check(prefs.saveBrowserSessionProfile(origin, "", directGateways = if (direct) setOf(stableId) else emptySet())) { "Could not retire the interrupted browser session." }
+      }
     }
-    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, attempt.endpoint.stableId)) { "Could not save the browser session securely." }
-    pendingByOrigin.remove(origin, attempt)
-    attempt.onCancelled = null
-    sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
     synchronized(epoch.responseCookies) {
       for ((url, headers) in epoch.responseCookies) for (header in headers) attempt.cookies.setCookie(url.toString(), header)
       epoch.responseCookies.clear()

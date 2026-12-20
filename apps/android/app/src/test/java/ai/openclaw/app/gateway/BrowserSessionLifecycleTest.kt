@@ -70,6 +70,37 @@ class BrowserSessionLifecycleTest {
     assertTrue(runCatching { owner.authorization(endpoint)?.authorizeHttp(request) }.exceptionOrNull() is GatewayExternalAuthorizationException)
   }
 
+  @Test
+  fun interruptedFirstEnrollmentKeepsThePairedDirectGatewayOnRestart() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+    val login = owner.begin(target, existingGateways = prefs.gatewayRegistry.entries.value)
+    assertEquals(login.profileName, owner.authorization(endpoint)?.pendingBrowserProfile)
+    val restarted = ReverseProxyBrowserSessions(prefs, backend)
+    assertFalse(login.profileName in backend.names())
+    assertEquals(null, restarted.authorization(endpoint))
+    assertFalse(restarted.hasSession(target))
+  }
+
+  @Test
+  fun interruptedAccountCleanupCannotPublishTheNewProfileAfterRestart() {
+    val (prefs, backend) = fixture()
+    val owner = ReverseProxyBrowserSessions(prefs, backend)
+    assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, null))
+    val login = owner.begin(target) { error("Cleanup interrupted") }
+    login.cookies.setCookie(target.toString(), "session=synthetic")
+    val grant = checkNotNull(owner.authorization(endpoint))
+    drainWithMainLooper {
+      grant.authorizeUpgrade(request)
+      assertEquals("Cleanup interrupted", runCatching { grant.admitGatewayRole("operator") { true } }.exceptionOrNull()?.message)
+    }
+    assertFalse(owner.isAdmitted(login))
+    val restarted = ReverseProxyBrowserSessions(prefs, backend)
+    assertFalse(restarted.hasSession(target))
+    assertEquals(null, restarted.authorization(endpoint))
+  }
+
   @Test fun basicOnlySiblingCannotKeepTheLastBrowserProfile() =
     runBlocking {
       val (prefs, backend) = fixture()
