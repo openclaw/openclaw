@@ -19,11 +19,27 @@ import {
   type FormerPeople,
 } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
+import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { ReconnectPeople } from "./reconnect-people.tsx";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerOpenClawIdEnglish);
+function upgradeFailure(error: unknown) {
+  switch (openClawIdErrorCode(error)) {
+    case "upgrade_requires_https":
+      return "openclawId.remoteRequiresHttps";
+    case "upgrade_binding_changed":
+      return "openclawId.remoteBindingChanged";
+    case "upgrade_inventory_unavailable":
+      return "openclawId.remoteInventoryUnavailable";
+    case "upgrade_gateway_key_unavailable":
+      return "openclawId.remoteGatewayKeyUnavailable";
+    default:
+      return undefined;
+  }
+}
+
 type Setup = Awaited<ReturnType<typeof prepareRemoteSetup>>;
 type Step =
   | "changes"
@@ -63,6 +79,19 @@ export function showRemoteSetupDialog(options: Options) {
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
+      const [httpsRefused, setHttpsRefused] = createSignal(false);
+      const needsHttps = () => {
+        const address = status().services.discoveryUrl;
+        return (
+          step() === "changes" &&
+          Boolean(upgrade()) &&
+          (httpsRefused() ||
+            !address ||
+            !URL.canParse(address) ||
+            new URL(address).protocol !== "https:")
+        );
+      };
+      const alertMessage = () => (needsHttps() ? t("openclawId.remoteRequiresHttps") : message());
       const hostname = () =>
         upgrade()?.hostname ??
         status().pendingSetup?.hostname ??
@@ -108,7 +137,11 @@ export function showRemoteSetupDialog(options: Options) {
         attempt = false;
         options.attempt(false);
       };
-      const reconcile = async (next: OpenClawIdStatusResult, interrupted: boolean) => {
+      const reconcile = async (
+        next: OpenClawIdStatusResult,
+        interrupted: boolean,
+        refusal?: ReturnType<typeof upgradeFailure>,
+      ) => {
         if (!current()) {
           return;
         }
@@ -172,7 +205,10 @@ export function showRemoteSetupDialog(options: Options) {
         if (interrupted) {
           options.attempt(false);
           setMessage(
-            t(state === "available" ? "openclawId.remoteRetry" : "openclawId.remoteError"),
+            t(
+              refusal ??
+                (state === "available" ? "openclawId.remoteRetry" : "openclawId.remoteError"),
+            ),
           );
           setStep("failed");
           return;
@@ -190,17 +226,21 @@ export function showRemoteSetupDialog(options: Options) {
         setMessage("");
         try {
           await work();
-        } catch {
+        } catch (error) {
           if (!current()) {
             return;
           }
-          if (step() === "people") {
+          const refusal = upgradeFailure(error);
+          if (refusal === "openclawId.remoteRequiresHttps" && !switching) {
+            setHttpsRefused(true);
+            setStep("changes");
+          } else if (step() === "people") {
             setMessage(t("openclawId.remoteDismissError"));
           } else if (switching || step() === "progress") {
             setStep("progress");
             setMessage(t("openclawId.remoteUnknown"));
           } else {
-            setMessage(t("openclawId.remoteError"));
+            setMessage(t(refusal ?? "openclawId.remoteError"));
             setStep("failed");
           }
         } finally {
@@ -251,7 +291,7 @@ export function showRemoteSetupDialog(options: Options) {
             enrollmentCode,
           });
           attempt = false;
-        } catch {
+        } catch (error) {
           if (!current()) {
             return;
           }
@@ -266,7 +306,7 @@ export function showRemoteSetupDialog(options: Options) {
             await refresh();
             return;
           }
-          await reconcile(next, true);
+          await reconcile(next, true, upgradeFailure(error));
           return;
         }
         if (current()) {
@@ -432,9 +472,9 @@ export function showRemoteSetupDialog(options: Options) {
           <div class="exec-approval-card openclaw-id-devices id-reset" data-remote-step={step()}>
             <h2 class="openclaw-id-devices__title">{title()}</h2>
             <div class="id-reset__body">
-              <Show when={message()}>
+              <Show when={alertMessage()}>
                 <p role="alert" class="callout danger">
-                  {message()}
+                  {alertMessage()}
                 </p>
               </Show>
               <Switch>
@@ -589,6 +629,7 @@ export function showRemoteSetupDialog(options: Options) {
                 type="button"
                 disabled={
                   busy() ||
+                  needsHttps() ||
                   (step() === "kit" && (!downloaded() || !saved())) ||
                   (step() === "confirm" && !matched()) ||
                   (step() === "address" && !upgrade() && !name().trim())

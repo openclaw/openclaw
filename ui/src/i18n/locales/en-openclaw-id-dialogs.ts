@@ -3,6 +3,13 @@ import { en } from "./en.ts";
 
 const enOpenClawIdDialogs = {
   openclawId: {
+    remoteRequiresHttps:
+      "Remote access needs a secure (https) Discovery address. Check gateway.openclawId.discoveryUrl.",
+    remoteBindingChanged:
+      "The claw no longer matches the setup you approved. Check the address and start again.",
+    remoteInventoryUnavailable:
+      "The list of automations changed or couldn’t be loaded. Check Automations and try again.",
+    remoteGatewayKeyUnavailable: "Restore the original Gateway key before upgrading remote access.",
     remoteChanges: "What changes",
     remoteKeep:
       "Your address stays the same. Everyone will need to reconnect. Old kits and invitations will stop working. Local access stays on.",

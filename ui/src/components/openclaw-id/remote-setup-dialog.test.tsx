@@ -2,6 +2,7 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
+import * as downloads from "../../lib/download.ts";
 import * as account from "../../lib/openclaw-id/account.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import * as setup from "../../lib/openclaw-id/remote-setup.ts";
@@ -280,4 +281,68 @@ it("keeps a published but inactive address in progress until registration succee
   expect(request).not.toHaveBeenCalled();
   await click("Refresh");
   await shows("Remote access is ready");
+});
+
+const secureDiscovery =
+  "Remote access needs a secure (https) Discovery address. Check gateway.openclawId.discoveryUrl.";
+function refusal(code: string) {
+  return { code: "INVALID_REQUEST", details: { code }, message: "Private server diagnostic" };
+}
+
+it("blocks insecure Discovery on the first upgrade step, before sign-in or kit creation", async () => {
+  const { request } = open({
+    ...upgrade("available"),
+    services: { ...first.services, discoveryUrl: "http://discovery.example.test" },
+  });
+  await shows("What changes");
+  expect(document.body.textContent).toContain(secureDiscovery);
+  expect(document.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+  expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("returns to the first step when setup_key reports an insecure address", async () => {
+  const { request } = open(upgrade("available"));
+  await click("Continue");
+  await click("Sign in with OpenClaw ID");
+  await shows("Your address");
+  request.mockRejectedValueOnce(refusal("upgrade_requires_https"));
+  await click("Continue");
+  await shows(secureDiscovery);
+  expect(document.body.textContent).toContain("What changes");
+  expect(document.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+  expect(request.mock.calls).toEqual([["openclawId.authority", { action: "setup_key", hostname }]]);
+});
+
+it.each([
+  ["upgrade_binding_changed", "Check the address and start again."],
+  ["upgrade_inventory_unavailable", "Check Automations and try again."],
+  ["upgrade_gateway_key_unavailable", "Restore the original Gateway key"],
+])("keeps the reason for %s after the Gateway discards the attempt", async (code, reason) => {
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
+    kit: "private",
+    hostname,
+    bindingDigest,
+    expiresAtMs: Date.now() + 60000,
+    prove: async () => "proof",
+  });
+  const { request } = open(upgrade("available"), upgrade("available"));
+  await click("Continue");
+  await click("Sign in with OpenClaw ID");
+  await shows("Your address");
+  await click("Continue");
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Confirm your address");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  request.mockRejectedValueOnce(refusal(code));
+  await click("Switch remote access");
+  await shows("Start again");
+  expect(document.body.textContent).toContain(reason);
+  expect(document.body.textContent).not.toContain("Private server diagnostic");
+  expect(request).toHaveBeenCalledWith("openclawId.status", {});
 });

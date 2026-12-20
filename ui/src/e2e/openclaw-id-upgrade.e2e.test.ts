@@ -51,6 +51,42 @@ const status = {
   },
 };
 suite.define(() => {
+  it("blocks HTTP Discovery before sign-in or kit creation", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const scenario = {
+        featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status", authority],
+        methodResponses: {
+          "openclawId.status": {
+            ...status,
+            services: { ...status.services, discoveryUrl: "http://discovery.example.test" },
+          },
+        },
+      };
+      const gateway = await installMockGateway(page, scenario);
+      await page.route("**" + CONTROL_UI_BOOTSTRAP_CONFIG_PATH, (route) =>
+        route.fulfill({
+          json: { ...createControlUiMockBootstrapConfig(scenario), openclawIdEnabled: true },
+        }),
+      );
+      await page.goto(new URL("new", suite.server.baseUrl).href);
+      await page.getByTestId("remote-access-banner").click();
+      const firstStep = page.locator('[data-remote-step="changes"]');
+      const alert = firstStep.getByRole("alert");
+      await alert.waitFor({ timeout: 5000 });
+      expect(await alert.textContent()).toContain("gateway.openclawId.discoveryUrl");
+      expect(await firstStep.getByRole("button", { name: "Continue" }).isDisabled()).toBe(true);
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [alert], {
+          animations: "disabled",
+          elements: [firstStep],
+        });
+        await writeFile(`${suite.artifactDir}/https-${colorScheme}.png`, frame.elements[0]!.png);
+      }
+      await firstStep.getByRole("button", { name: "Cancel" }).click();
+      expect(await gateway.getRequests(authority)).toHaveLength(0);
+    });
+  }, 45000);
   it("explains a discarded preparation after reload without confirming again", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const scenario = {
