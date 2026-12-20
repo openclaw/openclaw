@@ -559,6 +559,9 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
   } catch (error) {
     if (
       error instanceof SubagentRegistryCommitReceiptError ||
+      (error instanceof SubagentRegistryWriteError &&
+        error.outcome === "committed" &&
+        error.publication === "superseded") ||
       (hasSqliteWorkerOutcomeUnknown(error) &&
         !(error instanceof SubagentRegistryWriteError && error.outcome === "committed"))
     ) {

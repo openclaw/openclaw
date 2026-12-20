@@ -786,6 +786,38 @@ describe("subagent registry lifecycle hardening", () => {
     }
   });
 
+  it("does not restore readback custody for a newer unstarted cleanup generation", async () => {
+    const entry = createRunEntry({ expectsCompletionMessage: true });
+    const announce = createEnteredGate();
+    const controller = createLifecycleController({
+      entry,
+      runSubagentAnnounceFlow: async () => {
+        await announce.wait();
+        return "delivered";
+      },
+    });
+    const join = observeRootWork();
+    const completion = completeRun(controller, entry, {
+      triggerCleanup: true,
+      terminalReply: { disposition: "visible", text: "completed" },
+    });
+    try {
+      await announce.entered;
+      await completion;
+      await mutateLifecycleRun(entry, (draft) => {
+        draft.cleanupHandled = false;
+      });
+      controller.bumpCleanupGeneration(readLifecycleRun(entry));
+      const restore = controller.captureActiveCleanupForReadback(readLifecycleRun(entry));
+      restore();
+      expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
+    } finally {
+      announce.release();
+      await completion;
+      await join();
+    }
+  });
+
   it("settles an admitted subagent and its delivery behind a closed drain fence", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
     const announce = createEnteredGate();

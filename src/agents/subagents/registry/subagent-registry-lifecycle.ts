@@ -17,6 +17,7 @@ import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
 } from "../requester-cron-authority.js";
+import { hasPendingRequesterDelivery, isDeliverySuspended } from "./subagent-delivery-state.js";
 import {
   resumeAncestorCleanup,
   startSubagentAnnounceCleanupFlow,
@@ -38,7 +39,11 @@ import {
   retireSubagentObligationsInContext,
   scheduleRequesterSettleWake,
 } from "./subagent-registry-lifecycle-wake.js";
-import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  getCurrentSubagentRunOwner,
+  immutableSubagentRun,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
@@ -62,6 +67,7 @@ import type {
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
+  copySubagentRunRuntimeOwner,
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
@@ -341,6 +347,38 @@ export class SubagentLifecycleController {
   isCleanupAttemptCurrent = (entry: SubagentRunRecord, generation: number): boolean =>
     getCurrentSubagentRunOwner(this.options.runs, entry)?.cleanupHandled === true &&
     this.isCleanupGenerationCurrent(entry, generation);
+  captureActiveCleanupForReadback = (entry: SubagentRunRecord): (() => void) => {
+    const identity = getSubagentRunRuntimeKey(entry);
+    const generation = this.cleanupGenerations.get(identity);
+    if (
+      generation === undefined ||
+      !this.activeCleanupAttempts.has(identity) ||
+      !this.isCleanupAttemptCurrent(entry, generation)
+    ) {
+      return () => {};
+    }
+    return () => {
+      const current = getCurrentSubagentRunOwner(this.options.runs, entry);
+      if (
+        !current ||
+        !this.activeCleanupAttempts.has(identity) ||
+        !this.isCleanupGenerationCurrent(entry, generation) ||
+        current.cleanupHandled ||
+        current.cleanupCompletedAt ||
+        !hasPendingRequesterDelivery(current) ||
+        isDeliverySuspended(current)
+      ) {
+        return;
+      }
+      // Disk normalization resets this flag for startup; a live attempt still owns it.
+      this.options.runs.set(
+        current.runId,
+        immutableSubagentRun(
+          copySubagentRunRuntimeOwner(current, { ...current, cleanupHandled: true }),
+        ),
+      );
+    };
+  };
   isTerminalTailActive = (entry: SubagentRunRecord): boolean => {
     const identity = getSubagentRunRuntimeKey(entry);
     return (

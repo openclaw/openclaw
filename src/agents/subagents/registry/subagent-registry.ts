@@ -37,7 +37,7 @@ import {
   getSubagentRunsForCollectorGroup,
   subagentRuns,
 } from "./subagent-registry-memory.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
 import { createSubagentRegistryPublicApi } from "./subagent-registry-public-api.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import {
@@ -546,7 +546,12 @@ export async function retireSubagentObligations(
   try {
     return await subagentLifecycleController.retireSubagentObligations(...args);
   } catch (error) {
-    if (hasSqliteWorkerOutcomeUnknown(error)) {
+    if (
+      hasSqliteWorkerOutcomeUnknown(error) ||
+      (error instanceof SubagentRegistryWriteError &&
+        error.outcome === "committed" &&
+        error.publication === "superseded")
+    ) {
       scheduleSubagentRegistrySweep({ delayMs: 0 });
     }
     throw error;

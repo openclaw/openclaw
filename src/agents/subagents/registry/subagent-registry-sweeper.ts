@@ -155,12 +155,14 @@ export function createSubagentRegistrySweeper(params: {
     sweepInProgress = true;
     const drainSignal = getGatewayRestartDrainSignal();
     try {
-      await restoreUncertainSubagentWrites(runs)?.catch((error: unknown) => {
+      try {
+        await restoreUncertainSubagentWrites(runs);
+      } catch (error) {
         params.warn("subagent registry readback is pending", { error });
         if (!drainSignal.aborted) {
           schedule();
         }
-      });
+      }
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
       if (runEntries.length === 0) {

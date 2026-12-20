@@ -10,7 +10,11 @@ import {
 } from "../../../../test/helpers/promise.js";
 import { stopSubagentsForRequester } from "../../../auto-reply/reply/abort-operation.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
-import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
+import {
+  captureRuntimeConfigAsyncReader,
+  getRuntimeConfig,
+  setRuntimeConfigSnapshot,
+} from "../../../config/config.js";
 import {
   loadSessionEntry,
   replaceSessionEntrySync,
@@ -37,11 +41,18 @@ import {
   holdSessionControllerSourceWithdrawal,
   beginSessionControllerSourceInjection,
 } from "../../../sessions/session-controller.mailbox.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   createSubagentRunRecord,
+  isSubagentRegistryWriteCommand,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
+import * as announceSources from "../announce/subagent-announce-controller-source.js";
+import * as announceDelivery from "../announce/subagent-announce-delivery.runtime.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
+import { setSubagentAnnounceDeliveryDepsForTest } from "../announce/subagent-announce-overrides.test-support.js";
 import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import { startControlProducer as startProducer } from "./subagent-control-native.test-support.js";
 import * as killSession from "./subagent-control-session.js";
@@ -76,8 +87,10 @@ import {
   restoreSubagentRunsFromDisk,
 } from "./subagent-registry-persistence.js";
 import * as registryPersistence from "./subagent-registry-persistence.js";
+import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import { listUnsettledRequesterChildren, startQueuedSubagentRun } from "./subagent-registry.js";
 import * as subagentRegistry from "./subagent-registry.js";
+import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByChildSessionKey as latestRun,
@@ -572,11 +585,76 @@ describe("killSubagentRunAdmin", () => {
     }
   });
 
+  it.each([false, true])(
+    "respects a canonical requester mailbox alias (claimed=%s)",
+    async (claimed) => {
+      const previous = getRuntimeConfig();
+      setRuntimeConfigSnapshot({
+        ...previous,
+        agents: { ...previous.agents, ownership: "explicit", entries: { main: {}, research: {} } },
+        session: { ...previous.session, mainKey: "work" },
+      });
+      replaceSessionEntrySync(
+        { agentId: "research", sessionKey: "agent:research:work" },
+        {
+          sessionId: "alias-requester",
+          lifecycleRevision: "alias-revision",
+          updatedAt: Date.now(),
+        },
+      );
+      const requester = await loadRequesterSessionEntry("work", "research");
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("canonical-requester-alias", {
+        ...adminOwner,
+        requesterSessionKey: "work",
+        requesterAgentId: "research",
+        requesterStorePath: requester.physicalStorePath ?? requester.storePath,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        outcome: { status: "ok" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "completed", capturedAt: endedAt },
+        delivery: { status: "pending" },
+      });
+      const input = await reserveSubagentCompletionControllerSource(run, undefined, { requester });
+      if (!input) {
+        throw new Error("Expected the canonical requester reservation");
+      }
+      const claim = claimed ? tryClaimSessionControllerTask(input) : undefined;
+      try {
+        expect(input.mailbox.key).toBe("agent:research:work");
+        expect(input.target?.aliases).toContain("work");
+        expect(hasSubagentControllerInput(run)).toBe(true);
+        const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+        if (claimed) {
+          expect(claim).toBeDefined();
+          expect(input.claim).toBe(claim);
+          expect(result).not.toHaveProperty("continuationRetired");
+        } else {
+          expect(result).toMatchObject({ continuationRetired: true });
+        }
+        expect(input.abortSignal.aborted).toBe(!claimed);
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+          claimed ? "pending" : "not_required",
+        );
+        expect(subagentRuns.get(run.runId)?.completion?.resultText).toBe("completed");
+      } finally {
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
+      }
+    },
+  );
+
   it.each([
     "before write",
     "lost receipt",
     "live sibling",
     "readback retry",
+    "readback throw",
     "publication refused",
     "withdrawal callback",
   ] as const)("settles requester withdrawal after %s", async (fault) => {
@@ -595,6 +673,7 @@ describe("killSubagentRunAdmin", () => {
       fault === "before write" ||
       fault === "lost receipt" ||
       fault === "readback retry" ||
+      fault === "readback throw" ||
       fault === "live sibling";
     const sibling =
       fault === "live sibling"
@@ -625,13 +704,16 @@ describe("killSubagentRunAdmin", () => {
     let readbackFailed = false;
     const restore = registryPersistence.restoreUncertainSubagentWrites;
     using readbackFault = new DisposableStack();
-    if (fault === "readback retry") {
+    if (fault === "readback retry" || fault === "readback throw") {
       readbackFault.use(
         vi
           .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
           .mockImplementation((runs) => {
             if (!readbackFailed) {
               readbackFailed = true;
+              if (fault === "readback throw") {
+                throw new Error("temporary synchronous readback failure");
+              }
               return Promise.reject(new Error("temporary readback failure"));
             }
             return restore(runs);
@@ -656,7 +738,10 @@ describe("killSubagentRunAdmin", () => {
               const value = await scope.execute(command, executeOptions);
               if (
                 selected &&
-                (fault === "lost receipt" || fault === "readback retry" || fault === "live sibling")
+                (fault === "lost receipt" ||
+                  fault === "readback retry" ||
+                  fault === "readback throw" ||
+                  fault === "live sibling")
               ) {
                 faulted = true;
                 if (!admission?.committed) {
@@ -749,6 +834,16 @@ describe("killSubagentRunAdmin", () => {
       } else {
         expect(input.abortSignal.aborted).toBe(true);
       }
+      if (fault === "publication refused") {
+        await expect(
+          mutateSubagentRuns([run.runId], (rows) => ({
+            value: undefined,
+            postimages: new Map([
+              [run.runId, { ...rows.get(run.runId)!, task: "after failed publication" }],
+            ]),
+          })),
+        ).rejects.toMatchObject({ outcome: "committed" });
+      }
       if (fault === "withdrawal callback") {
         expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
         await mutateSubagentRuns([run.runId], (rows) => {
@@ -763,11 +858,19 @@ describe("killSubagentRunAdmin", () => {
       fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
       publication.mockRestore();
       if (uncertain) {
-        if (fault === "readback retry") {
+        if (fault === "readback retry" || fault === "readback throw") {
           await vi.waitFor(() => expect(readbackFailed).toBe(true));
           expect(input.withdrawalHolds).toBe(1);
         }
         await vi.waitFor(() => expect(input?.withdrawalHolds).toBe(0), { timeout: 10_000 });
+      } else if (fault === "publication refused") {
+        await vi.waitFor(() =>
+          expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required"),
+        );
+        await mutateSubagentRuns([run.runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([[run.runId, { ...rows.get(run.runId)!, task: "after readback" }]]),
+        }));
       } else {
         await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       }
@@ -809,6 +912,148 @@ describe("killSubagentRunAdmin", () => {
       }
     }
   });
+
+  it.each(["attempt exits first", "readback finishes first"] as const)(
+    "delivers an interrupted reply after uncommitted retirement (%s)",
+    async (order) => {
+      const requesterSessionKey = "agent:main:recovery-requester";
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: requesterSessionKey },
+        {
+          sessionId: "recovery-requester",
+          lifecycleRevision: "recovery-revision",
+          updatedAt: Date.now(),
+        },
+      );
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("interrupted-reply", {
+        ...adminOwner,
+        requesterSessionKey,
+        completionTarget: "parent",
+        completionRequesterSessionId: "recovery-requester",
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        outcome: { status: "ok" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "completed", capturedAt: endedAt },
+        delivery: { status: "pending" },
+      });
+      const lookupEntered = createDeferred();
+      const releaseLookup = createDeferred();
+      const readbackEntered = createDeferred();
+      const releaseReadback = createDeferred();
+      const inputs: NonNullable<
+        Awaited<ReturnType<typeof reserveSubagentCompletionControllerSource>>
+      >[] = [];
+      const lookup = announceDelivery.loadRequesterSessionEntry;
+      const reserve = announceSources.reserveSubagentCompletionControllerSource;
+      const restore = registryPersistence.restoreUncertainSubagentWrites;
+      let firstReadback = true;
+      using observers = new DisposableStack();
+      observers.use(
+        vi
+          .spyOn(announceDelivery, "loadRequesterSessionEntry")
+          .mockImplementationOnce(async (...args) => {
+            const requester = await lookup(...args);
+            lookupEntered.resolve();
+            await releaseLookup.promise;
+            return requester;
+          }),
+      );
+      observers.use(
+        vi
+          .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+          .mockImplementation(async (...args) => {
+            const input = await reserve(...args);
+            if (input) {
+              inputs.push(input);
+              void input.settlement.promise.catch(() => {});
+            }
+            return input;
+          }),
+      );
+      observers.use(
+        vi
+          .spyOn(registryPersistence, "restoreUncertainSubagentWrites")
+          .mockImplementation((runs) => {
+            if (!firstReadback) {
+              return restore(runs);
+            }
+            firstReadback = false;
+            readbackEntered.resolve();
+            return releaseReadback.promise.then(() => restore(runs) ?? 0);
+          }),
+      );
+      const actual = await vi.importActual<typeof import("../announce/subagent-announce.js")>(
+        "../announce/subagent-announce.js",
+      );
+      fixture.announce.mockImplementation(actual.runSubagentAnnounceFlow);
+      fixture.gateway.mockResolvedValue({
+        status: "ok",
+        inputProcessingCompleted: true,
+        result: { payloads: [] },
+      });
+      setSubagentAnnounceDeliveryDepsForTest({ callGateway: fixture.gateway });
+      let faulted = false;
+      fixture.interceptWorkerCommand((command) => {
+        if (
+          !faulted &&
+          isSubagentRegistryWriteCommand(command) &&
+          command.input.values.some((value) => {
+            const row = rowToSubagentRunRecord(value);
+            return row?.runId === run.runId && row.delivery?.status === "not_required";
+          })
+        ) {
+          faulted = true;
+          throw new SqliteWorkerError("retirement did not commit", "outcome-unknown");
+        }
+      });
+      try {
+        subagentRegistry.resumeSubagentRun(run.runId);
+        await lookupEntered.promise;
+        await expect(
+          adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+        ).rejects.toMatchObject({ outcome: "unknown" });
+        await readbackEntered.promise;
+        if (order === "attempt exits first") {
+          releaseLookup.resolve();
+          await vi.waitFor(() => expect(inputs).toHaveLength(1));
+          await Promise.allSettled([inputs[0]!.settlement.promise]);
+          expect(fixture.gateway).not.toHaveBeenCalled();
+          releaseReadback.resolve();
+        } else {
+          releaseReadback.resolve();
+          await vi.waitFor(() =>
+            expect(() =>
+              registryPersistence.assertSubagentRegistryWriteOutcomeKnown(
+                [run.runId],
+                captureOpenClawStateWorkerContext().admission,
+              ),
+            ).not.toThrow(),
+          );
+          releaseLookup.resolve();
+        }
+        await vi.waitFor(() => expect(fixture.gateway).toHaveBeenCalledTimes(1), {
+          timeout: 30_000,
+        });
+        await vi.waitFor(() =>
+          expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+        );
+        expect(inputs).toHaveLength(order === "attempt exits first" ? 2 : 1);
+        const stored = await readFullSubagentRuns(
+          captureOpenClawStateWorkerContext(),
+          { kind: "ids", runIds: [run.runId] },
+          { current: true },
+        );
+        expect(stored.get(run.runId)?.completion?.resultText).toBe("completed");
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("delivered");
+      } finally {
+        releaseLookup.resolve();
+        releaseReadback.resolve();
+        setSubagentAnnounceDeliveryDepsForTest();
+      }
+    },
+  );
 
   it("keeps pending delivery while a parent declines Stop", async () => {
     const endedAt = Date.now() - 1_000;

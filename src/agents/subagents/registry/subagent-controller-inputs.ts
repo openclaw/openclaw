@@ -44,31 +44,32 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
   });
   const belongsToBatch = batchRunIds?.includes(entry.runId) === true;
   for (const mailbox of sessionControllerMailboxes()) {
-    const target = mailbox.owner.target;
-    if (
-      !target ||
-      !matchesSubagentChildSessionOwner(
-        { childSessionKey: entry.requesterSessionKey, childAgentId: entry.requesterAgentId },
-        mailbox.key,
-        target.agentId,
-      )
-    ) {
-      continue;
-    }
-    const batchIds = belongsToBatch
-      ? [entry.requesterAgentId, target.agentId].map(
-          (requesterAgentId) =>
-            buildRequesterSettleWakeIdentity({
-              requesterSessionKey: entry.requesterSessionKey,
-              requesterAgentId,
-              batchRunIds: batchRunIds!,
-              rearmGeneration: wake?.rearmGeneration,
-              pause,
-            }).batchKey,
-        )
-      : [];
     for (const input of mailbox.entries.slice()) {
-      const sourceTarget = input.target ?? target;
+      const sourceTarget = input.target ?? mailbox.owner.target;
+      if (
+        !sourceTarget ||
+        !sourceTarget.aliases.some((alias) =>
+          matchesSubagentChildSessionOwner(
+            { childSessionKey: entry.requesterSessionKey, childAgentId: entry.requesterAgentId },
+            alias,
+            sourceTarget.agentId,
+          ),
+        )
+      ) {
+        continue;
+      }
+      const batchIds = belongsToBatch
+        ? [entry.requesterAgentId, sourceTarget.agentId].map(
+            (requesterAgentId) =>
+              buildRequesterSettleWakeIdentity({
+                requesterSessionKey: entry.requesterSessionKey,
+                requesterAgentId,
+                batchRunIds: batchRunIds!,
+                rearmGeneration: wake?.rearmGeneration,
+                pause,
+              }).batchKey,
+          )
+        : [];
       if (
         (!entry.requesterStorePath ||
           (sourceTarget.physicalStorePath ?? sourceTarget.storeScope) ===

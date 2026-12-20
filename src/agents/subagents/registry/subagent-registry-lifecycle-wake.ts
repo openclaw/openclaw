@@ -140,6 +140,7 @@ export async function retireSubagentObligationsInContext(
     return false;
   }
   const workerContext = captureOpenClawStateWorkerContext();
+  const restoreActiveCleanup = context.captureActiveCleanupForReadback(entry);
   let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
   let uncertain = false;
   const retirement = await mutateSubagentRuns(
@@ -249,6 +250,7 @@ export async function retireSubagentObligationsInContext(
         uncertain = true;
       },
       onReconciled: (rows) => {
+        restoreActiveCleanup();
         const current = rows.get(entry.runId);
         try {
           if (
