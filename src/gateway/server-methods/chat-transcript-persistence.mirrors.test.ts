@@ -613,6 +613,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
     displayContent: Content;
     mediaBySource?: ReadonlyMap<string, readonly Record<string, unknown>[]>;
     managedMediaUrls?: readonly string[];
+    responsePrefix?: string;
     responseUsageLine?: string;
     retainOriginalText?: true;
     expectedDisplay: Content;
@@ -918,6 +919,116 @@ describe("assistant display rewrite with hook-edited captions", () => {
       expectedDisplay: [text("File ready"), managedImage],
       checkReplay: true,
     },
+    {
+      name: "M16a: responsePrefix preserved without hook edit on keyed path",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [text("[Agent] Caption.\n"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M16b: responsePrefix preserved without hook edit on retain-text path",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      retainOriginalText: true,
+      expectedDisplay: [text("[Agent] Caption.\n"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M16c: responsePrefix preserved with hook footer and responseUsageLine",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}\n\nFOOTER LINE`)]),
+      displayContent: [text("[Agent] Caption.\nUsage: 12 in / 3 out"), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      responseUsageLine: "Usage: 12 in / 3 out",
+      expectedDisplay: [
+        text("[Agent] Caption.\n"),
+        managedImage,
+        text("FOOTER LINE\nUsage: 12 in / 3 out"),
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M16d: responsePrefix preserved with hook redaction",
+      message: cliAssistant([text(`[Redacted]\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("[Agent] Sensitive original."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [text("[Agent] [Redacted]\n"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M16e: responsePrefix not emitted when hook clears caption",
+      message: cliAssistant([text(`MEDIA:${localMediaPath}`)]),
+      displayContent: [text("[Agent] Removed pre-hook caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M16f: responsePrefix placed on caption when media precedes caption",
+      message: cliAssistant([text(`MEDIA:${localMediaPath}\nCaption.`)]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [managedImage, text("[Agent] Caption.")],
+      checkReplay: true,
+    },
+    {
+      name: "M16g: responsePrefix skips thinking, commentary, status notice, and warning blocks",
+      message: cliAssistant([
+        { type: "thinking", thinking: "plan" },
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text(
+          `Caption.\n\nMEDIA:${localMediaPath}`,
+          JSON.stringify({ v: 1, id: "f1", phase: "final_answer" }),
+        ),
+      ]),
+      displayContent: [statusNotice, text("[Agent] Caption."), managedImage, resizeWarning],
+      mediaBySource: warningMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [
+        { type: "thinking", thinking: "plan" },
+        text("Checking files...", JSON.stringify({ v: 1, id: "c1", phase: "commentary" })),
+        text("[Agent] Caption.\n"),
+        managedImage,
+        resizeWarning,
+        statusNotice,
+      ],
+      checkReplay: true,
+    },
+    {
+      name: "M16h: responsePrefix is not doubled when canonical text already starts with it",
+      message: cliAssistant([text(`[Agent] Caption.\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("[Agent] Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [text("[Agent] Caption.\n"), managedImage],
+      checkReplay: true,
+    },
+    {
+      name: "M16i: responsePrefix is not fabricated when delivered content lacks prefix",
+      message: cliAssistant([text(`Caption.\n\nMEDIA:${localMediaPath}`)]),
+      displayContent: [text("Caption."), managedImage],
+      mediaBySource: singleMediaMap,
+      managedMediaUrls: [localMediaPath],
+      responsePrefix: "[Agent] ",
+      expectedDisplay: [text("Caption.\n"), managedImage],
+      checkReplay: true,
+    },
   ];
 
   it.each(cases)("$name", (testCase) => {
@@ -926,6 +1037,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
       displayContent: testCase.displayContent,
       mediaBySource: testCase.mediaBySource,
       managedMediaUrls: testCase.managedMediaUrls,
+      responsePrefix: testCase.responsePrefix,
       responseUsageLine: testCase.responseUsageLine,
       retainOriginalText: testCase.retainOriginalText,
     });
@@ -938,6 +1050,7 @@ describe("assistant display rewrite with hook-edited captions", () => {
         displayContent: testCase.displayContent,
         mediaBySource: testCase.mediaBySource,
         managedMediaUrls: testCase.managedMediaUrls,
+        responsePrefix: testCase.responsePrefix,
         responseUsageLine: testCase.responseUsageLine,
         retainOriginalText: testCase.retainOriginalText,
       });

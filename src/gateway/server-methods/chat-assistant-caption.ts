@@ -7,12 +7,17 @@ export function findAssistantCaptionBlocks(params: {
   content: AssistantDisplayContentBlock[];
   caption?: string;
   nativeMirror: boolean;
+  responsePrefix?: string;
   usageLine?: string;
   canonicalMedia?: boolean;
   excludedBlocks?: ReadonlySet<AssistantDisplayContentBlock>;
 }) {
+  const rawPrefix = params.responsePrefix?.trimStart() ?? "";
+  const expectedPrefix =
+    rawPrefix.trim().length > 0 ? (rawPrefix.endsWith(" ") ? rawPrefix : `${rawPrefix} `) : "";
   const usageLine = params.usageLine?.trim() ?? "";
   const suffix = usageLine ? `\n${usageLine}` : "";
+  let prefix = "";
   let usage = "";
   const blocks = params.content.filter((block) => {
     if (
@@ -24,8 +29,14 @@ export function findAssistantCaptionBlocks(params: {
       return false;
     }
     const delivered = block.text;
-    const hasUsage = Boolean(usageLine) && (delivered === usageLine || delivered.endsWith(suffix));
+    const hasPrefix = Boolean(expectedPrefix) && delivered.startsWith(expectedPrefix);
+    const withoutPrefix = hasPrefix ? delivered.slice(expectedPrefix.length) : delivered;
+    const hasUsage =
+      Boolean(usageLine) && (withoutPrefix === usageLine || delivered.endsWith(suffix));
     if (params.canonicalMedia) {
+      if (hasPrefix && !prefix) {
+        prefix = expectedPrefix;
+      }
       if (hasUsage) {
         usage = suffix;
       }
@@ -34,18 +45,58 @@ export function findAssistantCaptionBlocks(params: {
     if (!params.caption) {
       return false;
     }
-    const text = sanitizeAssistantDisplayText(
-      hasUsage && delivered.endsWith(suffix) ? delivered.slice(0, -suffix.length) : delivered,
-    );
+    const strippedBody =
+      hasUsage && withoutPrefix.endsWith(suffix)
+        ? withoutPrefix.slice(0, -suffix.length)
+        : hasUsage && withoutPrefix === usageLine
+          ? ""
+          : withoutPrefix;
+    const text = sanitizeAssistantDisplayText(strippedBody);
     const matched =
       text === params.caption ||
       (params.nativeMirror && text?.endsWith(`\n${params.caption}`) === true);
-    if (matched && hasUsage) {
-      usage = suffix;
+    if (matched) {
+      if (hasPrefix && !prefix) {
+        prefix = expectedPrefix;
+      }
+      if (hasUsage) {
+        usage = suffix;
+      }
     }
     return matched;
   });
-  return { blocks, usage };
+  return { blocks, prefix, usage };
+}
+
+export function prependCaptionPrefix(
+  content: AssistantDisplayContentBlock[],
+  prefix: string,
+  excludedBlocks?: ReadonlySet<unknown>,
+) {
+  if (!prefix) {
+    return;
+  }
+  const index = content.findIndex(
+    (block) =>
+      block.type === "text" &&
+      typeof block.text === "string" &&
+      block.text.trim().length > 0 &&
+      block.openclawStatusNotice !== true &&
+      !excludedBlocks?.has(block),
+  );
+  const block = content[index];
+  if (!block || typeof block.text !== "string") {
+    return;
+  }
+  const leadingWhitespace = block.text.length - block.text.trimStart().length;
+  const leading = block.text.slice(0, leadingWhitespace);
+  const body = block.text.slice(leadingWhitespace);
+  const trimmedPrefix = prefix.trimEnd();
+  if (body.startsWith(prefix) || (trimmedPrefix.length > 0 && body.startsWith(trimmedPrefix))) {
+    return;
+  }
+  const { textSignature: _textSignature, ...rest } = block;
+  content[index] = { ...rest, text: `${leading}${prefix}${body}` };
 }
 
 export function appendCaptionUsage(

@@ -476,6 +476,7 @@ async function finalizeChatSendAgentReplyPayloads(
           messageId,
           content: state.persistedContent,
           mediaBySource: state.mediaBySource,
+          responsePrefix: getReplyPayloadMetadata(payload)?.responsePrefix,
           responseUsageLine: getReplyPayloadMetadata(payload)?.responseUsageLine,
           mediaUrls: [
             ...(payload.mediaUrls ?? []),
