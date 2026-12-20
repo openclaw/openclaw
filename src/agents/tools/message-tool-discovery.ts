@@ -592,6 +592,7 @@ function* resolveMessageToolSchemaActionsSteps(
     actions.add("react");
   }
   const filtered = Array.from(actions).filter(allowedAction);
+  includeThreadId ||= filtered.includes("read");
   const advertised = filtered.length > 0 ? filtered : (allowed ?? []);
   if (!includeThreadId && allowAcrossProviders && advertised.length) {
     includeThreadId = yield* hasConfiguredDeliverySteps(params, advertised);

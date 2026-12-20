@@ -1944,50 +1944,65 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
-    it("checks the scoped thread against the native poll recipient", async () => {
-      const select = vi.fn((to: string) => {
-        if (to !== "room") {
-          throw new Error("Wrong thread recipient");
-        }
-        return 77;
-      });
-      plugin.capabilities.threads = true;
-      plugin.threading = {
-        resolveCurrentChannelId: ({ to }) => to,
-        deliveryThreadIds: { poll: () => select },
-      };
-      plugin.actions = {
-        describeMessageTool: () => ({ actions: ["poll"] }),
-        handleAction: async () => jsonResult({ ok: true }),
-      };
-      mocks.dispatchChannelMessageAction.mockResolvedValue(jsonResult({ ok: true }));
-      const call = (to: string) =>
-        runMessageActionRequest(
-          {
-            channel: "twitch",
-            action: "poll",
-            params: {
-              to,
-              pollQuestion: "Ship it?",
-              pollOption: ["Yes", "No"],
-              threadId: "room:77",
+    it.each(["to", "roomName"])(
+      "checks the scoped thread against the native poll recipient (%s)",
+      async (field) => {
+        const select = vi.fn((to: string) => {
+          if (to !== "room") {
+            throw new Error("Wrong thread recipient");
+          }
+          return 77;
+        });
+        plugin.capabilities.threads = true;
+        plugin.threading = {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { poll: () => select },
+        };
+        plugin.actions = {
+          messageActionTargetAliases: {
+            poll: {
+              aliases: ["roomName"],
+              resolveDeliveryTarget: ({ args }) =>
+                args.roomName === "Builds"
+                  ? "room"
+                  : typeof args.roomName === "string"
+                    ? args.roomName
+                    : undefined,
             },
-            idempotencyKey: "scoped-poll-" + to,
           },
-          directCliClient(),
+          describeMessageTool: () => ({ actions: ["poll"] }),
+          handleAction: async () => jsonResult({ ok: true }),
+        };
+        mocks.dispatchChannelMessageAction.mockResolvedValue(jsonResult({ ok: true }));
+        const call = (to: string) =>
+          runMessageActionRequest(
+            {
+              channel: "twitch",
+              action: "poll",
+              params: {
+                [field]: to,
+                pollQuestion: "Ship it?",
+                pollOption: ["Yes", "No"],
+                threadId: "room:77",
+              },
+              idempotencyKey: "scoped-poll-" + to,
+            },
+            directCliClient(),
+          );
+        const mismatch = await call("other");
+        expect(firstRespondCall(mismatch.respond)[2]?.message).toContain("Wrong thread recipient");
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        const native = field === "to" ? "room" : "Builds";
+        const accepted = await call(native);
+        expect(firstRespondCall(accepted.respond)[0]).toBe(true);
+        expect(select.mock.calls).toEqual([["other"], ["room"]]);
+        expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ [field]: native, threadId: "77" }),
+          }),
         );
-      const mismatch = await call("other");
-      expect(firstRespondCall(mismatch.respond)[2]?.message).toContain("Wrong thread recipient");
-      expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
-      const accepted = await call("room");
-      expect(firstRespondCall(accepted.respond)[0]).toBe(true);
-      expect(select.mock.calls).toEqual([["other"], ["room"]]);
-      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          params: expect.objectContaining({ to: "room", threadId: "77" }),
-        }),
-      );
-    });
+      },
+    );
 
     it.each(["sendText", "sendPayload"] as const)(
       "routes the account default through one canonical gateway send with %s",

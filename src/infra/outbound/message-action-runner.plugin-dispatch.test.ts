@@ -695,6 +695,59 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it("forwards the resolved poll recipient and scoped thread to the native Gateway", async () => {
+    const channel = "threadchat";
+    const resolveTarget = vi.fn(async () => ({ to: "room", kind: "group" as const }));
+    const select = vi.fn((to: string) => {
+      if (to !== "room") throw new Error("Wrong thread recipient");
+      return 77;
+    });
+    const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
+    setTestPlugin(
+      createActionPlugin(channel, {
+        actions: ["poll"],
+        gatewayActions: ["poll"],
+        capabilities: { chatTypes: ["group"], threads: true },
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: () => true, resolveTarget },
+        },
+        threading: {
+          resolveCurrentChannelId: ({ to }) => to,
+          deliveryThreadIds: { poll: () => Object.assign(select, { scopedThreadId: "room:77" }) },
+        },
+        handleAction,
+      }),
+      channel,
+    );
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ ok: true });
+    await runDelegated(
+      channel,
+      "poll",
+      {
+        target: "Builds",
+        threadId: "room:77",
+        pollQuestion: "Ship it?",
+        pollOption: ["Yes", "No"],
+      },
+      { gateway: { clientName: "cli", mode: "cli" }, toolContext: undefined },
+    );
+    expect(resolveTarget).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ input: "Builds" }),
+    );
+    expect(select.mock.calls).toEqual([["room"]]);
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "message.action",
+        params: expect.objectContaining({
+          action: "poll",
+          params: expect.objectContaining({ target: "room", to: "room", threadId: "room:77" }),
+        }),
+      }),
+    );
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
   it("keeps an explicitly selected account during directory-based inheritance", async () => {
     const channel = "threadchat";
     const resolveAutoThreadId = vi.fn(() => "77");

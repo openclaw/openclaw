@@ -228,8 +228,8 @@ describe("session-derived message destinations", () => {
 
 describe("message tool discovery cache stability", () => {
   it("shows threadId only for bindings that can use it and separates the cached schemas", () => {
-    const flat = { ...channel("flat", ["read", "send"]), acceptsThreadId: false };
-    const root = { ...channel("topic", ["read", "send"]), acceptsThreadId: true };
+    const flat = { ...channel("flat", ["send"]), acceptsThreadId: false };
+    const root = { ...channel("topic", ["send"]), acceptsThreadId: true };
     const fields = (channels: DiscoveryChannel[]) =>
       discover({
         cfg: {},
@@ -241,6 +241,49 @@ describe("message tool discovery cache stability", () => {
     expect(fields([channel("external", ["send"])])).toHaveProperty("threadId");
     expect(buildMessageToolDescription(["read"], false)).not.toContain("threadId");
   });
+
+  it.each(["current", "bound", "scheduled"])(
+    "keeps threadId for a permitted read without threaded delivery (%s)",
+    (scope) => {
+      const current = { ...channel("whatsapp", ["send"]), acceptsThreadId: false };
+      const reader = {
+        id: "discord",
+        reconcilesUnknownSend: false,
+        acceptsThreadId: false,
+        actions: {
+          describeMessageTool: ({
+            accountId,
+          }: ChannelMessageActionDiscoveryContext): ChannelMessageToolDiscovery => ({
+            actions: accountId ? [] : ["read"],
+          }),
+        },
+      };
+      const fields = (allow: string[], enabled = true) =>
+        discover({
+          cfg: {
+            channels: { discord: { enabled } },
+            bindings: [
+              { agentId: "main", match: { channel: scope === "bound" ? reader.id : current.id } },
+            ],
+            tools: {
+              message: { actions: { allow }, crossContext: { allowAcrossProviders: false } },
+            },
+          },
+          currentChannelProvider: scope === "current" ? reader.id : current.id,
+          agentId: "main",
+          ...(scope === "scheduled" && {
+            isScheduledRun: true,
+            scheduledAccountScope: { accountId: "ops", discoverDiscordRead: true },
+          }),
+          preparedMessageToolCatalog: catalog([reader, current]),
+        });
+      const allowed = fields(["read"]);
+      expect(allowed.actions).toEqual(["read"]);
+      expect(allowed.properties).toHaveProperty("threadId");
+      expect(fields(["send"]).properties).not.toHaveProperty("threadId");
+      expect(fields(["read"], false).properties).not.toHaveProperty("threadId");
+    },
+  );
 
   it("exposes threadId for allowed controls independently of delivery support", () => {
     const controls = {
@@ -354,7 +397,12 @@ describe("message tool discovery cache stability", () => {
       botToken: "test-telegram-token",
       actions: { sticker: true, sendMessage: false },
     };
-    const telegram = { accounts: { work: account, off: { ...account, enabled: false } } };
+    const telegram = {
+      accounts: {
+        work: account,
+        off: { ...account, botToken: "test-disabled-bot", enabled: false },
+      },
+    };
     const message = { actions: { allow: ["sticker"] } };
     const params = {
       currentChannelProvider: signal.id,
@@ -378,6 +426,12 @@ describe("message tool discovery cache stability", () => {
       fields({ scheduledAccountScope: { channels: ["telegram"], accountId: "work" } }),
     ).toHaveProperty("threadId");
     for (const cfg of [
+      {
+        ...params.cfg,
+        channels: {
+          telegram: { accounts: { work: account, off: { ...account, enabled: false } } },
+        },
+      },
       { ...params.cfg, channels: { telegram: { ...telegram, enabled: false } } },
       {
         ...params.cfg,

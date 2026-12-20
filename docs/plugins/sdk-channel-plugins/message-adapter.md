@@ -168,7 +168,10 @@ the Gateway receives the ID returned by the callback, even when the caller
 supplied a different thread hint.
 An invalid selection cannot fall through to an inherited thread.
 Direct Gateway actions also check the ID against the native recipient.
-They preserve plugin-specific addresses and implicit destinations.
+They preserve plugin-specific addresses and implicit destinations. For a
+directory name, use the message runner or pass the resolved recipient to
+`message.action` directly. A plugin can map its own address fields through
+`messageActionTargetAliases.poll.resolveDeliveryTarget` before thread selection.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
