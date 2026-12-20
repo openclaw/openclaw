@@ -945,8 +945,8 @@ It replaces the old issue action, separate bug marker, inline backfill and globa
 | Bug issue, assigned or unassigned         | 30 days                     | 14 days to retest |
 
 For maintainer authors, maintainer assignees or items labeled `maintainer`,
-the inactivity threshold is **45 days** instead of the table value. The full
-notice grace still applies: 14 days for bug issues and 7 days otherwise.
+Barnacle warns after **30 days** of inactivity and waits **14 full days**
+after the warning before closing any issue, bug report or PR.
 
 Creation age does not override recent human activity. Human comments, reviews,
 content edits, assignment changes and PR head changes restart the clock. Bot

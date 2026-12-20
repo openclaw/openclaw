@@ -28,8 +28,8 @@ export function policyFor(item, ownership = null) {
   if (hasMaintainerMetadata(item) || ownership === "maintainer-ownership") {
     return {
       lane: bug ? "maintainer-bug" : "maintainer",
-      inactiveDays: 45,
-      graceDays: bug ? 14 : 7,
+      inactiveDays: 30,
+      graceDays: 14,
     };
   }
   return {

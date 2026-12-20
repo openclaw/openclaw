@@ -545,10 +545,12 @@ describe("Barnacle unified lifecycle", () => {
       seed.pr.closed_at = new Date(NOW).toISOString();
       const at =
         mutation === "maintainer-valid"
-          ? "2026-08-15T00:00:00Z"
-          : mutation === "short-grace"
-            ? new Date(NOW - 13 * 86_400_000).toISOString()
-            : WARNING;
+          ? "2026-07-31T00:00:00Z"
+          : mutation === "maintainer-early"
+            ? "2026-07-30T23:59:59Z"
+            : mutation === "short-grace"
+              ? new Date(NOW - 13 * 86_400_000).toISOString()
+              : WARNING;
       seed.comments = [
         comment(1, noticeBody(seed.pr), at),
         comment(2, closeBody(seed.pr, 1, Date.parse(OLD)), RECENT),
@@ -1765,11 +1767,11 @@ describe("Barnacle PR inactivity", () => {
 
   for (const signal of ["author", "label", "assignee"]) {
     for (const kind of ["issue", "pull-request", "bug"]) {
-      it(`maintainer ${signal} ${kind}: warns at 45 days and waits for full grace`, async () => {
+      it(`maintainer ${signal} ${kind}: warns at 30 days and waits for full grace`, async () => {
         const seed = kind === "pull-request" ? snapshot() : issueSnapshot({ bug: kind === "bug" });
         seed.pr.labels = kind === "bug" ? [{ name: "bug" }] : [];
         const day = 86_400_000;
-        const start = NOW - 45 * day;
+        const start = NOW - 30 * day;
         seed.pr.created_at = new Date(start).toISOString();
         for (const run of seed.workflowRuns) {
           run.created_at = seed.pr.created_at;
@@ -1777,7 +1779,7 @@ describe("Barnacle PR inactivity", () => {
         if (signal === "assignee") {
           seed.pr.assignees = [{ id: 456, login: "maintainer", type: "User" }];
         }
-        seed.comments = [comment(1, noticeBody(seed.pr), new Date(start + 31 * day).toISOString())];
+        seed.comments = [comment(1, noticeBody(seed.pr), new Date(start + 15 * day).toISOString())];
         if (signal === "author") {
           seed.pr.author_association = "MEMBER";
         }
@@ -1793,8 +1795,9 @@ describe("Barnacle PR inactivity", () => {
         assert.deepEqual(h.writes, []);
         await run(NOW);
         assert.deepEqual(h.writes, ["warning", "label"]);
-        assert.match(h.state.comments.at(-1).body, /45 days/);
-        const closeAt = NOW + (kind === "bug" ? 14 : 7) * day;
+        assert.match(h.state.comments.at(-1).body, /30 days/);
+        assert.match(h.state.comments.at(-1).body, /14 days after this message/);
+        const closeAt = NOW + 14 * day;
         await run(closeAt - 1);
         assert.deepEqual(h.writes, ["warning", "label"]);
         await run(closeAt);
