@@ -138,6 +138,20 @@ export function createCompletionModelRequestOptions(params: {
       () => transform(replayData(payload, payload), payloadModel, context),
       options.signal,
     );
+  const runPolicyPreparation = <T>(prepare: () => T): T => {
+    options.signal?.throwIfAborted();
+    try {
+      const prepared = prepare();
+      options.signal?.throwIfAborted();
+      return prepared;
+    } catch (cause) {
+      options.signal?.throwIfAborted();
+      throw new AgentHarnessModelRequestPolicyError(
+        cause instanceof Error ? cause.message : "Model request policy failed.",
+        { cause },
+      );
+    }
+  };
   const gatedOptions: SimpleStreamOptions = {
     ...options,
     onPayload: async (payload, payloadModel) => {
@@ -153,20 +167,14 @@ export function createCompletionModelRequestOptions(params: {
   };
   const bodyState = modelRequestBodyState(gatedOptions);
   bodyState.hasFinalPolicy = true;
+  bodyState.runPolicyValidation = runPolicyPreparation;
   bodyState.encode = async (payload, finalizePayload) => {
     const screened = await screen(payload, model);
-    options.signal?.throwIfAborted();
-    try {
+    return runPolicyPreparation(() => {
       const final = finalizePayload ? finalizePayload(screened) : screened;
       options.signal?.throwIfAborted();
       return serializeModelRequestBody(final);
-    } catch (cause) {
-      options.signal?.throwIfAborted();
-      throw new AgentHarnessModelRequestPolicyError(
-        cause instanceof Error ? cause.message : "Model request policy failed.",
-        { cause },
-      );
-    }
+    });
   };
   return gatedOptions;
 }

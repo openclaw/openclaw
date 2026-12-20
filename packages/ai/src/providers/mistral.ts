@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { encodeJSON } from "@mistralai/mistralai/lib/encodings";
 import { HTTPClient, type Fetcher } from "@mistralai/mistralai/lib/http";
 import type {
   ChatCompletionStreamRequest,
@@ -7,6 +8,7 @@ import type {
   FunctionTool,
   ReasoningEffort,
 } from "@mistralai/mistralai/models/components";
+import { ChatCompletionStreamRequest$outboundSchema } from "@mistralai/mistralai/models/components/chatcompletionstreamrequest.js";
 import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/components/reasoningeffort.js";
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
@@ -16,6 +18,7 @@ import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
+import { modelRequestBodyState } from "../transports/model-request-body.js";
 import {
   awaitProviderLifecycleCallback,
   assignTransportErrorDetails,
@@ -201,6 +204,13 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         if (!affinityHeader || headers[affinityHeader] === "") {
           headers[affinityHeader ?? "x-affinity"] = options.sessionId;
         }
+      }
+      if (options) {
+        modelRequestBodyState(options).runPolicyValidation?.(() => {
+          encodeJSON("body", ChatCompletionStreamRequest$outboundSchema.parse(payload), {
+            explode: true,
+          });
+        });
       }
       const mistralStream = await chat.stream(payload, {
         headers: omitNullRequestHeaders(headers),
