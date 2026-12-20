@@ -1,14 +1,16 @@
 diff --git a/src/gateway/server.chat-command-context.test.ts b/src/gateway/server.chat-command-context.test.ts
-index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..18c8e0c433232379c051c61f065fbcc74b7c2142 100644
+index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..7236edf029640163e009bf0a310d7d8d95ef40f4 100644
 --- a/src/gateway/server.chat-command-context.test.ts
 +++ b/src/gateway/server.chat-command-context.test.ts
-@@ -1,0 +2,5 @@ import assert from "node:assert/strict";
+@@ -0,0 +1 @@
++import "./test-helpers.mocks.js";
+@@ -1,0 +3,5 @@ import assert from "node:assert/strict";
 +import { createHash, randomUUID } from "node:crypto";
 +import { once } from "node:events";
 +import { realpath, writeFile } from "node:fs/promises";
 +import { basename, dirname, isAbsolute, join, relative } from "node:path";
 +import { asRecord } from "@openclaw/normalization-core/record-coerce";
-@@ -3 +8,7 @@ import { beforeEach, expect, test, vi } from "vitest";
+@@ -3 +9,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 -import type { WebSocket } from "ws";
 +import { WebSocket } from "ws";
 +import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
@@ -17,16 +19,14 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..18c8e0c433232379c051c61f065fbcc7
 +  acquireGatewayTestWebSocket,
 +  closeGatewayTestWebSocket,
 +} from "../../test/helpers/gateway-websocket.js";
-@@ -7,0 +19 @@ import {
+@@ -7,0 +20 @@ import {
 +import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
-@@ -8,0 +21,5 @@ import { readSessionTranscriptContextMessages } from "../config/sessions/session
+@@ -8,0 +22,5 @@ import { readSessionTranscriptContextMessages } from "../config/sessions/session
 +import {
 +  inspectTranscriptEventsSync,
 +  readTranscriptEventId,
 +  readTranscriptEventMessage,
 +} from "../config/sessions/session-accessor.sqlite-read.js";
-@@ -13,0 +31 @@ import { extractFirstTextBlock } from "../shared/chat-message-content.js";
-+import { loadRealChatDispatch } from "./server-methods/chat-send-authority.test-support.js";
 @@ -15,0 +34,2 @@ import {
 +  connectReq,
 +  trackConnectChallengeNonce,
@@ -34,7 +34,7 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..18c8e0c433232379c051c61f065fbcc7
 +let replyPort: number;
 @@ -26,0 +48 @@ installConnectedControlUiServerSuite((started) => {
 +  replyPort = started.port;
-@@ -108,0 +131,565 @@ test.each([
+@@ -108,0 +131,578 @@ test.each([
 +
 +test(
 +  "recovers two byte-identical command replies by committed ID after a clean reconnect",
@@ -177,6 +177,19 @@ index 55b3bc2c2dd1ff0bfe65b013fc595e9547a4f89e..18c8e0c433232379c051c61f065fbcc7
 +    }
 +    try {
 +      report.fresh.home = hash(await realpath(id(process.env.OPENCLAW_STATE_DIR)));
++      // Match the Gateway mock-ownership fixture: register its projected dispatcher
++      // before loading the helper that also imports the production chat-send consumer.
++      // This checks the test seam without invoking it or manufacturing a reply.
++      const bound = await import("../auto-reply/dispatch.js");
++      const actual = await vi.importActual<typeof import("../auto-reply/dispatch.js")>(
++        "../auto-reply/dispatch.js",
++      );
++      assert.notStrictEqual(
++        bound.dispatchInboundMessageWithProjectedDispatcher,
++        actual.dispatchInboundMessageWithProjectedDispatcher,
++        "projected dispatch test seam is not installed",
++      );
++      const { loadRealChatDispatch } = await import("./server-methods/chat-send-authority.test-support.js");
 +      const dispatch = await loadRealChatDispatch();
 +      dispatchInboundMessageMock.mockImplementation((params: unknown) => {
 +        const input = params as Parameters<typeof dispatch>[0];

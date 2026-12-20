@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check yielded child results
+    name: Check reply identity on reconnect
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,21 +886,21 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 24af48ded788492d3174c417f4d89658c34caaa5 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == b501ad4502d00e5c0d3edae5bc74a3b07fea85ed && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/child-settlement.patch | cmp - "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/reply-identity.patch | cmp - "$out/changed"
           test "$GITHUB_ACTOR" = roboclaw-bot
           test "$GITHUB_TRIGGERING_ACTOR" = roboclaw-bot
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
-          for file in scripts/qa/chaos-claw/child-settlement.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo '5c8074bad28300fb07282c64817d2cee5b0097f21e3ca9d732c15f6600aafad2  scripts/qa/chaos-claw/child-settlement.patch' | sha256sum -c -
+          for file in scripts/qa/chaos-claw/reply-identity.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
+          echo 'e0c079055a7ca52d54dac367204971d087fcd548a7fd95e2032b41a902d0d04f  scripts/qa/chaos-claw/reply-identity.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/child-settlement.patch > "$out/harness.sha256"
-          cp scripts/qa/chaos-claw/child-settlement.patch "$box/fixture.patch"
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/reply-identity.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/reply-identity.patch "$box/fixture.patch"
           cp scripts/qa/chaos-claw/lineage-planner.ts "$box/planner.ts"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -967,19 +967,19 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "5c8074bad28300fb07282c64817d2cee5b0097f21e3ca9d732c15f6600aafad2  $box/fixture.patch" | sha256sum -c -
+          echo "e0c079055a7ca52d54dac367204971d087fcd548a7fd95e2032b41a902d0d04f  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           test ! -e scripts/qa/chaos-claw/lineage-planner.ts && test ! -L scripts/qa/chaos-claw/lineage-planner.ts || exit 1
           install -D -m 0644 "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
           git add -- scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == d0475d0f79281ccc70d5c5ac62ecbc6c26d87643 ]]
+          [[ "$(git write-tree)" == 876305bd77e5e1a01cc4c4464340311c4b46fb07 ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"d0475d0f79281ccc70d5c5ac62ecbc6c26d87643","file":"src/gateway/server.subagent-stop-followup.product.test.ts","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","test/vitest/vitest.gateway-server.config.ts":"c7b87471949d9b549fb4cd24e0467ac78f142f7f1be26fab2869f5a3f35cf037","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01","test/vitest/vitest.gateway-server-projects.config.ts":"f33c502539e42b526252e8e48a9e9110c191868922af6dc5e83a0454523ba17b","test/vitest/vitest.gateway-server-paths.mjs":"e99a65072e52708df79a9b1045cff354ec0a960bbc217f08a93c384116032813","src/gateway/server.subagent-stop-followup.product.test.ts":"5e6c21b9e78a503f4e84d88f1bfb26e01313285d69f9821e9d2037fa72d101a2"},"config":"test/vitest/vitest.gateway-server.config.ts","title":"keeps sibling delivery distinct after a yielded child fails or is stopped","seed":"cc-child-settle-v1","report":"CC_CHILD_REPORT","patch":"5c8074bad28300fb07282c64817d2cee5b0097f21e3ca9d732c15f6600aafad2","capture":"636548b7c6923eb6e594b0d8254702ba3d2c2f0283273ea5418af5fcf1d43f96"}
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","tree":"876305bd77e5e1a01cc4c4464340311c4b46fb07","file":"src/gateway/server.chat-command-context.test.ts","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","src/gateway/server.chat-command-context.test.ts":"efe827c35d1894df6fc4dd875dc7dfe1d7bfdba9e346341aca3b8a6a76268f46","test/vitest/vitest.gateway-server.config.ts":"c7b87471949d9b549fb4cd24e0467ac78f142f7f1be26fab2869f5a3f35cf037","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01","test/vitest/vitest.gateway-server-projects.config.ts":"f33c502539e42b526252e8e48a9e9110c191868922af6dc5e83a0454523ba17b","test/vitest/vitest.gateway-server-paths.mjs":"e99a65072e52708df79a9b1045cff354ec0a960bbc217f08a93c384116032813"},"config":"test/vitest/vitest.gateway-server.config.ts","title":"recovers two byte-identical command replies by committed ID after a clean reconnect","seed":"cc-reply-identity-v1","report":"CC_REPLY_REPORT","patch":"e0c079055a7ca52d54dac367204971d087fcd548a7fd95e2032b41a902d0d04f","capture":"8822637e985169e558724014407c5b76f6adfe92b6a602041de7bc76d167c83b"}
           SPEC
-      - name: Prepare isolated child-result selector
+      - name: Prepare isolated reconnect selector and fresh replay
         timeout-minutes: 1
         run: |
           set -euo pipefail
@@ -1031,11 +1031,11 @@ jobs:
               s.caseState=r.state;
               if(r.state==="failed" && r.errors?.length===1){
                 const err=r.errors[0], top=err.stacks?.[0];
-                const line='  expect(report.outcome,"distinct settled child delivery on the original parent").toBe("bounded_consistency");';
+                const line='    expect(report.disposition, report.stage).toBe("exact");';
                 const body=readFileSync(file,"utf8").split("\n");
                 const val=(v,w)=>v===w || v==='"'+w+'"' || v==="'"+w+"'";
                 s.onlyMismatch=body.indexOf(line)>=0 && body.indexOf(line)===body.lastIndexOf(line) &&
-                  err.name==="AssertionError" && val(err.actual,"reproduced_mismatch") && val(err.expected,"bounded_consistency") &&
+                  err.name==="AssertionError" && val(err.actual,"mismatch") && val(err.expected,"exact") &&
                   top?.file===file && top.line===body.indexOf(line)+1 && top.column>0;
               }
             }
@@ -1052,8 +1052,8 @@ jobs:
           assert.deepEqual(readdirSync("/results"), []);
           step("environment");
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
-          assert.equal(inner.HOSTNAME,"qa-child");
-          assert.equal(inner.CC_CHILD_REPORT,"/results/observation.json");
+          assert.equal(inner.HOSTNAME,"qa-reply");
+          assert.equal(inner.CC_REPLY_REPORT,"/results/observation.json");
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1148,7 +1148,7 @@ jobs:
             "--config",spec.config,"--configLoader=runner","--pool=forks","--isolate","--maxWorkers=1",
             "--no-file-parallelism","--retry=0",spec.file,"--testNamePattern="+pattern,
             "--reporter=json","--reporter=/opt/cc/capture.mjs",
-            "--outputFile.json=/results/results.json"],{env:inner,stdio:["ignore","pipe","pipe"],encoding:"utf8",maxBuffer:8*1024*1024,timeout:660000});
+            "--outputFile.json=/results/results.json"],{env:inner,stdio:["ignore","pipe","pipe"],encoding:"utf8",maxBuffer:8*1024*1024,timeout:480000});
           assert(!run.error && !run.signal && (run.status===0 || run.status===1));
           const streams=run.stdout+"\n"+run.stderr;
           assert.equal(streams.split("CC_CAPTURE_END_01").length,2);
@@ -1169,7 +1169,7 @@ jobs:
 
           const root=process.cwd(), tmp=process.env.RUNNER_TEMP, box=path.join(tmp,"cc-stage");
           const phase=process.argv[2];
-          assert(process.argv.length===3 && phase==="batch");
+          assert(process.argv.length===3 && ["first","replay"].includes(phase));
           const out=path.join(tmp,"cc-viewer",phase), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
@@ -1262,13 +1262,13 @@ jobs:
               LANG:"C.UTF-8",LC_ALL:"C.UTF-8",CI:"1",container:"podman",COREPACK_ENABLE_NETWORK:"0",
               npm_config_manage_package_manager_versions:"false",npm_config_offline:"true",OPENCLAW_BUN_PATH:"/opt/cc/bun",
               PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",
-              HOSTNAME:"qa-child",CC_CHILD_REPORT:"/results/observation.json"
+              HOSTNAME:"qa-reply",CC_REPLY_REPORT:"/results/observation.json"
             };
-            assert.equal(spec.report,"CC_CHILD_REPORT");
+            assert.equal(spec.report,"CC_REPLY_REPORT");
             fs.writeFileSync(tools+"/environment.json",JSON.stringify(inner),{flag:"wx",mode:0o400});
             const entries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const hostNS=fs.readlinkSync("/proc/self/ns/net");
-            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-child","--uts=private","--http-proxy=false",
+            const args=["create","--name",name,"--label",label+"="+name,"--pull=never","--network=none","--hostname=qa-reply","--uts=private","--http-proxy=false",
               "--cap-drop=all","--security-opt=no-new-privileges","--read-only","--read-only-tmpfs=false",
               "--userns=keep-id","--user="+user,"--pid=private","--init","--ipc=private","--cgroupns=private",
               "--cpus=2","--memory=6g","--memory-swap=6g","--pids-limit=512","--shm-size=512m",
@@ -1349,7 +1349,7 @@ jobs:
           }
           process.exitCode=process.exitCode || code;
           HOST
-      - name: Verify the control and both fresh-fixture replays
+      - name: Adjudicate each isolated process before replay or qualification
         timeout-minutes: 19
         run: |
           set -euo pipefail
@@ -1361,7 +1361,7 @@ jobs:
           from pathlib import Path
           root,dest=map(Path,sys.argv[1:3])
           phase=sys.argv[3]
-          assert phase=='batch'
+          assert phase in ('first','replay')
           box,out=root/phase,dest/phase
           spec=json.loads((root/'spec.json').read_bytes())
           def retain(name,data):
@@ -1370,213 +1370,119 @@ jobs:
               f=box/name
               assert f.is_file() and not f.is_symlink() and f.stat().st_size<1048576
               return json.loads(f.read_bytes())
-          # Validate saved synthetic child observations independently of suite pass/fail.
+          # Input: a restricted case observation. Process and teardown checks are separate.
           import hashlib,json,re
-          def need(ok,label):
-              if not ok: raise ValueError(label)
-          def seal(v):
-              return hashlib.sha256(json.dumps(v,separators=(',',':')).encode()).hexdigest()
-          def proof_summary(r,complete=False):
-              def keys(v,names):
-                  need(type(v) is dict and set(v)==set(names.split()),'witness fields')
-              proof=r['resultProof']
-              cleanup=r['cleanup']
-              keys(proof,'A B')
-              keys(cleanup,'model state server client responseA responseB subscription registry')
-              need(all(x in ('not_acquired','opening','owned','released','failed') for x in cleanup.values()),'resource')
-              need(type(r['closed']) is bool and cleanup['registry'] in ('owned','released','failed'),'reset')
-              closed=cleanup['registry']=='released' and all(v in ('released','not_acquired') for v in cleanup.values())
-              need(not r['closed'] or closed,'false closure')
-              if complete:need(r['closed'] and all(v=='released' for v in cleanup.values()),'teardown')
-              states=('unread','missing','nonterminal','omitted','no_result','identity_conflict','disposition_conflict','bytes_conflict','exact')
-              for alias,p in proof.items():
-                  keys(p,'state lastFull copies')
-                  need(p['state'] in states and p['lastFull'] in states+('stale','read_error','deadline') and type(p['copies']) is bool,'result state')
-                  if complete:
-                      success=alias=='A' or r['arm']=='success'
-                      if success:
-                          need(p['state']=='exact' and p['copies'] and p['lastFull'] in ('exact','omitted','missing'),'full result')
-                      else:
-                          need(p==dict(state='unread',lastFull='unread',copies=False),'unexpected success proof')
-              return dict(resultProof=proof,cleanup=cleanup)
-          def compare_child(x):
-              seed='cc-child-settle-v1'
-              need(x['seed']==seed and x['stage']=='finished' and x['outcome'] in ('bounded_consistency','reproduced_mismatch'),'completion')
-              def shape(obj,fields):need(type(obj)==dict and set(obj)==set(fields.split()),'schema')
-              shape(x,'seed stage outcome trials')
-              rows=x['trials']
-              red=x['outcome']=='reproduced_mismatch'
-              need(type(rows) is list and (len(rows) in (3,5) if red else len(rows)==5),'missing trial')
-              seen=set()
-              def fresh(v):
-                  need(type(v)==str and bool(re.fullmatch('[0-9a-f]{64}',v)) and v not in seen,'fresh identity')
-                  seen.add(v)
-              menu=['terminal-error','exact-stop']
-              control=seal(rows[0])
-              decisions=[]
-              for i,r in enumerate(rows):
-                  kind='control' if not i else 'choice' if i%2 else 'replay'
-                  step=max(0,(i-1)//2)
-                  need(r['tag']==kind+'-'+str(step) and r['closed'] is True,'trial order/closure')
-                  mismatch=red and i>=len(rows)-2
-                  proof_summary(r,True)
-                  shape(r,'tag closed cleanup resultProof batch prefix arm operation child pending logical events aChild sourceAliases'+('' if mismatch else ' checks')+(' decision' if i else ''))
-                  p=r['prefix']
-                  shape(p,'physical batch generation aEvent accepted consumedA parentSawA bOpen prepared')
-                  need(type(p['generation']) is int and 0<=p['generation']<2**53,'generation')
-                  need(type(p['batch']) is list and type(p['accepted']) is list,'batch format')
-                  need(type(p['aEvent']) is str and re.fullmatch('[a-f0-9]{64}',p['aEvent']),'initial event')
-                  for member in p['accepted']:shape(member,'run session')
-                  need(p['bOpen'] is p['parentSawA'] is p['consumedA'] is True,'premise')
-                  need(p['prepared']==seal([dict(type='response.failed',sequence_number=1,response=dict(id='blue_response',status='failed',error=dict(code='invalid_prompt',type='invalid_request_error',message='Blue task rejected.')))]),'prepared response')
-                  need(r['batch']==dict(physical=p['physical'],members=p['batch'],generation=p['generation']),'yield batch')
-                  need(len(p['accepted'])==2 and sorted(p['batch'])==sorted(k['run'] for k in p['accepted']),'accepted pair')
-                  fresh(p['physical'])
-                  for k in p['accepted']:fresh(k['run']);fresh(k['session'])
-                  if i:
-                      expected=sorted([dict(id=k,outstanding=[],alternatives=2,knownCutWidth=1,transitions=0,classTries=step,operandTries=0,tie=seal([seed,step,'a-consumed',k])) for k in menu],key=lambda z:z['tie'])
-                      arm=expected[0]['id']
-                      need(r['decision']==dict(chosen=arm,ranks=expected,control=control,support=seal(p),menu=menu,eligibleWithoutControl=0,eligibleWithoutPrefix=0,frozenWithoutEvidence=arm,frozenWinnerChanged=False),'decision evidence')
-                      if i%2:decisions.append(arm)
-                      else:
-                          need(rows[i-1]['logical']==r['logical'] and rows[i-1]['arm']==arm,'replay')
-                          menu.remove(arm)
-                  else:
-                      need('decision' not in r,'control decision')
-                      arm='success'
-                  ok,fail,stop=arm=='success',arm=='terminal-error',arm=='exact-stop'
-                  need(r['arm']==arm and r['operation']==dict(controlReply=ok,errorSent=fail,stopAcknowledged=stop),'operation')
-                  a,b,l=r['aChild'],r['child'],r['logical']
-                  shape(a,'status reason owed result errorBound confirmed')
-                  shape(b,'status reason owed result errorBound requests')
-                  for rec in (a,b):
-                      need(all(type(rec[k]) is bool for k in ('owed','result','errorBound')),'child flags')
-                  need(type(a['confirmed']) is bool and type(b['requests']) is int,'child side')
-                  shape(l,'arm verdict classes bDelivery sourceRelations reason status wakes rows')
-                  need(all(type(seq) is list for seq in (l['classes'],l['sourceRelations'],l['rows'],r['events'],r['sourceAliases'])),'lists')
-                  for item in l['rows']:
-                      shape(item,'first findings prior amber blue stoppedNotice')
-                      need(all(type(item[k]) is bool for k in ('first','amber','blue','stoppedNotice')),'row flags')
-                      need(type(item['prior']) is list and set(item['prior'])<=({'A','B','other'} if mismatch else {'A','B'}) and (mismatch or len(item['prior'])<=2),'prior')
-                      need(type(item['findings']) is list,'bindings')
-                      for v in item['findings']:
-                          need(type(v) is list and len(v)==3 and set(v[:2])<={'A','B','other'} and v[2] in ('ok','failed','killed','timeout','interrupted','unknown'),'binding')
-                  need(a['confirmed'] is True and a['result'] is True and (a['status'],a['reason'])==('ok','subagent-complete'),'A terminal')
-                  reason='subagent-complete' if ok else 'subagent-error' if fail else 'subagent-killed'
-                  status='ok' if ok else 'error'
-                  need(b['requests']==1 and (b['status'],b['reason'])==(status,reason),'B terminal')
-                  if ok:need(b['result'] is True,'answer')
-                  if fail:need(b['owed'] is b['errorBound'] is True and b['result'] is False,'error')
-                  if stop:need(b['owed'] is False and b['result'] is False,'retirement')
-                  pending=r['pending']
-                  shape(pending,'descendantsAndQueuedInputs registryAndMailbox')
-                  need(all(type(n) is int and 0<=n<2**31 for n in [*pending.values(),l['wakes']]),'wake counts')
-                  if mismatch:
-                      # A red receipt is evidence to inspect, never a successful qualification.
-                      need((l['arm'],l['status'],l['reason'])==(arm,status,reason),'termination')
-                      need(l['verdict'] in ('wake_left','duplicate_input','a_count','sibling_binding','a_source','a_outcome','a_payload_repeated','b_count','batch_first_source','b_source','b_outcome','stopped_payload','unbound_stop_notice'),'rejection')
-                      need(l['classes'] in ([],['a_original']) and l['bDelivery']=='unclassified','classification')
-                      need(l['wakes']==sum(pending.values()) and (l['wakes']>0)==(l['verdict']=='wake_left'),'pending totals')
-                      ids=r['events']
-                      need(len(ids)==len(l['rows'])==len(r['sourceAliases']) and set(r['sourceAliases'])<={'A','B','other'},'row count')
-                      need(len(l['sourceRelations'])<=min(2,len(ids)) and set(l['sourceRelations'])<={'original_a','both_first','partial_compatible','wrong_sibling','unrelated'},'relations')
-                      for event in set(ids)|{p['aEvent']}:fresh(event)
-                      need(all(item['first'] is (eid==p['aEvent']) for item,eid in zip(l['rows'],ids)),'event alias')
-                      if not l['wakes']:need((len(set(ids))<len(ids))==(l['verdict']=='duplicate_input'),'event multiplicity')
-                      if kind=='replay':
-                          prior=rows[i-1]
-                          need(all(prior[k]==r[k] for k in ('pending','operation','child','aChild')),'dispositions')
-                          need([ids.index(e) for e in ids]==[prior['events'].index(e) for e in prior['events']],'repeated events')
-                      continue
-                  need(r['pending']==dict(descendantsAndQueuedInputs=0,registryAndMailbox=0) and l['wakes']==0,'pending')
-                  need((l['arm'],l['status'],l['reason'],l['verdict'])==(arm,status,reason,'exact'),'verdict')
-                  count=len(l['rows'])
-                  need(count in (1,2) and len(r['events'])==len(l['sourceRelations'])==len(r['sourceAliases'])==count,'event count')
-                  for e in r['events']:fresh(e)
-                  need(r['events'][0]==p['aEvent'] and r['sourceAliases'][0]=='A' and l['sourceRelations'][0]=='original_a','original source')
-                  first=l['rows'][0]
-                  need(first['first'] and first['amber'] and not first['blue'] and first['findings']==[['A','A','ok']],'A input')
-                  if count==1:
-                      need(stop,'missing B')
-                      disposition='retired_no_input'
-                  else:
-                      last=l['rows'][1]
-                      need(not last['first'] and not last['amber'] and last['blue'] is ok and r['sourceAliases'][1] in ('A','B'),'B payload')
-                      findings=last['findings'][:]
-                      has_a=['A','A','ok'] in findings
-                      if has_a:
-                          need('A' in last['prior'],'historical A')
-                          findings.remove(['A','A','ok'])
-                      if not findings:
-                          need(stop and last['stoppedNotice'] is True,'retirement notice')
-                          disposition='b_no_result_notice'
-                      else:
-                          need(findings==[['B','B','ok' if ok else 'failed' if fail else 'killed']],'B binding')
-                          need(stop or ('B' not in last['prior'] and not last['stoppedNotice']),'fresh B')
-                          disposition='b_ok' if ok else 'b_failed' if fail else 'b_killed_keyed'
-                      need(l['sourceRelations'][1]==('both_first' if has_a and findings else 'partial_compatible'),'batch source rule')
-                  need(l['bDelivery']==disposition and l['classes']==['a_original']+([disposition] if count==2 else []),'class')
-                  c=r['checks']
-                  shape(c,'wrongOriginalSource wrongBothSource partialSources swapped missing duplicate wake priorOnlyStop priorOnlyFromB markerWrongSource repeatedAOnB')
-                  need(c['missing']==('a_count' if stop else 'b_count') and c['duplicate']=='a_payload_repeated' and c['priorOnlyStop']=='b_source','copied controls')
-                  need(c['wrongOriginalSource']=='a_source' and c['swapped']=='sibling_binding' and c['wake']=='wake_left','negative controls')
-                  need(all(c[k] and c[k]!='exact' for k in ['duplicate','missing','priorOnlyStop']) and c['priorOnlyFromB']=='unbound_stop_notice' and c['markerWrongSource']=='b_source','incomplete evidence')
-                  keyed=disposition not in ('b_no_result_notice','retired_no_input')
-                  need([c[k] for k in ('wrongBothSource','repeatedAOnB','partialSources')]==(['batch_first_source','a_payload_repeated','both_compatible'] if keyed else ['no_keyed_b_row']*3),'source controls')
-              return dict(outcome=x['outcome'],decisions=decisions,dispositions=[r['logical']['bDelivery'] for r in rows[1::2]])
-
-          def provider_diagnostic(obs,short):
-              r=obs['trials'][-1]
-              key='providerDiagnostic'
-              need(not any(key in x for x in obs['trials'][:-1]),'continued after rejection')
-              stage=obs.get('stage')
-              terminal={'child_terminal':'terminal_gate_incomplete','child_disposition':'terminal_disposition_mismatch','b_result_incompatible':'unexpected_result'}
-              direct=stage=='provider_request_unconfirmed'
-              error=r.get('arm')=='terminal-error'
-              if key not in r:
-                  need(not direct and not (error and stage in terminal and r.get('operation',{}).get('errorSent') is True),'missing reason')
-                  return
-              v=r[key]
-              need(obs.get('outcome')=='inconclusive' and stage!='finished' and type(v) is dict and set(v)==set('cause errorWriteReturned parent a b bTerminal'.split()),'provider schema')
-              for k,n in [('parent',11),('a',2),('b',2)]:need(type(v[k]) is int and 0<=v[k]<=n,'count')
-              c,w,b=v['cause'],v['errorWriteReturned'],v['bTerminal']
-              need(type(w) is bool and (not w or (error and v['b']>=1)),'error write')
-              need(b in ('not_witnessed','status_mismatch','reason_mismatch','not_owed','error_unbound','unexpected_result','bound_error') and (b=='not_witnessed' or error),'sample')
-              conditions=dict(parent_limit=v['parent']==11,spawn_pair_unbound=True,no_task_marker=True,repeat_a_marker=v['a']==2,repeat_b_marker=v['b']==2,a_count_not_one=v['a']!=1,b_count_not_one=v['b']!=1)
-              if c in terminal.values():
-                  need(w and not direct and (stage=='trial_cleanup_unconfirmed' or terminal.get(stage)==c),'terminal reason')
-              else:need(conditions.get(c) is True,'rejection')
-              short[key]=v
+          def require(ok,why):
+              if not ok: raise ValueError(why)
+          def keys(x,names):
+              require(type(x) is dict and set(x)==set(names.split()),'schema')
+          def digest(x):
+              return type(x) is str and re.fullmatch('[a-f0-9]{64}',x) is not None
+          flags=set('ackObserved ackOk ackRunMatched ackStarted wireFinalMatched rowCountMatched prefixMatched uniqueIdsMatched userRoleMatched userKeyMatched userTextMatched assistantRoleMatched assistantKeyMatched assistantTextMatched finalRoleMatched finalIdPresent finalIdMatched finalTextPresent finalBytesMatched'.split())
+          pairFlags={'pairBytesMatched','twoDispatchesMatched'}
+          def validateControls(x):
+              entries=x['controlDiagnostics']
+              require(type(entries) is list and len(entries)==2,'control count')
+              for i,v in enumerate(entries):
+                  keys(v,'alias rowCount firstMissing matches')
+                  require(v['alias']=='AB'[i] and v['firstMissing'] is None and type(v['rowCount']) is int and v['rowCount']==2*i+2,'control sequence')
+                  m=v['matches']
+                  require(type(m) is dict and set(m)==(flags|pairFlags if i else flags) and all(b is True for b in m.values()),'incomplete control')
+          def analyze(x):
+              keys(x,'version controlDiagnostics seed stage disposition fresh controls order observations terminal clean normalCloses released drained cleanupErrors connected calibrated winner')
+              require(type(x['version']) is int and x['version']==2 and x['seed']=='cc-reply-identity-v1','revision')
+              validateControls(x)
+              require(all(type(x[role]) is dict for role in ('observations','terminal','clean')),'sections')
+              require(x['stage']=='observed' and all(x[k] is True for k in ['calibrated','connected','drained','released']),'premises')
+              require(type(x['normalCloses']) is type(x['cleanupErrors']) is int and x['normalCloses']==2 and x['cleanupErrors']==0,'cleanup')
+              require(x['controls']==['swapped','reused-newer','missing-witness'],'controls')
+              f=x['fresh']
+              keys(f,'home boot first second key physical runA runB userA userB answerA answerB')
+              require(all(map(digest,f.values())) and len(set(f.values()))==12,'identity')
+              def rank(k):
+                  return (hashlib.sha256(json.dumps([x['seed'],0,'reconnected',k],separators=(',',':')).encode()).hexdigest(),k)
+              winner=min(('older-first','newer-first'),key=rank)
+              require(x['winner']==winner and x['order']==(list('AB') if winner=='older-first' else list('BA')),'choice')
+              for role in ['observations','terminal','clean']: keys(x[role],'A B')
+              answers={f['answer'+k]:k for k in 'AB'}
+              normalized=[]
+              exact=True
+              for k in 'AB':
+                  c,o,t=(x[role][k] for role in ('clean','observations','terminal'))
+                  keys(c,'final row bytes rowBytes')
+                  require(c['final']==c['row']==f['answer'+k] and digest(c['bytes']) and c['bytes']==c['rowBytes']==x['clean']['A']['bytes'],'control')
+                  keys(o,'ids rowBytes bytes complete')
+                  keys(t,'wait pages rowHashes outputHash result')
+                  require(t['wait']=='ok' and type(t['pages']) is int and 0<=t['pages']<=1 and o['complete'] is True,'readback')
+                  ids,rows,out=o['ids'],t['rowHashes'],t['outputHash']
+                  require(type(ids) is type(rows) is list and len(ids)==len(rows)<=16,'callbacks')
+                  require(all(digest(i) or i in ('no-id','other-role') for i in ids),'row id')
+                  require(all(digest(i) or i is None for i in rows+[out]),'bytes')
+                  require(t['result'] in ('not-found','unavailable','output','no-output') and (out is not None)==(t['result']=='output'),'result')
+                  if t['pages']==0:
+                      require(not ids and not rows,'callback without history')
+                      require((t['result']=='unavailable' and out is None) or
+                              (t['result']=='output' and out==hashlib.sha256(b'').hexdigest()),'short circuit')
+                  require(o['bytes'] is (out==c['bytes']) and o['rowBytes'] is all(i==c['bytes'] for i in rows),'comparison')
+                  current=ids==[c['row']] and o['bytes'] and o['rowBytes']
+                  exact=exact and current
+                  def signature(h):return 'expected' if h==c['bytes'] else h
+                  normalized.append(dict(alias=k,matched=current,callbacks=[answers.get(i,i) for i in ids],rows=list(map(signature,rows)),output=signature(out),wait=t['wait'],pages=t['pages'],result=t['result']))
+              require(x['disposition']==('exact' if exact else 'mismatch'),'disposition')
+              return dict(winner=winner,order=x['order'],exact=exact,observations=normalized)
+          def compare(first,replay):
+              a,b=analyze(first),analyze(replay)
+              require(set(first['fresh'].values()).isdisjoint(replay['fresh'].values()),'shared fixture')
+              require(a==b,'divergent observations')
+              return dict(outcome='bounded_consistency' if a['exact'] else 'candidate_discrepancy',logical=a)
+          def incomplete(x):
+              keys(x,'version kind disposition verified replayEligible diagnostic cleanup')
+              require(type(x['version']) is int and x['version']==3 and x['kind']=='incomplete_control','version')
+              require(x['disposition']=='inconclusive' and x['verified'] is x['replayEligible'] is False,'not a control failure')
+              d=x['diagnostic']
+              required={'alias','firstMissing','matches'}
+              extra={'wireIdentityHeadingMatched','wireWebchatChannelMatched','dispatchCommandRunMatched','physicalBindingUnchanged'}
+              require(type(d) is dict and required<=set(d)<=required|extra|{'rowCount','loneNewRow','postDrain'},'diagnostic schema')
+              require(all(type(d[k]) is bool for k in extra&set(d)),'diagnostic flags')
+              require(d['alias'] in ('A','B') and d['firstMissing'] in ('send_ack','wire_final','sqlite_census','user_binding','assistant_binding','final_id','final_bytes'),'stage')
+              if 'rowCount' in d:require(type(d['rowCount']) is int and 0<=d['rowCount']<=255,'count')
+              m=d['matches']
+              require(type(m) is dict and {'ackObserved','wireFinalMatched'}<=set(m)<=(flags|pairFlags if d['alias']=='B' else flags),'matches')
+              require(all(type(v) is bool for v in m.values()),'witness types')
+              keys(x['cleanup'],'allOwnedClosedNormally drained failed')
+              require(all(type(v) is bool for v in x['cleanup'].values()),'cleanup types')
+              def one(sample,valid):
+                  if 'loneNewRow' not in sample:return
+                  row=sample['loneNewRow']
+                  require(valid and sample.get('rowCount')==(1 if d['alias']=='A' else 3),'single new row')
+                  bits={'userKeyMatched','assistantKeyMatched'}
+                  require(type(row) is dict and set(row)<=bits|{'role'},'row schema')
+                  require('role' not in row or row['role'] in ('user','assistant','other'),'row role')
+                  require(all(type(row[k]) is bool for k in bits&set(row)),'row flags')
+                  require(not (row.get('userKeyMatched') and row.get('assistantKeyMatched')),'ambiguous key')
+              one(d,m.get('prefixMatched') and m.get('uniqueIdsMatched'))
+              if 'postDrain' in d:
+                  a=d['postDrain']
+                  mandatory={'prefixMatched','uniqueIdsMatched','rowCount'}
+                  keyed={'keyedUserPresent','keyedAssistantPresent'}
+                  require(x['cleanup']['drained'] is True and type(a) is dict and mandatory<=set(a)<=mandatory|keyed|{'loneNewRow'},'late census')
+                  require(type(a['rowCount']) is int and 0<=a['rowCount']<=255,'late count')
+                  require(all(type(a[k]) is bool for k in set(a)-{'rowCount','loneNewRow'}),'late flags')
+                  valid=a['prefixMatched'] and a['uniqueIdsMatched'] and a['rowCount']>=(0 if d['alias']=='A' else 2)
+                  require(valid or not keyed&set(a),'late prefix')
+                  one(a,valid)
+              return x
           meta=json.loads((out/'container.json').read_bytes())
           assert meta['removed'] and meta['scratchRemoved'] and meta['gatePassed'] and meta['stage']=='reports'
           state={'matched':False,'observed':False}
           try:
-              assert spec['report']=='CC_CHILD_REPORT' and spec['seed']=='cc-child-settle-v1'
+              assert spec['report']=='CC_REPLY_REPORT' and spec['seed']=='cc-reply-identity-v1'
               obs=read('observation.json')
               assert len(json.dumps(obs,separators=(',',':')))<64000
-              assert obs['seed']==spec['seed']
-              if obs.get('stage') in {
-                  'opening','setup','accepted','parent_ack','spawn_pair','script','yield_batch','a_consumed',
-                  'a_consumed_b_outstanding','b_not_waiting','original_source_unwitnessed','control_receipt',
-                  'decision','b_changed','abort_ack','child_terminal','provider_request_unconfirmed','child_disposition','settle',
-                  'cohort_settlement','gateway_drain','pending_page','unstable_census','terminal_changed',
-                  'kill_not_confirmed','b_result_not_confirmed','notice_identity_unavailable','notice_identity_ambiguous',
-                  'nonempty_prefix','parent_changed','physical_parent','registry_owner','report_bound','report_location',
-                  'request_not_open','settle_envelope','settle_fields','settle_identity','unoffered_action','checker_copy_id',
-                  'checker_keyed_b_base','checker_missing_b_base','checker_payload_copy','checker_full_source_base','checker_full_source_copy','checker_partial_source',
-                  'success_control','replay_decision','replay_source_differed','replay_classification_differed',
-                  'child_result_read','child_result_deadline','child_result_conflict','a_result_not_confirmed','b_result_incompatible','child_result_copy_control','trial_cleanup_unconfirmed',
-                  'replay_differed','checker_control','finished'
-              }:state['stage']=obs['stage']
-              assert type(obs['trials']) is list and 1<=len(obs['trials'])<=5
-              state['trials']=[dict(tag=r.get('tag') if r.get('tag') in ('control-0','choice-0','choice-1','replay-0','replay-1') else 'unknown',
-                  closed=r.get('closed') is True,eligible='prefix' in r,arm=r.get('arm') if r.get('arm') in ('success','terminal-error','exact-stop') else None,
-                  verdict=r.get('logical',{}).get('verdict') if r.get('logical',{}).get('verdict') in ('exact','wake_left','duplicate_input','a_count','sibling_binding','a_source','a_outcome','a_payload_repeated','b_count','batch_first_source','b_source','b_outcome','stopped_payload','unbound_stop_notice') else None)
-                  for r in obs['trials']]
-              for short,r in zip(state['trials'],obs['trials']):
-                  short.update(proof_summary(r))
-              state['outcome']=obs.get('outcome') if obs.get('outcome') in ('bounded_consistency','reproduced_mismatch','inconclusive') else 'unknown'
-              provider_diagnostic(obs,state['trials'][-1])
+              if obs.get('kind')=='incomplete_control':
+                  state.update(stage=incomplete(obs)['diagnostic']['firstMissing'],incompleteControl=obs)
+              if obs.get('stage') in ['setup','control-A','control-B','reconnect','inspect-A','inspect-B','observed','cleanup']:
+                  state['stage']=obs['stage']
               assert meta['rootless'] is True and meta['reportsComplete'] is True
               assert meta['gateStage']=='ready' and meta['exit'] in (0,1) and str(meta['exit'])==sys.argv[4]
               doc=read('results.json')
@@ -1604,39 +1510,43 @@ jobs:
               assert end['reason'] in ('passed','failed','interrupted')
               assert all(type(end[k])==int and 0<=end[k]<=1024 for k in ('unhandledErrors','failedModules','suiteErrors'))
               state.update(runner={k:end[k] for k in ('reason','unhandledErrors','failedModules','suiteErrors')})
-              summary=compare_child(obs)
+              require('incompleteControl' not in state,'missing control witness')
+              logical=analyze(obs)
+              # Only the new test's final assertion may fail. No other fault authorizes replay.
               case=single[0]
-              if summary['outcome']=='reproduced_mismatch':
+              if logical['exact']:
+                  assert meta['exit']==0 and end==dict(reason='passed',unhandledErrors=0,failedModules=0,suiteErrors=0)
+                  assert suite['status']==case['status']=='passed' and not case.get('failureMessages')
+                  assert doc['success'] is True and doc['numPassedTests']==1 and doc['numFailedTestSuites']==doc['numFailedTests']==0
+              else:
                   assert meta['exit']==1 and end==dict(reason='failed',unhandledErrors=0,failedModules=1,suiteErrors=0)
                   assert suite['status']==case['status']=='failed' and len(case['failureMessages'])==1
                   assert doc['success'] is False and doc['numPassedTests']==0 and doc['numFailedTests']==1
-                  marker='  expect(report.outcome,"distinct settled child delivery on the original parent").toBe("bounded_consistency");'
+                  marker='    expect(report.disposition, report.stage).toBe("exact");'
                   lines=Path(spec['file']).read_text().splitlines()
                   assert lines.count(marker)==1
                   loc=spec['file']+':'+str(1+lines.index(marker))+':'
                   error=case['failureMessages'][0]
                   assert cap.get('onlyMismatch') is True and loc in error and 'AssertionError' in error
                   state['onlyMismatch']=True
-                  assert not doc.get('numRuntimeErrorTestSuites')
-                  retain('observation.json',obs)
-                  state.update(observed=True,verified=False,summary=summary)
-                  raise SystemExit(1)
-              assert summary['outcome']=='bounded_consistency'
-              assert meta['exit']==0 and end==dict(reason='passed',unhandledErrors=0,failedModules=0,suiteErrors=0)
-              assert suite['status']==case['status']=='passed' and not case.get('failureMessages')
-              assert doc['success'] is True and doc['numPassedTests']==1 and doc['numFailedTestSuites']==doc['numFailedTests']==0
               assert not doc.get('numRuntimeErrorTestSuites')
               retain('observation.json',obs)
-              state.update(observed=True,verified=True,summary=summary)
+              state.update(observed=True,verified=True,exact=logical['exact'])
           finally:
               retain('assertions.json',state)
+          if phase=='replay':
+              first=json.loads((dest/'first/observation.json').read_bytes())
+              pair=compare(first,obs)
+              with (dest/'pair.json').open('x') as f:f.write(json.dumps(pair,separators=(',',':'))+'\n')
+              assert pair['outcome']=='bounded_consistency'
           PY
-          phase=batch
-          mkdir -m 0700 "$box/$phase" "$out/$phase"
-          status=0
-          node "$box/container.mjs" "$phase" > "$box/$phase/private.log" 2>&1 || status=$?
-          [[ "$status" -eq 0 || "$status" -eq 1 ]]
-          python3 -I -S "$box/check.py" "$box" "$out" "$phase" "$status" > "$box/$phase/check.log" 2>&1
+          for phase in first replay; do
+            mkdir -m 0700 "$box/$phase" "$out/$phase"
+            status=0
+            node "$box/container.mjs" "$phase" > "$box/$phase/private.log" 2>&1 || status=$?
+            [[ "$status" -eq 0 || "$status" -eq 1 ]]
+            python3 -I -S "$box/check.py" "$box" "$out" "$phase" "$status" > "$box/$phase/check.log" 2>&1
+          done
           echo "$GITHUB_SHA" > "$out/checked"
 
       - name: Retain only source bindings and assertion outcomes
