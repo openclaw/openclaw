@@ -384,6 +384,22 @@ it("reports the appended source only for chunks appended verbatim", () => {
   }
 });
 
+it("holds split model-framed silent replies without streaming them", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  for (const chunk of ["<|tho", "ught|>\n<chan", "nel|>NO_", "REPLY<tu", "rn|>"]) {
+    expect(accumulator.consume(chunk)).toBeNull();
+  }
+  expect(accumulator.consume("", { final: true })).toBeNull();
+});
+
+it("releases split model framing when visible text follows", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  expect(accumulator.consume("<chan")).toBeNull();
+  expect(accumulator.consume("nel|>Here is your answer", { final: true })).toMatchObject({
+    text: "<channel|>Here is your answer",
+  });
+});
+
 it("streams whitespace-only chunks after visible text", () => {
   const chunks = ["X", "\n\n", "```text", "\n", "a b", "\n", "```", " ", "done", "\n"];
   const accumulator = createStreamingDirectiveAccumulator();

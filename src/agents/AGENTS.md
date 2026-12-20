@@ -26,7 +26,7 @@
 ## Source Reply Completion
 
 - `agent-run-terminal-reply.ts` prepares `meta.terminalReply` and full payloads. Every terminal producer publishes both. Delivery, channels and UI never reparse.
-- `isSilentReplyText(text)` matches only the trimmed whole `NO_REPLY`, case-insensitively. Without `<final>`, terminal preparation alone also accepts the exact token after the last reasoning close if `stripReasoningTagsFromMarkdown` leaves only that token.
+- `isSilentReplyText(text)` matches only the trimmed whole `NO_REPLY`, case-insensitively. Terminal and streaming producers also recognize that token when model framing markers are its only surrounding content; prepared visible replies are not reclassified. Without `<final>`, terminal preparation alone also accepts the exact token after the last reasoning close if `stripReasoningTagsFromMarkdown` leaves only that token.
 - Terminal, stream and history recognize the exact token or one leading control line inside `<final>` after optional inline reasoning. Producers strip one leading `NO_REPLY\n` or standalone trailing token line case-insensitively. Leading wins. Show the remainder without reclassification.
 - Stored readers honor display, phase, endTurn and final-source-mirror facts before checking authored assistant text. Never classify user text.
 - `resolveCommandReplyExpectation` owns required internal results. Consume `reply-completion.ts` reconciliation. Recover empty finals. Silence needs no delivery proof and never proves delivery, clears failure or cancels work.

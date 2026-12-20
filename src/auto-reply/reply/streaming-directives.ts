@@ -8,7 +8,11 @@ import {
   stripInlineDirectiveTagsForDelivery,
 } from "../../utils/directive-tags.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
-import { stripMixedSilentReplyTokens } from "./mixed-silent-reply-tokens.js";
+import {
+  couldBeModelFramedSilentReplyText,
+  isModelFramedSilentReplyText,
+  stripMixedSilentReplyTokens,
+} from "./mixed-silent-reply-tokens.js";
 import type { ReplyDirectiveParseResult } from "./reply-directives.js";
 import { findReplyEnvelopeStart } from "./tagged-reply-control.js";
 
@@ -164,7 +168,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         protocolResolved = true;
       } else if (options?.final) {
         if (
-          isSilentReplyText(candidateText) &&
+          isModelFramedSilentReplyText(candidateText) &&
           (!insideFinalEnvelope || closingTail === "</final>")
         ) {
           if (close >= 0) {
@@ -182,7 +186,8 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         if (
           !candidate ||
           SILENT_REPLY_TOKEN.startsWith(candidate) ||
-          isSilentReplyText(candidate)
+          isSilentReplyText(candidate) ||
+          couldBeModelFramedSilentReplyText(candidateText)
         ) {
           return null;
         }
