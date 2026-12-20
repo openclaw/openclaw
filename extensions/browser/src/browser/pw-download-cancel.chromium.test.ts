@@ -242,7 +242,8 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
 
   it("recovers a saved download after its click returns without repeating the export", async () => {
     const rootDir = tempDirs.make("openclaw-delayed-download-");
-    const payload = Buffer.from("delayed export contents\n");
+    const initial = Buffer.from("partially downloaded bytes");
+    const payload = Buffer.concat([initial, Buffer.from("\ndelayed export contents\n")]);
     const preparation = Promise.withResolvers<ServerResponse>();
     const attachment = Promise.withResolvers<ServerResponse>();
     let exports = 0;
@@ -254,11 +255,9 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
         if (exports === 1) {
           response.writeHead(200, {
             "content-disposition": 'attachment; filename="export.txt"',
-            "content-length": String(payload.byteLength),
-            "content-type": "text/plain",
+            "content-type": "application/octet-stream",
           });
-          response.flushHeaders();
-          response.write(payload.subarray(0, 1));
+          response.write(initial);
           attachment.resolve(response);
         } else {
           sendDownload(response, payload, "export.txt");
@@ -309,7 +308,7 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
       .toBe(true);
     controller.abort(new Error("Recovery wait cancelled"));
     await cancelled;
-    (await attachment.promise).end(payload.subarray(1));
+    (await attachment.promise).end(payload.subarray(initial.length));
     const savedPath = await saved;
     if (!savedPath) {
       throw new Error("Expected the passive download to be saved");
