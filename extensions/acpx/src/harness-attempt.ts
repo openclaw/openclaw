@@ -97,6 +97,22 @@ type ActiveRunInjection = NonNullable<
   Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
 
+// Gemini-based ACP agents sometimes close their silent reply with Liquid tags
+// ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
+const LIQUID_ENDRAW = "{% ENDRAW %}";
+const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
+const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
+function mayBecomeAcpSilentText(text: string): boolean {
+  const candidate = plainSilentLine(text).trimStart().toUpperCase();
+  if (candidate.length <= SILENT_REPLY_TOKEN.length) {
+    return SILENT_REPLY_TOKEN.startsWith(candidate);
+  }
+  const tail = candidate.slice(SILENT_REPLY_TOKEN.length).replace(/^[ \t]+/u, "");
+  return (
+    candidate.startsWith(SILENT_REPLY_TOKEN) && (!tail.trim() || LIQUID_ENDRAW.startsWith(tail))
+  );
+}
+
 const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
@@ -569,9 +585,9 @@ export async function runAcpHarnessAttempt(params: {
   let antigravity = false;
   const joinedText = () => {
     if (!text) {
-      return segmentText;
+      return plainSilentLine(segmentText);
     }
-    const reply = segmentText.replace(/^\r?\n\r?\n/u, "");
+    const reply = plainSilentLine(segmentText.replace(/^\r?\n\r?\n/u, ""));
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
@@ -588,7 +604,7 @@ export async function runAcpHarnessAttempt(params: {
     return isSilentReplyText(visible) ? "" : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(segmentText)) {
+    if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
       text = joinedText();
@@ -1766,11 +1782,7 @@ export async function runAcpHarnessAttempt(params: {
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (segmentMayBeSilent) {
-              const candidate = segmentText.trimStart();
-              segmentMayBeSilent =
-                (candidate.length <= SILENT_REPLY_TOKEN.length &&
-                  SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText);
+              segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
             if (!segmentMayBeSilent) {
               await publishText(visibleText());
@@ -1835,7 +1847,7 @@ export async function runAcpHarnessAttempt(params: {
         return undefined;
       }
       text = text.slice(0, notice.index).trimEnd();
-      if (isSilentReplyText(text)) {
+      if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
       }

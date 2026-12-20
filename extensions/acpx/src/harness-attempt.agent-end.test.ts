@@ -1643,6 +1643,42 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "",
     },
     {
+      name: "silent token followed by a split Liquid endraw tag",
+      events: [chunk("NO_REPLY"), chunk("{% end"), chunk("raw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "visible Liquid closing tag after a silent control line",
+      events: [chunk("Started."), thought, chunk("NO_REPLY\n{% endraw %}")],
+      text: "Started.\n\n{% endraw %}",
+      visible: "Started.\n\n{% endraw %}",
+    },
+    ...["NO_REPLY\nHello", "NO_REPLY{% endraw %}\nHello"].map((first) => ({
+      name: `first-segment control line ${JSON.stringify(first)}`,
+      events: [chunk(first)],
+      text: "NO_REPLY\nHello",
+      visible: "NO_REPLY\nHello",
+    })),
+    {
+      name: "Liquid tag inside the token",
+      events: [chunk("NO_{% raw %}REPLY")],
+      text: "NO_{% raw %}REPLY",
+      visible: "NO_{% raw %}REPLY",
+    },
+    {
+      name: "compact Liquid tag after the token",
+      events: [chunk("NO_REPLY{%end"), chunk("raw%}")],
+      text: "NO_REPLY{%endraw%}",
+      visible: "NO_REPLY{%endraw%}",
+    },
+    {
+      name: "literal text after a Liquid-tagged token",
+      events: [chunk("NO_REPLY{% endraw %}"), chunk(" is literal.")],
+      text: "NO_REPLY{% endraw %} is literal.",
+      visible: "NO_REPLY{% endraw %} is literal.",
+    },
+    {
       name: "visible segments across thought without tools",
       events: [chunk("First."), thought, chunk("Second.")],
       text: "First.\n\nSecond.",
@@ -1713,6 +1749,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
       text: "REPLY is literal.",
       visible: "REPLY is literal.",
+    },
+    {
+      name: "Liquid-tagged silent Antigravity wake-up reply after a response",
+      agent: "antigravity",
+      events: [chunk("Started."), usage, chunk("\n\nNO_REPLY{% endraw %}"), usage],
+      text: "Started.",
+      visible: "Started.",
     },
     {
       name: "silent Antigravity wake-up replies after a response",
@@ -3499,6 +3542,15 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         "Opened the PR.",
         "usage",
         "\n\nNO_REPLY\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+      ],
+      reply: "Opened the PR.\n\nGates passed.",
+    },
+    {
+      name: "after a visible reply and a Liquid-tagged silent reply",
+      first: [
+        "Opened the PR.",
+        "usage",
+        "\n\nNO_REPLY{% endraw %}\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
       ],
       reply: "Opened the PR.\n\nGates passed.",
     },
