@@ -466,17 +466,6 @@ describe("tui command handlers", () => {
     expect(h.addSystem).not.toHaveBeenCalledWith("Active sessions: 2");
   });
 
-  it("returns to OpenClaw with an optional request", async () => {
-    const h = createHarness();
-    await h.handleCommand("/openclaw restart gateway");
-    expect(h.sendChat).not.toHaveBeenCalled();
-    expect(h.addSystem).toHaveBeenCalledWith("returning to OpenClaw with request: restart gateway");
-    expect(h.requestExit).toHaveBeenCalledWith({
-      exitReason: "return-to-system-agent",
-      systemAgentMessage: "restart gateway",
-    });
-  });
-
   it.each([false, true])("stale send ACK (rejected=%s)", async (rejected) => {
     const deferred = createDeferred<{ runId: string; status: string }>();
     const h = createHarness({

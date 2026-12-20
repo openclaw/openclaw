@@ -39,7 +39,6 @@ type HostedLifecycleEvent = {
   outcome?: string;
   reason?: string;
   roots?: number;
-  active?: number;
   queued?: number;
 };
 
@@ -291,7 +290,6 @@ export function expectCleanHostedGatewayStopEvents(events: HostedLifecycleEvent[
   ]);
   expect(events.find((event) => event.phase === "close")).toMatchObject({
     roots: 0,
-    active: 0,
     queued: 0,
   });
   expect(events.find((event) => event.phase === "boot-completion")).toMatchObject({

@@ -7,14 +7,12 @@ import "./test-helpers/fast-openclaw-tools.js";
 import { createWorkerPlacementTools } from "../worker/worker-placement-tools.js";
 import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.async.js";
 import { createOpenClawCodingToolsInternal as buildTools } from "./agent-tools.js";
-import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import * as coreCodingTools from "./core-coding-tools.js";
 import * as pluginTools from "./openclaw-plugin-tools.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -32,7 +30,7 @@ const baseOptions = (openClaw = false, deny: string[] = []) => ({
 });
 
 it.each([buildTools, createOpenClawCodingToolsInternalAsync])(
-  "does not construct globally denied tools and retains host-owned tools (%#)",
+  "does not construct globally denied tools (%#)",
   async (build) => {
     const core = vi.spyOn(coreCodingTools, "createCoreCodingTools");
     const plugin = vi
@@ -42,14 +40,12 @@ it.each([buildTools, createOpenClawCodingToolsInternalAsync])(
       .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
       .mockResolvedValue([]);
     vi.mocked(createOpenClawTools).mockClear();
-    const host = createStubTool("host_ping");
     const options = {
       workspaceDir: tempDirs.make("denied-tools-"),
       config: { tools: { deny: ["*"] } },
       forceMessageTool: true,
     };
-    const tools = await runWithAgentRingZeroTools([host], () => build(options));
-    expect(tools.map((tool) => tool.name)).toEqual([host.name]);
+    expect(await build(options)).toEqual([]);
     expect(await build({ ...options, includeCoreTools: false })).toEqual([]);
     expect(core.mock.calls.length).toBe(0);
     expect(vi.mocked(createOpenClawTools).mock.calls.length).toBe(0);

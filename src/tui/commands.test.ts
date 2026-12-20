@@ -29,14 +29,6 @@ describe("parseCommand", () => {
     expect(helpText({ local })).toContain("/followup <message>");
     expect(getSlashCommands({ local }).some((command) => command.name === "followup")).toBe(true);
   });
-  it("accepts but does not advertise the retired alias", () => {
-    expect(parseCommand("/crestodian repair gateway")).toEqual({
-      name: "openclaw",
-      args: "repair gateway",
-    });
-    expect(getSlashCommands().map(({ name }) => name)).not.toContain("crestodian");
-    expect(helpText()).not.toContain("/crestodian");
-  });
 });
 
 describe("getSlashCommands", () => {

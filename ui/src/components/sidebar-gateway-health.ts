@@ -264,8 +264,8 @@ export class SidebarGatewayHealth {
     const entries: SidebarAttentionItem[] = [];
     const canAsk = canCallGatewayMethod(
       this.sources.gateway.snapshot,
-      "openclaw.chat",
-      "operator.admin",
+      "sessions.create",
+      "operator.write",
     );
     const add = (
       kind: SidebarAttentionItem["kind"],

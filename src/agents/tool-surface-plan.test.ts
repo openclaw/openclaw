@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
-import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { createCodeModeHarness } from "./code-mode.test-support.js";
 import { selectSessionToolPolicyDigest } from "./embedded-agent-runner/run/participation-tool-series.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
@@ -453,18 +452,16 @@ describe("resolveAgentToolSurfacePlan", () => {
     { name: "model tools disabled", overrides: { toolsEnabled: false } },
     { name: "tools disabled for the run", overrides: { disableTools: true } },
     { name: "raw model run", overrides: { isRawModelRun: true } },
-    { name: "host-scoped ring-zero run", overrides: {}, ringZero: true },
     { name: "empty explicit allowlist", overrides: { toolsAllow: [] } },
   ] satisfies Array<{
     name: string;
     overrides: Partial<AgentToolSurfacePlanParams>;
-    ringZero?: boolean;
-  }>)("suppresses both controls for $name", ({ overrides, ringZero }) => {
-    const resolve = () =>
-      resolveAgentToolSurfacePlan({ ...basePlanParams, codeModeOverride: true, ...overrides });
-    const plan = ringZero
-      ? runWithAgentRingZeroTools([createStubTool("openclaw")], resolve)
-      : resolve();
+  }>)("suppresses both controls for $name", ({ overrides }) => {
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      codeModeOverride: true,
+      ...overrides,
+    });
 
     expect(plan.codeModeControlsEnabled).toBe(false);
     expect(plan.toolSearchControlsEnabled).toBe(false);

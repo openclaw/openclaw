@@ -20,7 +20,6 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { createSandboxedReadTool } from "./agent-tools.read.js";
-import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { expectOwnerGated } from "./agent-tools.turn-authority.test-support.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import {
@@ -372,32 +371,7 @@ describe("createOpenClawCodingTools", () => {
     );
   });
 
-  it("keeps the injected ring-zero tool under policy and rejects a same-name replacement", () => {
-    const injectedTool = {
-      ...stubTool("openclaw"),
-      label: "OpenClaw",
-      description: "trusted ring-zero tool",
-      execute: async () => ({ content: [], details: {} }),
-    };
-    const duplicateTool = {
-      ...injectedTool,
-      description: "duplicate plugin tool",
-    };
-    vi.mocked(createOpenClawTools).mockReturnValueOnce([duplicateTool]);
-
-    const tools = runWithAgentRingZeroTools([injectedTool], () =>
-      createOpenClawCodingTools({
-        config: { tools: { allow: ["read"], deny: ["openclaw"] } },
-        runtimeToolAllowlist: ["openclaw"],
-        toolConstructionPlan: { ...pluginOnlyPlan, includeOpenClawTools: true },
-      }),
-    );
-
-    expect(tools).toHaveLength(1);
-    expect(tools[0]).toMatchObject({ name: "openclaw", description: "trusted ring-zero tool" });
-  });
-
-  it("applies the required ceiling after ring-zero and additive plugin grants", async () => {
+  it("applies the required ceiling after additive plugin grants", async () => {
     const config: OpenClawConfig = { tools: { gatewayPolicy: { allow: ["fixture_allowed"] } } };
     vi.mocked(createOpenClawTools).mockReturnValueOnce([
       createStubTool("fixture_allowed"),
@@ -407,14 +381,12 @@ describe("createOpenClawCodingTools", () => {
       config,
       runtimePluginToolGrant: { pluginId: "fixture", toolNames: ["fixture_plugin"] },
     });
-    const tools = runWithAgentRingZeroTools([createStubTool("openclaw")], () =>
-      createOpenClawCodingTools({
-        config,
-        conversationCapabilityProfile,
-        senderIsOwner: true,
-        toolConstructionPlan: { ...pluginOnlyPlan, includeOpenClawTools: true },
-      }),
-    );
+    const tools = createOpenClawCodingTools({
+      config,
+      conversationCapabilityProfile,
+      senderIsOwner: true,
+      toolConstructionPlan: { ...pluginOnlyPlan, includeOpenClawTools: true },
+    });
     expect(tools.map((tool) => tool.name)).toEqual(["fixture_allowed"]);
   });
 

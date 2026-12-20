@@ -693,7 +693,6 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
                 pid: number;
                 code?: number;
                 roots?: number;
-                active?: number;
                 queued?: number;
                 keys?: string[];
               },
@@ -735,7 +734,7 @@ describe.runIf(nativeSchtasksIntegrationEnabled)("schtasks Windows integration",
         expect(remaining.ok).toBe(true);
         expect(remaining.processes).toEqual([]);
         const hostedStopProof = {
-          boundary: "HTTP approved SystemAgent operation + root/queue + runGatewayLoop",
+          boundary: "HTTP hosted lifecycle request + root/queue + runGatewayLoop",
           response: scheduled,
           gatewayPid: hostedRestartPid,
           ...hostedRestartProcesses,

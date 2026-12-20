@@ -10,10 +10,6 @@ import "./test-helpers/fast-openclaw-tools.js";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
-import {
-  getActiveAgentRingZeroTools,
-  runWithAgentRingZeroTools,
-} from "./agent-tools.ring-zero-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { stubTool } from "./test-helpers/fast-tool-stubs.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
@@ -287,65 +283,4 @@ it("restricts node-originated runs to the node-safe tool subset", () => {
   for (const name of ["exec", "read", "write", "edit", "message", "sessions_send", "subagents"]) {
     expect(names, name).not.toContain(name);
   }
-});
-
-describe("agent ring-zero tool context", () => {
-  it("isolates concurrent async runs and clears the scope after settlement", async () => {
-    const firstTool = tool(async () => emptyResult(), "first");
-    const secondTool = tool(async () => emptyResult(), "second");
-    const firstReady = deferred();
-    const secondReady = deferred();
-    const release = deferred();
-    const first = runWithAgentRingZeroTools([firstTool], async () => {
-      firstReady.resolve();
-      await release.promise;
-      return getActiveAgentRingZeroTools();
-    });
-    const second = runWithAgentRingZeroTools([secondTool], async () => {
-      secondReady.resolve();
-      await release.promise;
-      return getActiveAgentRingZeroTools();
-    });
-    await Promise.all([firstReady.promise, secondReady.promise]);
-    expect(getActiveAgentRingZeroTools()).toEqual([]);
-    release.resolve();
-    expect((await first).map((entry) => entry.name)).toEqual(["first"]);
-    expect((await second).map((entry) => entry.name)).toEqual(["second"]);
-    expect(getActiveAgentRingZeroTools()).toEqual([]);
-  });
-
-  it("lets nested normal runs explicitly clear inherited authority", () => {
-    runWithAgentRingZeroTools([tool(async () => emptyResult(), "ring-zero")], () => {
-      expect(getActiveAgentRingZeroTools().map((entry) => entry.name)).toEqual(["ring-zero"]);
-      runWithAgentRingZeroTools([], () => expect(getActiveAgentRingZeroTools()).toEqual([]));
-      expect(getActiveAgentRingZeroTools().map((entry) => entry.name)).toEqual(["ring-zero"]);
-    });
-    expect(getActiveAgentRingZeroTools()).toEqual([]);
-  });
-
-  it("revokes authority from detached callbacks after the run settles", async () => {
-    const release = deferred();
-    const detachedResult = deferred<readonly AnyAgentTool[]>();
-    await runWithAgentRingZeroTools([tool(async () => emptyResult(), "ring-zero")], async () => {
-      expect(getActiveAgentRingZeroTools().map((entry) => entry.name)).toEqual(["ring-zero"]);
-      void release.promise.then(() => detachedResult.resolve(getActiveAgentRingZeroTools()));
-    });
-    expect(getActiveAgentRingZeroTools()).toEqual([]);
-    release.resolve();
-    expect(await detachedResult.promise).toEqual([]);
-  });
-
-  it("revokes retained executable handles after the run settles", async () => {
-    const execute = vi.fn(async () => emptyResult());
-    let retained: AnyAgentTool | undefined;
-    await runWithAgentRingZeroTools([tool(execute, "ring-zero")], async () => {
-      retained = getActiveAgentRingZeroTools()[0];
-      await retained?.execute("inside", {}, undefined, undefined);
-    });
-    expect(execute).toHaveBeenCalledTimes(1);
-    await expect(
-      expectDefined(retained, "retained ring-zero tool").execute("outside", {}),
-    ).rejects.toThrow('host-scoped tool "ring-zero" is no longer authorized for this run');
-    expect(execute).toHaveBeenCalledTimes(1);
-  });
 });

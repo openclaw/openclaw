@@ -4,12 +4,10 @@ import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
-import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
 import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
@@ -27,7 +25,6 @@ import { createApprovalDecisionPresentation } from "./approval-decision-presenta
 import { registerModalSurface } from "./overlay-registry.ts";
 import "../styles/sidebar-menus.css";
 import "../styles/sidebar-issues.css";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
   sidebarInboxEntryMatchesTab,
@@ -117,55 +114,18 @@ export async function openSidebarAttentionItem(
     }
     return;
   }
-  const hello = context.gateway.snapshot.hello;
+  const question =
+    item.action.kind === "gatewayHealth"
+      ? t(
+          item.action.repair
+            ? "attention.gatewayHealth.repairQuestion"
+            : "attention.gatewayHealth.investigateQuestion",
+          { facts: item.action.facts.join("\n") },
+        )
+      : item.action.question;
   try {
-    const { custodianAlertStore } = await retryControlUiImport(
-      () => import("../pages/custodian/custodian-alert-store.ts"),
-    );
-    if (!isCurrent()) {
-      return;
-    }
-    if (item.action.kind === "gatewayHealth") {
-      const current = () =>
-        context.gateway.snapshot.hello === hello &&
-        isGatewayAvailable(context.gateway.snapshot) &&
-        canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin") &&
-        context.sidebarAttention.entries.some(
-          (entry) =>
-            entry.type === "attention" &&
-            entry.kind === item.kind &&
-            entry.signature === item.signature,
-        );
-      if (!current()) {
-        return;
-      }
-      const { facts, repair } = item.action;
-      custodianAlertStore.present(
-        {
-          id: JSON.stringify([item.kind, item.signature, repair]),
-          title:
-            t(repair ? "attention.gatewayHealth.repair" : "attention.gatewayHealth.investigate") +
-            `: ${item.label}`,
-          facts,
-          question: t(
-            repair
-              ? "attention.gatewayHealth.repairQuestion"
-              : "attention.gatewayHealth.investigateQuestion",
-            { facts: facts.join("\n") },
-          ),
-        },
-        { isCurrent: current, admit: current },
-      );
-    } else {
-      custodianAlertStore.present(item.action.alert);
-    }
-    if (isCustodianPanelAvailable(context.gateway)) {
-      window.dispatchEvent(
-        new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }),
-      );
-    } else {
-      (onNavigate ?? context.navigate)("custodian");
-    }
+    const { askOpenClaw } = await retryControlUiImport(() => import("../app/ask-openclaw.ts"));
+    await askOpenClaw(context, question, isCurrent);
   } catch (error) {
     if (isCurrent()) {
       showToast({ message: formatUiError(error), severity: "error" });

@@ -707,7 +707,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ...(params.beforeRecoveryCompaction
       ? { beforeRecoveryCompaction: params.beforeRecoveryCompaction }
       : {}),
-    ...(params.systemAgentTool ? { systemAgentTool: params.systemAgentTool } : {}),
     cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.oneShotCliRun,
     disableMessageTool: params.disableMessageTool,

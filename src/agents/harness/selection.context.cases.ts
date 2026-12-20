@@ -1,11 +1,8 @@
 import { expect, it, vi, type Mock } from "vitest";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
-import { createOpenClawCodingToolsAsync } from "../../plugin-sdk/agent-harness.js";
-import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION } from "../internal-event-contract.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../internal-runtime-context.js";
-import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 import { createAttemptResult } from "./selection.test-support.js";
 import type { AgentHarness } from "./types.js";
@@ -93,19 +90,8 @@ export function registerSelectionContextCases({
       text: expect.stringContaining("CHILD_RESULT_A_DONE"),
     });
   });
-  it("binds the same host OpenClaw scope to the built-in OpenClaw harness", async () => {
-    let toolNames: string[] = [];
-    agentRunAttempt.mockImplementationOnce(async () => {
-      await Promise.resolve();
-      toolNames = (
-        await createOpenClawCodingToolsAsync({
-          config: { tools: { allow: ["read"], deny: ["openclaw"], toolSearch: true } },
-          runtimeToolAllowlist: ["openclaw"],
-          toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
-        })
-      ).map((tool) => tool.name);
-      return createAttemptResult("openclaw");
-    });
+  it("forwards caller-owned accounting to the built-in OpenClaw harness", async () => {
+    agentRunAttempt.mockImplementationOnce(async () => createAttemptResult("openclaw"));
     const onContextAccountingEvent = vi.fn();
     const onCompactionRequestBudget = vi.fn();
     let promptReads = 0;
@@ -115,8 +101,6 @@ export function registerSelectionContextCases({
         promptReads++;
         return "synthetic handoff prompt";
       },
-      toolsAllow: ["openclaw"],
-      systemAgentTool: { surface: "gateway" as const, proposalRef: {}, directiveRef: {} },
       compactionCountOwner: "caller" as const,
       onContextAccountingEvent,
       onCompactionRequestBudget,
@@ -125,8 +109,7 @@ export function registerSelectionContextCases({
     const result = await runAgentHarnessAttempt(params);
 
     expect(result.sessionIdUsed).toBe("openclaw");
-    const attempt = agentRunAttempt.mock.calls[0]?.[0];
-    expect(attempt).toMatchObject({
+    expect(agentRunAttempt.mock.calls[0]?.[0]).toMatchObject({
       compactionCountOwner: "caller",
       onContextAccountingEvent,
       onCompactionRequestBudget,
@@ -134,8 +117,5 @@ export function registerSelectionContextCases({
     });
     expect(params).not.toHaveProperty("operationalRunInstance");
     expect(promptReads).toBe(1);
-    expect(attempt).not.toHaveProperty("systemAgentTool");
-    expect(toolNames).toEqual(["openclaw"]);
-    expect(isHostScopedAgentToolActive("openclaw")).toBe(false);
   });
 }

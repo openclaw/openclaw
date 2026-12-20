@@ -1,7 +1,6 @@
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
-import type { CustodianAlert } from "./custodian-alert-contract.ts";
 import type { IconName } from "./icon-data.ts";
 import type {
   SidebarAttentionDismissal,
@@ -39,7 +38,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   arrivedAtMs?: number;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
-    | { kind: "askCustodian"; alert: CustodianAlert }
+    | { kind: "askOpenClaw"; question: string; facts: readonly string[] }
     | { kind: "gatewayHealth"; facts: string[]; canAsk: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdStandby" }

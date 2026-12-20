@@ -4,22 +4,13 @@ import { once } from "node:events";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
-import { runSystemAgentGatewayTask } from "../gateway/server-methods/system-agent-execution.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { setPreRestartDeferralCheck } from "../infra/restart.js";
-import { createSqliteAuditRecordStore } from "../infra/sqlite-audit-record-store.js";
-import { getCommandLaneSnapshot, getTotalQueueSize } from "../process/command-queue.js";
+import { getTotalQueueSize } from "../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
-import { CommandLane } from "../process/lanes.js";
-import {
-  SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
-  SYSTEM_AGENT_AUDIT_SCOPE,
-  type SystemAgentAuditEntry,
-} from "../infra/system-agent-audit.js";
-import { executeSystemAgentOperation } from "../system-agent/operations-execute.js";
 
 export async function runHostedStopNativeProbe(params: {
   port: number;
@@ -30,8 +21,7 @@ export async function runHostedStopNativeProbe(params: {
   const { appendEvent } = params;
   const snapshot = () => ({
     roots: getActiveGatewayRootWorkCount(),
-    active: getCommandLaneSnapshot(CommandLane.SystemAgent).activeCount,
-    queued: getCommandLaneSnapshot(CommandLane.SystemAgent).queuedCount,
+    queued: getTotalQueueSize(),
   });
   let requested = false;
   let responseFinished = false;
@@ -66,45 +56,16 @@ export async function runHostedStopNativeProbe(params: {
         requestWork = runWithGatewayIndependentRootWorkAdmission(async () => {
           let callerLive = true;
           try {
-            const lines: string[] = [];
-            await runSystemAgentGatewayTask(async () => {
-              const result = await executeSystemAgentOperation(
-                { kind: action === "stop" ? "gateway-stop" : "gateway-restart" },
-                {
-                  log: (...args) => lines.push(args.join(" ")),
-                  error: (...args) => {
-                    throw new Error(`Native hosted-stop audit failed: ${args.join(" ")}`);
-                  },
-                  exit: () => {
-                    throw new Error("SystemAgent attempted process exit");
-                  },
-                },
-                {
-                  approved: true,
-                  beforePersistentApply: () => {
-                    assert(callerLive && !closed);
-                    assert.deepEqual(snapshot(), { roots: 1, active: 1, queued: 0 });
-                    appendEvent("caller-live", snapshot());
-                  },
-                  deps: { setupSurface: "gateway", gatewayHostLifecycle: host },
-                },
-              );
-              assert.equal(result.applied, true);
-              const summary =
-                action === "stop" ? "Scheduled Gateway stop" : "Scheduled Gateway restart";
-              assert(lines.includes(summary));
-              assert(lines.includes(`[openclaw] done: gateway.${action}`));
-              const audits = createSqliteAuditRecordStore<SystemAgentAuditEntry>({
-                scope: SYSTEM_AGENT_AUDIT_SCOPE,
-                maxEntries: SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
-              }).entries();
-              assert.equal(audits.filter((entry) => entry.value.summary === summary).length, 1);
-              assert.equal(audits.at(-1)?.value.summary, summary);
-              assert.equal(closed, false);
-              assert.deepEqual(snapshot(), { roots: 1, active: 1, queued: 0 });
-              appendEvent("operation-settled", { ...snapshot(), audit: summary });
+            assert(host, "hosted Gateway lifecycle is unavailable");
+            const result = await host.request(action, () => {
+              assert(callerLive && !closed);
+              assert.deepEqual(snapshot(), { roots: 1, queued: 0 });
+              appendEvent("caller-live", snapshot());
             });
-            assert.deepEqual(snapshot(), { roots: 1, active: 0, queued: 0 });
+            assert(result.ok, result.ok ? undefined : result.error);
+            assert.equal(result.value.outcome, "scheduled");
+            assert.equal(closed, false);
+            appendEvent("operation-settled", snapshot());
             await new Promise<void>((resolve, reject) => {
               response.once("error", reject);
               response.end(JSON.stringify({ outcome: "scheduled", nativeCompleted: false }), () => {
@@ -135,8 +96,7 @@ export async function runHostedStopNativeProbe(params: {
         close: async () => {
           await requestWork;
           assert.equal(responseFinished, true);
-          assert.deepEqual(snapshot(), { roots: 0, active: 0, queued: 0 });
-          assert.equal(getTotalQueueSize(), 0);
+          assert.deepEqual(snapshot(), { roots: 0, queued: 0 });
           closed = true;
           appendEvent("close", snapshot());
           await new Promise<void>((resolve, reject) => {

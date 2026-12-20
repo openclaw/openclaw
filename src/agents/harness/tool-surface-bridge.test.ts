@@ -15,7 +15,6 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
-import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
@@ -795,25 +794,6 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     expect(result.details).toMatchObject({
       status: "completed",
       value: { marker: "MODEL_OVERRIDE" },
-    });
-  });
-
-  it("suppresses catalog controls for a host-scoped ring-zero run", () => {
-    const openclaw = { ...createStubTool("openclaw"), catalogMode: "direct-only" as const };
-
-    runWithAgentRingZeroTools([openclaw], () => {
-      const runtime = configuredRuntime({
-        config: { tools: { toolSearch: true } },
-        executeTool: async () => ({ content: [], details: {} }),
-        runtimeToolAllowlist: ["openclaw"],
-        toolsAllow: ["openclaw"],
-      });
-
-      expect(runtime.codeModeControlsEnabled).toBe(false);
-      expect(runtime.toolSearchControlsEnabled).toBe(false);
-      expect(runtime.includeToolSearchControls).toBe(false);
-      expect(runtime.runtimeToolAllowlist).toEqual(["openclaw"]);
-      expect(runtime.compactTools([openclaw]).tools).toEqual([openclaw]);
     });
   });
 

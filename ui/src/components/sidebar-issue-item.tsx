@@ -288,8 +288,8 @@ export function SidebarIssueItem(props: {
     if (action.kind === "gatewayHealth") {
       return action.facts;
     }
-    return action.kind === "askCustodian"
-      ? action.alert.facts.filter((fact) => fact !== props.item.label)
+    return action.kind === "askOpenClaw"
+      ? action.facts.filter((fact) => fact !== props.item.label)
       : action.kind === "openClawIdBrowserApproval"
         ? props.item.detail.split("\n")
         : action.kind === "openClawIdRecovery"

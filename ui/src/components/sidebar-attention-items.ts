@@ -158,7 +158,6 @@ export function buildSidebarAttentionEntries(params: {
     const detail = scope
       ? t("attention.modelAuthExpiredWithScope", { scope, status, time })
       : t("attention.modelAuthExpiredState", { status, time });
-    const alertTitle = t("attention.modelAuthExpired", { providers: provider.displayName });
     entries.push({
       type: "attention",
       category: "system",
@@ -185,20 +184,12 @@ export function buildSidebarAttentionEntries(params: {
       },
       signature,
       action: {
-        kind: "askCustodian",
-        alert: {
-          id: `modelAuthExpired:${signature}`,
-          title: alertTitle,
-          facts: [fact],
-          question: clampText(
-            t("attention.alerts.modelAuthExpiredQuestion", { facts: fact }),
-            ALERT_QUESTION_MAX_LENGTH,
-          ),
-          action: {
-            label: t("routeTitles.modelProviders"),
-            target: { kind: "navigate", routeId: "model-providers" },
-          },
-        },
+        kind: "askOpenClaw",
+        facts: [fact],
+        question: clampText(
+          t("attention.alerts.modelAuthExpiredQuestion", { facts: fact }),
+          ALERT_QUESTION_MAX_LENGTH,
+        ),
       },
     });
   }

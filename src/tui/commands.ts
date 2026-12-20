@@ -113,13 +113,6 @@ const TUI_COMMAND_ROWS = [
   ["auth", "Run provider auth/login flow", "/auth [provider]", undefined, { scope: "local" }],
   ["agent", "Switch agent (or open picker)", "/agent <id> (or /agents)"],
   ["agents", "Open agent picker"],
-  [
-    "openclaw",
-    "Return to OpenClaw",
-    "/openclaw [request]",
-    undefined,
-    { aliases: [{ name: "crestodian", hidden: true }] },
-  ],
   ["session", "Switch session (or open picker)", "/session <key> (or /sessions)"],
   ["sessions", "Open session picker"],
   ["model", "Set model (or open picker)", "/model <provider/model|default> (or /models)"],

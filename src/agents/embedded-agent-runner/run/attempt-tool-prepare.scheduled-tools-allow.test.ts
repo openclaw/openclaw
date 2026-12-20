@@ -15,7 +15,6 @@ import {
 } from "../../admitted-run-context.js";
 import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.js";
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
-import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
 import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
 import { runUntilCompleted } from "../../code-mode.test-support.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
@@ -524,13 +523,6 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
     expect(run.inherited ?? []).not.toContain(name);
     expect(run.cronCreator ?? []).not.toContain(name);
   }
-});
-it("lists a host ring-zero tool the run allowlist does not name and refuses its calls", async () => {
-  const run = await runWithAgentRingZeroTools([createStubTool("host_probe")], () =>
-    prepareTools({ ...scheduled, runId: "ring" }),
-  );
-  expect(run.listed).toContain("host_probe");
-  expect(run.callable).not.toContain("host_probe");
 });
 
 it("keeps a sender's optional-plugin grant when building the fixed listing", async () => {

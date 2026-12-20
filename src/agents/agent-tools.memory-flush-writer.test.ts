@@ -39,7 +39,6 @@ import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { MemoryFlushToolsUnavailableError } from "./agent-tools.memory-flush.js";
 import type { OpenClawCodingToolsOptions } from "./agent-tools.options.js";
-import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { resolveOpenClawPluginToolInputs } from "./openclaw-tools.plugin-context.js";
@@ -136,22 +135,6 @@ describe("memory flush writer availability", () => {
       ),
     ]);
   });
-
-  it.each(["provider", "file"] as const)(
-    "excludes harness execution tools from %s flush",
-    (arm) => {
-      const tools = runWithAgentRingZeroTools(
-        [persistenceTool("host", "openclaw"), persistenceTool("host", "dispatch_action")],
-        () => {
-          if (arm === "provider") {
-            return assembleProviderFlush().assembled;
-          }
-          return assembleFileFlush({ includeToolSearchControls: true });
-        },
-      );
-      expect(names(tools)).toEqual(["read", arm === "provider" ? "save_memory" : "write"]);
-    },
-  );
 
   it("carries delegated audience and public flush identity", async () => {
     const sessionId = "3a17bcec-6331-4b0e-aac7-b7e1b9da2ad9";

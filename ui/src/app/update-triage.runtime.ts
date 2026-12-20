@@ -1,11 +1,11 @@
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import { t } from "../i18n/index.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
-import { formatUiExternalText } from "../lib/format-error.ts";
+import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { showToast } from "../lib/toast.ts";
 import { clampText } from "../lib/format.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
-import { custodianAlertStore } from "../pages/custodian/custodian-alert-store.ts";
+import { askOpenClaw } from "./ask-openclaw.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { UpdateFailureTriage, UpdateTriageAdmission } from "./update-overlay-helpers.ts";
 
@@ -20,7 +20,7 @@ export function presentUpdateFailureTriage(
   if (!admission.isCurrent()) {
     return;
   }
-  if (!canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin")) {
+  if (!canCallGatewayMethod(context.gateway.snapshot, "sessions.create", "operator.write")) {
     context.navigate("updates");
     return;
   }
@@ -50,21 +50,11 @@ export function presentUpdateFailureTriage(
   const facts = [...details, t("updates.triage.hostHint")].map((fact) =>
     clampText(formatUiExternalText(fact), 240),
   );
-  custodianAlertStore.present(
-    {
-      id: failure.id,
-      title,
-      facts,
-      question: clampText(
-        t("updates.triage.question", { outcome: title, facts: facts.join("\n") }),
-        2_400,
-      ),
-      action: {
-        label: t("updates.reviewUpdate"),
-        target: { kind: "navigate", routeId: "updates" },
-      },
-    },
-    admission,
+  const question = clampText(
+    t("updates.triage.question", { outcome: title, facts: facts.join("\n") }),
+    2_400,
   );
-  window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }));
+  void askOpenClaw(context, question, admission.isCurrent).catch((error: unknown) => {
+    showToast({ message: formatUiError(error), severity: "error" });
+  });
 }

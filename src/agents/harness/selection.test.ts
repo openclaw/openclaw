@@ -55,7 +55,6 @@ import {
   type AdmittedRunContext,
   type PreparedAgentRunAdmission,
 } from "../admitted-run-context.js";
-import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -92,7 +91,6 @@ import {
   getGatewayToolCallerIdentity,
 } from "../tools/gateway-caller-context.js";
 import { callGatewayTool } from "../tools/gateway.js";
-import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle.test-support.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
@@ -930,10 +928,8 @@ describe("runAgentHarnessAttempt", () => {
 
   it("routes settled turns through an explicit finalizer without private state", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("run"));
-    let hostAuthorityActive = true;
     const finalizeSettledTurn = vi.fn<NonNullable<AgentHarness["finalizeSettledTurn"]>>(
       async ({ attempt, settledAttempt: _settledAttempt }) => {
-        hostAuthorityActive = isHostScopedAgentToolActive("openclaw");
         expect(attempt.operation).toBe("settled-tool-finalization");
         expect(attempt).not.toHaveProperty("hostCapabilities");
         expect(attempt).not.toHaveProperty("onSettledTurn");
@@ -973,7 +969,6 @@ describe("runAgentHarnessAttempt", () => {
       },
     });
     expect(runAttempt).not.toHaveBeenCalled();
-    expect(hostAuthorityActive).toBe(false);
     for (const { field, value } of privateHarnessParamCases) {
       expect(params).toHaveProperty(field, value);
     }
@@ -1000,56 +995,6 @@ describe("runAgentHarnessAttempt", () => {
         harness,
       ),
     ).rejects.toThrow("Agent harness codex cannot safely finalize a settled tool turn");
-  });
-
-  it("binds the host OpenClaw tool to the SDK construction path without leaking authority", async () => {
-    const harnessId = "codex";
-    let receivedPrivateAuthority = true;
-    let hostScopeActive = false;
-    let toolNames: string[] = [];
-    const pluginRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attemptParams) => {
-      expect(attemptParams.replyOperation).toBeDefined();
-      expect(attemptParams.replyOperation).toBe(
-        getSessionControllerOperation("agent:main:private-projection"),
-      );
-      receivedPrivateAuthority = "systemAgentTool" in attemptParams;
-      await Promise.resolve();
-      hostScopeActive = isHostScopedAgentToolActive("openclaw");
-      toolNames = createOpenClawCodingTools({
-        config: { tools: { allow: ["read"], deny: ["openclaw"], toolSearch: true } },
-        runtimeToolAllowlist: ["openclaw"],
-        toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
-      }).map((tool) => tool.name);
-      return createAttemptResult(harnessId);
-    });
-    registerHarness({
-      id: harnessId,
-      label: harnessId,
-      supports: () => ({ supported: true, priority: 100 }),
-      runAttempt: pluginRunAttempt,
-    });
-    const params = createAttemptParams(
-      providerRuntimeConfig("codex", harnessId),
-    ) as EmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions };
-    Object.assign(
-      params,
-      Object.fromEntries(privateHarnessParamCases.map(({ field, value }) => [field, value])),
-    );
-    params.toolsAllow = ["openclaw"];
-    params.systemAgentTool = { surface: "cli", proposalRef: {}, directiveRef: {} };
-    params.sessionKey = "agent:main:private-projection";
-
-    await runAgentHarnessAttempt(params);
-
-    expect(pluginRunAttempt).toHaveBeenCalledTimes(1);
-    for (const { field, value } of privateHarnessParamCases) {
-      expect(params).toHaveProperty(field, value);
-      expect(pluginRunAttempt.mock.calls[0]?.[0]).not.toHaveProperty(field);
-    }
-    expect(receivedPrivateAuthority).toBe(false);
-    expect(hostScopeActive).toBe(true);
-    expect(toolNames).toEqual(["openclaw"]);
-    expect(isHostScopedAgentToolActive("openclaw")).toBe(false);
   });
 
   it.each(["active", "work ended", "restart"])(
@@ -1519,103 +1464,6 @@ describe("runAgentHarnessAttempt", () => {
     });
     expect(order).toEqual(["drain", "begin", "run"]);
     expect(receivedContextEngines).toEqual([undefined]);
-  });
-
-  it("rejects broad allowlists for private OpenClaw authority", async () => {
-    const toolsAllow = ["openclaw", "read"];
-    const pluginRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
-      createAttemptResult("codex"),
-    );
-    registerHarness({
-      runAttempt: pluginRunAttempt,
-    });
-    const params = createAttemptParams(
-      providerRuntimeConfig("codex", "codex"),
-    ) as EmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions };
-    params.toolsAllow = toolsAllow;
-    params.systemAgentTool = { surface: "cli", proposalRef: {}, directiveRef: {} };
-
-    await expect(runAgentHarnessAttempt(params)).rejects.toThrow(
-      'OpenClaw host authority requires toolsAllow: ["openclaw"]',
-    );
-    expect(pluginRunAttempt).not.toHaveBeenCalled();
-    expect(isHostScopedAgentToolActive("openclaw")).toBe(false);
-  });
-
-  it("keeps the host OpenClaw allowlist across global, agent, and sandbox deny-all policy", async () => {
-    const received: Array<{
-      toolsAllow: string[] | undefined;
-      extraSystemPrompt: string | undefined;
-      hostScopeActive: boolean;
-      policyScope: EmbeddedRunAttemptParams["pluginHarnessToolPolicyScope"];
-    }> = [];
-    const pluginRunAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attemptParams) => {
-      received.push({
-        toolsAllow: attemptParams.toolsAllow,
-        extraSystemPrompt: attemptParams.extraSystemPrompt,
-        hostScopeActive: isHostScopedAgentToolActive("openclaw"),
-        policyScope: attemptParams.pluginHarnessToolPolicyScope,
-      });
-      return createAttemptResult("codex");
-    });
-    registerHarness({
-      runAttempt: pluginRunAttempt,
-    });
-    const cases: Array<{
-      config: OpenClawConfig;
-      agentId?: string;
-      sessionKey?: string;
-    }> = [
-      { config: { tools: { deny: ["*"] } } as OpenClawConfig },
-      {
-        config: {
-          agents: { entries: { worker: { tools: { deny: ["*"] } } } },
-        } as OpenClawConfig,
-        agentId: "worker",
-      },
-      {
-        config: {
-          agents: { defaults: { sandbox: { mode: "all" } } },
-          tools: { sandbox: { tools: { deny: ["*"] } } },
-        } as OpenClawConfig,
-        sessionKey: "agent:main:session-1",
-      },
-    ];
-
-    for (const [index, testCase] of cases.entries()) {
-      const params = createAttemptParams(testCase.config) as EmbeddedRunAttemptParams & {
-        systemAgentTool?: SystemAgentToolOptions;
-      };
-      params.sessionId = `session-${index}`;
-      params.agentHarnessRuntimeOverride = "codex";
-      params.agentId = testCase.agentId ?? "main";
-      params.sessionKey = testCase.sessionKey;
-      params.toolsAllow = ["openclaw"];
-      params.systemAgentTool = { surface: "cli", proposalRef: {}, directiveRef: {} };
-      await runAgentHarnessAttempt(params);
-    }
-
-    expect(received).toEqual([
-      {
-        toolsAllow: ["openclaw"],
-        extraSystemPrompt: undefined,
-        hostScopeActive: true,
-        policyScope: "conversation",
-      },
-      {
-        toolsAllow: ["openclaw"],
-        extraSystemPrompt: undefined,
-        hostScopeActive: true,
-        policyScope: "conversation",
-      },
-      {
-        toolsAllow: ["openclaw"],
-        extraSystemPrompt: undefined,
-        hostScopeActive: true,
-        policyScope: "conversation",
-      },
-    ]);
-    expect(isHostScopedAgentToolActive("openclaw")).toBe(false);
   });
 
   it("unwraps sentinels only at the plugin harness handoff", async () => {
