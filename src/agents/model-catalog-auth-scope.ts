@@ -4,7 +4,10 @@ import {
   resolveAgentModelPrimaryValue,
   resolveSelectedModelFallbacksOverride,
 } from "../config/model-input.js";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import {
@@ -12,7 +15,10 @@ import {
   resolveEffectiveMediaEntryCapabilities,
 } from "../media-understanding/entry-capabilities.js";
 import { buildMediaUnderstandingCapabilityRegistry } from "../media-understanding/provider-capability-registry.js";
-import { resolveProviderModelPolicySurface } from "../plugins/provider-model-routes.js";
+import {
+  resolveProviderModelPolicySurface,
+  resolveProviderModelRoutes,
+} from "../plugins/provider-model-routes.js";
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
@@ -53,6 +59,12 @@ export function scopeModelCatalogAuth(params: {
     resolveSelectedModelFallbacksOverride(model) ??
     resolveAgentModelFallbackValues(defaults?.model);
   const utility = readUtilityModelSetting(config, agentId);
+  const automaticModels = new Set([
+    primary,
+    ...fallbacks,
+    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
+    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
+  ]);
   const refs = collectConfiguredModelRefs({
     tools: { exec: { reviewer: agent?.tools?.exec?.reviewer ?? config.tools?.exec?.reviewer } },
     agents: {
@@ -153,7 +165,7 @@ export function scopeModelCatalogAuth(params: {
           return false;
         }
         const ref = splitTrailingAuthProfile(value);
-        if (ref.profile ? ref.profile !== id : value !== primary && !fallbacks.includes(value)) {
+        if (ref.profile ? ref.profile !== id : !automaticModels.has(value)) {
           return false;
         }
         const resolved = resolveModelRefWithConfiguredAliases({
@@ -175,13 +187,23 @@ export function scopeModelCatalogAuth(params: {
         if (hasConfiguredSecretInput(connection?.apiKey, config.secrets?.defaults)) {
           return false;
         }
+        let baseUrl = connection?.baseUrl;
+        if (!baseUrl) {
+          const routes = resolveProviderModelRoutes({
+            provider: chat.provider,
+            modelId: chat.model,
+            env: params.env,
+          });
+          if (routes?.kind === "routes") {
+            baseUrl = routes.routes.find((route) => route.authRequirement === "api-key")?.baseUrl;
+          }
+        }
+        const configuredModel = findConfiguredProviderModel(connection, chat.provider, chat.model);
+        const sameEndpoint = (url?: string) =>
+          modelTransportRoutesPhysicallyMatch({ baseUrl }, { baseUrl: url });
         if (
-          !uses.every((entry) =>
-            modelTransportRoutesPhysicallyMatch(
-              { baseUrl: connection?.baseUrl },
-              { baseUrl: entry.baseUrl ?? config.tools?.media?.audio?.baseUrl },
-            ),
-          )
+          !sameEndpoint(configuredModel?.baseUrl) ||
+          !uses.every((entry) => sameEndpoint(entry.baseUrl ?? config.tools?.media?.audio?.baseUrl))
         ) {
           return false;
         }

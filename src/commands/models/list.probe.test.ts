@@ -3,6 +3,7 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -128,28 +129,35 @@ it("checks the automatic chat key unless chat or audio has a separate connection
     version: 1,
     profiles: { [profile]: { type: "api_key", provider: "openai", key: "synthetic-shared" } },
   });
-  const input = probeInput(
-    {
-      agents: { defaults: { model: "openai/gpt-5.5" } },
-      tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
-    },
-    {},
-  );
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([
-    { profileId: profile, status: "ok" },
-  ]);
-  const separateChat = {
-    ...input,
-    cfg: { ...input.cfg, ...config(providerConfig({ auth: "api-key", apiKey: "synthetic-chat" })) },
+  const model = "openai/gpt-5.5";
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model } },
+    tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
   };
-  expect((await probe.runAuthProbes(separateChat)).results).toMatchObject([
-    { profileId: profile, status: "skipped" },
-  ]);
-  input.cfg.tools!.media!.audio = { baseUrl: "https://transcription.example.test/v1" };
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([
-    { profileId: profile, status: "skipped" },
-  ]);
-  expect(mocks.runner).toHaveBeenCalledOnce();
+  const check = async (settings: OpenClawConfig, status: "ok" | "skipped") => {
+    const report = await probe.runAuthProbes(probeInput(settings, {}));
+    expect.soft(report.results).toMatchObject([{ profileId: profile, status }]);
+  };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", utilityModel: model } },
+    },
+    "ok",
+  );
+  await check(
+    { ...cfg, ...config(providerConfig({ auth: "api-key", apiKey: "synthetic-chat" })) },
+    "skipped",
+  );
+  const media = cfg.tools!.media!;
+  media.audio = { baseUrl: "https://api.openai.com/v1" };
+  await check(cfg, "ok");
+  const otherModel = modelDefinition("gpt-5.5", { baseUrl: "https://chat.example.test/v1" });
+  await check({ ...cfg, ...config(providerConfig({ models: [otherModel] })) }, "skipped");
+  media.audio = { baseUrl: "https://transcription.example.test/v1" };
+  await check(cfg, "skipped");
+  expect(mocks.runner).toHaveBeenCalledTimes(3);
 });
 
 it("checks a native subscription alongside a dedicated transcription key", async () => {
