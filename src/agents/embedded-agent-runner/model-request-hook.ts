@@ -156,9 +156,17 @@ export function createCompletionModelRequestOptions(params: {
   bodyState.encode = async (payload, finalizePayload) => {
     const screened = await screen(payload, model);
     options.signal?.throwIfAborted();
-    const final = finalizePayload ? finalizePayload(screened) : screened;
-    options.signal?.throwIfAborted();
-    return serializeModelRequestBody(final);
+    try {
+      const final = finalizePayload ? finalizePayload(screened) : screened;
+      options.signal?.throwIfAborted();
+      return serializeModelRequestBody(final);
+    } catch (cause) {
+      options.signal?.throwIfAborted();
+      throw new AgentHarnessModelRequestPolicyError(
+        cause instanceof Error ? cause.message : "Model request policy failed.",
+        { cause },
+      );
+    }
   };
   return gatedOptions;
 }

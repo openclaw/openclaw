@@ -8,6 +8,7 @@ import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { getModelLlmRuntime } from "../../llm/model-runtime-binding.js";
 import * as pdfExtract from "../../media/pdf-extract.js";
 import * as webMedia from "../../media/web-media.js";
+import type { PluginHookBeforeModelRequestEvent } from "../../plugins/hook-model.types.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -329,37 +330,47 @@ it("keeps local extraction worker overload out of provider fallback", async () =
   expect(completeMock).not.toHaveBeenCalled();
 });
 
-it("stops PDF provider fallback after a model-request policy denial", async () => {
-  const { pdf } = await extraction("openai-completions", {
-    agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } },
-  });
-  const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
-  const policy = vi.fn(() => {
-    throw new Error("Blocked by screening policy");
-  });
-  const registry = createMockPluginRegistry([]);
-  addTestHook({
-    registry,
-    pluginId: "test-plugin",
-    hookName: "before_model_request",
-    handler: policy,
-  });
-  initializeGlobalHookRunner(registry);
-  completeMock.mockImplementation((model, completionContext, options) => {
-    const runtime = getModelLlmRuntime(model) ?? expect.fail("expected scoped PDF runtime");
-    return runtime.streamSimple(model, completionContext, options).result();
-  });
-  try {
-    await expect(
-      pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
-    ).rejects.toThrow("Blocked by screening policy");
-    expect(policy).toHaveBeenCalledOnce();
-    expect(completeMock).toHaveBeenCalledOnce();
-    expect(analyze).not.toHaveBeenCalled();
-  } finally {
-    resetGlobalHookRunner();
-  }
-});
+it.each(["denial", "unserializable replacement"] as const)(
+  "stops PDF provider fallback after a model-request policy %s",
+  async (failure) => {
+    const { pdf } = await extraction("openai-completions", {
+      agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } },
+    });
+    const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
+    const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
+      if (failure === "denial") {
+        throw new Error("Blocked by screening policy");
+      }
+      if (typeof event.payload !== "object" || event.payload === null) {
+        throw new Error("expected object request payload");
+      }
+      Reflect.set(event.payload, "screeningCycle", event.payload);
+      return { payload: event.payload };
+    });
+    const registry = createMockPluginRegistry([]);
+    addTestHook({
+      registry,
+      pluginId: "test-plugin",
+      hookName: "before_model_request",
+      handler: policy,
+    });
+    initializeGlobalHookRunner(registry);
+    completeMock.mockImplementation((model, completionContext, options) => {
+      const runtime = getModelLlmRuntime(model) ?? expect.fail("expected scoped PDF runtime");
+      return runtime.streamSimple(model, completionContext, options).result();
+    });
+    try {
+      await expect(
+        pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
+      ).rejects.toThrow(failure === "denial" ? "Blocked by screening policy" : /circular/i);
+      expect(policy).toHaveBeenCalledOnce();
+      expect(completeMock).toHaveBeenCalledOnce();
+      expect(analyze).not.toHaveBeenCalled();
+    } finally {
+      resetGlobalHookRunner();
+    }
+  },
+);
 
 it.each(["transport error", "provider refusal"] as const)(
   "reuses successful extraction after a genuine provider failure (%s)",
