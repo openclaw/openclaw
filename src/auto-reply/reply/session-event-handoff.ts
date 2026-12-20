@@ -802,6 +802,7 @@ export function enqueueSessionEventForHost(
         },
         internalEventExecution: {
           ...interactionExecution,
+          handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           workerReview: review,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined

@@ -367,6 +367,11 @@ class MainViewModel internal constructor(
   private val assistantAutoSendLock = Any()
 
   init {
+    viewModelScope.launch {
+      runtimeRef.flatMapLatest { it?.voiceWakeChatPending ?: flowOf(false) }.collect { pending ->
+        if (pending) openPendingVoiceWakeChat()
+      }
+    }
     val recoveredChatComposerSends = chatComposerState.recoveredSends()
     if (recoveredChatComposerSends.isNotEmpty()) {
       // A pending checkpoint is hidden until the durable outbox gives a definitive answer.
@@ -762,6 +767,11 @@ class MainViewModel internal constructor(
       queueRuntimeStartup()
     }
     runtimeRef.value?.setForeground(value)
+    if (value) openPendingVoiceWakeChat()
+  }
+
+  private fun openPendingVoiceWakeChat() {
+    if (foreground && runtimeRef.value?.openVoiceWakeChat() == true) requestHomeDestination(HomeDestination.Chat)
   }
 
   fun refreshNodePermissionSurface() {
