@@ -154,6 +154,27 @@ afterAll(() => {
 });
 
 describe("Feishu plugin adapters", () => {
+  const main = { appId: "cli_main", appSecret: "secret_main" };
+  const work = { appId: "cli_work", appSecret: "secret_work" };
+  const hook = { connectionMode: "webhook", verificationToken: "t", encryptKey: "k" };
+  const k = { ...hook, groups: { oc_team: {} }, accounts: { work } };
+  const shared = { defaultAccount: "default", appSecret: "s", accounts: { work: { appId: "w" } } };
+  const remove = feishuPlugin.config.deleteAccount!;
+  it.each([
+    ["default", { ...k, ...main }, k],
+    ["default", { ...k, ...main, defaultAccount: "default", accounts: { Default: main, work } }, k],
+    ["sales", { ...k, defaultAccount: "Sales", accounts: { sales: {}, work } }, k],
+    ["my-work", { ...k, accounts: { "My Work": { name: "first" }, work } }, k],
+    ["default", { accounts: { default: main } }, undefined],
+    ["default", shared, shared],
+  ] as const)("deletes only Feishu account %s (case %#)", (accountId, feishu, expected) => {
+    expect(remove({ cfg: { channels: { feishu } }, accountId }).channels?.feishu).toEqual(expected);
+  });
+  it("refuses ambiguous Feishu account deletion", () => {
+    const localCfg = config({ accounts: Object.freeze({ "My Work": {}, "My.Work": work }) });
+    expect(() => remove({ cfg: localCfg, accountId: "my-work" })).toThrow(/collision/i);
+    expect(Object.keys(localCfg.channels?.feishu?.accounts ?? {})).toEqual(["My Work", "My.Work"]);
+  });
   it("distinguishes users from chats", () => {
     expect(feishuPlugin.messaging?.inferTargetChatType?.({ to: "ou_owner" })).toBe("direct");
     expect(feishuPlugin.messaging?.inferTargetChatType?.({ to: "oc_group" })).toBe("group");

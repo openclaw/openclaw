@@ -1,5 +1,6 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-resolution";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import { hasConfiguredAccountValue } from "openclaw/plugin-sdk/account-resolution";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import { ToolAuthorizationError } from "openclaw/plugin-sdk/channel-actions";
@@ -759,7 +760,18 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
       config: {
         ...feishuConfigAdapter,
         deleteAccount: ({ cfg, accountId }) => {
-          if (accountId === DEFAULT_ACCOUNT_ID) {
+          const feishuCfg: FeishuConfig | undefined = cfg.channels?.feishu;
+          const id = normalizeOptionalAccountId(accountId);
+          if (!feishuCfg || !id) {
+            return cfg;
+          }
+          const keys = Object.keys(feishuCfg.accounts ?? {});
+          const matches = keys.filter((key) => normalizeOptionalAccountId(key) === id);
+          if (matches.length > 1) {
+            throw new Error(`Resolve Feishu account key collision: ${matches.join(", ")}`);
+          }
+          const isDefault = id === DEFAULT_ACCOUNT_ID;
+          if (isDefault && keys.length === matches.length) {
             const next = { ...cfg };
             const nextChannels = { ...cfg.channels };
             delete nextChannels.feishu;
@@ -771,14 +783,22 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             return next;
           }
 
-          const feishuCfg = cfg.channels?.feishu as FeishuConfig | undefined;
           const accounts = { ...feishuCfg?.accounts };
-          delete accounts[accountId];
+          const clearBase =
+            isDefault && [feishuCfg.appId, feishuCfg.appSecret].every(hasConfiguredAccountValue);
+          if (matches[0]) {
+            delete accounts[matches[0]];
+          } else if (!clearBase) {
+            return cfg;
+          }
 
+          const selected = normalizeOptionalAccountId(feishuCfg.defaultAccount) === id;
           return patchTopLevelChannelConfigSection({
             cfg,
             channel: "feishu",
+            clearFields: clearBase ? ["appId", "appSecret"] : [],
             patch: {
+              ...(selected && { defaultAccount: undefined }),
               accounts: Object.keys(accounts).length > 0 ? accounts : undefined,
             },
           });
