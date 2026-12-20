@@ -26,7 +26,6 @@ import {
   clearActiveEmbeddedRun,
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
-  extractToolErrorMessage,
   formatErrorMessage,
   isSubagentSessionKey,
   resolveBootstrapContextForRun,
@@ -98,10 +97,7 @@ type ToolLoopback = NonNullable<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
   >
 >;
-type AcpToolOutput = Pick<
-  Extract<AcpxRuntimeEvent, { type: "tool_call" }>,
-  "rawOutput" | "content"
->;
+type AcpToolUpdate = Extract<AcpxRuntimeEvent, { type: "tool_call" }>;
 type McpServers = Extract<AcpRuntimeOptions["mcpServers"], unknown[]>;
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 type ActiveRunInjection = NonNullable<
@@ -490,31 +486,222 @@ function buildReplayMessages(
   return buildSessionContext(replay).messages;
 }
 
-function acpToolDiagnostic({ rawOutput, content }: AcpToolOutput): string | undefined {
-  const output = asOptionalRecord(rawOutput);
-  const diagnostic =
-    readNonBlankString(rawOutput) ??
-    readNonBlankString(output?.message) ??
-    readNonBlankString(output?.stderr) ??
-    (output &&
-      extractToolErrorMessage({
-        error: output.error,
-        reason: output.reason,
-        details: output.details,
-        content: [],
-      }));
-  if (diagnostic) {
-    return diagnostic;
-  }
-  for (const block of content ?? []) {
-    if (block.type === "content" && block.content.type === "text") {
-      const text = readNonBlankString(block.content.text);
-      if (text) {
-        return text;
-      }
+function acpDiagnosticText(blocks: unknown): string | undefined {
+  for (const value of Array.isArray(blocks) ? blocks : [blocks]) {
+    const block = asOptionalRecord(value);
+    const content = block?.type === "content" ? asOptionalRecord(block.content) : block;
+    const text =
+      content?.type === "resource"
+        ? readNonBlankString(asOptionalRecord(content.resource)?.text)
+        : content?.type === "text" && readNonBlankString(content.text);
+    if (text) {
+      return text;
     }
   }
   return undefined;
+}
+
+function diagnosticField(value: unknown): string | undefined {
+  const field = asOptionalRecord(value);
+  return (
+    readNonBlankString(value) ??
+    readNonBlankString(field?.message) ??
+    readNonBlankString(field?.error)
+  );
+}
+
+function acpToolDiagnostic(
+  { rawOutput, content }: AcpToolUpdate,
+  status: string | undefined,
+): string | undefined {
+  const output = asOptionalRecord(rawOutput);
+  const details = asOptionalRecord(output?.details);
+  return (
+    diagnosticField(output?.error) ??
+    diagnosticField(details?.error) ??
+    diagnosticField(output?.stderr) ??
+    diagnosticField(details?.stderr) ??
+    diagnosticField(output?.reason) ??
+    diagnosticField(details?.reason) ??
+    acpDiagnosticText(content) ??
+    acpDiagnosticText(rawOutput) ??
+    acpDiagnosticText(output?.content) ??
+    (status !== "pending" && status !== "in_progress"
+      ? readNonBlankString(rawOutput)
+      : undefined) ??
+    diagnosticField(output?.message) ??
+    diagnosticField(details?.message) ??
+    diagnosticField(details?.aggregated) ??
+    readNonBlankString(output?.text) ??
+    readNonBlankString(output?.content) ??
+    readNonBlankString(output?.stdout)
+  );
+}
+
+function createAcpToolObserver(toolNames: Iterable<string>, isAntigravity: () => boolean) {
+  type Stream = {
+    startedAt?: number;
+    inputs: unknown[];
+    status?: string;
+    name?: string;
+    kind?: string;
+    inferredKind?: string;
+    loopbackTitle?: string;
+    result?: unknown;
+    diagnostic?: string;
+  };
+  const streams = new Map<string, Stream>();
+  const completed = new Set<string>();
+  const observedTools = new Set(toolNames);
+  if (observedTools.has("automations") || observedTools.has("cron")) {
+    observedTools.add("automations").add("cron");
+  }
+  const isLoopbackTitle = (title: string) =>
+    LOOPBACK_TOOL_TITLE_PREFIXES.some(
+      (prefix) => title.startsWith(prefix) && observedTools.has(title.slice(prefix.length)),
+    );
+
+  function loopbackTitle(title?: string | null) {
+    const value = readNonBlankString(title);
+    return value &&
+      (isLoopbackTitle(value) ||
+        (isAntigravity() &&
+          value.startsWith("Run mcp_openclaw_") &&
+          isLoopbackTitle(value.slice(4))))
+      ? value
+      : undefined;
+  }
+  function concreteKind(value?: string | null) {
+    const kind = readNonBlankString(value);
+    return kind === "other" ? undefined : kind;
+  }
+  function mergeInput(priorInput: unknown, value: unknown, kind?: string) {
+    const fields =
+      kind === "execute" && typeof value === "string"
+        ? { command: value }
+        : asOptionalRecord(value);
+    if (!fields) {
+      return typeof value === "string" && !value.trim()
+        ? (priorInput ?? value)
+        : (value ?? priorInput);
+    }
+    if (!Object.keys(fields).length) {
+      return priorInput ?? fields;
+    }
+    if (priorInput == null) {
+      return fields;
+    }
+    const priorFields = asOptionalRecord(priorInput) ?? { rawInput: priorInput };
+    const merged = { ...priorFields, ...fields };
+    for (const [key, field] of Object.entries(fields)) {
+      if (
+        Object.hasOwn(priorFields, key) &&
+        (field == null || (typeof field === "string" && !field.trim()))
+      ) {
+        merged[key] = priorFields[key];
+      }
+    }
+    return merged;
+  }
+
+  function isLoopbackCall(
+    call: { name?: string; kind?: string; loopbackTitle?: string },
+    args: Record<string, unknown>,
+  ): boolean {
+    const { ServerName, ToolName, Arguments, command, cmd, program } = args;
+    const envelope = typeof ServerName === "string" && typeof ToolName === "string";
+    const direct = call.name
+      ? isLoopbackTitle(call.name)
+      : !envelope &&
+        call.loopbackTitle &&
+        (!call.kind || call.kind === "execute") &&
+        ![command, cmd, program].some(
+          (value) => typeof value === "string" && value.trim() === call.loopbackTitle,
+        ) &&
+        (!call.loopbackTitle.startsWith("Run ") || !call.kind);
+    if (direct) {
+      return true;
+    }
+    const kind = call.kind;
+    return (
+      (call.name ? call.name === "call_mcp_tool" : !kind || kind === "execute") &&
+      ServerName === "openclaw" &&
+      typeof ToolName === "string" &&
+      observedTools.has(ToolName.trim()) &&
+      (Arguments === undefined ||
+        Boolean(
+          typeof Arguments === "string"
+            ? safeParseJsonRecord(Arguments)
+            : asOptionalRecord(Arguments),
+        ))
+    );
+  }
+
+  function collect(
+    id: string,
+    update: {
+      kind?: string | null;
+      title?: string | null;
+      status?: string | null;
+      rawInput?: unknown;
+    },
+  ) {
+    if (completed.has(id)) {
+      return undefined;
+    }
+    const call: Stream = streams.get(id) ?? { inputs: [] };
+    call.status = readNonBlankString(update.status) ?? call.status;
+    call.kind = concreteKind(update.kind) ?? call.kind;
+    call.loopbackTitle = loopbackTitle(update.title) ?? call.loopbackTitle;
+    if (update.rawInput != null) {
+      call.inputs.push(update.rawInput);
+    }
+    streams.set(id, call);
+    return call;
+  }
+  function observePermission(request: Parameters<AcpPermissionHandler>[0], toolName: unknown) {
+    const tool = request.raw.toolCall;
+    const call = collect(tool.toolCallId.trim(), tool);
+    if (call) {
+      call.name = readNonBlankString(toolName) ?? call.name;
+      call.inferredKind = concreteKind(request.inferredKind) ?? call.inferredKind;
+    }
+  }
+  function observe(id: string, event: AcpToolUpdate) {
+    const call = collect(id, event);
+    if (!call) {
+      return undefined;
+    }
+    if (event.rawOutput != null || event.content?.length) {
+      call.result = event.rawOutput ?? event.content;
+      call.diagnostic = acpToolDiagnostic(event, call.status) ?? call.diagnostic;
+    }
+    const failed = event.status === "failed";
+    if (event.status !== "completed" && !failed) {
+      call.startedAt ??= Date.now();
+      return undefined;
+    }
+    streams.delete(id);
+    completed.add(id);
+    const { name, result, startedAt, diagnostic } = call;
+    const kind = call.kind ?? call.inferredKind;
+    let raw: unknown;
+    for (const patch of call.inputs) {
+      raw = mergeInput(raw, patch, kind);
+    }
+    const args = asOptionalRecord(raw) ?? (raw == null ? {} : { rawInput: raw });
+    if (isLoopbackCall(call, args)) {
+      return undefined;
+    }
+    return {
+      toolName: name ?? kind ?? "tool",
+      startArgs: args,
+      startedAt,
+      result: structuredClone(result),
+      error: failed ? (diagnostic ?? "Tool failed") : undefined,
+    };
+  }
+  return { observePermission, observe, clearUnfinished: () => streams.clear() };
 }
 
 export async function runAcpHarnessAttempt(params: {
@@ -1569,92 +1756,17 @@ export async function runAcpHarnessAttempt(params: {
         LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => [`${prefix}${name}`, name] as const),
       ),
     );
-    type Observation = {
-      startedAt?: number;
-      result?: unknown;
-      diagnostic?: string;
-      name?: string;
-      kind?: string;
-      startArgs?: Record<string, unknown>;
-      loopbackTitle?: string;
-    };
-    const observations = new Map<string, Observation>();
-    const observedTools = new Set(toolNames);
-    if (observedTools.has("automations") || observedTools.has("cron")) {
-      observedTools.add("automations").add("cron");
-    }
-    const isLoopbackTitle = (title: string) =>
-      LOOPBACK_TOOL_TITLE_PREFIXES.some(
-        (prefix) => title.startsWith(prefix) && observedTools.has(title.slice(prefix.length)),
-      );
-    function observeInput(
-      id: string,
-      update: { title?: string | null; kind?: string | null; rawInput?: unknown },
-    ): Observation | undefined {
-      let call = observations.get(id);
-      if (!call) {
-        if (toolUpdates.has(id)) {
-          return undefined;
-        }
-        call = {};
-        observations.set(id, call);
-      }
-      const kind = readNonBlankString(update.kind);
-      if (kind && kind !== "other") {
-        call.kind = kind;
-      }
-      const args = asOptionalRecord(update.rawInput);
-      if (args && Object.keys(args).length) {
-        call.startArgs = { ...call.startArgs, ...args };
-      }
-      const title = update.title;
-      if (
-        title &&
-        (isLoopbackTitle(title) ||
-          ((antigravity || params.agent === "antigravity") &&
-            title.startsWith("Run mcp_openclaw_") &&
-            isLoopbackTitle(title.slice(4))))
-      ) {
-        call.loopbackTitle = title;
-      }
-      return call;
-    }
-    function isLoopbackCall(call: Observation): boolean {
-      const { ServerName, ToolName, Arguments, command } = call.startArgs ?? {};
-      const direct = call.name
-        ? isLoopbackTitle(call.name)
-        : call.loopbackTitle &&
-          command !== call.loopbackTitle &&
-          (!call.loopbackTitle.startsWith("Run ") || !call.kind);
-      if (direct) {
-        return true;
-      }
-      return (
-        (call.kind === "execute" || call.name === "call_mcp_tool") &&
-        ServerName === "openclaw" &&
-        typeof ToolName === "string" &&
-        observedTools.has(ToolName.trim()) &&
-        (Arguments === undefined ||
-          Boolean(
-            typeof Arguments === "string"
-              ? safeParseJsonRecord(Arguments)
-              : asOptionalRecord(Arguments),
-          ))
-      );
-    }
+    const observedTools = createAcpToolObserver(
+      toolNames,
+      () => antigravity || params.agent === "antigravity",
+    );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       replaySafe = false;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
       // is its command line, so neither title may pass as an OpenClaw tool.
       const toolName = asOptionalRecord(request.raw.toolCall)?.name;
-      const call = observeInput(request.raw.toolCall.toolCallId, request.raw.toolCall);
-      if (call) {
-        call.name = readNonBlankString(toolName) ?? call.name;
-        if (request.inferredKind !== "other") {
-          call.kind ??= readNonBlankString(request.inferredKind);
-        }
-      }
+      observedTools.observePermission(request, toolName);
       if (
         openclawToolTitles.has(
           typeof toolName === "string" ? toolName : (request.raw.toolCall.title ?? ""),
@@ -1912,6 +2024,29 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          const toolCallId = event.toolCallId?.trim();
+          if (toolCallId) {
+            if (event.status === "completed" || event.status === "failed") {
+              runningTools.delete(toolCallId);
+            } else {
+              runningTools.add(toolCallId);
+            }
+            const observation = observedTools.observe(toolCallId, event);
+            if (observation) {
+              void runAgentHarnessAfterToolCallHook({
+                ...turnContext,
+                channelId: hookContext.channelId,
+                toolCallId,
+                ...observation,
+              }).catch(() => {});
+            }
+          }
+          toolUpdates.set(toolCallId || Symbol("anonymous"), {
+            toolName: event.title ?? event.kind ?? "tool",
+            toolCallId,
+            meta: event.text,
+            isError: event.status === "failed",
+          });
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
@@ -1936,40 +2071,6 @@ export async function runAcpHarnessAttempt(params: {
               assertActive();
             }
           }
-          const { toolCallId, status } = event;
-          const failed = status === "failed";
-          const call = toolCallId ? observeInput(toolCallId, event) : undefined;
-          if (toolCallId && call) {
-            call.startedAt ??= Date.now();
-            if (event.rawOutput != null || event.content?.length) {
-              call.result = event.rawOutput ?? event.content;
-              call.diagnostic = acpToolDiagnostic(event) ?? call.diagnostic;
-            }
-            if (status === "completed" || failed) {
-              runningTools.delete(toolCallId);
-              observations.delete(toolCallId);
-              if (!isLoopbackCall(call)) {
-                void runAgentHarnessAfterToolCallHook({
-                  ...turnContext,
-                  channelId: hookContext.channelId,
-                  toolCallId,
-                  toolName: call.name ?? call.kind ?? "tool",
-                  startArgs: call.startArgs ?? {},
-                  startedAt: call.startedAt,
-                  result: structuredClone(call.result),
-                  error: failed ? (call.diagnostic ?? "Tool failed") : undefined,
-                }).catch(() => {});
-              }
-            } else {
-              runningTools.add(toolCallId);
-            }
-          }
-          toolUpdates.set(toolCallId || Symbol("anonymous"), {
-            toolName: event.title ?? event.kind ?? "tool",
-            toolCallId,
-            meta: event.text,
-            isError: failed,
-          });
           await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }
@@ -2029,6 +2130,7 @@ export async function runAcpHarnessAttempt(params: {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
       antigravity = refreshed.advertisesAntigravity;
+      observedTools.clearUnfinished();
     });
     assertActive();
     finishSegment();
@@ -2045,6 +2147,8 @@ export async function runAcpHarnessAttempt(params: {
       requestToolStart = toolUpdates.size;
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
+      observedTools.clearUnfinished();
+      runningTools.clear();
       delete turn.attachments;
       outcome = await consumeAcpTurnStream(stream);
       assertActive();

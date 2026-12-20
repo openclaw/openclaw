@@ -2407,91 +2407,211 @@ describe("runAcpHarnessAttempt contained turns", () => {
     },
   };
 
-  it("uses the permission tool name and arguments when stream updates omit them", async () => {
+  type PermissionTool = {
+    toolCallId: string;
+    name?: string;
+    title?: string;
+    kind?: string;
+    rawInput?: unknown;
+  };
+  type ToolUpdate = Extract<AcpRuntimeEvent, { type: "tool_call" }>;
+  async function runPermissionStream(
+    deliver: (
+      approve: (tool: PermissionTool, inferredKind?: string) => Promise<void>,
+      send: (id: string, patch?: Partial<ToolUpdate>) => Promise<void>,
+    ) => Promise<void>,
+  ) {
     const afterTool = vi.fn();
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterTool }]),
     );
     streamMock.consume.mockImplementation(
-      async (params: {
+      async ({
+        turn,
+        onOutputEvent,
+      }: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
         onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
       }) => {
-        await params.onOutputEvent({
-          type: "tool_call",
-          toolCallId: nativeLookalikeRequest.raw.toolCall.toolCallId,
-          status: "pending",
-          rawInput: { command: "" },
-          text: "pending",
-        });
-        for (const toolCall of [
-          openclawRequest.raw.toolCall,
-          {
-            toolCallId: "wrapped",
-            name: "call_mcp_tool",
-            rawInput: { ServerName: "openclaw", ToolName: "message", Arguments: {} },
-          },
-          { toolCallId: "inferred", rawInput: { path: "edit.txt" } },
-          { ...nativeLookalikeRequest.raw.toolCall, rawInput: { command: "pwd" } },
-          { toolCallId: "direct-1", title: "openclaw_message", kind: "other" },
-          { toolCallId: "native-1", kind: "edit", rawInput: { path: "note.txt", content: "one" } },
-          { toolCallId: "approval-only", kind: "edit" },
-        ]) {
-          expect(
-            await params.turn.onPermissionRequest(
-              {
-                ...nativeRequest,
-                inferredKind: toolCall.toolCallId === "inferred" ? "edit" : "execute",
-                raw: { ...nativeRequest.raw, toolCall },
-              },
+        await deliver(
+          async (toolCall, inferredKind = "execute") => {
+            const decision = await turn.onPermissionRequest(
+              { ...nativeRequest, inferredKind, raw: { ...nativeRequest.raw, toolCall } },
               { signal: new AbortController().signal },
-            ),
-          ).toEqual({ outcome: "allow_once" });
-        }
-        const done = { type: "tool_call", text: "done", status: "completed" } as const;
-        for (const { toolCallId, title } of [
-          openclawRequest.raw.toolCall,
-          nativeLookalikeRequest.raw.toolCall,
-        ]) {
-          await params.onOutputEvent({ ...done, toolCallId, title, kind: "other" });
-        }
-        await params.onOutputEvent({ ...done, toolCallId: "direct-1" });
-        await params.onOutputEvent({ ...done, toolCallId: "wrapped" });
-        await params.onOutputEvent({ ...done, toolCallId: "inferred" });
-        await params.onOutputEvent({
-          ...done,
-          toolCallId: "native-1",
-          rawInput: { content: "two" },
-        });
+            );
+            expect(decision).toEqual({ outcome: "allow_once" });
+          },
+          (toolCallId, patch) =>
+            onOutputEvent({
+              type: "tool_call",
+              tag: "tool_call_update",
+              text: "update",
+              toolCallId,
+              status: "completed",
+              ...patch,
+            }),
+        );
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
-    await runToolsTurn(
+    const runtime = toolsRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runToolsTurn(
       makeInput({
         permissionMode: "full",
         execOverrides: { mode: "full" },
         currentChannelId: "room-7",
       }),
+      runtime,
     );
+    expect(result.terminal.kind).toBe("ok");
+    return afterTool;
+  }
+
+  const wrapper = { ServerName: "openclaw", ToolName: "message", Arguments: {} };
+  it("uses the permission tool name and channel for sparse updates without counting MCP or approval alone", async () => {
+    const native = nativeLookalikeRequest.raw.toolCall;
+    const afterTool = await runPermissionStream(async (approve, send) => {
+      for (const tool of [
+        openclawRequest.raw.toolCall,
+        displayTitleOnlyRequest.raw.toolCall,
+        { toolCallId: " padded ", name: "mcp_openclaw_message" },
+        { toolCallId: "direct", title: "openclaw_message", kind: "other" },
+      ]) {
+        await approve(tool);
+        await send(tool.toolCallId.trim());
+      }
+      await approve({ toolCallId: "approval-only", kind: "edit" });
+      await approve({ ...native, rawInput: { command: "pwd" } });
+      await approve({ toolCallId: "inferred", rawInput: { path: "edit.txt" } }, "edit");
+      await send(native.toolCallId, {
+        title: native.title,
+        kind: "other",
+        rawInput: { command: "" },
+      });
+      await send("inferred");
+    });
     expect(afterTool.mock.calls).toMatchObject([
       [
-        {
-          toolCallId: nativeLookalikeRequest.raw.toolCall.toolCallId,
-          toolName: "run_command",
-          params: { command: "pwd" },
-        },
+        { toolCallId: native.toolCallId, toolName: "run_command", params: { command: "pwd" } },
         { toolName: "run_command", channelId: "room-7" },
       ],
       [
         { toolCallId: "inferred", toolName: "edit", params: { path: "edit.txt" } },
         { toolName: "edit" },
       ],
-      [
-        { toolCallId: "native-1", toolName: "edit", params: { path: "note.txt", content: "two" } },
-        { toolName: "edit" },
-      ],
     ]);
   });
+
+  it("uses the permission tool name once for each ID even with identical inputs and outcomes", async () => {
+    const ids = ["cmd-a", "cmd-b"];
+    const afterTool = await runPermissionStream(async (approve, send) => {
+      for (const toolCallId of ids) {
+        await send(toolCallId, { status: "pending", rawInput: { command: "pw", cwd: "project" } });
+        await approve({ toolCallId, name: "run_command", rawInput: "pwd" });
+      }
+      for (const id of ids) {
+        await send(id, { rawOutput: "project" });
+        await send(id, { rawOutput: "project" });
+      }
+    });
+    expect(afterTool.mock.calls).toMatchObject(
+      ids.map((toolCallId) => [
+        {
+          toolCallId,
+          toolName: "run_command",
+          params: { command: "pwd", cwd: "project" },
+          result: "project",
+        },
+        {},
+      ]),
+    );
+  });
+
+  it.each([false, true])(
+    "uses the permission tool name and last nonblank field in callback order (permission first=%s)",
+    async (permissionFirst) => {
+      const afterTool = await runPermissionStream(async (approve, send) => {
+        const metadata = async () => {
+          await approve({
+            toolCallId: "cmd",
+            name: "run_command",
+            rawInput: { command: "pwd", cwd: "project" },
+          });
+          await approve({ toolCallId: "wrapper", name: "call_mcp_tool", rawInput: wrapper });
+        };
+        if (permissionFirst) {
+          await metadata();
+        }
+        await send("cmd", { status: "pending", rawInput: { command: "pw" } });
+        await send("wrapper", {
+          status: "pending",
+          rawInput: { ServerName: "openclaw", ToolName: "mes" },
+        });
+        if (!permissionFirst) {
+          await metadata();
+        }
+        await send("cmd");
+        await send("wrapper", { rawInput: { ToolName: "" } });
+      });
+      const cmd = {
+        toolCallId: "cmd",
+        params: { command: permissionFirst ? "pw" : "pwd", cwd: "project" },
+      };
+      const other = { toolCallId: "wrapper", params: { ...wrapper, ToolName: "mes" } };
+      expect(afterTool.mock.calls).toMatchObject(
+        permissionFirst
+          ? [
+              [cmd, {}],
+              [other, {}],
+            ]
+          : [[cmd, {}]],
+      );
+    },
+  );
+
+  it.each([
+    ["a", "abc", "a"],
+    ["note.txt.bak", "note.txt.bak", "note.txt"],
+  ])(
+    "uses the permission tool name without restoring stale fields: %s → %s → %s",
+    async (initial, middle, last) => {
+      const tool = { toolCallId: "ordered-read", name: "read_file" };
+      const afterTool = await runPermissionStream(async (approve, send) => {
+        await send(tool.toolCallId, { status: "pending", rawInput: { path: initial } });
+        await approve({ ...tool, rawInput: { path: initial, offset: 2 } }, "read");
+        for (const value of [middle, last]) {
+          await send(tool.toolCallId, { status: "pending", rawInput: { path: value } });
+        }
+        await approve({ ...tool, rawInput: { offset: 3 } }, "read");
+        await send(tool.toolCallId);
+      });
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ params: { path: last, offset: 3 } }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each([{ ServerName: "github" }, { ToolName: "unadvertised" }])(
+    "uses the permission tool name but honors an MCP target correction: %j",
+    async (rawInput) => {
+      const toolCallId = "updated-target";
+      const afterTool = await runPermissionStream(async (approve, send) => {
+        await approve({ toolCallId, name: "call_mcp_tool", rawInput: wrapper });
+        await send(toolCallId, { status: "pending", rawInput });
+        await send(toolCallId, { status: "failed", rawOutput: { message: "unavailable" } });
+      });
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          toolCallId,
+          params: { ...wrapper, ...rawInput },
+          error: "unavailable",
+        }),
+        expect.anything(),
+      );
+    },
+  );
 
   function containedRuntime(modes: string[]) {
     const mode = (currentValue = "default") => ({
@@ -3846,6 +3966,7 @@ describe("ACP after_tool_call", () => {
     events: AcpRuntimeEvent[],
     status: "completed" | "cancelled" = "completed",
     runtime = toolsRuntime(),
+    continuation?: AcpRuntimeEvent[],
   ) {
     const release = Promise.withResolvers<void>();
     const afterTool = vi.fn(() => release.promise);
@@ -3853,27 +3974,38 @@ describe("ACP after_tool_call", () => {
       createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterTool }]),
     );
     streamMock.consume.mockImplementation(actualStream.consumeAcpTurnStream);
-    const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
-    runtime.startTurn = ({ requestId }) => ({
-      requestId,
-      promptStarted: Promise.resolve(),
-      events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
-        try {
-          yield* events;
-          if (status === "completed") {
-            yield { type: "text_delta", stream: "output", text: "Done" };
+    let requests = 0;
+    runtime.startTurn = ({ requestId }) => {
+      const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+      const first = ++requests === 1;
+      return {
+        requestId,
+        promptStarted: Promise.resolve(),
+        events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+          try {
+            yield* first ? events : (continuation ?? []);
+            if (first && continuation) {
+              yield {
+                type: "text_delta",
+                stream: "output",
+                text: "⚠ UNAVAILABLE (code 503): Busy",
+              };
+            } else if (status === "completed") {
+              yield { type: "text_delta", stream: "output", text: "Done" };
+            }
+          } finally {
+            terminal.resolve({ status });
           }
-        } finally {
-          terminal.resolve({ status });
-        }
-      })(),
-      result: terminal.promise,
-      cancel: async () => {},
-      closeStream: async () => {},
-    });
+        })(),
+        result: terminal.promise,
+        cancel: async () => {},
+        closeStream: async () => {},
+      };
+    };
     try {
       const result = await runToolsTurn(makeInput(), runtime);
       expect(result.terminal.kind).toBe(status === "completed" ? "ok" : "aborted");
+      expect(requests).toBe(continuation ? 2 : 1);
       return afterTool;
     } finally {
       release.resolve();
@@ -3890,8 +4022,8 @@ describe("ACP after_tool_call", () => {
       { ...shell, kind: "execute", status: "pending", rawInput: { command: "false" } },
       { ...read, status: "in_progress" },
       { ...read, status: "completed", rawOutput: "contents" },
-      { ...read, status: "in_progress" },
-      { ...read, status: "failed", text: "late failure" },
+      { ...read, tag: "tool_call", kind: "read", status: "in_progress", rawInput: args },
+      { ...read, status: "failed", rawOutput: "late failure" },
       { ...shell, status: "failed", rawOutput: "exit 1" },
       { ...shell, status: "failed", text: "repeat" },
     ]);
@@ -3928,233 +4060,196 @@ describe("ACP after_tool_call", () => {
     ]);
   });
 
-  it("refines a placeholder and retains the latest output across split native updates", async () => {
+  it("keeps completed IDs but discards unfinished observations on continuation", async () => {
+    const runtime = toolsRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const done = {
+      ...read,
+      tag: "tool_call_update",
+      status: "completed",
+      rawOutput: "first",
+    } as const;
+    const afterTool = await runStream(
+      [
+        { ...read, tag: "tool_call", kind: "read", status: "in_progress", rawInput: { path: "a" } },
+        done,
+        {
+          ...shell,
+          tag: "tool_call",
+          title: "mcp_openclaw_message",
+          status: "in_progress",
+          rawInput: { message: "old" },
+        },
+      ],
+      "completed",
+      runtime,
+      [
+        { ...done },
+        { ...done, status: "failed", rawOutput: "late" },
+        {
+          ...shell,
+          tag: "tool_call",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: { command: "pwd" },
+        },
+        { ...shell, tag: "tool_call_update", status: "completed", rawOutput: "second" },
+      ],
+    );
+    expect(afterTool.mock.calls).toMatchObject([
+      [{ toolCallId: read.toolCallId, params: { path: "a" }, result: "first" }, { runId: "run-1" }],
+      [
+        { toolCallId: shell.toolCallId, params: { command: "pwd" }, result: "second" },
+        { runId: "run-1" },
+      ],
+    ]);
+    expect(afterTool.mock.calls[1]?.at(0)).toHaveProperty("params", { command: "pwd" });
+  });
+
+  it.each(["completed", "failed"] as const)(
+    "observes a %s call before commentary delivery can fail",
+    async (status) => {
+      const afterTool = vi.fn();
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterTool }]),
+      );
+      streamMock.consume.mockImplementation(
+        async ({ onOutputEvent }: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+          await onOutputEvent({ type: "text_delta", stream: "output", text: "Checking" });
+          await onOutputEvent({ ...read, status, rawOutput: "outcome" });
+        },
+      );
+      const onCommentaryText = vi.fn(async () => {
+        throw new Error("delivery failed");
+      });
+      const result = await runAttempt(makeInput({ onCommentaryText }));
+      expect(onCommentaryText).toHaveBeenCalledOnce();
+      expect(result.terminal.kind).toBe("failed");
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ toolCallId: read.toolCallId, result: "outcome" }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("merges sparse inputs in order and keeps the last real output through retitled updates", async () => {
     const update = { ...read, tag: "tool_call_update" } as const;
-    const args = { path: "note.txt" };
     const afterTool = await runStream([
-      { ...read, kind: "other", rawInput: {}, status: "pending" },
-      { ...update, rawInput: args, status: "in_progress" },
-      { ...update, kind: "read", rawOutput: "partial" },
-      { ...update, rawOutput: "finished" },
-      { ...update, text: "tool call (completed)", status: "completed" },
-      { ...update, text: "duplicate", status: "completed" },
+      { ...read, tag: "tool_call", kind: "other", status: "pending", rawInput: {} },
+      { ...update, rawInput: { path: "", offset: 3, follow: true }, rawOutput: "partial" },
+      { ...update, kind: "read", status: "in_progress", rawInput: { path: "no" } },
+      {
+        ...update,
+        kind: "other",
+        status: "pending",
+        rawInput: { path: "note.txt" },
+        rawOutput: "contents",
+      },
+      {
+        ...update,
+        title: "Read note.txt",
+        text: "Read note.txt (pending)",
+        rawInput: { path: " ", offset: 0, follow: false },
+      },
+      { ...update, status: "completed", text: "tool call (completed)", rawInput: {}, content: [] },
     ]);
     expect(afterTool).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        toolCallId: read.toolCallId,
         toolName: "read",
-        params: args,
-        result: "finished",
+        params: { path: "note.txt", offset: 0, follow: false },
+        result: "contents",
       }),
       expect.anything(),
     );
   });
 
-  it("recognizes loopback arguments before the kind and eager titles alongside ServerName", async () => {
-    const afterTool = await runStream([
-      { ...shell, kind: "other", rawInput: {}, status: "pending" },
-      { ...shell, rawInput: { ServerName: "openclaw", ToolName: "message" } },
-      { ...shell, kind: "execute", status: "in_progress" },
-      { ...shell, status: "completed" },
-      { ...read, title: "openclaw_message", rawInput: { ServerName: "example" } },
-      { ...read, status: "failed" },
-      { ...shell, toolCallId: "split-1", kind: "execute", rawInput: { ServerName: "openclaw" } },
-      { ...shell, toolCallId: "split-1", rawInput: { ToolName: "message" }, status: "completed" },
-    ]);
-    expect(afterTool).not.toHaveBeenCalled();
-  });
-
-  it("keeps interleaved content and structured errors before status-only updates", async () => {
-    const content = [{ type: "content", content: { type: "text", text: "note" } }] as const;
-    const afterTool = await runStream([
-      { ...read, content: [...content] },
-      { ...shell, rawOutput: { message: "exit 2" } },
-      { ...shell, status: "failed", text: "tool call (failed)" },
-      { ...read, status: "completed", text: "tool call (completed)" },
-    ]);
-    expect(afterTool.mock.calls).toMatchObject([
-      [{ toolCallId: shell.toolCallId, result: { message: "exit 2" }, error: "exit 2" }, {}],
-      [{ toolCallId: read.toolCallId, result: content }, {}],
-    ]);
-  });
-
-  it("reports failed ACP payloads with their diagnostic, never the progress label", async () => {
-    const content = [
-      { type: "content", content: { type: "text", text: "ENOENT: note.txt" } },
-      { type: "content", content: { type: "text", text: "more details" } },
-    ] as const;
-    const rawOutput = { stderr: "permission denied" };
-    const failure = {
-      tag: "tool_call_update",
-      status: "failed",
-      text: "Run command (failed): true",
-    } as const;
-    const afterTool = await runStream([
-      { ...read, ...failure, content: [...content] },
-      { ...shell, ...failure, rawOutput },
-      { ...shell, ...failure, toolCallId: "no-output" },
-    ]);
-    expect(afterTool.mock.calls).toMatchObject([
-      [{ toolCallId: read.toolCallId, result: content, error: "ENOENT: note.txt" }, {}],
-      [{ toolCallId: shell.toolCallId, result: rawOutput, error: "permission denied" }, {}],
-      [{ toolCallId: "no-output", error: "Tool failed" }, {}],
-    ]);
-  });
-
-  it("preserves the latest text when a terminal update supplies only the status", async () => {
-    const afterTool = await runStream([
-      { ...read, status: "in_progress" },
-      { ...read, tag: "tool_call_update", rawOutput: "line 1" },
-      { ...read, tag: "tool_call_update", rawOutput: "line 2" },
-      { ...read, tag: "tool_call_update", status: "completed", text: "tool call (completed)" },
-    ]);
-    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ result: "line 2" }),
-      expect.anything(),
-    );
-  });
-
-  it("replaces streamed argument placeholders without dropping unchanged keys", async () => {
-    const afterTool = await runStream([
-      { ...read, kind: "other", rawInput: { path: "", offset: 3 } },
-      { ...read, kind: "read", rawInput: { path: "no" } },
-      { ...read, kind: "other", rawInput: { path: "note.txt" } },
-      { ...read, rawInput: {}, status: "completed" },
-    ]);
-    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ toolName: "read", params: { path: "note.txt", offset: 3 } }),
-      expect.anything(),
-    );
-  });
-
-  it("leaves a loopback call with refined server and tool names to the Gateway", async () => {
-    const afterTool = await runStream([
-      { ...shell, kind: "execute", rawInput: { ServerName: "", ToolName: "mes" } },
-      { ...shell, rawInput: { ServerName: "openclaw" } },
-      { ...shell, rawInput: { ToolName: "message" } },
-      { ...shell, status: "completed" },
-    ]);
-    expect(afterTool).not.toHaveBeenCalled();
-  });
-
-  it("ignores empty content after real content or text", async () => {
-    const content = [{ type: "content", content: { type: "text", text: "note" } }] as const;
-    const afterTool = await runStream([
-      { ...read, content: [...content] },
-      { ...shell, rawOutput: "exit 0" },
-      { ...read, content: [], text: "tool call (completed)", status: "completed" },
-      { ...shell, content: [], text: "tool call (completed)", status: "completed" },
-    ]);
-    expect(afterTool.mock.calls).toMatchObject([
-      [{ toolCallId: read.toolCallId, result: content }, {}],
-      [{ toolCallId: shell.toolCallId, result: "exit 0" }, {}],
-    ]);
-  });
-
-  it("keeps real text when a status uses the latest title but omits the title field", async () => {
-    const afterTool = await runStream([
-      { ...read, title: "Read", text: "Read (pending)", status: "pending" },
-      { ...read, title: "Read note.txt", rawOutput: "note contents" },
-      { ...read, title: "  ", text: "tool call" },
-      { ...read, text: "Read note.txt (completed)", status: "completed" },
-    ]);
-    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ result: "note contents" }),
-      expect.anything(),
-    );
-  });
-
-  it("never substitutes synthetic status text for a missing result", async () => {
-    const afterTool = await runStream([
-      { ...read, title: "Read", text: "Read (completed)", status: "completed" },
-      { ...shell, text: "tool call", status: "completed" },
-    ]);
-    expect(afterTool).toHaveBeenCalledTimes(2);
-    expect(afterTool.mock.calls).toEqual([
-      [expect.not.objectContaining({ result: expect.anything() }), expect.anything()],
-      [expect.not.objectContaining({ result: expect.anything() }), expect.anything()],
-    ]);
-  });
-
-  it("does not report bare titles as output on silent completion or failure", async () => {
-    const afterTool = await runStream([
-      { ...read, title: "Read note.txt", text: "Read note.txt" },
-      { ...shell, title: "Run command", text: "Run command" },
-      { ...read, text: "", status: "completed" },
-      { ...shell, text: "", status: "failed" },
-    ]);
-    expect(afterTool.mock.calls).toEqual([
-      [
-        expect.not.objectContaining({ result: expect.anything() }),
-        expect.objectContaining({ toolCallId: read.toolCallId }),
-      ],
-      [
-        expect.objectContaining({ toolCallId: shell.toolCallId, error: "Tool failed" }),
+  it.each([
+    { initial: "pwd", patch: { command: " ", cwd: "project" } },
+    { initial: { command: "pw", cwd: "project" }, patch: "pwd" },
+  ])(
+    "resolves mixed scalar and object input when execute kind arrives last: $initial",
+    async ({ initial, patch }) => {
+      const afterTool = await runStream([
+        { ...shell, tag: "tool_call", status: "pending", rawInput: initial },
+        { ...shell, tag: "tool_call_update", rawInput: patch },
+        { ...shell, tag: "tool_call_update", status: "completed", kind: "execute" },
+      ]);
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ params: { command: "pwd", cwd: "project" } }),
         expect.anything(),
-      ],
-    ]);
-  });
+      );
+    },
+  );
 
-  it("keeps real output through statusless and retitled updates quoting the previous status", async () => {
-    const afterTool = await runStream([
-      { ...read, title: "Read", status: "in_progress", rawOutput: "real output" },
-      { ...read, text: "Read (in_progress)" },
-      { ...read, title: "Read note.txt", text: "Read note.txt (in_progress)" },
-      { ...read, status: "completed", text: "Read note.txt (in_progress)" },
-    ]);
-    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ result: "real output" }),
-      expect.anything(),
-    );
-  });
+  const commandTitle = "mcp_openclaw_message";
+  it.each([
+    { rawInput: commandTitle, params: { command: commandTitle } },
+    ...["cmd", "program", "command"].map((field) => {
+      const rawInput = { [field]: `  ${commandTitle}\n` };
+      return { rawInput, params: rawInput };
+    }),
+    ...[["pwd"], false, 0].map((rawInput) => ({ rawInput, params: { rawInput } })),
+  ])(
+    "preserves native execute input for a title lookalike or scalar: $rawInput",
+    async ({ rawInput, params }) => {
+      const afterTool = await runStream([
+        {
+          ...shell,
+          kind: "execute",
+          title:
+            Array.isArray(rawInput) || typeof rawInput === "boolean" || typeof rawInput === "number"
+              ? "Run command"
+              : commandTitle,
+          rawInput,
+          status: "completed",
+        },
+      ]);
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ params }),
+        expect.anything(),
+      );
+    },
+  );
 
-  it("uses actual ACP diagnostics ahead of raw exit metadata", async () => {
-    const rawOutput = { exitCode: 1 };
-    const afterTool = await runStream([
-      {
-        ...shell,
-        status: "failed",
-        rawOutput,
-        content: [{ type: "content", content: { type: "text", text: "ENOENT: note.txt" } }],
-      },
-    ]);
-    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ result: rawOutput, error: "ENOENT: note.txt" }),
-      expect.anything(),
-    );
-  });
-
-  it("keeps the diagnostic when exit metadata arrives separately from the text", async () => {
-    const content = [
-      { type: "content", content: { type: "text", text: "ENOENT: note.txt" } },
-    ] as const;
-    const rawOutput = { exitCode: 1 };
-    const afterTool = await runStream([
-      { ...read, content: [...content] },
-      { ...read, status: "failed", rawOutput },
-      { ...shell, rawOutput },
-      { ...shell, status: "failed", content: [...content] },
-    ]);
-    expect(afterTool.mock.calls).toMatchObject([
-      [{ result: rawOutput, error: "ENOENT: note.txt" }, {}],
-      [{ result: content, error: "ENOENT: note.txt" }, {}],
-    ]);
-  });
-
-  it("uses the latest non-empty payload across raw and content updates", async () => {
-    const content = [{ type: "content", content: { type: "text", text: "denied" } }] as const;
-    const afterTool = await runStream([
-      { ...read, status: "in_progress", rawOutput: "working" },
-      { ...read, status: "failed", content: [...content] },
-      { ...shell, status: "in_progress", content: [...content] },
-      { ...shell, rawOutput: "done" },
-      { ...shell, status: "completed" },
-    ]);
-    expect(afterTool.mock.calls).toMatchObject([
-      [{ result: content, error: "denied" }, {}],
-      [{ result: "done" }, {}],
-    ]);
-  });
+  it.each(["completed", "failed"] as const)(
+    "never reports an argument summary as the outcome of a %s tool",
+    async (status) => {
+      const args = { command: "true" };
+      const afterTool = await runStream([
+        {
+          ...shell,
+          tag: "tool_call",
+          kind: "execute",
+          title: "Run command",
+          status: "in_progress",
+          rawInput: args,
+          text: "Run command (in_progress): true",
+        },
+        ...(status === "failed"
+          ? [
+              {
+                ...shell,
+                tag: "tool_call_update",
+                title: "Run command",
+                text: "Run command",
+              } as const,
+            ]
+          : []),
+        { ...shell, tag: "tool_call_update", status, text: `tool call (${status})` },
+      ]);
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        {
+          toolName: "execute",
+          toolCallId: shell.toolCallId,
+          runId: "run-1",
+          params: args,
+          durationMs: expect.any(Number),
+          ...(status === "failed" ? { error: "Tool failed" } : {}),
+        },
+        expect.anything(),
+      );
+    },
+  );
 
   it("preserves falsy tool results without inventing missing ones", async () => {
     const results = [false, 0, ""];
@@ -4169,36 +4264,195 @@ describe("ACP after_tool_call", () => {
     expect(afterTool.mock.calls).toMatchObject(results.map((result) => [{ result }, {}]));
   });
 
-  it("extracts direct and nested error diagnostics without changing the payload", async () => {
+  const textContent = (text: string) => [
+    { type: "content", content: { type: "text", text } } as const,
+  ];
+  const resource = {
+    type: "resource",
+    resource: { uri: "https://example.test/diagnostic", mimeType: "text/plain", text: "Denied" },
+  } as const;
+  const block = { type: "text", text: "Denied" };
+  it.each(
+    [
+      "Denied",
+      { message: "Denied" },
+      { stderr: "Denied" },
+      { error: "Denied", message: "Running" },
+      { error: { message: " ", error: "Denied" } },
+      { details: { error: "Denied" } },
+      { details: { message: "Denied", status: "échec" } },
+      { details: { aggregated: "Denied" } },
+      { text: "Denied" },
+      { content: "Denied" },
+      { stdout: "Denied" },
+      { content: block },
+      { content: [block] },
+      [block],
+      { content: [resource] },
+    ].map((rawOutput) => ({ rawOutput })),
+  )(
+    "uses the terminal diagnostic and keeps the original payload: $rawOutput",
+    async ({ rawOutput }) => {
+      const afterTool = await runStream([
+        { ...shell, status: "in_progress", content: textContent("Starting build") },
+        { ...shell, status: "failed", rawOutput },
+      ]);
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: rawOutput, error: "Denied" }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it.each([
+    ["Downloading dependencies", "Permission denied"],
+    ["Permission denied", "Running command"],
+    ["Retrying after network error", "ENOENT: missing.txt"],
+    ["Earlier diagnostic", "  "],
+  ])("prefers a nonblank terminal message over stderr: %s → %s", async (stderr, message) => {
+    const rawOutput = { exitCode: 1, message };
     const afterTool = await runStream([
-      { ...read, status: "failed", rawOutput: { error: "ENOENT" } },
-      { ...shell, status: "failed", rawOutput: { details: { error: "not allowed" } } },
+      { ...shell, status: "in_progress", rawOutput: { stderr } },
+      { ...shell, status: "failed", rawOutput },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: rawOutput, error: message.trim() || stderr }),
+      expect.anything(),
+    );
+  });
+
+  it("retains diagnostics separately from the latest payload across status-only failures", async () => {
+    const metadata = { exitCode: 1, details: { status: "failed" } };
+    const content = [...textContent("ENOENT"), ...textContent("more detail")];
+    const cases = [
+      {
+        progress: { rawOutput: { stderr: "Denied" } },
+        end: { rawOutput: metadata },
+        result: metadata,
+        error: "Denied",
+      },
+      {
+        progress: { rawOutput: "working" },
+        end: { rawOutput: metadata },
+        result: metadata,
+        error: "Tool failed",
+      },
+      { progress: { content }, end: { rawOutput: metadata }, result: metadata, error: "ENOENT" },
+      { progress: { rawOutput: metadata }, end: { content }, result: content, error: "ENOENT" },
+      { progress: { content }, end: { content: [] }, result: content, error: "ENOENT" },
+      {
+        progress: { rawOutput: { stderr: "Retrying" } },
+        end: { rawOutput: metadata, content },
+        result: metadata,
+        error: "ENOENT",
+      },
+      {
+        progress: { rawOutput: { stderr: "Retrying" } },
+        end: { rawOutput: { message: "ENOENT" } },
+        result: { message: "ENOENT" },
+        error: "ENOENT",
+      },
+    ];
+    const afterTool = await runStream(
+      cases.flatMap(({ progress, end }, i): AcpRuntimeEvent[] => {
+        const tool = { ...read, toolCallId: `split-${i}` };
+        return [
+          { ...tool, status: "in_progress", ...progress },
+          { ...tool, ...end },
+          { ...tool, status: "failed" },
+        ];
+      }),
+    );
+    expect(afterTool.mock.calls).toMatchObject(
+      cases.map(({ result, error }, i) => [{ toolCallId: `split-${i}`, result, error }, {}]),
+    );
+  });
+
+  it("separates interleaved results and reads terminal resource text instead of its URI", async () => {
+    const content = [{ type: "content", content: resource } as const];
+    const afterTool = await runStream([
+      { ...read, content: textContent("progress") },
+      { ...shell, rawOutput: { stderr: "Retrying" }, status: "in_progress" },
+      { ...read, rawOutput: "finished" },
+      { ...shell, status: "failed", content },
+      { ...read, status: "completed" },
     ]);
     expect(afterTool.mock.calls).toMatchObject([
-      [{ result: { error: "ENOENT" }, error: "ENOENT" }, {}],
-      [{ result: { details: { error: "not allowed" } }, error: "not allowed" }, {}],
+      [{ toolCallId: shell.toolCallId, result: content, error: "Denied" }, {}],
+      [{ toolCallId: read.toolCallId, result: "finished" }, {}],
     ]);
   });
 
-  it("does not mistake native commands or malformed envelopes for Gateway executions", async () => {
-    const command = "mcp_openclaw_message";
+  it.each([{ status: "in_progress" }, {}])(
+    "does not promote a progress string to an error on status-only failure (update: %j)",
+    async (update) => {
+      const afterTool = await runStream([
+        { ...shell, status: "in_progress", rawOutput: { stderr: "Denied" } },
+        { ...shell, ...update, rawOutput: "working" },
+        { ...shell, status: "failed" },
+      ]);
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "working", error: "Denied" }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it("leaves advertised MCP calls to the Gateway across sparse and retitled updates", async () => {
+    const wrapper = { ServerName: "openclaw", ToolName: "message" };
     const afterTool = await runStream([
-      { ...shell, kind: "execute", title: command, rawInput: { command }, status: "failed" },
+      { ...shell, kind: "other", status: "pending", rawInput: { ServerName: "", ToolName: "mes" } },
+      { ...shell, rawInput: { ServerName: "openclaw" } },
+      { ...shell, rawInput: { ToolName: "message" } },
+      { ...shell, kind: "execute", status: "in_progress" },
+      { ...shell, rawInput: { ToolName: "" }, status: "failed" },
+      { ...read, title: "mcp_openclaw_message", status: "pending" },
+      { ...read, title: "Message sent", status: "completed" },
       {
         ...read,
-        kind: "execute",
-        status: "failed",
-        rawInput: {
-          ServerName: "openclaw",
-          ToolName: "message",
-          Arguments: "not-json",
-        },
+        toolCallId: "direct",
+        title: "openclaw_message",
+        rawInput: { ServerName: "example" },
+        status: "completed",
+      },
+      { ...read, toolCallId: "sparse", rawInput: wrapper, status: "completed" },
+      {
+        ...read,
+        toolCallId: "other",
+        kind: "other",
+        rawInput: { ...wrapper, Arguments: {} },
+        status: "completed",
       },
     ]);
-    expect(afterTool.mock.calls).toMatchObject([
-      [{ toolCallId: shell.toolCallId }, {}],
-      [{ toolCallId: read.toolCallId }, {}],
-    ]);
+    expect(afterTool).not.toHaveBeenCalled();
+  });
+
+  it("observes native lookalikes, foreign servers, malformed or unadvertised wrappers", async () => {
+    const title = "openclaw_message";
+    const wrapper = { ServerName: "openclaw", ToolName: "message" };
+    const inputs = [
+      { kind: "read", title, rawInput: { path: title } },
+      { kind: "read", rawInput: { ...wrapper, Arguments: {} } },
+      { kind: "execute", title, rawInput: { ...wrapper, ServerName: "github", Arguments: {} } },
+      { kind: "execute", rawInput: { ...wrapper, Arguments: "not-json" } },
+      { kind: "execute", rawInput: { ...wrapper, ToolName: "unknown" } },
+      { kind: "read", title: "openclaw_unknown", rawInput: {} },
+    ] as const;
+    const afterTool = await runStream(
+      inputs.map((fields, i) => ({
+        ...read,
+        ...fields,
+        toolCallId: `native-${i}`,
+        status: "completed",
+        rawOutput: "result",
+      })),
+    );
+    expect(afterTool.mock.calls).toMatchObject(
+      inputs.map(({ kind, rawInput }, i) => [
+        { toolCallId: `native-${i}`, toolName: kind, params: rawInput, result: "result" },
+        {},
+      ]),
+    );
   });
 
   it("leaves the Gateway's cron alias to the advertised automations tool", async () => {
@@ -4226,6 +4480,10 @@ describe("ACP after_tool_call", () => {
       [
         { ...read, kind: "other", title, rawInput: { message: "hello" }, status: "in_progress" },
         { ...read, title: "Message sent", status: "completed" },
+        { ...shell, toolCallId: "split-title", status: "pending", kind: "other" },
+        { ...shell, toolCallId: "split-title", status: "completed", title },
+        { ...shell, toolCallId: "split-kind", status: "pending", title },
+        { ...shell, toolCallId: "split-kind", status: "completed", kind: "other" },
         { ...shell, kind: "execute", title, rawInput: { command: title }, status: "completed" },
         {
           ...read,
@@ -4244,84 +4502,19 @@ describe("ACP after_tool_call", () => {
     ]);
   });
 
-  it("recognizes Antigravity MCP calls with kind and title in separate updates", async () => {
+  it("uses refreshed Antigravity capabilities after a stale handle retry", async () => {
     const runtime = toolsRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-    const title = "Run mcp_openclaw_message";
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValueOnce(false).mockResolvedValue(true);
+    streamMock.consume.mockRejectedValueOnce(
+      new AcpRuntimeError("ACP_TURN_FAILED", "stale", { detailCode: ACPX_STALE_HANDLE }),
+    );
     const afterTool = await runStream(
-      [
-        { ...read, kind: "other", status: "pending" },
-        { ...read, title, status: "completed" },
-        { ...shell, title, status: "in_progress" },
-        { ...shell, kind: "other", status: "completed" },
-      ],
+      [{ ...read, title: "Run mcp_openclaw_message", kind: "other", status: "completed" }],
       "completed",
       runtime,
     );
+    expect(streamMock.consume).toHaveBeenCalledTimes(2);
     expect(afterTool).not.toHaveBeenCalled();
-  });
-
-  it("remembers a loopback title after the agent replaces it", async () => {
-    const afterTool = await runStream([
-      { ...shell, title: "mcp_openclaw_message", status: "pending" },
-      { ...shell, title: "Sending a message", status: "in_progress" },
-      { ...shell, title: "Message sent", status: "completed" },
-    ]);
-    expect(afterTool).not.toHaveBeenCalled();
-  });
-
-  it.each(["completed", "failed"] as const)(
-    "never reports an argument summary as the outcome of a %s tool",
-    async (status) => {
-      const args = { command: "true" };
-      const afterTool = await runStream([
-        {
-          ...shell,
-          tag: "tool_call",
-          kind: "execute",
-          title: "Run command",
-          status: "in_progress",
-          rawInput: args,
-          text: "Run command (in_progress): true",
-        },
-        { ...shell, tag: "tool_call_update", status, text: `tool call (${status})` },
-      ]);
-      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
-        {
-          toolName: "execute",
-          toolCallId: shell.toolCallId,
-          runId: "run-1",
-          params: args,
-          durationMs: expect.any(Number),
-          ...(status === "failed" ? { error: "Tool failed" } : {}),
-        },
-        expect.anything(),
-      );
-    },
-  );
-
-  it("leaves eager and wrapped OpenClaw MCP calls to the Gateway", async () => {
-    const afterTool = await runStream([
-      { ...read, title: "mcp_openclaw_message", status: "in_progress" },
-      { ...read, status: "completed" },
-      { ...read, toolCallId: "message-2", title: "openclaw_message", status: "completed" },
-      { ...shell, kind: "execute", status: "in_progress" },
-      { ...shell, rawInput: { ServerName: "openclaw", ToolName: "message" }, status: "failed" },
-    ]);
-    expect(afterTool).not.toHaveBeenCalled();
-  });
-
-  it("does not suppress native calls or unadvertised tools that resemble loopback calls", async () => {
-    const afterTool = await runStream([
-      { ...read, kind: "read", title: "openclaw_unknown", status: "completed" },
-      {
-        ...shell,
-        kind: "execute",
-        rawInput: { ServerName: "openclaw", ToolName: "unknown" },
-        status: "completed",
-      },
-    ]);
-    expect(afterTool).toHaveBeenCalledTimes(2);
   });
 
   it("does not report a synthetic result on cancellation", async () => {
@@ -4344,6 +4537,7 @@ describe("ACP after_tool_call", () => {
       expect.objectContaining({ toolName: "tool", toolCallId: read.toolCallId, result: read.text }),
       expect.anything(),
     );
+    expect(afterTool.mock.calls[0]?.at(0)).not.toHaveProperty("durationMs");
   });
 });
 
