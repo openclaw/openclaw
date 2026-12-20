@@ -914,9 +914,57 @@ it("emits only the unsent final answer during committed reply recovery after ret
 it("avoids duplicating repeated retired turns when the final snapshot is cumulative", async () => {
   await h.chat("Checking.");
   await h.round("t-1");
-  await h.chat("Checking.", { replace: true });
+  await h.chat("", { replace: true });
+  await h.chat("Checking.");
   await expect(h.finish("Checking.\n\nChecking.")).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.updates()).toEqual(["Checking.", "t-1:in_progress", "t-1:completed", "Checking."]);
+});
+
+it("keeps delivery credit on cumulative replacement snapshots after a tool", async () => {
+  await h.chat("Checking.");
+  await h.round("t-1");
+  await h.chat("Checking.\n\nDone.", { replace: true });
+  await expect(h.finish("Checking.\n\nDone.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", "t-1:in_progress", "t-1:completed", "\n\nDone."]);
+});
+
+it("preserves tool-boundary reconciliation for answer-only finals after retired turns", async () => {
+  await h.chat("Checking repo.");
+  await h.round("t-1");
+  await h.chat("Checking deps.", { replace: true });
+  await h.tool("t-2", "start", "Checking deps.".length);
+  await h.tool("t-2", "result");
+  await expect(h.finish("Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking repo.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking deps.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "Done.",
+  ]);
+});
+
+it("completes a partially streamed answer-only final after retired turns", async () => {
+  await h.chat("Checking repo.");
+  await h.round("t-1");
+  await h.chat("Checking deps.", { replace: true });
+  await h.tool("t-2", "start", "Checking deps.".length);
+  await h.tool("t-2", "result");
+  await h.chat("Checking deps.\n\nIt's");
+  await h.chat("", { replace: true });
+  await expect(h.finish("It's noon.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking repo.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking deps.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nIt's",
+    " noon.",
+  ]);
 });
 
 it("matches retired turns with trailing whitespace during committed reply recovery", async () => {

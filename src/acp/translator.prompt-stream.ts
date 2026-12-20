@@ -350,7 +350,7 @@ export class AcpTranslatorPromptStream {
             blockType === "text" &&
             pending.toolSinceText &&
             sent &&
-            (isReplace || pending.bufferCleared || !fullText.startsWith(sent))
+            (pending.bufferCleared || !fullText.startsWith(sent))
           ) {
             this.retireSentText(pending);
             sent = "";
@@ -895,6 +895,7 @@ export class AcpTranslatorPromptStream {
       (pending.retiredSentTexts ??= []).push(pending.sentText);
       pending.sentText = "";
     }
+    pending.textLengthBeforeTool = undefined;
     pending.toolSinceText = false;
     pending.bufferCleared = false;
   }
@@ -902,21 +903,18 @@ export class AcpTranslatorPromptStream {
   private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
     const sent = pending.sentText ?? "";
     const retired = pending.retiredSentTexts;
-    if (retired?.length) {
-      const turns = sent ? [...retired, sent] : retired;
-      if (fullText) {
-        const matched = matchRetiredPrefix(fullText, turns);
-        if (matched !== undefined) {
-          return matched;
-        }
-        if (sent && fullText.startsWith(sent)) {
-          return sent;
-        }
+    const combinedTurns = retired?.length ? (sent ? [...retired, sent] : retired) : undefined;
+    if (combinedTurns && fullText) {
+      const matched = matchRetiredPrefix(fullText, combinedTurns);
+      if (matched !== undefined) {
+        return matched;
       }
-      return turns.join("\n\n");
+      if (sent && fullText.startsWith(sent)) {
+        return sent;
+      }
     }
-    if (!fullText || fullText.startsWith(sent)) {
-      return sent;
+    if (!fullText || (!combinedTurns && fullText.startsWith(sent))) {
+      return combinedTurns ? combinedTurns.join("\n\n") : sent;
     }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {
@@ -928,9 +926,10 @@ export class AcpTranslatorPromptStream {
         boundary = recovered;
       }
     }
-    return boundary !== undefined && boundary <= sent.length
-      ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
-      : sent;
+    if (boundary !== undefined && boundary <= sent.length) {
+      return sent.slice(boundary).replace(/^\n{1,2}/u, "");
+    }
+    return combinedTurns ? combinedTurns.join("\n\n") : sent;
   }
 
   private async readCommittedReply(
