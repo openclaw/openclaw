@@ -628,7 +628,158 @@ describe("runMessageAction plugin dispatch", () => {
     expectUncalled(resolveAutoThreadId, handleAction, mocks.callGatewayLeastPrivilege);
   });
 
-  it.each(["send", "poll", "thread-reply", "gateway"] as const)(
+  it.each([
+    { mode: "automatic", params: {}, threadId: "77", lookups: 1 },
+    { mode: "explicit", params: { threadId: "001" }, threadId: "001", lookups: 0 },
+    { mode: "suppressed", params: { threadId: null }, threadId: undefined, lookups: 0 },
+    { mode: "top-level", params: { topLevel: true }, threadId: undefined, lookups: 0 },
+    { mode: "prepared empty", params: {}, threadId: undefined, lookups: 1 },
+  ])(
+    "previews the same $mode thread as native dispatch",
+    async ({ mode, params, threadId, lookups }) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(({ replyToId }: { replyToId?: string | null }) =>
+        mode !== "prepared empty" && replyToId === "005" ? "77" : undefined,
+      );
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["thread-reply"],
+          gatewayActions: [],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          threading: {
+            resolveAutoThreadId,
+            ...(mode === "prepared empty"
+              ? { resolveCurrentChannelId: ({ to }: { to: string }) => to }
+              : {}),
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      const request = { target: "room", message: "Update", replyTo: "005", ...params };
+      const preview = await runDelegated(
+        channel,
+        "thread-reply",
+        { ...request },
+        {
+          dryRun: true,
+          cliThreadAction: "thread-reply",
+        },
+      );
+      expect(preview.kind === "action" && preview.threadPreview).toStrictEqual({
+        target: "room",
+        ...(threadId ? { threadId } : {}),
+      });
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups);
+      await runDelegated(channel, "thread-reply", { ...request });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(handleAction.mock.calls[0]?.[0].params.threadId ?? undefined).toBe(threadId);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups * 2);
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { mode: "inherited", params: {}, threadId: "88", accountId: "branch", lookups: 1 },
+    {
+      mode: "explicit thread",
+      params: { threadId: "88" },
+      threadId: "88",
+      accountId: "branch",
+      lookups: 0,
+    },
+    {
+      mode: "explicit account",
+      params: { accountId: "default" },
+      threadId: "88",
+      accountId: "default",
+      lookups: 1,
+    },
+    { mode: "empty", params: {}, threadId: undefined, accountId: "default", lookups: 1 },
+  ])(
+    "selects the native reply account once per request ($mode)",
+    async ({ mode, params, threadId, accountId, lookups }) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(({ replyToId }: { replyToId?: string | null }) =>
+        mode !== "empty" && replyToId === "005" ? "88" : undefined,
+      );
+      const plugin = createActionPlugin(channel, {
+        actions: ["reply"],
+        gatewayActions: [],
+        messaging: {
+          inferTargetChatType: () => "group",
+          targetResolver: { looksLikeId: () => true },
+        },
+        threading: {
+          resolveAutoThreadId,
+          resolveCurrentChannelId: ({ to, threadId: id }) => (id ? `${to}:${id}` : to),
+        },
+        handleAction,
+      });
+      setTestPlugin(
+        { ...plugin, config: { ...plugin.config, listAccountIds: () => ["default", "branch"] } },
+        channel,
+      );
+      const options: Partial<ActionInput> = {
+        agentId: "main",
+        defaultAccountId: undefined,
+        cfg: {
+          ...createEnabledMessageActionConfig(channel),
+          bindings: [
+            {
+              agentId: "main",
+              match: { channel, accountId: "default", peer: { kind: "group", id: "room" } },
+            },
+            {
+              agentId: "main",
+              match: { channel, accountId: "branch", peer: { kind: "group", id: "room:88" } },
+            },
+          ],
+        },
+      };
+      const request = {
+        target: "room",
+        messageId: "007",
+        message: "Update",
+        replyTo: "005",
+        ...params,
+      };
+      const preview = await runDelegated(
+        channel,
+        "reply",
+        { ...request },
+        {
+          ...options,
+          dryRun: true,
+          cliThreadAction: "thread-reply",
+          cliThreadRootMessageId: "007",
+        },
+      );
+      expect(preview).toMatchObject({ kind: "action", accountId });
+      expect(preview.kind === "action" && preview.threadPreview).toStrictEqual({
+        target: "room",
+        rootMessageId: "007",
+        ...(threadId ? { threadId } : {}),
+      });
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups);
+      await runDelegated(channel, "reply", { ...request }, options);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups * 2);
+      expect(handleAction).toHaveBeenCalledOnce();
+      const sent = handleAction.mock.calls[0]?.[0];
+      expect(sent).toMatchObject({ accountId, params: { messageId: "007", replyTo: "005" } });
+      expect(sent?.params.threadId ?? undefined).toBe(threadId);
+    },
+  );
+
+  it.each(["send", "poll", "thread-reply", "reply", "gateway"] as const)(
     "keeps an empty automatic thread decision through %s dispatch",
     async (mode) => {
       const channel = "threadchat";

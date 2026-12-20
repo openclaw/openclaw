@@ -90,6 +90,8 @@ export type MessageActionInput = Pick<
     import("../../../packages/gateway-protocol/src/schema/agent.js").ConversationListParams["threads"]
   >["import"];
   cliThreadAction?: CliThreadAction;
+  /** @internal A thread anchor explicitly selected by the CLI adapter, never a quoted resource. */
+  cliThreadRootMessageId?: string;
   interactiveThreadListing?: boolean;
   workspaceDir?: string;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */

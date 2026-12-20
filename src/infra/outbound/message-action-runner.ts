@@ -754,8 +754,7 @@ export async function runMessageAction(
       result.to ?? readToolStringParam(params, "channelId") ?? readToolStringParam(params, "to");
     if (target) {
       const threadId = readToolStringParam(params, "threadId");
-      const rootMessageId =
-        result.kind === "action" ? readToolStringParam(params, "messageId") : undefined;
+      const rootMessageId = result.kind === "action" ? input.cliThreadRootMessageId : undefined;
       result.threadPreview = {
         target,
         ...(threadId ? { threadId } : {}),

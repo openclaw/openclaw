@@ -127,6 +127,67 @@ describe("channel thread operations", () => {
     });
   });
 
+  it.each(["messageId", "message_id"] as const)(
+    "keeps a translated %s resource until the typed adapter supplies a root",
+    (field) => {
+      const other = field === "messageId" ? "message_id" : "messageId";
+      const adapt = (messageId?: string, dryRun = true, secondId?: string) =>
+        resolveCliThreadAction(
+          {
+            threading: {
+              operations: {
+                reply: {
+                  action: "thread-reply",
+                  resolveTarget: () => ({ target: "room/001", messageId }),
+                },
+              },
+            },
+            actions: {
+              describeMessageTool: () => ({ actions: [] }),
+              resolveCliActionRequest: ({ action }) => ({
+                action,
+                args: {
+                  conversationId: "room",
+                  [field]: "005",
+                  ...(secondId ? { [other]: secondId } : {}),
+                },
+              }),
+              messageActionTargetAliases: {
+                "thread-reply": {
+                  aliases: ["conversationId", field, other],
+                  deliveryTargetAliases: ["conversationId"],
+                },
+              },
+            },
+          },
+          "thread-reply",
+          { target: "room", replyTo: "005", dryRun },
+        );
+      expect(adapt().args).toStrictEqual({ target: "room/001", [field]: "005" });
+      expect(adapt(" 007 ")).toStrictEqual({
+        action: "thread-reply",
+        args: { target: "room/001", messageId: "007" },
+        rootMessageId: "007",
+      });
+      expect(adapt(" 007 ", false)).toStrictEqual({
+        action: "thread-reply",
+        args: { target: "room/001", messageId: "007" },
+      });
+      for (const dryRun of [true, false]) {
+        expect(adapt(undefined, dryRun, "009")).toStrictEqual({
+          action: "thread-reply",
+          args: { target: "room/001", [field]: "005", [other]: "009" },
+        });
+        expect(adapt(undefined, dryRun, "005").args).toStrictEqual({
+          target: "room/001",
+          messageId: "005",
+          message_id: "005",
+        });
+        expect(adapt(" 007 ", dryRun, "009")).toStrictEqual(adapt("007", dryRun));
+      }
+    },
+  );
+
   it.each(["callback", "resource"] as const)(
     "distinguishes a %s alias without a delivery list",
     (kind) => {

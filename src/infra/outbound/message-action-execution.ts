@@ -430,6 +430,27 @@ export async function executeMessagePlugin(
     ...(ctx.resolvedTarget ? { to: ctx.resolvedTarget.to } : {}),
     dryRun,
   };
+  const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
+  const nativeTarget =
+    threadTarget === "delivery"
+      ? resolveNativeActionTarget(action, params, {
+          channel,
+          aliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action],
+        })
+      : undefined;
+  const targetForThreading =
+    nativeTarget ??
+    normalizeOptionalString(params.to) ??
+    normalizeOptionalString(params.channelId) ??
+    "";
+  if (targetForThreading && (threadTarget === "delivery" || (!dryRun && !threadTarget))) {
+    resolveActionDeliveryThread(
+      ctx,
+      targetForThreading,
+      Boolean(readToolStringParam(params, "replyTo")),
+    );
+  }
+
   if (dryRun) {
     return {
       ...actionResult,
@@ -446,27 +467,6 @@ export async function executeMessagePlugin(
   if (typeof rawActionMessage === "string" && rawActionMessage) {
     params.message = stripPlainTextToolCallBlocks(
       stripUnsupportedCitationControlMarkers(rawActionMessage),
-    );
-  }
-
-  const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
-  const nativeTarget =
-    threadTarget === "delivery"
-      ? resolveNativeActionTarget(action, params, {
-          channel,
-          aliasSpec: channelPlugin.actions.messageActionTargetAliases?.[action],
-        })
-      : undefined;
-  const targetForThreading =
-    nativeTarget ??
-    normalizeOptionalString(params.to) ??
-    normalizeOptionalString(params.channelId) ??
-    "";
-  if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
-    resolveActionDeliveryThread(
-      ctx,
-      targetForThreading,
-      Boolean(readToolStringParam(params, "replyTo")),
     );
   }
 
