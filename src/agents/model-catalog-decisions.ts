@@ -10,6 +10,7 @@ import {
   withCurrentReadAuthority,
   type CurrentReadAuthority,
 } from "../shared/current-read-authority.js";
+import { modelKey } from "../shared/model-key.js";
 import { getActiveOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
@@ -222,10 +223,12 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     };
   }
   const originalAuthStore = authStore;
+  const modelOnlyProfiles = new Map<string, typeof authStore.profiles>();
   authStore = scopeModelCatalogAuth({
     config: params.cfg,
     store: authStore,
     agentId: params.agentId,
+    modelOnlyProfiles,
     selectedProfileIds: [
       ...preferredProfilesByProvider.values(),
       ...[params.preferredProfileId, params.pinnedProfileId].filter((id): id is string =>
@@ -301,7 +304,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   const hasPluginAuth = snapshot.entries.some((entry) => isPluginAuthProvider(entry.provider));
   const agentDir = resolveAgentDir(params.cfg, params.agentId);
   let normalizedPlugins: NormalizedPluginsConfig | undefined;
-  const authResolver = createModelAuthAvailabilityResolver({
+  const authOptions = {
     ...createCatalogPluginAuth({
       cfg: params.cfg,
       workspaceDir,
@@ -342,7 +345,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     routeResolverFactory: params.routeResolverFactory,
     resolveOpenAIProviderRoutes,
     accountListsModel: accountOutcomes.accountListsModel,
-  });
+  };
+  const authResolver = createModelAuthAvailabilityResolver(authOptions);
   const evaluations = new Map<string, Map<string, ModelAuthAvailabilityEvaluation>>();
   const preferredProfileIdForCatalog = params.preferredProfileId || undefined;
   const pinnedProfileIdForCatalog = params.pinnedProfileId || undefined;
@@ -386,8 +390,23 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     const pinnedProfileId = pinnedProfileForEntry(entry);
     const requestedRuntimeId =
       runtimeId ?? (sameProvider && profileProvider ? params.runtimeOverride : undefined);
+    const modelProfiles = modelOnlyProfiles.size
+      ? modelOnlyProfiles.get(modelKey(provider, identity?.id ?? entry.id))
+      : undefined;
+    let resolver = authResolver;
+    if (modelProfiles) {
+      const store = {
+        ...authStore,
+        profiles: { ...authStore.profiles, ...modelProfiles },
+      };
+      resolver = createModelAuthAvailabilityResolver({
+        ...authOptions,
+        authStore: store,
+        preparedRuntimeAuthStore: store,
+      });
+    }
     const resolved = {
-      ...authResolver.evaluateRuntimeModelAuth(entry.provider, {
+      ...resolver.evaluateRuntimeModelAuth(entry.provider, {
         modelId: identity?.id ?? entry.id,
         runtimeId: requestedRuntimeId,
         ...(provider === "openai" ? {} : { api: entry.api, baseUrl: entry.baseUrl }),

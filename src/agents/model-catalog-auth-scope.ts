@@ -19,6 +19,7 @@ import {
   resolveProviderModelPolicySurface,
   resolveProviderModelRoutes,
 } from "../plugins/provider-model-routes.js";
+import { modelKey } from "../shared/model-key.js";
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
@@ -26,7 +27,7 @@ import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
-import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
@@ -39,6 +40,8 @@ export function scopeModelCatalogAuth(params: {
   agentDir?: string;
   env?: NodeJS.ProcessEnv;
   selectedProfileIds?: readonly string[];
+  probeCandidates?: ReadonlyMap<string, string>;
+  modelOnlyProfiles?: Map<string, AuthProfileStore["profiles"]>;
 }): AuthProfileStore {
   const { config = {}, store } = params;
   const bindings = config.tools?.media?.models ?? [];
@@ -183,6 +186,10 @@ export function scopeModelCatalogAuth(params: {
           return true;
         }
         const chat = resolved.ref;
+        const probeModel = params.probeCandidates?.get(chat.provider);
+        if (probeModel && probeModel !== chat.model) {
+          return false;
+        }
         const connection = resolveMergedModelProviderConfig(config, chat.provider);
         if (hasConfiguredSecretInput(connection?.apiKey, config.secrets?.defaults)) {
           return false;
@@ -199,11 +206,13 @@ export function scopeModelCatalogAuth(params: {
           }
         }
         const configuredModel = findConfiguredProviderModel(connection, chat.provider, chat.model);
-        const sameEndpoint = (url?: string) =>
-          modelTransportRoutesPhysicallyMatch({ baseUrl }, { baseUrl: url });
+        const endpoint = (url?: string) => normalizeCatalogRouteBaseUrl((url ?? baseUrl)?.trim());
+        const modelEndpoint = endpoint(configuredModel?.baseUrl);
         if (
-          !sameEndpoint(configuredModel?.baseUrl) ||
-          !uses.every((entry) => sameEndpoint(entry.baseUrl ?? config.tools?.media?.audio?.baseUrl))
+          !uses.every(
+            (entry) =>
+              endpoint(entry.baseUrl ?? config.tools?.media?.audio?.baseUrl) === modelEndpoint,
+          )
         ) {
           return false;
         }
@@ -214,9 +223,14 @@ export function scopeModelCatalogAuth(params: {
           forModel: chat.model,
           readinessMode: "read-only",
         });
-        return (
-          !order.hasExplicitOrder && order.profileIds.length === 1 && order.profileIds[0] === id
-        );
+        if (order.hasExplicitOrder || order.profileIds.length !== 1 || order.profileIds[0] !== id) {
+          return false;
+        }
+        if (!probeModel && modelEndpoint !== endpoint(baseUrl)) {
+          params.modelOnlyProfiles?.set(modelKey(chat.provider, chat.model), { [id]: credential });
+          return false;
+        }
+        return true;
       });
     }),
   );

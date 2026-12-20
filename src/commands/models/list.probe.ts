@@ -254,6 +254,7 @@ export async function buildProbeTargets(params: {
     store,
     agentId: params.agentId,
     agentDir,
+    probeCandidates: candidates,
   });
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },

@@ -39,6 +39,7 @@ import {
   apiKey,
   authStore,
   harnessRegistry,
+  model as modelDefinition,
   oauth,
   row as model,
   runtimeConfig,
@@ -87,6 +88,28 @@ function catalogRegistry(run: ProviderPluginCatalog["run"]) {
   });
   return registry;
 }
+
+it("shares the audio key only with the model using its endpoint", () => {
+  const profile = "openai:shared";
+  const baseUrl = "https://chat.example.test/v1";
+  const chat = model("openai", "gpt-5.5", { baseUrl, api: "openai-responses" });
+  const view = decisions({
+    cfg: {
+      ...providerConfig("openai", {
+        baseUrl: "https://api.openai.com/v1",
+        models: [modelDefinition(chat.id, chat.name, { baseUrl, api: chat.api })],
+      }),
+      agents: { defaults: { model: "openai/gpt-5.5" } },
+      tools: {
+        media: { models: [{ provider: "openai", profile, baseUrl, capabilities: ["audio"] }] },
+      },
+    },
+    preparedAuthStore: authStore({ [profile]: apiKey("openai") }),
+    snapshot: catalogSnapshot([chat, entry]),
+  });
+  expect(view.evaluateEntry(entry).availability).not.toBe(true);
+  expectAvailable(view.evaluateEntry(chat), profile);
+});
 
 it("excludes audio profile availability and observations without hiding chat failures", () => {
   const cfg: OpenClawConfig = {

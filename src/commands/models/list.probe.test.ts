@@ -130,9 +130,10 @@ it("checks the automatic chat key unless chat or audio has a separate connection
     profiles: { [profile]: { type: "api_key", provider: "openai", key: "synthetic-shared" } },
   });
   const model = "openai/gpt-5.5";
+  const audio = { provider: "openai", profile, capabilities: ["audio" as const] };
   const cfg: OpenClawConfig = {
     agents: { defaults: { model } },
-    tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
+    tools: { media: { models: [audio] } },
   };
   const check = async (settings: OpenClawConfig, status: "ok" | "skipped") => {
     const report = await probe.runAuthProbes(probeInput(settings, {}));
@@ -154,10 +155,19 @@ it("checks the automatic chat key unless chat or audio has a separate connection
   media.audio = { baseUrl: "https://api.openai.com/v1" };
   await check(cfg, "ok");
   const otherModel = modelDefinition("gpt-5.5", { baseUrl: "https://chat.example.test/v1" });
-  await check({ ...cfg, ...config(providerConfig({ models: [otherModel] })) }, "skipped");
+  const customChat = { ...cfg, ...config(providerConfig({ models: [otherModel] })) };
+  await check(customChat, "skipped");
+  await check(
+    { ...customChat, agents: { defaults: { model, utilityModel: "openai/gpt-5.4" } } },
+    "skipped",
+  );
+  await check(
+    { ...customChat, tools: { media: { models: [{ ...audio, baseUrl: otherModel.baseUrl }] } } },
+    "ok",
+  );
   media.audio = { baseUrl: "https://transcription.example.test/v1" };
   await check(cfg, "skipped");
-  expect(mocks.runner).toHaveBeenCalledTimes(3);
+  expect(mocks.runner).toHaveBeenCalledTimes(4);
 });
 
 it("checks a native subscription alongside a dedicated transcription key", async () => {
