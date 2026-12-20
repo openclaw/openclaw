@@ -5,6 +5,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../test-support/streaming-error-response.js";
 import { buildXaiImageGenerationProvider } from "./image-generation-provider.js";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { createTestBridge, openRealtimeBridge } from "./realtime-voice-provider.test-support.js";
 import { buildXaiSpeechProvider } from "./speech-provider.js";
 import { listXaiTtsVoices, xaiTTS, xaiTTSStream } from "./tts.js";
 
@@ -32,7 +33,9 @@ const ttsRequest = {
 };
 
 const resolveKey = vi.hoisted(() =>
-  vi.fn(async (): Promise<{ apiKey: string | undefined }> => ({ apiKey: undefined })),
+  vi.fn(async (_params: { profileId?: string }): Promise<{ apiKey: string | undefined }> => ({
+    apiKey: undefined,
+  })),
 );
 // mock-isolation: OAuth fallback responses are fixtures and must not read host credentials.
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => ({
@@ -367,6 +370,63 @@ describe("xai tts", () => {
         "xAI credentials missing for TTS",
       );
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ apiKey: "fixture-talk" }, "fixture-talk"],
+      [{ apiKey: "fixture-talk", profileId: "xai:talk" }, "xai:talk"],
+      [{}, "xai:base"],
+    ] as const)(
+      "uses Talk's credential choice ahead of TTS defaults: %j",
+      async (talkProviderConfig, expected) => {
+        const cfg = {};
+        if (!provider.resolveTalkConfig) {
+          throw new Error("xAI speech provider is missing its Talk config resolver");
+        }
+        const providerConfig = provider.resolveTalkConfig({
+          cfg,
+          baseTtsConfig: { providers: { xai: { profileId: "xai:base" } } },
+          talkProviderConfig,
+          timeoutMs: 5000,
+        });
+        resolveKey.mockImplementation(async ({ profileId }) => ({ apiKey: profileId }));
+        audioResponse();
+        await provider.synthesize(request({ cfg, providerConfig }));
+        expect(capturedRequest().headers.get("authorization")).toBe(`Bearer ${expected}`);
+      },
+    );
+
+    it("rechecks the selected realtime profile before opening a reconnect socket", async () => {
+      vi.stubEnv("XAI_API_KEY", "fixture-env");
+      const providerConfig = {
+        apiKey: "fixture-inline",
+        profileId: "xai:voice",
+        sessionResumption: true,
+      };
+      const cfg = { agents: { entries: { speaker: { agentDir: "/tmp/xai-voice-fixture" } } } };
+      const onError = vi.fn();
+      resolveKey
+        .mockResolvedValueOnce({ apiKey: "fixture-profile" })
+        .mockRejectedValue(new Error("profile removed"));
+      const bridge = createTestBridge({ cfg, providerConfig, agentId: "speaker", onError });
+      try {
+        const socket = await openRealtimeBridge(bridge, 0, "fixture-id");
+        expect(socket.options?.headers?.Authorization).toBe("Bearer fixture-profile");
+        expect(resolveKey).toHaveBeenCalledWith({
+          provider: "xai",
+          cfg,
+          agentDir: "/tmp/xai-voice-fixture",
+          profileId: "xai:voice",
+          lockedProfile: true,
+        });
+        vi.useFakeTimers();
+        socket.close(1006, "lost");
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(onError).toHaveBeenCalledOnce();
+        expect(FakeWebSocket.instances).toHaveLength(1);
+      } finally {
+        await bridge.close();
+      }
     });
 
     it("uses cfg-scoped profile auth for synthesis", async () => {
