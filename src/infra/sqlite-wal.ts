@@ -59,7 +59,8 @@ const DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS = 10 * 1000;
 const MAX_SQLITE_WAL_CHECKPOINT_TICK_MS = 60 * 1000;
 const SLOW_SQLITE_WAL_CHECKPOINT_MS = 250;
 const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000;
-const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+export const EMERGENCY_SQLITE_WAL_BYTES = DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES * 4;
 const GIB = 1024 ** 3;
 const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
 const LARGE_HOST_MEMORY_BYTES = 64 * GIB;
@@ -454,13 +455,17 @@ function configureSqliteWalMaintenanceInternal(
     let reclaimedPages = 0;
     const quiet = request.maxPages === 0;
     const checkpointOnly = quiet && request.checkpointMode === "PASSIVE";
-    const writeRevision = checkpointOnly ? readSqliteDatabaseWriteRevision(db) : undefined;
+    const isScheduled = scheduled || request.scheduled === true;
+    const scheduledPassive = isScheduled && request.checkpointMode === "PASSIVE";
+    const writeRevision =
+      checkpointOnly || scheduledPassive ? readSqliteDatabaseWriteRevision(db) : undefined;
     const sharedState =
       writeRevision === undefined ? undefined : sharedCheckpointState(db, writeRevision);
     const completedBySibling =
       sharedState !== undefined &&
       Number(Atomics.load(sharedState, COMPLETED_REVISION)) === writeRevision;
     if (
+      checkpointOnly &&
       writeRevision !== undefined &&
       (completedBySibling ||
         (writeRevision === completedTickRevision && checkpointOwner.health?.state === "complete"))
@@ -473,14 +478,18 @@ function configureSqliteWalMaintenanceInternal(
     }
     // Recheck inside worker admission. The timer may have queued this tick
     // before a sibling finished checkpointing the same database.
-    const scheduledState = scheduled ? sharedState : undefined;
-    if (scheduled && checkpointOnly) {
+    const isEmergency =
+      request.emergency === true ||
+      (checkpointOwner.health?.walBytes ?? 0) >= EMERGENCY_SQLITE_WAL_BYTES;
+    const scheduledState = isScheduled ? sharedState : undefined;
+    if (scheduledPassive && !isEmergency && (checkpointOnly || request.continuation === true)) {
       if (deadline(scheduledState) > performance.now()) {
-        return { reclaimedPages: 0 };
+        return { reclaimedPages: 0, deferred: true };
       }
       // A passive checkpoint can still block this worker on I/O during a sibling commit.
       // Retry at the next tick unless a checkpoint completed and new work arrived.
       if (
+        checkpointOnly &&
         scheduledState &&
         writeRevision !== undefined &&
         yielded?.revision !== writeRevision &&
@@ -489,27 +498,41 @@ function configureSqliteWalMaintenanceInternal(
         const checkpoints = Atomics.load(scheduledState, CHECKPOINT_COUNT);
         if (yielded?.checkpoints !== checkpoints) {
           yielded = { revision: writeRevision, checkpoints };
-          return { reclaimedPages: 0 };
+          return { reclaimedPages: 0, deferred: true };
         }
       }
       yielded = undefined;
     }
     const runTickCheckpoint = (mode: SqliteWalCheckpointMode) => runCheckpoint(mode, { quiet });
+    let deferred = false;
+    let truncateDeferred = false;
     const completed = runMaintenance(() => {
       let checkpointed: boolean;
       let startedAt: number | undefined;
-      if (checkpointOnly) {
-        admit?.("transaction");
-        if (scheduled) {
-          startedAt = performance.now();
+      const admitMaintenance = (stage: "transaction" | "commit") => {
+        const waitingAt = startedAt === undefined ? undefined : performance.now();
+        admit?.(stage);
+        if (isScheduled) {
+          const grantedAt = performance.now();
+          startedAt =
+            startedAt === undefined || waitingAt === undefined
+              ? grantedAt
+              : startedAt + (grantedAt - waitingAt);
         }
+      };
+      if (checkpointOnly) {
+        admitMaintenance("transaction");
         checkpointed = runTickCheckpoint("PASSIVE");
       } else {
         const reclaimed = reclaimSqliteWalFreePages(db, runTickCheckpoint, {
           checkpointMode: request.checkpointMode,
           maxPages: request.maxPages,
-          beforeMutation: () => admit?.("transaction"),
-          onCommit: () => admit?.("commit"),
+          yieldAfterCheckpointMs:
+            scheduledPassive && !isEmergency && request.continuation === true
+              ? SLOW_SQLITE_WAL_CHECKPOINT_MS
+              : undefined,
+          beforeMutation: () => admitMaintenance("transaction"),
+          onCommit: () => admitMaintenance("commit"),
         });
         checkpointed = reclaimed.checkpointCompleted;
         if (
@@ -523,33 +546,47 @@ function configureSqliteWalMaintenanceInternal(
           );
         }
       }
+      const walBytes = checkpointOwner.health?.walBytes ?? 0;
+      const slowBeforeTruncate =
+        startedAt !== undefined && performance.now() - startedAt >= SLOW_SQLITE_WAL_CHECKPOINT_MS;
       if (
         checkpointed &&
         request.checkpointMode === "PASSIVE" &&
         checkpointOwner.health?.state === "complete" &&
-        (checkpointOwner.health?.walBytes ?? 0) > DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES
+        walBytes > DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES
       ) {
-        admit?.("transaction");
-        runWithSqliteBusyTimeout(db, 0, () => runTickCheckpoint("TRUNCATE"));
+        if (
+          isScheduled &&
+          !isEmergency &&
+          slowBeforeTruncate &&
+          walBytes < EMERGENCY_SQLITE_WAL_BYTES
+        ) {
+          deferred = true;
+          truncateDeferred = true;
+        } else {
+          admitMaintenance("transaction");
+          runWithSqliteBusyTimeout(db, 0, () => runTickCheckpoint("TRUNCATE"));
+        }
       }
       if (startedAt !== undefined) {
         const finishedAt = performance.now();
         const elapsedMs = finishedAt - startedAt;
         if (elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS) {
+          deferred = true;
           const delayMs = Math.min(
             MAX_SQLITE_WAL_CHECKPOINT_TICK_MS,
             Math.max(checkpointTickMs, Math.round(elapsedMs * 20)),
           );
           const until = Math.ceil(finishedAt + delayMs);
-          if (scheduledState) {
-            Atomics.store(scheduledState, NEXT_PASSIVE_TICK_MS, BigInt(until));
+          const backoffState = scheduledState ?? currentState();
+          if (backoffState) {
+            Atomics.store(backoffState, NEXT_PASSIVE_TICK_MS, BigInt(until));
           } else {
-            // Raw handles and suspended admissions have no shared deadline.
             localTickDeadline = until;
           }
         }
       }
-      if (checkpointed && request.maxPages > 0 && !request.continuation) {
+      if (checkpointed && request.maxPages > 0 && !request.continuation && !deferred) {
         try {
           maintain?.();
         } catch (error) {
@@ -561,11 +598,20 @@ function configureSqliteWalMaintenanceInternal(
       return checkpointed;
     });
     completedTickRevision =
-      completed && checkpointOwner.health?.state === "complete" ? writeRevision : undefined;
+      checkpointOnly &&
+      completed &&
+      !truncateDeferred &&
+      checkpointOwner.health?.state === "complete"
+        ? writeRevision
+        : undefined;
     if (sharedState && completedTickRevision !== undefined) {
       Atomics.store(sharedState, COMPLETED_REVISION, BigInt(completedTickRevision));
     }
-    return { reclaimedPages, checkpoint: checkpointOwner.snapshot };
+    return {
+      reclaimedPages,
+      checkpoint: checkpointOwner.snapshot,
+      ...(deferred ? { deferred: true } : {}),
+    };
   };
   let stopCheckpointTick: (() => void) | undefined;
   const maintain = createSqliteWalMaintenanceScheduler(
@@ -577,7 +623,12 @@ function configureSqliteWalMaintenanceInternal(
       !invalidated &&
       !inspectingSidecars &&
       !options.isScheduledMaintenanceSuspended?.()
-        ? { maxPages, checkpointMode: periodicCheckpointMode, checkpoint: checkpointOwner.snapshot }
+        ? {
+            maxPages,
+            scheduled: true,
+            checkpointMode: periodicCheckpointMode,
+            checkpoint: checkpointOwner.snapshot,
+          }
         : undefined,
     checkpointOwner.adopt,
     (error) => checkpointOwner.recordError(error),
