@@ -408,7 +408,7 @@ describe("sendMessage replyToId threading", () => {
   );
 
   it.each(["send", "poll"] as const)(
-    "relays the selected thread after discarding a blank %s hint",
+    "relays the selected thread after discarding a blank or superseded %s hint",
     async (action) => {
       const { runMessageAction } = await import("./message-action-runner.js");
       const channel = "threadchat";
@@ -434,7 +434,13 @@ describe("sendMessage replyToId threading", () => {
         },
       };
       setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
-      for (const nativeId of [undefined, 88]) {
+      const hints = [
+        { thread_id: "  " },
+        { thread_id: "  ", nativeId: 88 },
+        { thread_id: "77", nativeId: 88 },
+        { thread_id: "other:77", nativeId: 88 },
+      ];
+      for (const hint of hints) {
         callGatewayMock.mockResolvedValueOnce({ messageId: "remote" });
         await runMessageAction({
           cfg: {},
@@ -442,8 +448,7 @@ describe("sendMessage replyToId threading", () => {
           params: {
             channel,
             target: "room",
-            thread_id: "  ",
-            nativeId,
+            ...hint,
             ...(action === "send"
               ? { message: "hello" }
               : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
@@ -452,12 +457,12 @@ describe("sendMessage replyToId threading", () => {
         expect(callGatewayMock).toHaveBeenLastCalledWith(
           expect.objectContaining({
             method: action,
-            params: expect.objectContaining({ to: "room", threadId: String(nativeId ?? 77) }),
+            params: expect.objectContaining({ to: "room", threadId: String(hint.nativeId ?? 77) }),
           }),
         );
         expect(inherit).toHaveBeenCalledOnce();
       }
-      expect(callGatewayMock).toHaveBeenCalledTimes(2);
+      expect(callGatewayMock).toHaveBeenCalledTimes(hints.length);
     },
   );
 

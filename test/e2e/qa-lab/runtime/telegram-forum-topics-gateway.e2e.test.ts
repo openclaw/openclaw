@@ -6,6 +6,7 @@ import {
   createQaGatewayChild,
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
+import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import {
   bindTelegramProof,
@@ -22,12 +23,16 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
   const archive = { ...chat, id: -1002, title: "Archive forum" };
   const archiveParent = String(archive.id);
+  const alias = "@builds_forum";
   const api = createTelegramApi({
     token,
     bot,
     chat,
     topicId: 77,
     getChat(chatId) {
+      if (chatId === alias) {
+        return chat;
+      }
       if (chatId === archiveParent) {
         return archive;
       }
@@ -174,6 +179,67 @@ test("a Telegram topic keeps its address through operator actions and a General 
         const topic = { to: `${to}:topic:77` };
         await act("topic-edit", { to, threadId: 77, name: "Deploys" });
         await act("send", { ...topic, message: "Ready" });
+        const send = (target: string, threadId: string, message: string, sessionKey?: string) =>
+          gateway.call("send", {
+            channel: "telegram",
+            agentId: "qa",
+            accountId: "proof",
+            to: target,
+            threadId,
+            message,
+            sessionKey,
+            idempotencyKey: "forum-" + message,
+          });
+        const savedTopic = async () => {
+          const { sessions } = (await gateway.call("sessions.list", {
+            agentId: "qa",
+            limit: 100,
+          })) as SessionsListResult;
+          const matches = sessions.filter(
+            (row) =>
+              row.lastChannel === "telegram" &&
+              row.lastAccountId === "proof" &&
+              row.lastTo === "telegram:" + topic.to &&
+              String(row.lastThreadId) === "77",
+          );
+          expect(matches).toHaveLength(1);
+          return matches[0]!.key;
+        };
+        await send(to, "77", "Seed");
+        const sessionKey = await savedTopic();
+        const aliasStart = api.calls.length;
+        await send(alias, topic.to, "Alias", sessionKey);
+        expect(api.calls.slice(aliasStart)).toContainEqual(
+          expect.objectContaining({
+            method: "getChat",
+            body: expect.objectContaining({ chat_id: alias }),
+          }),
+        );
+        expect(await savedTopic()).toBe(sessionKey);
+        const { runId } = (await gateway.call("agent", {
+          sessionKey,
+          deliver: true,
+          replyChannel: "telegram",
+          message: "Reply with exactly `FORUM-REPLY`.",
+          idempotencyKey: "forum-reply",
+        })) as { runId: string };
+        expect(
+          await gateway.call("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 35_000 }),
+        ).toMatchObject({ status: "ok" });
+        await expect
+          .poll(
+            () =>
+              api.calls
+                .slice(aliasStart)
+                .filter(({ method }) => method === "sendMessage")
+                .map(({ body }) => [body.text, String(body.chat_id), body.message_thread_id]),
+            { timeout: 30_000 },
+          )
+          .toEqual([
+            ["Alias", to, 77],
+            ["FORUM-REPLY", to, 77],
+          ]);
+        expect(await savedTopic()).toBe(sessionKey);
         await act("thread-close", topic);
         expect(await list()).toMatchObject({
           conversations: [{ target: "-1001:topic:77", label: "Deploys", thread: { closed: true } }],
@@ -271,6 +337,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
         ).toEqual([
           ["createForumTopic", to, undefined],
           ["editForumTopic", to, 77],
+          ["sendMessage", to, 77],
+          ["sendMessage", to, 77],
+          ["sendMessage", to, 77],
           ["sendMessage", to, 77],
           ["closeForumTopic", to, 77],
           ["reopenForumTopic", to, 77],

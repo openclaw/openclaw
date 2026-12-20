@@ -300,8 +300,9 @@ export function normalizeMessageActionInput(params: {
     args: normalizedArgs,
     threadRecipient,
     requestedThreadId:
-      (typeof requestedThreadId === "string" && requestedThreadId.trim()) ||
-      typeof requestedThreadId === "number"
+      selected &&
+      ((typeof requestedThreadId === "string" && requestedThreadId.trim()) ||
+        typeof requestedThreadId === "number")
         ? requestedThreadId
         : undefined,
   };
