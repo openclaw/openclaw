@@ -64,7 +64,10 @@ import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { projectWorkerPlacementAgentRuntime } from "../worker-environments/placement-session-runtime.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type { ChatMetadataSessionEntry } from "./chat-metadata-contract.js";
-import { resolveSessionCatalogProfiles } from "./chat-metadata-session-projection.js";
+import {
+  previewSessionCatalogEntry,
+  resolveSessionCatalogProfiles,
+} from "./chat-metadata-session-projection.js";
 import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
@@ -120,15 +123,15 @@ export async function prepareModelsListResult({
           },
         }
       : publicationScope);
-  const sessionEntry: ChatMetadataSessionEntry | undefined = draft
-    ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
-    : scope?.sessionEntry;
   const useRequesterDefaults = !scope?.sessionKey && !scope?.sessionEntry;
   draft?.assertCurrent();
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const initialConfig =
     source.kind === "published" ? source.owner.config : source.context.getRuntimeConfig();
   const initialAgentId = resolveAmbientOwnerAgentId(initialConfig, params.agentId);
+  const sessionEntry: ChatMetadataSessionEntry | undefined = draft
+    ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
+    : previewSessionCatalogEntry(scope?.sessionEntry, initialConfig, initialAgentId);
   const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const view = params.params.view ?? "default";
   const refresh = params.params.refresh === true;
@@ -365,13 +368,20 @@ export async function prepareModelsListResult({
       ]),
     );
     let modelSelectionPolicy: ModelsListResult["modelSelectionPolicy"];
-    if (view !== "provider-config" && visibilityPolicy.hasProviderWildcards && !providerFilter) {
-      const primary = resolveDefaultModelForAgent({
-        cfg,
-        agentId,
-        manifestPlugins: metadataSnapshot,
-        ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
-      });
+    const channelModel = scope?.turnModel?.channelSelection ? scope.turnModel : undefined;
+    if (
+      view !== "provider-config" &&
+      (channelModel || visibilityPolicy.hasProviderWildcards) &&
+      !providerFilter
+    ) {
+      const primary =
+        channelModel ??
+        resolveDefaultModelForAgent({
+          cfg,
+          agentId,
+          manifestPlugins: metadataSnapshot,
+          ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+        });
       if (primary && !visibilityPolicy.allows(primary)) {
         let defaultModel: string | null = null;
         try {

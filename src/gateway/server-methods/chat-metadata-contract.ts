@@ -4,6 +4,7 @@ import type { ChatAccountSelection } from "../../../packages/gateway-protocol/sr
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
+import type { GatewayTurnModel } from "../session-utils-model-selection.js";
 
 export const chatMetadataSessionFields = [
   "sessionId",
@@ -37,7 +38,7 @@ export type ChatMetadataReadParams = {
   storePath?: string;
   requesterProfileId?: string;
   sessionEntry?: ChatMetadataSessionEntry;
-  turnModel?: { provider: string; model: string };
+  turnModel?: GatewayTurnModel;
   workerInference?: "worker";
   isCurrent?: () => boolean;
   assertCurrent?: () => void;

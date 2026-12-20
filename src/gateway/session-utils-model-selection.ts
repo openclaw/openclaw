@@ -26,6 +26,12 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
+export type GatewayTurnModel = {
+  provider: string;
+  model: string;
+  channelSelection?: "primary" | "replacement";
+};
+
 function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
@@ -73,7 +79,7 @@ export function resolveSessionSelectedModelRef(
     preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
   } & ModelManifestNormalizationContext,
 ):
-  | (NonNullable<ReturnType<typeof resolveSessionConfiguredDefault>> & {
+  | (GatewayTurnModel & {
       storedOverrideSource: StoredModelOverride["source"] | null;
     })
   | undefined {
@@ -117,8 +123,10 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
   });
   if (!storedOverride || staleAutomatic) {
-    const selected = channelModel ?? configuredDefault;
-    return selected && { ...selected, storedOverrideSource: null };
+    if (channelModel) {
+      return { ...channelModel, channelSelection: "primary", storedOverrideSource: null };
+    }
+    return configuredDefault && { ...configuredDefault, storedOverrideSource: null };
   }
   const stored = {
     provider: storedOverride.provider ?? defaultProvider,
@@ -143,7 +151,7 @@ export function resolveSessionSelectedModelRef(
         storedOverride.source === "session" ? params.source.entry : undefined,
       )
     ) {
-      return { ...channelModel, storedOverrideSource: null };
+      return { ...channelModel, channelSelection: "replacement", storedOverrideSource: null };
     }
   }
   return stored;

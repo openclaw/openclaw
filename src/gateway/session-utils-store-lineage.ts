@@ -15,7 +15,10 @@ import {
   resolveStoredSessionKeyForAgentStore,
   selectStoredSessionLineage,
 } from "./session-store-key.js";
-import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.js";
+import {
+  resolveSessionSelectedModelRef,
+  type GatewayTurnModel,
+} from "./session-utils-model-selection.js";
 import type { GatewaySessionStoreDiscoveryCache } from "./session-utils-store-candidates.js";
 import { resolveGatewaySessionStoreTargetWithStoreAsync } from "./session-utils-store-lookup.js";
 
@@ -119,7 +122,7 @@ export async function resolveGatewaySessionTurnModelRef(params: {
   agentId: string;
   sessionKey?: string;
   entry?: SessionEntry;
-}): Promise<{ provider: string; model: string } | undefined> {
+}): Promise<GatewayTurnModel | undefined> {
   const { cfg, agentId, sessionKey, entry } = params;
   const selected = resolveSessionSelectedModelRef({
     cfg,
@@ -133,5 +136,11 @@ export async function resolveGatewaySessionTurnModelRef(params: {
     },
     preparedRuntimeOwnership: null,
   });
-  return selected && { provider: selected.provider, model: selected.model };
+  return (
+    selected && {
+      provider: selected.provider,
+      model: selected.model,
+      ...(selected.channelSelection ? { channelSelection: selected.channelSelection } : {}),
+    }
+  );
 }

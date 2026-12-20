@@ -136,6 +136,7 @@ export async function prepareChatSendAttachments(params: {
       const { provider, model } = selection;
       const row = findModelInCatalog(models, provider, model);
       const replacement =
+        resolvedSessionModel.channelSelection === "replacement" ||
         provider !== resolvedSessionModel.provider ||
         model !== resolvedSessionModel.model ||
         (!sessionEntry?.modelSelectionLocked &&

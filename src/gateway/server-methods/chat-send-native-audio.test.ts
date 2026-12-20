@@ -322,13 +322,25 @@ it.each([
   },
 );
 
+const channelEntry = {
+  delivery: {
+    kind: "external",
+    route: { channel: "mattermost" },
+    context: { channel: "mattermost" },
+    origin: { provider: "mattermost" },
+  },
+  groupId: "chan-alpha",
+  chatType: "channel",
+} as const;
+
 it.each([
   { operator: false, legacy: false },
+  { operator: false, legacy: false, channel: true },
   { operator: true, legacy: false },
   { operator: false, legacy: true },
 ])(
-  "resolves a stale runtime before preparing the actual Gemini replacement (operator: $operator, legacy: $legacy)",
-  async ({ operator, legacy }) => {
+  "resolves a stale runtime before preparing the actual Gemini replacement (operator: $operator, legacy: $legacy, channel: $channel)",
+  async ({ operator, legacy, channel }) => {
     await withOpenClawTestState({ label: "real-gemini-replacement" }, async (state) => {
       const cfg = enabledConfig(state, { mode: "off" });
       const provider = "google";
@@ -349,7 +361,11 @@ it.each([
             modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: [`google/${id}`] } }),
           })
         : undefined;
+      if (channel) {
+        cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": `google/${id}` } } };
+      }
       const entry = makeEntry({
+        ...(channel ? channelEntry : {}),
         providerOverride: legacy ? "openai" : provider,
         modelOverride: legacy ? "gpt-5.5" : saved,
         modelOverrideSource: legacy ? "auto" : "user",
@@ -378,14 +394,15 @@ it.each([
         agentId: "main",
         sessionKey: params.sessionKey,
         sessionEntry: entry,
-        turnModel: legacy
-          ? await resolveGatewaySessionTurnModelRef({
-              cfg,
-              sessionKey: params.sessionKey,
-              agentId: "main",
-              entry,
-            })
-          : { provider, model: saved },
+        turnModel:
+          legacy || channel
+            ? await resolveGatewaySessionTurnModelRef({
+                cfg,
+                sessionKey: params.sessionKey,
+                agentId: "main",
+                entry,
+              })
+            : { provider, model: saved },
       };
       if (legacy) {
         expect(readScope.turnModel).toEqual({ provider, model: id });
@@ -425,9 +442,11 @@ it.each([
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: false, accepted: true },
   { id: "gemini-3.5-flash-lite", plan: false, pinKey: false, accepted: false },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "denied" },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "stale" },
 ])(
-  "checks the selected Gemini account for a retained recording on $id (plan: $plan, pin key: $pinKey)",
-  async ({ id, plan, pinKey, accepted }) => {
+  "checks the selected Gemini account for a retained recording on $id (plan: $plan, pin key: $pinKey, reset: $reset)",
+  async ({ id, plan, pinKey, accepted, reset }) => {
     await withOpenClawTestState({ label: "gemini-recording" }, async (state) => {
       const params = attachmentParams("gemini-recording", "clip.wav", wav);
       assert(params.attachments[0]);
@@ -465,25 +484,53 @@ it.each([
             : {}),
         }),
       });
+      if (reset) {
+        cfg.agents = {
+          ...cfg.agents,
+          defaults: {
+            ...cfg.agents?.defaults,
+            model: `google/${id}`,
+            modelPolicy: { allow: [`google/${id}`] },
+          },
+        };
+      }
+      const entry = makeEntry({
+        providerOverride: "google",
+        modelOverride: reset ? "gemini-2.0-flash" : id,
+        modelOverrideSource: reset === "stale" ? "auto" : "user",
+        ...(pinKey
+          ? { authProfileOverride: "google:key", authProfileOverrideSource: "user" as const }
+          : {}),
+      });
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        sessionKey: params.sessionKey,
+        agentId: "main",
+        entry,
+      });
+      if (reset === "denied") {
+        const copy = { ...entry };
+        const reply = await createInitialState(cfg, "google", id, {
+          model: entry.modelOverride,
+          sessionEntry: copy,
+          sessionStore: { [params.sessionKey]: copy },
+          sessionKey: params.sessionKey,
+        });
+        expect(reply.model).toBe(id);
+        expect(copy.authProfileOverride).toBeUndefined();
+      }
       const { result, respond } = await prepareAttachmentFixture({
         params,
-        session: {
-          cfg,
-          resolvedSessionModel: { provider: model.provider, model: model.id },
-          entry: {
-            providerOverride: "google",
-            modelOverride: id,
-            ...(pinKey
-              ? { authProfileOverride: "google:key", authProfileOverrideSource: "user" as const }
-              : {}),
-          },
-        },
+        session: { cfg, resolvedSessionModel: turn, entry },
         abortCleanup: () => {},
         context: {
           ...context,
           logGateway: createSubsystemLogger("test/native-audio"),
         },
       });
+      if (pinKey) {
+        expect(entry.authProfileOverride).toBe("google:key");
+      }
       if (!accepted) {
         expect(result.ok).toBe(false);
         expect(respond).toHaveBeenCalledWith(
@@ -831,24 +878,33 @@ it("negotiates wildcard model rows and retires a removed fallback with its provi
 
 it.each([
   { audio: false, enabled: true, operator: false },
+  { audio: false, enabled: true, operator: false, channel: true },
+  { audio: false, enabled: true, operator: true, channel: true, primaryFirst: true },
+  { audio: false, enabled: false, operator: true, channel: true },
   { audio: true, enabled: true, operator: false },
   { audio: false, enabled: true, operator: true },
   { audio: true, enabled: true, operator: true },
   { audio: false, enabled: false, operator: false },
   { audio: false, enabled: false, operator: true },
 ])(
-  "matches wildcard reply selection before recording (audio fallback: $audio, enabled: $enabled, operator: $operator)",
-  async ({ audio, enabled, operator }) => {
+  "matches wildcard reply selection before recording (audio fallback: $audio, enabled: $enabled, operator: $operator, channel: $channel, primary first: $primaryFirst)",
+  async ({ audio, enabled, operator, channel, primaryFirst }) => {
     await withOpenClawTestState({ label: "wildcard-recording" }, async (state) => {
       const cfg = enabledConfig(state, { mode: "off" });
       cfg.agents = {
         ...cfg.agents,
         defaults: {
           ...cfg.agents?.defaults,
-          model: { primary: "custom/blocked", fallbacks: enabled ? ["remote/z-first"] : [] },
-          modelPolicy: { allow: ["remote/*"] },
+          model: {
+            primary: channel ? "custom/voice" : "custom/blocked",
+            fallbacks: enabled ? ["remote/z-first"] : [],
+          },
+          modelPolicy: { allow: channel ? ["remote/*", "custom/voice"] : ["remote/*"] },
         },
       };
+      if (channel) {
+        cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": "custom/blocked" } } };
+      }
       const row = (provider: string, id: string, recording: boolean) => ({
         provider,
         id,
@@ -859,8 +915,10 @@ it.each([
       });
       const entries = [
         row("custom", "blocked", !audio),
+        ...(primaryFirst ? [row("custom", "voice", true)] : []),
         row("remote", "z-first", audio),
         row("remote", "a-second", !audio),
+        ...(channel && !primaryFirst ? [row("custom", "voice", true)] : []),
       ];
       const authority = operator
         ? createTestOperatorAuthority({
@@ -868,16 +926,25 @@ it.each([
             scopes: ["operator.write"],
             modelPolicy: prepareOperatorModelPolicy({
               cfg,
-              policy: { allow: ["custom/blocked", "remote/a-second", "remote/z-first"] },
+              policy: {
+                allow: ["custom/voice", "custom/blocked", "remote/a-second", "remote/z-first"],
+              },
             }),
           })
         : undefined;
-      const reply = createInitialState(cfg, "custom", "blocked", {
+      const reply = createInitialState(cfg, "custom", channel ? "voice" : "blocked", {
+        model: "blocked",
+        primaryProvider: "custom",
+        primaryModel: "blocked",
         preparedModelCatalog: { entries, routeVariants: entries },
         operatorAuthority: authority,
       });
       if (enabled) {
-        await expect(reply).resolves.toMatchObject({ provider: "remote", model: "z-first" });
+        await expect(reply).resolves.toMatchObject(
+          primaryFirst
+            ? { provider: "custom", model: "voice" }
+            : { provider: "remote", model: "z-first" },
+        );
       } else {
         await expect(reply).rejects.toThrow(/model fallback is disabled/);
       }
@@ -894,16 +961,21 @@ it.each([
       const params = attachmentParams("wildcard", "clip.wav", wav, { message: "" });
       assert(params.attachments[0]);
       Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-      const entry = {
-        providerOverride: "custom",
-        modelOverride: "blocked",
-        modelOverrideSource: "user" as const,
-      };
+      const entry = makeEntry(
+        channel
+          ? channelEntry
+          : { providerOverride: "custom", modelOverride: "blocked", modelOverrideSource: "user" },
+      );
       const readScope = {
         agentId: "main",
         sessionKey: params.sessionKey,
         sessionEntry: entry,
-        turnModel: { provider: "custom", model: "blocked" },
+        turnModel: await resolveGatewaySessionTurnModelRef({
+          cfg,
+          sessionKey: params.sessionKey,
+          agentId: "main",
+          entry,
+        }),
       };
       const read = await prepareSessionModelsList({
         context,
@@ -921,7 +993,7 @@ it.each([
       const { catalog } = read(cfg);
       expect
         .soft(catalog.modelSelectionPolicy?.defaultModel)
-        .toBe(enabled ? "remote/z-first" : null);
+        .toBe(primaryFirst ? "custom/voice" : enabled ? "remote/z-first" : null);
       const { result } = await prepareAttachmentFixture({
         params,
         session: { cfg, entry, resolvedSessionModel: readScope.turnModel },
@@ -929,8 +1001,8 @@ it.each([
         abortCleanup: () => {},
         context,
       });
-      expect(result.ok).toBe(enabled && audio);
-      expect(entry.modelOverride).toBe("blocked");
+      expect(result.ok).toBe(primaryFirst || (enabled && audio));
+      expect(entry.modelOverride).toBe(channel ? undefined : "blocked");
     });
   },
 );
@@ -955,14 +1027,7 @@ it.each([
       };
       cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": `fixture/${channel}` } } };
       const entry = makeEntry({
-        delivery: {
-          kind: "external",
-          route: { channel: "mattermost" },
-          context: { channel: "mattermost" },
-          origin: { provider: "mattermost" },
-        },
-        groupId: "chan-alpha",
-        chatType: "channel",
+        ...channelEntry,
         providerOverride: "fixture",
         modelOverride: "old",
         modelOverrideSource: "user",

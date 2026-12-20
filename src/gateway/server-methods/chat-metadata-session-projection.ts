@@ -8,10 +8,17 @@ import {
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import {
+  allowsStoredModelOverride,
+  createModelVisibilityPolicy,
+} from "../../agents/model-visibility-policy.js";
 import { createModelCatalogIdentityKeyResolver } from "../../agents/openai-model-routes.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
-import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionConfiguredDefault,
+} from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -112,6 +119,7 @@ export async function prepareSessionAcpMeta(
 export async function prepareChatMetadataModelProjection(params: {
   context: GatewayModelCatalogContext;
   facts: ChatMetadataProjectionFacts;
+  channelModel?: ChatMetadataReadParams["turnModel"];
   requesterProfileId?: string;
   preferredProfileId?: string;
   pinnedProfileId?: string;
@@ -158,6 +166,9 @@ export async function prepareChatMetadataModelProjection(params: {
       source: { kind: "gateway", context: params.context },
       agentId: params.facts.agentId,
       params: { view: "configured", includeDefaultModels: false },
+      ...(params.channelModel
+        ? { readScope: { agentId: params.facts.agentId, turnModel: params.channelModel } }
+        : {}),
       preloadedCatalog: {
         agentId: params.facts.agentId,
         config,
@@ -195,6 +206,46 @@ export function resolveSessionCatalogRuntime(
   return isDefaultAgentRuntimeId(pinned)
     ? normalizeOptionalAgentRuntimeId(entry?.agentRuntimeOverride)
     : pinned;
+}
+
+export function previewSessionCatalogEntry(
+  entry: ChatMetadataSessionEntry | undefined,
+  cfg: OpenClawConfig,
+  agentId: string,
+) {
+  if (
+    !entry?.authProfileOverride ||
+    !entry.modelOverride ||
+    entry.modelSelectionLocked ||
+    entry.modelOverrideSource === "auto" ||
+    entry.modelOverrideSource === "default"
+  ) {
+    return entry;
+  }
+  const stored = resolveSessionModelRef(cfg, entry, agentId, { allowPluginNormalization: false });
+  if (!stored) {
+    return entry;
+  }
+  const primary = resolveSessionConfiguredDefault(cfg, agentId, {
+    allowPluginNormalization: false,
+  });
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    catalog: [],
+    defaultProvider: primary?.provider ?? stored.provider,
+    defaultModel: primary,
+    allowManifestNormalization: true,
+    allowPluginNormalization: false,
+  });
+  if (allowsStoredModelOverride(visibility, stored, entry)) {
+    return entry;
+  }
+  const preview = { ...entry };
+  delete preview.authProfileOverride;
+  delete preview.authProfileOverrideSource;
+  delete preview.authProfileOverrideCompactionCount;
+  return preview;
 }
 
 export function resolveSessionCatalogProfiles(

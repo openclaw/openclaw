@@ -45,6 +45,7 @@ import {
 import {
   hasSessionCatalogContext,
   prepareChatMetadataModelProjection,
+  previewSessionCatalogEntry,
   prepareSessionAcpMeta,
   sessionProjectionKey,
   resolveSessionCatalogProfiles,
@@ -185,12 +186,14 @@ export function createGatewayChatMetadataRuntime(params: {
     requesterProfileId?: string,
     authority?: CurrentReadAuthority,
     useRequesterDefaults = false,
+    turnModel?: ChatMetadataReadParams["turnModel"],
   ): Promise<PreparedChatMetadataProjection> => {
     assertOpen();
     authority?.assertCurrent?.();
     assertPreparedAgentCurrent(agent);
     const profiles = resolveSessionCatalogProfiles(sessionEntry, agent.owner.config, agent.agentId);
-    const neutral = !hasSessionCatalogContext(profiles);
+    const channelModel = turnModel?.channelSelection ? turnModel : undefined;
+    const neutral = !channelModel && !hasSessionCatalogContext(profiles);
     const defaultProfileId =
       useRequesterDefaults &&
       !profiles.preferredProfileId &&
@@ -206,7 +209,10 @@ export function createGatewayChatMetadataRuntime(params: {
       : neutral
         ? generation.neutralProjectionByAgentId
         : generation.sessionProjectionByKey;
-    const key = neutral ? agent.agentId : sessionProjectionKey(agent.agentId, profiles);
+    const profileKey = neutral ? agent.agentId : sessionProjectionKey(agent.agentId, profiles);
+    const key = channelModel
+      ? JSON.stringify([profileKey, channelModel.provider, channelModel.model])
+      : profileKey;
     const existing = projections.get(key);
     if (existing) {
       const prepared = existing.state === "ready" ? existing.projection : await existing.promise;
@@ -218,6 +224,7 @@ export function createGatewayChatMetadataRuntime(params: {
     const projection = prepareChatMetadataModelProjection({
       context: params.getContext(),
       facts: agent,
+      channelModel,
       requesterProfileId: defaultProfileId,
       ...authority,
       ...profiles,
@@ -529,7 +536,7 @@ export function createGatewayChatMetadataRuntime(params: {
     };
     const sessionEntry: ChatMetadataSessionEntry | undefined = draft
       ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
-      : readParams.sessionEntry;
+      : previewSessionCatalogEntry(readParams.sessionEntry, params.getConfig(), readParams.agentId);
     return await readCurrent<ChatMetadataResult>(readParams.agentId, async (generation) => {
       const agentId = normalizeAgentId(readParams.agentId);
       const agent = await prepareAgent(generation, agentId);
@@ -563,6 +570,7 @@ export function createGatewayChatMetadataRuntime(params: {
           draft?.owner ?? readParams.requesterProfileId,
           authority,
           !readParams.sessionKey && !readParams.sessionEntry,
+          readParams.turnModel,
         ),
       );
       const readAccountSelection = await withCurrentReadAuthority(authority, () =>
@@ -606,9 +614,10 @@ export function createGatewayChatMetadataRuntime(params: {
     readParams: ChatStartupProjectionReadParams,
   ): Promise<ChatStartupProjectionResult | undefined> => {
     assertAgentDatabaseReadAdmitted(readParams.agentId);
+    const config = params.getConfig();
     const profiles = resolveSessionCatalogProfiles(
-      readParams.sessionEntry,
-      params.getConfig(),
+      previewSessionCatalogEntry(readParams.sessionEntry, config, readParams.agentId),
+      config,
       readParams.agentId,
     );
     const hasSessionContext = hasSessionCatalogContext(profiles);
