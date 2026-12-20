@@ -290,6 +290,7 @@ async function readWindowsTaskCommand(
 ): Promise<GatewayServiceCommandConfig | null> {
   const env = target.kind === "scheduled-task" ? target.env : {};
   const startupEntryPath = target.kind === "startup-entry" ? target.path : undefined;
+  let startupEntry = startupEntryPath !== undefined;
   const requireEffective = options?.requireEffective || options?.requireLoaded;
   const inspectionFailureMessage =
     startupEntryPath !== undefined
@@ -407,6 +408,7 @@ async function readWindowsTaskCommand(
     if (action && !directExecutable && !registeredLauncher && action.arguments.trim()) {
       throw new Error("Scheduled Task launcher arguments cannot be inspected");
     }
+    startupEntry ||= registered?.status === "missing";
     const captureLaunchers = async (onContent?: LauncherContentObserver) =>
       startupEntryPath !== undefined
         ? [
@@ -597,7 +599,6 @@ async function readWindowsTaskCommand(
   // Native failures can contain raw service credentials; expose only the closed diagnostic.
   // Startup entries and Task actions are read by different shapes, so name the shapes of the
   // entry that was actually refused; Task action examples would describe a Startup repair wrong.
-  const startupEntry = startupEntryPath !== undefined;
   const guidance = startupEntry
     ? `The startup entry was refused: ${refusedActionShape}. Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`
     : `The task action was refused: ${refusedActionShape}. Accepted Scheduled Task action shapes: ${ACCEPTED_TASK_ACTION_SHAPES}.`;
