@@ -176,7 +176,7 @@ export async function createSessionGoal(options: CreateSessionGoalOptions): Prom
     throw new Error("objective required");
   }
   const initialRefusal = resolveGoalRuntimeRefusal({
-    agentHarnessId: options.agentHarnessId,
+    executingAgentHarnessId: options.agentHarnessId,
     sessionKey: options.sessionKey,
   });
   if (initialRefusal) {
@@ -188,7 +188,8 @@ export async function createSessionGoal(options: CreateSessionGoalOptions): Prom
     { sessionKey: options.sessionKey, storePath: options.storePath },
     (entry) => {
       const refusal = resolveGoalRuntimeRefusal({
-        agentHarnessId: options.agentHarnessId ?? entry.agentHarnessId,
+        executingAgentHarnessId: options.agentHarnessId,
+        agentHarnessId: entry.agentHarnessId,
         agentRuntimeOverride: entry.agentRuntimeOverride,
         sessionKey: options.sessionKey,
         acpMeta: entry.acp,
