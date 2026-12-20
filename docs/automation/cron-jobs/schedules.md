@@ -277,7 +277,7 @@ Other rules:
 - `once: true` disables the watcher after its first successful fired run.
 - Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once.
 - `fire: false` adds no run history for scheduled checks. Manual runs (`openclaw automations run <job-id>` or `action: "run"`) evaluate the gate first and record a quiet result as skipped (`trigger condition not met`). The tool defaults to `runMode: "due"`; pass `runMode: "force"` to check now.
-- Saving a condition or script payload rejects code that would fail every run: a call to a tool that is neither built in nor matched by `toolsAllow`, a `fire` value that is not `true` or `false`, or reading `.stdout`, `.stderr`, `.output`, or `.text` from an `exec()` result. Code inside branches, loops, or `try`/`catch` is not checked.
+- Saving a condition or script payload rejects code that would fail every run: a call to a tool, including a built-in one, that a finite `toolsAllow` does not match, a `fire` value that is not `true` or `false`, or reading `.stdout`, `.stderr`, `.output`, or `.text` from an `exec()` result. Code inside branches, loops, or `try`/`catch` is not checked.
 - A new or changed enabled `every` watcher inside its active hours runs its first check right after save. `cron` schedules wait for their first time.
 - `openclaw doctor --fix` converts trigger scripts that call `tools.call('exec', args)` and read `.result.details`. It reports those it cannot convert and does not convert script payloads.
 - Changing the condition script or script payload resets saved state. Changing only timing, name, or execution settings does not rearm a run-once watcher whose run is in progress.
