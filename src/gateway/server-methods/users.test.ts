@@ -9,6 +9,7 @@ import {
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { UserProfileOwnerError } from "../../state/user-profiles-schema.js";
 import type { ProfileDisplayRow } from "../../state/user-profiles.types.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { usersHandlers } from "./users.js";
 
 const linkEmail = vi.hoisted(() => vi.fn());
@@ -89,7 +90,7 @@ async function runUsersHandler(
   )({
     client,
     context: { getRuntimeConfig: () => ({}), ...context },
-    params,
+    ...gatewayHandlerRequest(method, params),
     respond,
     ...options,
   } as never);
@@ -497,7 +498,6 @@ it.each(["guest", null])("sets role %s and invalidates policy before responding"
     }),
   );
   for (const publish of [invalidateOperatorRolePolicy, ...(role ? [disconnect] : [])]) {
-    // A role assignment is role-only: linked owner devices keep their certificate authority.
     expect(publish).toHaveBeenCalledWith(profile.id, { roleOnly: true });
     expect(publish.mock.invocationCallOrder[0]).toBeLessThan(
       respond.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
@@ -702,7 +702,6 @@ it("rejects an unknown role after target preparation without changing state", as
 });
 
 it("saves a profile role assignment before a default turns roles on", async () => {
-  // Inert until gateway.roles.default exists, so administrators can be chosen first.
   prepareUserProfileRoleAuthority.mockResolvedValue({
     profileId: profile.id,
     isCurrent: () => true,

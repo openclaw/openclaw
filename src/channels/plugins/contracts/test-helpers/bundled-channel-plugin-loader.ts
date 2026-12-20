@@ -3,7 +3,6 @@ import { loadBundledPluginFacade } from "../../../../test-utils/bundled-plugin-p
 import type { ChannelId } from "../../channel-id.types.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../types.plugin.js";
 
-// Share in-flight and completed imports, including missing plugins; retry failed loads.
 function cachePluginLoader<T>(load: (id: ChannelId) => Promise<T | null>) {
   const cache = new Map<ChannelId, Promise<T | null>>();
   return async (id: ChannelId): Promise<T | undefined> => {
@@ -45,7 +44,6 @@ export function listBundledChannelPluginIds(): readonly ChannelId[] {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-// The canonical test facade resolves source surfaces, never external dist artifacts.
 export const getBundledChannelPluginAsync = cachePluginLoader(async (id) => {
   const artifact = await loadBundledPluginFacade<Record<string, unknown>>({
     pluginId: id,
@@ -63,7 +61,6 @@ export const getBundledChannelDirectoryPluginAsync = cachePluginLoader(async (id
   );
 });
 
-// Only absent optional surfaces are ignored; broken present surfaces must fail.
 async function optionalArtifact<T extends object>(
   id: ChannelId,
   artifactBasename: string,

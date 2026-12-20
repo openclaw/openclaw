@@ -53,7 +53,6 @@ export function assertAssistantMediaPolicyCurrent(
   hasAllowance: boolean,
 ) {
   policy.assertCurrent?.();
-  // Ordinary session activity changes the global access epoch without revoking media tickets.
   const current = resolvePreparedAssistantMediaPolicy(
     { ...selection, reader: policy.reader },
     policy.readSession(),
@@ -75,6 +74,8 @@ export function assertAssistantMediaPolicyCurrent(
     current.session?.sessionId !== policy.session?.sessionId ||
     current.messageId !== policy.messageId ||
     current.remote !== policy.remote ||
+    current.deviceFolder?.deviceId !== policy.deviceFolder?.deviceId ||
+    current.deviceFolder?.path !== policy.deviceFolder?.path ||
     current.executionCwd !== policy.executionCwd ||
     current.sandboxWorkspace?.hostRoot !== policy.sandboxWorkspace?.hostRoot ||
     current.sandboxWorkspace?.containerRoot !== policy.sandboxWorkspace?.containerRoot ||
@@ -107,7 +108,6 @@ function resolveAssistantMediaReaderAuth(
     if (
       (reader.openclawIdPrincipal &&
         !isOpenClawIdTunnelPrincipalCurrent(reader.openclawIdPrincipal)) ||
-      // Member session visibility and access policies require a durable person.
       (reader.openclawIdPrincipal?.kind === "member" && !reader.profileId)
     ) {
       return undefined;
@@ -187,8 +187,6 @@ async function resolveAssistantMediaSessionPolicy(params: AssistantMediaPolicyPa
         const durable = await retainGatewaySessionEntryReadOnly(
           params.sessionKey,
           owner.agentId,
-          // The media policy below checks current permissions and roots; unrelated
-          // transcript activity must not turn an evicted row cache into revocation.
           () => true,
           getRuntimeConfig(),
           { exactRead: true },
@@ -261,7 +259,6 @@ function resolvePreparedAssistantMediaPolicy(
   if (params.sessionKey && !loaded?.entry?.sessionId) {
     return undefined;
   }
-  // Session storage reads the committed runtime config, including a reload during file preparation.
   const config = loaded?.cfg ?? params.config;
   const reader =
     params.reader ??
@@ -270,7 +267,6 @@ function resolvePreparedAssistantMediaPolicy(
           authMethod: params.requestAuth.authMethod,
           operatorScopes: params.requestAuth.operatorScopes,
           pairedDeviceAccess: params.requestAuth.pairedDeviceAccess,
-          // Tickets retain the device's membership ceiling independently of its linked profile.
           openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
           ...(params.requestAuth.authenticatedUserProfile
             ? { profileId: params.requestAuth.authenticatedUserProfile.profileId }
@@ -322,8 +318,6 @@ function resolvePreparedAssistantMediaPolicy(
     if (!auth.operatorScopes.includes("operator.admin")) {
       const profileId = auth.authenticatedUserProfile?.profileId;
       if (profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
-        // Match artifact reads: named people cannot read incognito; named roles
-        // additionally apply the session catalog's creator/visibility ceiling.
         if (entry.incognito || isIncognitoSessionKey(loaded.canonicalKey)) {
           return undefined;
         }
@@ -355,7 +349,6 @@ function resolvePreparedAssistantMediaPolicy(
         });
         const sandbox = resolveSandboxConfigForAgent(config, agentId);
         if (runtime.sandboxed && (sandbox.backend === "docker" || sandbox.backend === "podman")) {
-          // Managed local sandboxes checkpoint into this session's canonical worktree.
           sandboxWorkspace = {
             hostRoot: sessionRoot,
             containerRoot: sandbox.docker.workdir,
@@ -377,7 +370,6 @@ function resolvePreparedAssistantMediaPolicy(
       ? getDefaultMediaLocalRoots()
       : getAgentScopedMediaLocalRoots(config, agentId, workspaceOnly ? sessionRoot : undefined)),
   ];
-  // Full Access retains established agent-workspace downloads alongside the selected project.
   if (sessionRoot && !localRoots.includes(sessionRoot)) {
     localRoots.push(sessionRoot);
   }
@@ -389,6 +381,7 @@ function resolvePreparedAssistantMediaPolicy(
     executionCwd,
     sandboxWorkspace,
     remote,
+    deviceFolder: session ? entry?.deviceFolder : undefined,
     localRoots,
     workspaceOnly,
     reader,
@@ -453,7 +446,6 @@ export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyPa
       const placement = placementRead
         ? placementRead.current()
         : await readSessionWorkerPlacementAsync({ context, sessionId: policy.session.sessionId });
-      // Cloud placement owns its filesystem independently of the session exec-node setting.
       policy.remote ||= isCloudWorkerPlacementState(placement?.state);
     }
     return {
@@ -493,7 +485,6 @@ function signAssistantMediaTicketPayload(encodedPayload: string): string {
     .digest("base64url");
 }
 
-/** Bind virtual paths to their current workspace without exposing its host path. */
 export function resolveAssistantMediaWorkspaceTicketKey(
   source: string,
   policy: NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>,

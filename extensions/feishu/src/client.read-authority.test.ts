@@ -99,8 +99,6 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
   }
 
   beforeEach(async () => {
-    // The scope fixture supplies request lifetime; host admission and result
-    // settlement remain separate integration proof.
     vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "0");
     captureReadAuthority.mockImplementation(() => authority.getStore());
     resolveProxy.mockResolvedValue(undefined);
@@ -211,7 +209,6 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
     await proxyStarted.promise;
     const currentRead = current.run(() => read("om_current"));
     const outcomes = Promise.allSettled([expiredRead, currentRead]);
-    // Drain the SDK's fulfilled cache promises so both reads reach the held proxy promise.
     await setImmediate();
     expect(requests).toEqual([]);
     expired.close();
@@ -326,7 +323,6 @@ describe("Feishu read authority over the real Lark SDK transport", () => {
         callback();
       },
     });
-    // Keep Node's default console formatting, including its normal inspection depth.
     const capturedConsole = new Console({ stdout: output, stderr: output });
     const log = vi
       .spyOn(console, "log")

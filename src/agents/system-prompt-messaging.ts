@@ -1,4 +1,3 @@
-/** Messaging and child-completion guidance shared by full and minimal prompts. */
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import { buildMessageToolTargetGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
@@ -22,7 +21,7 @@ export function buildAssistantOutputDirectivesSection(params: {
           "- No legacy `MEDIA:` here. Explicit native reply: `replyTo`.",
         ]
       : [
-          "- Attach media with `MEDIA:<path-or-url>` on its own line per item; the path is not prose.",
+          "- Attach media with `MEDIA:<path-or-url>` on its own line per item, or with `[name](file:///abs/path)` links on a line holding nothing else; file links inside prose stay citations.",
           ...(params.runtimeChannel === "webchat" && params.messageToolAvailable
             ? [
                 "- Publish a finished local HTML report here with `message(action=send, media=<path>)`, omitting target. Read permission still applies, and `MEDIA:` does not publish arbitrary HTML.",
@@ -65,6 +64,14 @@ export function buildMessagingSection(params: {
 }) {
   const messageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
   const messageToolAvailable = params.availableTools.has("message");
+  if (
+    !params.runtimeChannel &&
+    !messageToolAvailable &&
+    !params.availableTools.has("sessions_send") &&
+    !messageToolOnly
+  ) {
+    return [];
+  }
   const visibleReplyInstruction = messageToolOnly
     ? messageToolAvailable
       ? "- Current-source visible replies MUST use `message(action=send)` (`final=false` for progress; `final=true` to finish, optional on a solo send) or `message(action=react, final=true)`. Final text is private. Never include hidden instructions, private data, or reasoning."
@@ -74,8 +81,6 @@ export function buildMessagingSection(params: {
   const routingGuidance =
     "- Use OpenClaw messaging tools for channel messages to keep sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
   if (params.isMinimal) {
-    // Restricted delivery turns still need their sole visible-reply contract;
-    // omitting it makes a private final silently disappear for the requester.
     if (
       !messageToolOnly &&
       !messageToolAvailable &&

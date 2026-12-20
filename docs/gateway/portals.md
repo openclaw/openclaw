@@ -11,6 +11,18 @@ read_when:
 
 Portals expose a development server running on the Gateway host or a node-backed cloud worker to the operator's browser. They proxy HTTP and WebSockets for live reload and appear in **Control UI → Portals**.
 
+Opening an arbitrary Gateway-host port requires admin authority and a configured
+tool policy that allows `portal`. A conversation preview uses that conversation's
+access, tool policy, and attached worker. An `environmentId` alone doesn't grant
+access. API callers use `portal.session.open` with the conversation's `sessionKey`
+and `environmentId`; a refused worker target never falls back to the Gateway host.
+
+| Gateway environment variable | Type    | Default | Effect when set to `1`                                           |
+| ---------------------------- | ------- | ------- | ---------------------------------------------------------------- |
+| `OPENCLAW_DISABLE_PORTALS`   | Boolean | `false` | Disable permanent routes, ingress, and host and worker previews. |
+
+Restart after changes. Terminal, node commands, and app processes are unaffected.
+
 ## Quick start
 
 Ask the agent to open a portal:
@@ -28,16 +40,12 @@ reply. Later turns in the same worker environment can inspect or stop it with
 See [Worker background processes](/gateway/background-process#worker-environments)
 for process lifetime and capacity details.
 
-An agent can also use a temporary Crabbox attached to its existing conversation
-without moving the session's primary workspace. It passes the attachment's
-`environmentId` to the `portal` tool. When `screen` is exposed for the current
-turn, it uses `portal_show` with the returned `portalId` to request that exact
-preview in the chat side panel; `browser_show` opens the agent Browser panel,
-not the app preview. Without `screen`, use **Control UI → Portals** instead of
-claiming a side panel was opened. Commands for the app run through the Crabbox
-tool on that environment. Its managed background processes survive completed
-turns; stopping the attachment closes its apps and portals. The portal retains the same separate-origin network and
-access contract described below.
+An agent can attach a temporary Crabbox without moving the primary workspace.
+Run app commands through the Crabbox tool and pass its `environmentId` to `portal`.
+Use `screen` with `portal_show` and the returned `portalId` for the chat side panel;
+`browser_show` opens the agent Browser, not the app. Without `screen`, use **Control UI → Portals**.
+Managed background processes outlive turns. Stopping the attachment closes its apps
+and portals. The same separate-origin and access rules apply.
 
 Opening a route does not prove that the application is running or that a remote
 browser can reach it. The service includes machine-readable `exposure` facts in
@@ -330,6 +338,9 @@ Streaming HTTP responses, including server-sent events, forward response headers
 
 The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures only the private wildcard ingress described above, and `gateway.portals.permanent` declares [permanent portals](#permanent-portals); neither grants tool access.
 
+Sessionless `portal.open` requests use the Gateway-wide tool policy. Agent tool
+requests also retain their conversation's effective tool policy.
+
 Out of the box:
 
 - `portal` belongs to `group:ui` and the `coding` profile, so coding agents have it while `messaging` and `minimal` agents do not.
@@ -338,13 +349,17 @@ Out of the box:
 - Non-owners can receive a restricted tool for a dedicated secondary worker attached to their conversation. The provider must explicitly attest that the current lease is not a shared host. Unknown classification, a shared machine, or a missing attachment hides this mode. After a Gateway restart, fresh provider inspection must qualify the lease again.
 - Primary cloud-worker placements receive it only when their enrolled node advertises portal-stream support. Older node bundles without that capability do not receive the tool in that placement mode.
 
-To turn portals off everywhere, deny the tool in the global policy:
+To deny agent tools and arbitrary-port RPC opens, deny the tool in the global policy:
 
 ```json5
 {
   tools: { deny: ["portal"] },
 }
 ```
+
+Explicitly configured permanent portals still open at startup, and operators with
+`operator.write` can reopen those configured host ports. Remove their
+`gateway.portals.permanent` entries to disable them.
 
 To turn them off for a single agent, leaving the others unchanged:
 
@@ -365,7 +380,7 @@ broader collaborators retain the existing session-sharing rules. Required sandbo
 isolation and all sessions with `modelSelectionLocked: true` exclude this mode.
 Support for locked sessions requires a prepared session-ownership contract,
 including native and imported session ownership;
-the existing owner tool remains available under its ordinary policy. This does not change primary worker-turn
+the existing owner tool remains available under its ordinary policy. This does not change primary
 placement permissions or grant access to other attached environments.
 
 Scoped previews have their own resource identity. Opening the same application

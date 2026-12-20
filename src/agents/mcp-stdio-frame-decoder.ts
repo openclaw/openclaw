@@ -22,7 +22,6 @@ export class McpStdioFrameDecoder {
     }
     let pendingBytes = this.pendingBytes;
     let offset = 0;
-    // Reject a bad wire frame before retaining any of this chunk, including valid predecessors.
     while (pendingBytes + chunk.length - offset > this.maxFrameBytes) {
       const newline = chunk.indexOf(0x0a, offset);
       if (newline < 0 || pendingBytes + newline + 1 - offset > this.maxFrameBytes) {

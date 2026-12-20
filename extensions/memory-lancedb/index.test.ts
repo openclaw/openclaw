@@ -81,11 +81,7 @@ vi.mock("./lancedb-runtime.js", async (importOriginal) => {
   };
 });
 
-// Provenance marker OpenClaw appends to every injected inbound-context header.
-// Detectors key on this marker, not label text. Keep byte-identical with
-// src/auto-reply/reply/inbound-context-marker.ts (extensions cannot import core).
 const CTX = "⟦openclaw:ctx⟧";
-// Marks a context header line the way buildInboundUserContext does.
 const ctxHeader = (label: string): string => `${label} ${CTX}`;
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? "test-key";
@@ -477,8 +473,6 @@ describe("memory plugin e2e", () => {
     );
   });
 
-  // Sidecar merging is host-owned and needs registrar-declared slot ownership, which a direct
-  // SDK registration cannot express; src/plugins/memory-state.test.ts covers that merge.
   test("keeps public artifacts available beside the provider runtime", async () => {
     const workspaceDir = path.join(getTmpDir(), "workspace-sidecar-public-artifacts");
     await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
@@ -494,7 +488,6 @@ describe("memory plugin e2e", () => {
     expect(registerMemoryCapabilityForPlugin).toHaveBeenCalledOnce();
     const capability = getMemoryCapabilityRegistration()?.capability;
     expect(capability?.providerRuntime).toMatchObject({ open: expect.any(Function) });
-    // No file-shaped runtime, and Active Memory keeps its existing recall-tool defaults.
     expect(capability?.runtime).toBeUndefined();
     expect(capability?.recallToolNames).toBeUndefined();
     await expect(
@@ -901,7 +894,6 @@ describe("memory plugin e2e", () => {
     });
     expect(expectedRecallQuery).toHaveLength(120);
     expect(vectorSearch).toHaveBeenCalledWith([0.1, 0.2, 0.3]);
-    // Overfetch 10 to compensate for sludge filtering
     expect(limit).toHaveBeenCalledWith(10);
     const queryOptions = firstObjectArg(toArray as unknown as MockCallSource, "query options");
     expect(queryOptions).toEqual({ timeoutMs: expect.any(Number) });
@@ -2027,7 +2019,6 @@ describe("memory plugin e2e", () => {
         status: "error",
       });
       expect(absent.content?.[0]?.text).toBe(notDeletedError);
-      expect(absent.content?.[0]?.text).not.toContain("Forgotten");
     }
 
     const queryDeleted = await forgetTool.execute("forget-query-deleted", {

@@ -1,4 +1,3 @@
-// Real classic wizard prompts and config IO across agent preparation; host effects are synthetic.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";

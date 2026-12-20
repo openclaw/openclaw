@@ -1,50 +1,3 @@
-/**
- * Measure real prepare_pr Git acquisition and reconciliation with synthetic GitHub I/O.
- *
- * node scripts/perf/github-publication-pause-measure.ts --seed <new-directory>
- * node scripts/perf/github-publication-pause-measure.ts --freeze-source <new-directory> --revision <base>
- * node scripts/perf/github-publication-pause-measure.ts --freeze-source <new-directory>
- * node scripts/perf/github-publication-pause-measure.ts --source-root <frozen-directory>
- *   --fixture <seed-directory> --output <new-result-directory>
- * Add --native-image <installed-image-id> for a real Docker guest and heartbeat;
- * use --temporary-root <short-existing-directory> to place fixtures off the OS disk.
- *
- * --retry-entries 4000 measures recovery after review-base preparation fails,
- * with that many imported files partially staged at their pre-refresh entries.
- * --snapshot measures canonical publication capture instead of prepare_pr. It edits
- * 1,000 tracked and adds 1,000 untracked files, then verifies the captured tree and
- * byte-identical source index. The guest resumes during canonical staging only on
- * the candidate. Acceptance: zero snapshot-stage paused time, lower median pause
- * beyond A/A spread, identical contents, no >=20% median/p95 time or CPU regression.
- * Reports native Git counts, lease-current read cost and longest async callback.
- * Run two baseline controls, then five interleaved A/B pairs. Allocation profiling
- * is a separate pass (--allocation), never mixed with unprofiled timing samples.
- * Reports existing worker-message counters before/after the action, including
- * unmeasured messages; known payload bytes are not complete wire-byte totals.
- * --traffic separately measures V8-serializable main-boundary envelopes (shared
- * memory and message ports counted as handles); exclude it from timing/allocation.
- * cgroupCpuMs includes subprocesses; use an isolated cgroup v2 mount rooted at the
- * benchmark's cgroup. Other cgroup layouts report null.
- * The unchanged tree has 62k files/1.1 GB. Its upstream adds 512 MiB of unique
- * historical objects then replaces them with small current files. This local Git
- * server declines filtering, so the real fetch downloads history while the final
- * working-tree delta remains below existing reconciliation limits. Empty 62k-file
- * imports exceed the 50k changed-path limit; 512 MiB incompressible current deltas
- * exceed the 256 MiB result-pack limit. Neither limit is changed by this fixture.
- *
- * Without --native-image container I/O is the simulated engine boundary: frozen
- * intervals are owner pause requests. Native Docker mounts the same projection,
- * executes guest shell calls, and measures heartbeat gaps. For native Linux/btrfs,
- * place source, fixture and temporary roots there and select --native-engine podman.
- * Nested Podman uses no guest resource limits; guest cgroup CPU is reported unavailable.
- * Git, agent action, authority, workspace storage, and reconciliation are real.
- * Uses synthetic state with no model or external GitHub calls.
- * An optional fixture/state/agents tree from team-shape-fixture is cloned before
- * fixture admission, outside timing. Reports exclusive owner phases by paused state.
- * Seed it with scripts/perf/team-shape-fixture.ts --state-dir <fixture>/state
- * --sessions 10000 --runs 0 --approvals 0 --cron 0 --projects 0 --transcript-mib 12288
- * using node --import ./scripts/tsx.mjs; wait for completion before any arm.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomFillSync } from "node:crypto";
@@ -107,7 +60,6 @@ if (values.seed) {
     fs.writeFileSync(path.join(directory, String(index).padStart(6, "0") + ".txt"), bytes);
   }
   const hashes: Record<string, string> = {};
-  // Preserve identical random bytes across every arm; only this seed is random.
   for (let index = 0, remaining = historyMiB; remaining > 0; index++) {
     const bytes = randomFillSync(Buffer.alloc(Math.min(32, remaining) * 1024 ** 2));
     const name = "history-" + index + ".bin";
@@ -539,7 +491,6 @@ if (values["freeze-source"] || values["refresh-harness"]) {
       ].join("\n"),
     ),
   );
-  // Measurement only: large local fetches can exceed the small fixture transport deadline.
   fs.writeFileSync(
     support,
     fs.readFileSync(support, "utf8").replaceAll("timeoutMs: 10_000,", "timeoutMs: 180_000,"),

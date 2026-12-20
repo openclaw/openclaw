@@ -33,8 +33,6 @@ suite.define(() => {
           ],
         });
         await page.goto(`${suite.server.baseUrl}chat`);
-        // A command row names the command it ran, without its shell preamble; the full
-        // command and its recorded purpose stay in the expanded details.
         const historyRow = page.locator(".chat-tool-row", { hasText: /^Ran\s*pnpm test$/ });
         await historyRow.waitFor();
         await historyRow.click();
@@ -71,14 +69,11 @@ suite.define(() => {
         } as const;
         await emit("item", projectAgentToolActivity(parent));
         await emit("tool", parent);
-        // Live work leads with its purpose in the activity headline.
         await page
           .locator(".chat-activity-group__summary", { hasText: "Inspect the workspace guide" })
           .waitFor();
         await emit("item", projectAgentToolActivity(child));
         await emit("tool", { ...child, parentToolCallId: "live-check" });
-        // Once the script records a child command, the command is the operation and
-        // the script stays inspector evidence.
         const summary = page.locator(".chat-activity-group__summary", {
           hasText: "Running printf",
         });

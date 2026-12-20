@@ -6,6 +6,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -183,24 +184,18 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     import("../plugins/worker-provider-maintenance.js"),
     import("./worker-environments/worker-bootstrap-artifact-transfer-service.js"),
   ]);
-  // The Gateway state-directory lock proves that executors from the previous
-  // process are gone. Resolve their ambiguous effects before placement
-  // reconciliation attempts to release the owning worker claims.
   const workerEnvironmentLog = params.log.child("worker-environments");
   await retryGatewayWorkerStartupRecovery({
     operation: "placementTools.recover",
     run: () => params.startup.placementStore.recoverWorkerSessionToolOperationsAfterRestart(),
     warn: (message) => workerEnvironmentLog.warn(message),
   });
-  // A crashed gateway can leak local turn claims; drop them before workers re-admit turns.
   await retryGatewayWorkerStartupRecovery({
     operation: "workerPlacements.clearLocalTurnClaims",
     run: () => params.startup.placementStore.clearLocalTurnClaimsAfterRestartAsync(),
     warn: (message) => workerEnvironmentLog.warn(message),
   });
   const placementGate = createWorkerSessionPlacementGate(params.startup.placementStore, {
-    // Claims loaded before this Gateway acquired the state lock remain usable only by
-    // workspace recovery. Worker authority is minted from claims created in this lifecycle.
     recoveryPlacements: await params.startup.placementStore.listAsync(),
   });
   const listRetainedBundleHashes = async () =>
@@ -255,7 +250,9 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     );
   };
   const workerNodeDesktopStreamBroker = params.nodeDesktopStreamBroker;
-  const workerNodePortalCarrier = createWorkerNodePortalCarrier({ store: params.startup.store });
+  const workerNodePortalCarrier = gatewaySubsystems.portals
+    ? createWorkerNodePortalCarrier({ store: params.startup.store })
+    : undefined;
   const workerNodeDesktopCarrier = workerNodeDesktopStreamBroker
     ? createWorkerNodeDesktopCarrier({
         store: params.startup.store,
@@ -289,9 +286,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     getOwner: (environmentId) => params.startup.store.getTransferOwner(environmentId),
   });
   await nodeWorkspaceTransfer.initialize();
-  // Permanent credential revocation fences every in-flight workspace transfer for the
-  // owner immediately. Rotation-style revocations (device reconcile re-mints) do not
-  // notify, so routine reconcile never tears down healthy transfer contexts.
   params.startup.store.onCredentialRevoked((environmentId) => {
     nodeWorkspaceTransfer.fenceEnvironment(environmentId);
   });
@@ -302,8 +296,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     getEnvironment: (environmentId) => params.startup.store.get(environmentId),
     listEnvironments: () => params.startup.store.list(),
     getTransport: () => deviceRuntime.getNodeTransport(),
-    launchNodeWorker: async (request) => await deviceRuntime.launchNodeWorker(request),
-    validateWorkerTurn: (binding) => placementGate.validateWorkerTurn(binding),
     workspaceTransfer: nodeWorkspaceTransfer,
   });
   const isEnvironmentOwnedNode = (nodeId: string) =>
@@ -375,8 +367,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     let registry = params.getPluginRegistry();
     let metadata = getGatewayPluginMetadataSnapshot();
     let generation = bootstrapProducers.get(artifactKey);
-    // Only remote-exec node runtimes contain plugins. Core worker-turn bytes
-    // belong to this running build, independent of plugin registry refreshes.
     if (
       !generation ||
       (mode === "remote-exec" &&
@@ -417,7 +407,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
             executionMode: mode,
           }),
         });
-        // Plugin-bearing runtimes refresh on reload; overlapping enrollment may retry after retirement.
         if (generation) {
           retireBootstrapProducer(generation.producer);
         }
@@ -539,7 +528,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         },
         warn: (message) => workerEnvironmentLog.warn(message),
       }),
-    // Plugin reload replaces the registry object; resolve against the live binding.
     resolveProvider: (providerId) =>
       providerId === DEVICE_WORKER_PROVIDER_ID
         ? deviceRuntime.provider
@@ -559,7 +547,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     prepareNodeBootstrap: nodeEnrollment.prepare,
     prepareNodeArtifacts: async (profileSnapshot, signal, target) => {
       await checkNodeArtifactTarget(profileSnapshot, signal, target);
-      // Cancellation releases the caller; the producers retain their shared work.
       const [bootstrapResult, bundleResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
           prepareNodeArtifact(profileSnapshot, signal),
@@ -696,7 +683,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     Object.values(getRuntimeConfig().cloudWorkers?.profiles ?? {}).flatMap((profile) => {
       const provider = resolveWorkerProvider(params.getPluginRegistry(), profile.provider);
       return provider?.requiresNodeEnrollment &&
-        provider.supportedExecutionModes?.includes("worker-turn")
+        provider.supportedExecutionModes?.includes("remote-exec")
         ? [profile.install ?? "bundle"]
         : [];
     }),
@@ -711,11 +698,10 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       isBusy: () =>
         isMemoryPressureHigh() || getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
       run: async (signal) => {
-        // Reuse the dispatch producers and their mode/install keys; never allocate a machine.
         const results = await Promise.allSettled([
           prepareInstallation("bundle", signal),
           ...[...nodeInstalls].map((install) =>
-            prepareNodeArtifact({ executionMode: "worker-turn", install }, signal),
+            prepareNodeArtifact({ executionMode: "remote-exec", install }, signal),
           ),
         ]);
         for (const result of results) {
@@ -796,7 +782,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     bindDeviceNodeControl: (transport) => {
       deviceRuntime.bindNodeTransport(transport);
       if (workerNodeDesktopStreamBroker) {
-        workerNodePortalCarrier.bindRuntime({
+        workerNodePortalCarrier?.bindRuntime({
           transport,
           streamBroker: workerNodeDesktopStreamBroker,
         });

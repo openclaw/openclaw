@@ -20,7 +20,6 @@ export function hasExplicitFormDelivery(form: CronFormState): boolean {
   });
 }
 
-// Account filtering is local: only request-key changes rediscover the directory.
 export function requiresDirectoryReload(current: CronFormState, next: CronFormState): boolean {
   return (
     next.deliveryMode !== current.deliveryMode ||
@@ -30,7 +29,6 @@ export function requiresDirectoryReload(current: CronFormState, next: CronFormSt
   );
 }
 
-/** The `conversations.list` request key an editor's form implies. */
 type DirectoryRoute = { mode: string; target: string; channel: string; agentId: string };
 
 function readDirectoryRoute(cronState: CronState): DirectoryRoute {
@@ -55,23 +53,18 @@ function sameDirectoryRoute(read: DirectoryRoute | null, next: DirectoryRoute): 
 type DeliveryConversationsDependencies = {
   context: () => ApplicationContext;
   resolveAgentId: (form: CronFormState) => string | undefined;
-  /** The page state that currently owns the editor. */
   currentCronState: () => CronState;
-  /** Admin access is revalidated per request because it can drop mid-flight. */
   canManage: () => boolean;
   captureConnection: () => GatewayConnectionScope | null;
   isCurrentConnection: (scope: GatewayConnectionScope) => boolean;
 };
 
-// The editor owns this bounded target directory; account and topic routing stay
-// operator-authored. Deferred completions must prove the editor still owns it.
 export function createDeliveryConversations(deps: DeliveryConversationsDependencies) {
   const [state, setState] = createStore<{
     conversations: ConversationListItem[];
     error: string | null;
   }>({ conversations: [], error: null });
   let requestId = 0;
-  // Page, connection, and admin scope can survive an editor swap.
   let editorGeneration = 0;
   let readRoute: DirectoryRoute | null = null;
 
@@ -89,14 +82,14 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
   }
 
   function resolveEditorForm(current: CronFormState, patch: Partial<CronFormState>) {
-    const resolved = invalidateStaleDeliveryRoute(current, patch);
+    const editing = deps.currentCronState().cronEditingJob;
+    const resolved = invalidateStaleDeliveryRoute(current, patch, editing);
     const next = normalizeCronFormState({ ...current, ...resolved }, resolved);
     const leavingRecentChat =
       current.sessionTarget === "current" && next.sessionTarget !== "current";
     const pickingAgent = patch.agentId !== undefined || patch.clearAgent !== undefined;
     if (deps.currentCronState().cronCreateOpen && (pickingAgent || leavingRecentChat)) {
       const oldAgent = deps.resolveAgentId(current);
-      // When Default has a configured owner, the previous chat must not override that choice.
       const requestedAgent = pickingAgent
         ? (deps.resolveAgentId({ ...next, sessionKey: patch.sessionKey ?? "" }) ??
           deps.resolveAgentId(next))
@@ -114,14 +107,12 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
           current.deliveryMode === "announce" &&
           !hasExplicitFormDelivery(current) &&
           canLinkReport(oldAgent);
-        // A source-only key would keep the independent job bound to the old chat.
         if (
           agentChanged ||
           (leavingRecentChat && (!linkedReport || next.sessionTarget === "main"))
         ) {
           next.sessionKey = "";
         }
-        // A previous chat selection must not become an announcement to the new agent's default.
         if (agentChanged && linkedReport && patch.deliveryMode === undefined) {
           next.deliveryMode = "none";
         }
@@ -159,7 +150,6 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
     }
   }
 
-  // Saving an edit reloads its directory; creating a job returns to overview.
   function afterSave(
     cronState: CronState,
     connectionScope: GatewayConnectionScope | null,
@@ -177,8 +167,6 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
     }
   }
 
-  // Revision-conflict recovery may replace the route despite `saved: false`.
-  // Retire its stale suggestions and pending read, but keep unchanged routes quiet.
   function reconcileRoute(
     cronState: CronState,
     connectionScope: GatewayConnectionScope | null,
@@ -211,8 +199,6 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
       draft.error = null;
     });
     const client = cronState.client;
-    // Recorded before the guards so a route that reads nothing is still the
-    // route the (empty) cache answers for, and retrying its save stays quiet.
     const route = readDirectoryRoute(cronState);
     readRoute = route;
     const { mode, channel, agentId } = route;
@@ -238,8 +224,6 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
         limit: 100,
       });
       if (isCurrent()) {
-        // The directory is bounded, so it is authoritative only as a source of
-        // target suggestions. Never infer hidden account or topic routing from it.
         setState((draft) => {
           draft.conversations = result.conversations;
           draft.error = null;

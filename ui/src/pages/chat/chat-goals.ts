@@ -60,7 +60,6 @@ class GoalOperationOwner {
   };
 
   recordStartedExecution(goalId: string, runId: string, isCurrent: () => boolean): void {
-    // Retain only the latest accepted run, not another run lifecycle or durable store.
     this.startedExecution = { goalId, runId, isCurrent };
     this.publish();
   }
@@ -109,7 +108,6 @@ type ChatGoalPresentation = {
   confirmedRunId?: string;
 };
 
-/** Receipt confirmation changes the label, never the presence of an existing Goal. */
 export function chatGoalPresentation(
   host: ChatHost,
   goal: SessionGoal | undefined,
@@ -160,7 +158,6 @@ const GOAL_MANAGEMENT_ACTIONS = [
   "clear",
 ];
 
-/** Keep command completion until the draft unambiguously names an objective. */
 export function isChatGoalCreationDraft(message: string): boolean {
   const match = /^\s*\/goal\s+(\S+)([\s\S]*)$/iu.exec(message);
   if (!match?.[1]) {
@@ -181,7 +178,6 @@ export function isChatGoalCreationDraft(message: string): boolean {
   );
 }
 
-/** Only creation syntax is intercepted; explicit management commands keep their normal path. */
 export function chatGoalCreationObjective(message: string): string | undefined {
   const args = matchSlashCommandToken(message, "/goal");
   if (!args) {
@@ -238,7 +234,6 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
   }
 
   const pending = getChatPendingInputs(host);
-  // A stored "running" status can outlive the run; require an explicit live idle observation.
   return Boolean(
     !host.connected ||
     !host.currentSessionId ||
@@ -257,7 +252,6 @@ export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | unde
   );
 }
 
-/** New goals, including successors to completed goals, use ordinary send/admission. */
 export async function replaceExistingChatGoal(
   host: ChatHost,
   objective: string,
@@ -294,7 +288,7 @@ export async function submitChatGoalDraft(
   draft: ChatGoalDraft,
   submissionAction?: Event,
 ): Promise<boolean> {
-  if (!draft.objective.trim()) {
+  if (draft.action === "edit" && !draft.objective.trim()) {
     return false;
   }
   if (draft.sessionId && draft.sessionId !== host.currentSessionId) {
@@ -307,7 +301,6 @@ export async function submitChatGoalDraft(
       objective: draft.objective,
     });
   }
-  // Goal mode owns a literal objective; normal admission owns cleanup and recovery.
   if (host.chatMessage !== draft.objective) {
     return false;
   }
@@ -335,7 +328,6 @@ export async function mutateChatGoal(
   if (operations.get(signature)) {
     return rejectGoalOperation(host, t("chat.goals.actionPending"));
   }
-  // A descriptor can expose Goal actions before history binds the session.
   if (!sessionId || isInitialChatHistoryUnavailable(host)) {
     return rejectGoalOperation(host, t("chat.thread.loading"));
   }

@@ -90,7 +90,6 @@ suite.define(() => {
             )
             .toBe(true);
         }
-        // Exercise the landing focus without letting Playwright scroll to a control for us.
         await settingsPage.keyboard.press("Tab");
         expect(
           await collapseRow.getByRole("switch").evaluate((el) => el === document.activeElement),
@@ -117,13 +116,11 @@ suite.define(() => {
         await expectText(progress, progressed);
         await closeChatDetails(page);
         expect(await pill.count()).toBe(0);
-        // Each page-owned request log resets on reload; prove the first phase before losing it.
         await expectNoRequests(gateway, "progressCard.put", "chat.abort");
         await expectNoRequests(settingsGateway, "config.patch");
         await page.reload();
         await page.locator(".agent-chat__composer-combobox textarea").waitFor({ state: "visible" });
         expect(await pill.count()).toBe(0);
-        // The preference hides chat presentation; saved Details still reads current progress.
         await gateway.waitForRequest("progressCard.get");
         await openChatTaskProgress(page);
         await expectText(progress, progressed);
@@ -150,7 +147,6 @@ suite.define(() => {
         await expectNoRequests(gateway, "progressCard.put", "chat.abort");
         await expectNoRequests(settingsGateway, "config.patch");
 
-        // A normal setting link identifies the row without putting a switch under Space.
         const plainLink = new URL(settingsPage.url());
         plainLink.search = "";
         await settingsPage.goto(plainLink.href);

@@ -1,14 +1,14 @@
 #!/bin/bash
-# Auth Expiry Monitor
-# Run via cron or systemd timer to get proactive notifications
-# before Claude Code auth expires.
-#
-# Suggested cron: */30 * * * * /path/to/openclaw/scripts/auth-monitor.sh
-#
-# Environment variables:
-#   NOTIFY_PHONE - Phone number to send OpenClaw notification (e.g., +1234567890)
-#   NOTIFY_NTFY  - ntfy.sh topic for push notifications (e.g., openclaw-alerts)
-#   WARN_HOURS   - Hours before expiry to warn (default: 2)
+
+
+
+
+
+
+
+
+
+
 
 set -euo pipefail
 
@@ -20,12 +20,12 @@ WARN_HOURS="${WARN_HOURS:-2}"
 NOTIFY_PHONE="${NOTIFY_PHONE:-}"
 NOTIFY_NTFY="${NOTIFY_NTFY:-}"
 
-# State tracking to avoid spam
+
 mkdir -p "$(dirname "$STATE_FILE")"
 LAST_NOTIFIED=$(cat "$STATE_FILE" 2>/dev/null || echo "0")
 NOW=$(date +%s)
 
-# Only notify once per hour max
+
 MIN_INTERVAL=3600
 
 send_notification() {
@@ -43,7 +43,7 @@ send_notification() {
     if [ -n "$NOTIFY_PHONE" ]; then
         local auth_status="" auth_exit=0
         auth_status="$("$SCRIPT_DIR/claude-auth-status.sh" simple 2>/dev/null)" || auth_exit=$?
-        # Expiring credentials remain usable; the status helper reports them with exit 2.
+
         if [[ "$auth_exit" -eq 0 && "$auth_status" == "OK" ]] ||
            [[ "$auth_exit" -eq 2 && ( "$auth_status" == "CLAUDE_EXPIRING" || "$auth_status" == "OPENCLAW_EXPIRING" ) ]]; then
             echo "Sending via OpenClaw to $NOTIFY_PHONE..."

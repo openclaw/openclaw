@@ -17,7 +17,6 @@ const suite = createChatFlowE2eSuite();
 
 async function placementTrigger(scope: Page | Locator) {
   if (!("mainFrame" in scope)) {
-    // Select the pane whose placement is being inspected before opening its Details.
     await scope.locator(".agent-chat__composer-combobox textarea").click();
   }
   const details = await openChatDetails(scope);
@@ -97,7 +96,7 @@ function activeSession() {
     key: sessionKey,
     sessionId: "session-placement-move",
     kind: "direct" as const,
-    label: "", // Exercise the display-name fallback without using the routing key.
+    label: "",
     displayName: "Move proof",
     updatedAt: 2,
     hasActiveRun: true,
@@ -120,7 +119,6 @@ function observedRunnerStatus(page: Page, key: string) {
   return evaluateControlUiContext(
     page,
     ({ sessions }, target) => {
-      // Descriptor admission can precede every list while chat.startup is held.
       const observation = sessions.observeRow(target, () => undefined);
       try {
         const placement = observation.row?.placement;
@@ -531,7 +529,6 @@ suite.define(() => {
       const descriptorMatch = { key: available.key };
       const descriptorCount = (await gateway.getRequests("sessions.describe", descriptorMatch))
         .length;
-      // Current primary, child, and descriptor reads share one offline fixture owner.
       await gateway.setSessionsListResponse(chatSessionListResponse([parent, offline]));
       await gateway.setMethodResponse("sessions.list", {
         cases: [
@@ -540,7 +537,6 @@ suite.define(() => {
         ],
       });
       await gateway.deferNext("sessions.describe", descriptorMatch);
-      // Delay presentation frames while both Gateway receipts reach their data owners.
       const releaseFrames = await page.evaluateHandle(() => {
         const request = window.requestAnimationFrame;
         const cancel = window.cancelAnimationFrame;

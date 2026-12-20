@@ -1,4 +1,3 @@
-// Trusted lifecycle terminals displace best-effort diagnostics so recorders can settle active spans.
 const ASYNC_EVENT = { priority: false, publicExcluded: false };
 const DIAGNOSTIC_EVENT_POLICIES = [
   { ...ASYNC_EVENT, name: "worker.request" },

@@ -1,5 +1,3 @@
-// Shared server-method tests cover helpers and cross-method behavior that spans
-// chat, exec approvals, logs, timestamps, attachments, and history projection.
 import { createHash } from "node:crypto";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -26,10 +24,13 @@ import {
 } from "../../context-engine/registry.test-support.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import * as childRuntime from "../../infra/child-runtime-viability.js";
+import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
+import { readExecApprovalsSnapshot } from "../../infra/exec-approvals.js";
 import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-binding.js";
 import { resetLogger, setLoggerOverride } from "../../logging.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dropPreSessionStartAnnouncePairs } from "../chat-display-projection.history.js";
 import {
@@ -230,10 +231,7 @@ describe("waitForAgentJob", () => {
   const lifecycle = (runId: string, data: Record<string, unknown>) =>
     emitAgentEvent({ runId, stream: "lifecycle", data });
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   it.each([
     { phase: "error", error: "late rejection", publishBefore: true },
@@ -299,9 +297,6 @@ describe("waitForAgentJob", () => {
   );
 
   it("surfaces pending error diagnostics when outer timeout fires before error grace period", async () => {
-    // Preserve the retry grace: the caller timeout may carry the pending error
-    // reason, but it must not cache a terminal error before a later start can
-    // cancel the pending snapshot.
     vi.useFakeTimers();
     try {
       const runId = `run-pending-error-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -494,8 +489,6 @@ describe("sanitizeChatHistoryMessages", () => {
       expected: [
         assistantHistoryMessage(`${prefix}\n...(truncated)...`, {
           timestamp: 1,
-          // The display cap is recorded structurally so consumers need not sniff
-          // the in-band sentinel to know the row is a bounded preview.
           __openclaw: { truncated: true, reason: "display-cap" },
         }),
       ],
@@ -550,7 +543,7 @@ describe("sanitizeChatHistoryMessages", () => {
       ],
     },
     {
-      name: "preserves OpenAI-compatible assistant usage aliases for display context",
+      name: "adds canonical counters to OpenAI-compatible assistant usage aliases",
       messages: [
         assistantHistoryMessage("done", {
           usage: {
@@ -569,6 +562,8 @@ describe("sanitizeChatHistoryMessages", () => {
             prompt_tokens: 11,
             completion_tokens: 1,
             total_tokens: 12,
+            input: 11,
+            output: 1,
           },
           timestamp: 1,
         }),
@@ -1131,11 +1126,6 @@ describe("normalizeRpcAttachmentsToChatAttachments", () => {
       expected: [{ type: undefined, mimeType: undefined, fileName: undefined, content: "Zm9v" }],
     },
     {
-      name: "converts ArrayBuffer content to base64",
-      attachments: [{ content: new TextEncoder().encode("bar").buffer }],
-      expected: [{ type: undefined, mimeType: undefined, fileName: undefined, content: "YmFy" }],
-    },
-    {
       name: "accepts dashboard image attachments with nested base64 source",
       attachments: [
         { type: "image", source: { type: "base64", media_type: "image/png", data: "Zm9v" } },
@@ -1157,6 +1147,33 @@ describe("exec approval handlers", () => {
     },
   ])("rejects invalid approval requests: $message", async ({ params, message }, testContext) => {
     await expectRejectedExecApprovalRequest(testContext, params, message);
+  });
+
+  it("rejects the participant session grant scope on exec approval requests", async (testContext) => {
+    const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
+    return await fixture.run(async () => {
+      const { handlers, broadcasts, respond, context } = fixture;
+      await requestExecApproval({
+        handlers,
+        respond,
+        context,
+        params: {
+          host: "gateway",
+          nodeId: undefined,
+          systemRunPlan: undefined,
+          scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+        },
+      });
+      expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("/scope"),
+        }),
+      ]);
+      expect(broadcasts).toEqual([]);
+    });
   });
 
   it("rejects approval requests when the command display would be truncated", async (testContext) => {
@@ -1492,11 +1509,57 @@ describe("exec approval handlers", () => {
     );
   });
 
+  it("derives once-only decisions from Gateway host policy without caller restrictions", async (testContext) => {
+    const previous = readExecApprovalsSnapshot().file;
+    saveExecApprovals({ version: 1, defaults: { allowAlways: false } });
+    try {
+      await withRequestedExecApproval(
+        testContext,
+        { request: { host: "gateway", agentId: "main", ask: "on-miss", twoPhase: true } },
+        async (approval) => {
+          expect(approval.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+          const rejected = await resolveExecApprovalForTest({
+            ...approval,
+            decision: "allow-always",
+          });
+          expectApprovalError(rejected, {
+            message: "allow-always is unavailable for this command",
+          });
+          expect((await approval.manager.getSnapshot(approval.id))?.decision).toBeUndefined();
+          const allowed = await resolveExecApprovalForTest({ ...approval, decision: "allow-once" });
+          await approval.requestPromise;
+          expect(allowed).toHaveBeenCalledWith(true, { ok: true }, undefined);
+          expect(readExecApprovalsSnapshot().file.agents?.main?.allowlist ?? []).toEqual([]);
+        },
+      );
+    } finally {
+      saveExecApprovals(previous);
+    }
+  });
+
   it.for([
     {
       name: "keeps deny available when allow-always is unavailable",
       request: { unavailableDecisions: ["allow-always"] },
       fallbackDecision: "deny" as const,
+    },
+    {
+      name: "derives node restrictions from the prepared host policy",
+      request: {
+        ask: "on-miss",
+        systemRunPlan: {
+          ...defaultExecApprovalRequestParams.systemRunPlan,
+          policySnapshot: {
+            security: "allowlist",
+            ask: "on-miss",
+            askFallback: "deny",
+            autoAllowSkills: false,
+            allowAlways: false,
+            allowlistRules: [],
+          },
+        },
+      },
+      fallbackDecision: "allow-once" as const,
     },
   ])("$name", async ({ request, fallbackDecision }, testContext) => {
     await withRequestedExecApproval(

@@ -24,7 +24,6 @@ const publicationOwners = new WeakMap<
 >();
 
 function createPublicationOwner(projection: SessionRowProjection) {
-  // A lifecycle burst can fill exact-read admission before the first worker batch returns.
   const limitLifecycle = pLimit(MAX_SESSION_ROW_FACTS_KEYS);
   const pending = new Set<Promise<unknown>>();
   const deferred = Symbol("publication-deferred");
@@ -49,6 +48,21 @@ function createPublicationOwner(projection: SessionRowProjection) {
       }
     });
   }
+  function waitForTurn() {
+    return new Promise<void>((resolve) => {
+      waiting.add(resolve);
+      wakeNext();
+    });
+  }
+  function isTurnBlocked(resumed: boolean) {
+    if (!resumed && (wake || waiting.size > 0)) {
+      return true;
+    }
+    return (
+      reset !== undefined &&
+      (started >= PUBLICATIONS_PER_TURN || performance.now() - startedAt >= PUBLICATION_BUDGET_MS)
+    );
+  }
   function claimTurn(resumed: boolean) {
     const now = performance.now();
     if (!reset) {
@@ -64,11 +78,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
       started >= PUBLICATIONS_PER_TURN ||
       now - startedAt >= PUBLICATION_BUDGET_MS
     ) {
-      // Grant one retry per turn; waking every prepared row repeats their work quadratically.
-      return new Promise<void>((resolve) => {
-        waiting.add(resolve);
-        wakeNext();
-      });
+      return waitForTurn();
     }
     started++;
     return undefined;
@@ -79,6 +89,11 @@ function createPublicationOwner(projection: SessionRowProjection) {
         (async () => {
           let resumed = false;
           for (;;) {
+            if (isTurnBlocked(resumed)) {
+              await waitForTurn();
+              resumed = true;
+              continue;
+            }
             let yieldUntil: Promise<void> | undefined;
             const prepared = await projection.withPreparedExactRows(
               queries,
@@ -91,7 +106,6 @@ function createPublicationOwner(projection: SessionRowProjection) {
             if (prepared !== deferred) {
               return prepared;
             }
-            // Prepared views expire synchronously; reacquire facts and authority after yielding.
             await yieldUntil;
             resumed = true;
           }
@@ -124,7 +138,6 @@ function createPublicationOwner(projection: SessionRowProjection) {
   };
 }
 
-/** Independent prepared publishers share a budget without serializing row preparation. */
 export function sessionEventPublicationRows(projection: SessionRowProjection) {
   let owner = publicationOwners.get(projection);
   if (!owner) {
@@ -166,8 +179,6 @@ export async function withPreparedEventRow(
             }
           }
         }
-        // Resolve child metadata before the transport catches serialization errors.
-        // Pending worker facts must reach the preparation owner's existing retry.
         for (const key of children) {
           read.selectEntries({ key });
         }

@@ -651,7 +651,6 @@ describe("durable model prompt projection at provider dispatch", () => {
           media.resolve(original);
           await resolution;
         }
-        // Gateway fallback persists after the foreground assistant has settled.
         await recorder.persistFallback();
 
         expect(requests).toHaveLength(1);
@@ -727,7 +726,6 @@ describe("durable model prompt projection at provider dispatch", () => {
       expect(JSON.stringify(requests[0])).toContain("Earlier turn was summarized.");
       expect(JSON.stringify(requests[0])).not.toContain("enriched compacted turn");
       expect(JSON.stringify(requests[0])).not.toContain("unrelated hook");
-      // The turn left the request, so it freezes as its own transcript text, never the hook text.
       expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(
         "original compacted turn",
       );
@@ -787,7 +785,6 @@ describe("durable model prompt projection at provider dispatch", () => {
         normalizeSession(session);
         const requests = captureRequests();
 
-        // The first request keeps the same stored provenance envelope as replay.
         await submit(session, {
           attempt: { sessionId, userTurnTranscriptRecorder: recorder },
           transcriptPrompt: annotated,
@@ -814,12 +811,9 @@ describe("durable model prompt projection at provider dispatch", () => {
               (item) => item.role === "user" && JSON.stringify(item).includes(task),
             ),
           );
-        // The first send already carries the stored safety envelope, so replay keeps its bytes
-        // alongside the retained runtime carrier.
         expect(firstUser(requests[0]!)).toContain("sourceSession=agent:main:parent");
         expect(firstUser(requests[0]!)).toContain(task);
         expect(firstUser(requests[1]!)).toBe(firstUser(requests[0]!));
-        // A replacement that drops the source envelope is ignored.
         expect(JSON.stringify(requests)).not.toContain("hidden");
         if (restart) {
           expect(
@@ -829,14 +823,11 @@ describe("durable model prompt projection at provider dispatch", () => {
             JSON.stringify(requests[1]).split(RESTART_RECOVERY_INTERRUPTION_NOTE),
           ).toHaveLength(2);
         }
-        // The embedded harness freezes the dispatched envelope, so no fallback can re-capture it.
         expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(annotated);
       });
     },
   );
 
-  // An external harness (its runtime builds the prompt) sent the turn without a projection,
-  // then failed; an embedded fallback keeps the transcript text instead of failing the turn.
   it("sends the transcript text when an earlier candidate dispatched without a projection", async () => {
     await withOpenClawTestState({ label: "dispatched-fallback-projection" }, async (state) => {
       const target = {
@@ -885,13 +876,16 @@ describe("tool-result projection persistence at dispatch", () => {
     activeSession.agent.streamFn = (model, context) => {
       const persisted = createToolResultPromptProjectionState();
       restoreCacheTtlToolResultProjections(persisted, manager.getBranch());
-      expect(serializeCacheTtlToolResultProjections(persisted)).toEqual(
-        serializeCacheTtlToolResultProjections(projectionState),
+      expect(JSON.stringify(serializeCacheTtlToolResultProjections(persisted))).toBe(
+        JSON.stringify(serializeCacheTtlToolResultProjections(projectionState)),
       );
       for (const message of context.messages) {
         if (message.role === "toolResult") {
           const key = `tool:${message.toolCallId}:${message.timestamp}`;
-          expect(persisted.replacements.get(key)?.content).toEqual(message.content);
+          const projection = persisted.replacements.get(key);
+          expect(projection && !projection.cacheTtl ? projection.texts : undefined).toEqual(
+            message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])),
+          );
         }
       }
       requests.push(structuredClone(context.messages));
@@ -909,7 +903,6 @@ describe("tool-result projection persistence at dispatch", () => {
       toolResultMaxChars: 4_000,
       toolResultPromptProjectionState: projectionState,
       trajectoryRecorder: null,
-      transcriptLeafId: null,
       transcriptPrompt: "read files",
       activeSession,
       persistToolResultProjections: async () => {
@@ -925,7 +918,10 @@ describe("tool-result projection persistence at dispatch", () => {
             role: "toolResult",
             toolCallId: `batch-${index}`,
             toolName: "read",
-            content: [{ type: "text", text: "x".repeat(6_000) }],
+            content: [
+              { type: "text", text: "x".repeat(3_000) },
+              { type: "text", text: "🦞".repeat(1_500) + "\ud800" },
+            ],
             isError: false,
             timestamp: index,
           });

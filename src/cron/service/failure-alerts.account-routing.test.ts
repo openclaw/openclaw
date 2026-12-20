@@ -226,6 +226,22 @@ it("clears the account when resuming muted reports on another channel", async ()
   });
 });
 
+it.each([
+  [{ to: "slack:C123" }, undefined],
+  [{ to: "slack:C123", accountId: "slack-ops" }, "slack-ops"],
+  [{ to: "tg:42" }, "telegram-bot"],
+] as const)("routes the account after a muted edit %j", async (patch, accountId) => {
+  await withCronGatewayState(async (fixture) => {
+    const delivery = { ...failureDestination, mode: "none" as const, channel: "last" };
+    const job = await fixture.cron.add(makeCronJob({ delivery }));
+    const muted = await fixture.cron.update(job.id, { delivery: patch });
+    const expected = { ...delivery, to: patch.to, accountId };
+    expect(muted.delivery).toEqual(expected);
+    await fixture.cron.update(job.id, { delivery: { mode: "announce" } });
+    expect((await readJob(fixture, job.id))?.delivery).toEqual({ ...expected, mode: "announce" });
+  });
+});
+
 it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = {
@@ -274,6 +290,57 @@ it("does not inherit the primary account for another channel", () => {
   ).toMatchObject({ channel: "slack", to: undefined, accountId: undefined });
 });
 
+it("keeps an explicit failure destination without the owner target when the global webhook has no URL", () => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { mode: "webhook", after: 1 } } } },
+      {
+        delivery: {
+          mode: "announce",
+          channel: "last",
+          target: "owner",
+          failureDestination: { channel: "last" },
+        },
+      },
+    ),
+  ).toMatchObject({ mode: "announce", channel: "last", target: undefined });
+});
+
+it.each([
+  ["failureAlert", { failureAlert: { mode: "webhook" as const, accountId: "a" } }],
+  ["failureDestination", { failureDestination: { mode: "webhook" as const, accountId: "a" } }],
+])("treats a %s webhook without a URL as no alert route", (_name, route) => {
+  const delivery = { mode: "announce" as const, channel: "last", target: "owner" as const };
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { after: 1 } } } },
+      "failureAlert" in route
+        ? { delivery, failureAlert: route.failureAlert }
+        : { delivery: { ...delivery, failureDestination: route.failureDestination } },
+    ),
+  ).toMatchObject({ mode: "announce", channel: "last", accountId: undefined, target: "owner" });
+});
+
+it.each([
+  [
+    "job webhook mode with the global URL",
+    { to: "https://hooks.example.test/cron" },
+    { mode: "webhook" },
+  ],
+  [
+    "global webhook mode with the job URL",
+    { mode: "webhook" },
+    { to: "https://hooks.example.test/cron" },
+  ],
+] as const)("combines %s", (_name, failureAlert, jobAlert) => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert } } },
+      { delivery: primaryDelivery, failureAlert: jobAlert },
+    ),
+  ).toMatchObject({ mode: "webhook", to: "https://hooks.example.test/cron" });
+});
+
 it("routes required delivery failure outside the failed topic", async () => {
   const { send, apply, drain } = routingFixture({
     delivery: { ...primaryDelivery, bestEffort: false, failureDestination },
@@ -294,7 +361,7 @@ it("routes required delivery failure outside the failed topic", async () => {
       threadId: undefined,
       inheritSessionThread: false,
       payload: expect.objectContaining({
-        text: 'Automation "Topic-routed job" delivery failed\nCheck automation history for details.',
+        text: "Automation “Topic-routed job” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details.",
       }),
     }),
   );

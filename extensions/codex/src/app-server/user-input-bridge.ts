@@ -1,4 +1,3 @@
-/** Owns per-turn Codex request_user_input and ordinary MCP elicitation lifecycles. */
 import {
   agentHarnessStructuredInput as structuredInput,
   embeddedAgentLog,
@@ -16,7 +15,6 @@ import { CodexServerRequestResolvedError } from "./server-requests.js";
 const loadElicitationInput = createLazyRuntimeModule(() => import("./elicitation-input.js"));
 
 const DEFAULT_USER_INPUT_TIMEOUT_MS = 15 * 60_000;
-// Codex omits a deadline for nonblocking requests, so bound gateway and secret paths alike.
 const NONBLOCKING_USER_INPUT_TIMEOUT_MS = 120_000;
 const MAX_USER_INPUT_QUESTIONS = 3;
 const MAX_USER_INPUT_OPTIONS = 4;
@@ -34,14 +32,12 @@ type InteractiveJob = {
 
 type CodexInputRequest = { id: number | string; params?: JsonValue };
 
-/** Creates the single per-turn owner for Codex operator input. */
 export function createCodexUserInputBridge(params: {
   paramsForRun: CodexRunAttemptParams;
   threadId: string;
   turnId: string;
   signal?: AbortSignal;
   gatewayCall?: Parameters<typeof structuredInput.run>[0]["gatewayCall"];
-  /** Native MCP owner binds this exact elicitation to its originating runtime/view. */
   prepareResourceContext?: (request: {
     requestId: string | number;
     snapshot: Record<string, unknown>;
@@ -139,7 +135,6 @@ export function createCodexUserInputBridge(params: {
         {
           cancelValue,
           failureValue: cancelValue,
-          // Secret requests never enter the transcript, including cancelled or mixed forms.
           onResponse: requestParams.questions.some((question) => question.isSecret)
             ? undefined
             : (response) =>

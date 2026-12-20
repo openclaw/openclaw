@@ -420,6 +420,17 @@ describe("public session document", () => {
     );
   });
 
+  it("keeps a user turn consisting only of a formatted MEDIA example", () => {
+    const example = "**MEDIA:https://example.com/chart.png**";
+    const page = fragment([message("user", example), assistant(`Reply\n${example}`)]);
+    const articles = Array.from(page.querySelectorAll("article"));
+    expect(articles).toHaveLength(2);
+    expect(articles[0]?.textContent).toContain("MEDIA:https://example.com/chart.png");
+    expect(articles[1]?.textContent).toContain("Reply");
+    expect(articles[1]?.textContent).not.toContain("chart.png");
+    expect(page.querySelector('img[src="https://example.com/chart.png"]')).toBeNull();
+  });
+
   it("omits local and remote media directives while preserving fenced examples", () => {
     const relativePath = "./Private/customer-board.pdf";
     const signedUrl = "https://media.example.test/private.png?sig=private-signed-value";
@@ -463,7 +474,6 @@ describe("public session document", () => {
     expect(transcript).not.toMatch(/<(script|iframe|img)\b/);
     expect(transcript).not.toMatch(/href="(?:javascript:|\/api\/private)/);
     expect(transcript).toContain('<div class="code"><pre><code class="language-html">');
-    // The page's only script is the fixed entry script, whose hash the shared policy carries.
     expect(html.match(/<script\b/g)).toHaveLength(1);
     for (const hash of computeInlineScriptHashes(html)) {
       expect(PUBLIC_SESSION_CONTENT_SECURITY_POLICY).toContain(hash);

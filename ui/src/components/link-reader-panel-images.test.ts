@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { waitForSolid as waitForFast } from "../test-helpers/solid-settle.ts";
 import {
+  type Panel,
   item,
   itemUrl,
   reader,
@@ -10,6 +11,11 @@ import {
   expectTitle,
   setupLinkReaderPanelTests,
 } from "./link-reader-panel.test-support.ts";
+
+function enableReaderImages(panel: Panel) {
+  panel.readers = [{ ...reader, linkReader: { ...reader.linkReader, imageMethod: "forge.image" } }];
+  return panel.updateComplete;
+}
 
 describe("Plugin link reader panel images", () => {
   setupLinkReaderPanelTests();
@@ -28,10 +34,7 @@ describe("Plugin link reader panel images", () => {
           },
     );
     const panel = await mount(request);
-    panel.readers = [
-      { ...reader, linkReader: { ...reader.linkReader, imageMethod: "forge.image" } },
-    ];
-    await panel.updateComplete;
+    await enableReaderImages(panel);
     open(panel);
     await waitForFast(() =>
       expect([...panel.querySelectorAll("img")].map((image) => image.src)).toEqual([
@@ -59,10 +62,7 @@ describe("Plugin link reader panel images", () => {
       },
     );
     const panel = await mount(request);
-    panel.readers = [
-      { ...reader, linkReader: { ...reader.linkReader, imageMethod: "forge.image" } },
-    ];
-    await panel.updateComplete;
+    await enableReaderImages(panel);
     open(panel);
     await waitForFast(() => expect(imageSignal).toBeDefined());
     const oldImage = panel.querySelector("img")!;
@@ -96,10 +96,7 @@ describe("Plugin link reader panel images", () => {
         signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
       });
     });
-    panel.readers = [
-      { ...reader, linkReader: { ...reader.linkReader, imageMethod: "forge.image" } },
-    ];
-    await panel.updateComplete;
+    await enableReaderImages(panel);
     open(panel);
     await waitForFast(() => expect(signals).toHaveLength(4));
     await panel.closeHostedTab(panel.activeHostedTabId!);
@@ -120,10 +117,7 @@ describe("Plugin link reader panel images", () => {
           method === "forge.image" ? response : { ...item(), body: `![Screenshot](${url})` },
         ),
       );
-      panel.readers = [
-        { ...reader, linkReader: { ...reader.linkReader, imageMethod: "forge.image" } },
-      ];
-      await panel.updateComplete;
+      await enableReaderImages(panel);
       open(panel);
       await waitForFast(() => expect(panel.querySelector("img")?.src).toBe(url));
       expect(panel.querySelector("img")?.crossOrigin).toBe("anonymous");

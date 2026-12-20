@@ -53,12 +53,13 @@ rm -- "$archive"
 # Debian Git has an absolute default exec path. Keep external helpers (including
 # HTTPS transport) matched to this binary rather than to the image's older Git.
 mkdir "$install_dir/bin"
-cat > "$install_dir/bin/git" <<'EOF'
-#!/usr/bin/env bash
-package_usr=${0%/*}/../usr
+{
+  printf '#!/bin/bash\npackage_usr=%q\n' "$install_dir/usr"
+  cat <<'EOF'
 export GIT_EXEC_PATH="$package_usr/lib/git-core"
 exec "$package_usr/bin/git" "$@"
 EOF
+} > "$install_dir/bin/git"
 chmod +x "$install_dir/bin/git"
 "$install_dir/bin/git" --no-lazy-fetch --version
 printf '%s\n' "$install_dir/bin" >> "$GITHUB_PATH"

@@ -34,7 +34,6 @@ import type { TranslationMap } from "../i18n/lib/types.ts";
 import { en } from "../i18n/locales/en.ts";
 
 const childProcessMocks = vi.hoisted(() => {
-  // Shared Node browser fixtures can load Vite before this file registers its mocks.
   vi.resetModules();
   return { execFileSync: vi.fn() };
 });
@@ -323,7 +322,15 @@ async function executeLocale(
   );
   for (const match of baseSource.matchAll(/import\("(virtual:[^"]+)"\)/g)) {
     const specifier = match[1]!;
-    const source = await loadLocaleSource(load, `\0${specifier}`);
+    let source = await loadLocaleSource(load, `\0${specifier}`);
+    const shared = /from "(virtual:[^"]+)"/.exec(source)?.[1];
+    if (shared) {
+      const sharedSource = (await loadLocaleSource(load, `\0${shared}`)).replace(
+        JSON.stringify(lazyCatalogPath),
+        JSON.stringify(lazyCatalogUrl),
+      );
+      source = source.replace(JSON.stringify(shared), JSON.stringify(dataModuleUrl(sharedSource)));
+    }
     executableSource = executableSource.replace(
       JSON.stringify(specifier),
       JSON.stringify(dataModuleUrl(source)),
@@ -353,7 +360,6 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
     { length: 200 },
     (_, index) => `console.log("startup-${index % 97}", ${index % 31});\n`,
   ).join("");
-  // A boot asset keeps sidecars below the deferred-asset size floor.
   const boot = new Set(["assets/app-AbCd1234.js"]);
   const variants = await createControlUiPrecompressedAssetVariants(
     "assets/app-AbCd1234.js",
@@ -369,7 +375,6 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   expect(createHash("sha256").update(variants[1]!.source).digest("hex")).toBe(
     "60e4687fc5820ca008c163772ca7f2c11787042a29b21615e43beebd8eb30198",
   );
-  // No timestamp, filename, or host OS field may make the pinned gzip bytes host-dependent.
   expect(variants[1]!.source.subarray(0, 10).toString("hex")).toBe("1f8b08000000000002ff");
   const repeated = await createControlUiPrecompressedAssetVariants(
     "assets/app-AbCd1234.js",
@@ -382,14 +387,22 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   }
 });
 
-it("omits sidecars below 24 KiB for deferred scripts but keeps them for startup scripts", async () => {
+it("omits sidecars below 128 KiB for deferred scripts but keeps startup compression", async () => {
   const file = "assets/deferred.js";
-  const small = "x".repeat(24 * 1024 - 1);
+  const small = "x".repeat(128 * 1024 - 1);
   await expectEncodings(file, small);
   await expectEncodings(file, small, ["br", "gz"], new Set([file]));
-  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", small, ["br", "gz"]);
+  const smallStartup = "x".repeat(24 * 1024);
+  await expectEncodings("assets/locale-namespace-es-newSession-AbCd1234.js", smallStartup, [
+    "br",
+    "gz",
+  ]);
+  await expectEncodings("sw.js", smallStartup, ["br", "gz"]);
+  const belowPluginCutoff = smallStartup.slice(1);
+  await expectEncodings("sw.js", belowPluginCutoff, ["br", "gz"]);
+  await expectEncodings("assets/plugins/example.js", belowPluginCutoff);
   await expectEncodings("assets/locale-namespace-es-configView-AbCd1234.js", small);
-  const boundary = "é".repeat(12 * 1024);
+  const boundary = "é".repeat(64 * 1024);
   const variants = await expectEncodings(file, boundary, ["br", "gz"]);
   for (const variant of variants) {
     expect(variant.source.byteLength).toBeLessThan(Buffer.byteLength(boundary));
@@ -402,7 +415,6 @@ it("precompresses Wasm starting at 18 KiB only when the encoding saves bytes", a
     Array.from({ length: 576 }, (_, index) => createHash("sha256").update(String(index)).digest()),
   );
   await expectEncodings("assets/random.wasm", incompressible);
-  // These tails produce an exactly 18 KiB Brotli or gzip output, respectively.
   incompressible.fill(0, incompressible.length - 17);
   await expectEncodings("assets/equal-br.wasm", incompressible);
   incompressible.fill(0, incompressible.length - 59);
@@ -472,6 +484,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
     throw new Error("Expected one fixture build");
   }
   const files = readdirSync(path.join(outDir, "assets"));
+  const lazy = readFileSync(path.join(outDir, "assets/gzip.list"), "utf8").split("\n");
   for (const [moduleId, compressed] of [
     [chatEntry, true],
     ["/optional.js", false],
@@ -483,6 +496,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
       throw new Error(`Expected fixture chunk for ${moduleId}`);
     }
     expect(Buffer.byteLength(chunk.code)).toBeLessThan(4096);
+    expect(lazy.includes(chunk.fileName)).toBe(compressed);
     for (const suffix of ["br", "gz"]) {
       expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(compressed);
     }
@@ -516,7 +530,6 @@ it.each(["", "1"])(
       server: { ...config.server, middlewareMode: true, hmr: false },
     });
     try {
-      // Chokidar can report polling enabled while still choosing FSEvents on macOS.
       expect(server.watcher.options.usePolling).toBe(polling === "1");
       expect(server.watcher.options.useFsEvents).toBe(false);
     } finally {
@@ -648,7 +661,7 @@ it("composes the complete source without registering runtime English", () => {
   expect(en).toEqual(before);
   expect(source).not.toBe(en);
   expect(source.configView).not.toBe(en.configView);
-  expect(flat.get("activity.currentWork.title")).toBe("Active sessions");
+  expect(flat.get("activity.runInspector.mode")).toBe("Run inspector");
   expect(flat.get("configView.sections.cron")).toBe("Automations");
 });
 
@@ -706,11 +719,12 @@ it("keeps namespace URLs in one immutable locale generation across rebuilds", as
   expect(changed.every((file) => !first.includes(file))).toBe(true);
 });
 
-it("packs small optional dictionaries without installing their siblings", async () => {
+it("packs small and medium optional dictionaries without installing their siblings", async () => {
   const source = {
     common: { health: "Ready" },
     chat: { title: "Chat" },
     activity: { title: "Activity ".repeat(500) },
+    usage: { title: "Usage ".repeat(950) },
     skillGroups: { title: "Groups ".repeat(300) },
     skillStatus: { title: "Status ".repeat(300) },
     nativeLinkMenu: { title: "Links ".repeat(400) },
@@ -736,13 +750,29 @@ it("packs small optional dictionaries without installing their siblings", async 
       if (typeof result !== "string") {
         throw new Error("Expected generated locale source");
       }
-      // Six dictionaries need four files: one bounded group, one remaining small
-      // dictionary, and the independent Chat and large Activity dictionaries.
-      expect(assets.size).toBe(4);
+      expect(assets.size).toBe(7);
+      const files = [...assets.values()];
+      for (const name of ["chat", "activity", "usage"]) {
+        expect(
+          files.find((file) => file.fileName.startsWith(`assets/locale-keys-${name}-`))?.source,
+        ).toBe(`export default ${JSON.stringify({ [name]: { title: 0 } })};`);
+      }
+      expect(
+        files.find((file) => file.fileName.startsWith("assets/locale-namespace-fr-chat-"))?.source,
+      ).toBe('export default ["Chat"];');
+      const medium = files.find((file) => file.source.includes("export const activity ="));
+      expect(medium?.source).toContain(
+        `export const activity = ${JSON.stringify([source.activity.title])};`,
+      );
+      expect(medium?.source).toContain(
+        `export const usage = ${JSON.stringify([source.usage.title])};`,
+      );
       let executable = result;
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
-          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(8 * 1024);
+          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(
+            (asset === medium ? 32 : 8) * 1024,
+          );
         }
         executable = executable.replaceAll(
           `import.meta.ROLLUP_FILE_URL_${ref}`,
@@ -756,8 +786,79 @@ it("packs small optional dictionaries without installing their siblings", async 
       expect(catalog.skillStatus).toBeUndefined();
       expect(catalog.chat).toBeUndefined();
       expect(catalog.activity).toBeUndefined();
+      await loadNamespace("activity");
+      expect(catalog.activity).toEqual(source.activity);
+      expect(catalog.usage).toBeUndefined();
       await loadAll();
       expect(catalog).toEqual(source);
+    },
+  );
+});
+
+it("shares chat keys with locales that translate different pages", async () => {
+  const source = {
+    common: { health: "Ready" },
+    chat: { title: "Chat" },
+    mcpApp: { title: "App" },
+  };
+  const memory = (rows: Record<string, [string, string]>) =>
+    Object.entries(rows)
+      .map(([segment_id, [text, translated]]) =>
+        JSON.stringify({
+          cache_key: segment_id,
+          segment_id,
+          text,
+          text_hash: hashControlUiTranslationText(text),
+          translated,
+        }),
+      )
+      .join("\n");
+  const memories: Record<string, string> = {
+    fr: memory({ "chat.title": ["Chat", "Discussion"] }),
+    de: memory({ "mcpApp.title": ["App", "Anwendung"] }),
+  };
+  await withSourceImport(
+    async () => catalogImport(source),
+    async () => {
+      await withMemory("", async () => {
+        await fsMocks.readFileSync.withImplementation(
+          (file) => memories[path.basename(String(file)).slice(0, 2)] ?? "",
+          async () => {
+            const { load } = await localeHooks([], true);
+            const assets = new Map<string, { source: string }>();
+            const emitFile = (asset: { source: string }) => {
+              const ref = `asset${assets.size}`;
+              assets.set(ref, asset);
+              return ref;
+            };
+            const catalogs: TranslationMap[] = [];
+            for (const locale of ["fr", "de"]) {
+              const generated = await load.call(
+                { addWatchFile: vi.fn(), emitFile } as never,
+                `\0virtual:openclaw-control-ui-locale/${locale}`,
+                {} as never,
+              );
+              if (typeof generated !== "string") {
+                throw new Error("Expected locale module loader to return generated source");
+              }
+              let executable = generated;
+              for (const [ref, asset] of assets) {
+                executable = executable.replaceAll(
+                  `import.meta.ROLLUP_FILE_URL_${ref})`,
+                  `${JSON.stringify(dataModuleUrl(asset.source))})`,
+                );
+              }
+              const { catalog, loadAll } = await executeLocale(load, executable, true);
+              await loadAll();
+              catalogs.push(catalog);
+            }
+            expect(catalogs).toEqual([
+              { chat: { title: "Discussion" } },
+              { mcpApp: { title: "Anwendung" } },
+            ]);
+          },
+        );
+      });
     },
   );
 });
@@ -776,7 +877,7 @@ it("defers page and config-hint translations until their namespace loads", async
   const addWatchFile = vi.fn();
   const baseSource = await loadLocaleSource(load, resolvedBase as string, addWatchFile);
   const { catalog, loadNamespace } = await executeLocale(load, baseSource, true);
-  expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
+  expect(flattenTranslations(catalog).has("activity.runInspector.mode")).toBe(false);
   expect(catalog.configHints).toBeUndefined();
   const memoryPath = path.join(repoRoot, "ui/src/i18n/.i18n/fr.tm.jsonl");
   const loadingText = flattenTranslations(en).get("common.loading");
@@ -786,12 +887,13 @@ it("defers page and config-hint translations until their namespace loads", async
   const loadingEntry = [...loadControlUiTranslationMemory(memoryPath).values()].find(
     (entry) =>
       (entry.segment_id === "common.loading" || entry.segment_ids?.includes("common.loading")) &&
-      entry.text_hash === hashControlUiTranslationText(loadingText),
+      (entry.text_hash ?? hashControlUiTranslationText(entry.text)) ===
+        hashControlUiTranslationText(loadingText),
   );
   expect(loadingEntry).toBeDefined();
   expect(flattenTranslations(catalog).get("common.loading")).toBe(loadingEntry?.translated);
   await loadNamespace("activity");
-  expect(flattenTranslations(catalog).get("activity.currentWork.title")).toBeTypeOf("string");
+  expect(flattenTranslations(catalog).get("activity.runInspector.mode")).toBeTypeOf("string");
   expect(catalog.configHints).toBeUndefined();
   expect(flattenTranslations(catalog).has("runtimeErrors.nativeTimeout")).toBe(false);
   expect(catalog.notificationErrors).toBeUndefined();
@@ -823,7 +925,7 @@ it("bootstraps only an absent locale memory from the English catalog", async () 
   await withoutMemory(async () => {
     const baseSource = await loadLocaleSource(load, baseId, addWatchFile);
     const { catalog, loadAll } = await executeLocale(load, baseSource, true);
-    expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
+    expect(flattenTranslations(catalog).has("activity.runInspector.mode")).toBe(false);
     expect(catalog.configHints).toBeUndefined();
     await loadAll();
     expect(flattenTranslations(catalog)).toEqual(flattenTranslations(loadControlUiSourceCatalog()));

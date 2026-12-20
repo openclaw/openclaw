@@ -66,7 +66,6 @@ function prepareWrite(
   };
 }
 
-/** Retain the private-store boundary until fs-safe's durable async writer is nonblocking. */
 export async function updateTtsPrefsAsync(
   prefsPath: string,
   patch: TtsPreferenceWrite["patch"],
@@ -81,14 +80,12 @@ export async function updateTtsPrefsAsync(
   }
 }
 
-/** Legacy SDK calls join the same FIFO owner without depending on host Promise reactions. */
 export function updateTtsPrefsSync(prefsPath: string, patch: TtsPreferenceWrite["patch"]): void {
   const { owner, input } = prepareWrite(prefsPath, patch);
   const task = owner.pool.startTask(input, { progressSignal: owner.waitSignal });
   const write = finallyRetainedOperation(task, () => task.release());
   for (;;) {
     const observed = Atomics.load(owner.waitSignal, 0);
-    // Ordinary async tasks release their slots during service, without Promise reactions.
     write.service();
     const outcome = write.read();
     if (outcome.status === "fulfilled") {

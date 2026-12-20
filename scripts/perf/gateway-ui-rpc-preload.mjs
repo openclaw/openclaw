@@ -1,6 +1,5 @@
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
-// Private benchmark instrumentation; opt-in setup retains only synthetic Cron binding metadata.
 import { channel } from "node:diagnostics_channel";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -13,7 +12,6 @@ import { isMainThread } from "node:worker_threads";
 
 const channelName = "gateway-ui-rpc-measure";
 const port = Number(process.env.OPENCLAW_BENCH_RPC_PORT);
-// execArgv reaches workers and nested children; only the controller's direct CLI owns capture.
 if (
   isMainThread &&
   process.send &&
@@ -36,7 +34,6 @@ function installObserver() {
       }
       const startedAt = performance.now();
       const child = Reflect.apply(spawn, this, args);
-      // Only executable basenames leave the child; arguments and environment may contain secrets.
       const event = {
         source: "node.child_process",
         operation: path.basename(args[0]),
@@ -91,7 +88,6 @@ function installObserver() {
       }
       const rpc = active.rpc;
       if (source === "openclaw.gateway.rpc" && rpc && raw.method === rpc.method) {
-        // Serial benchmark calls have no request ID in this diagnostic channel.
         if (raw.phase === "received" && ++rpc.receivedCount === 1) {
           rpc.processStart = process.cpuUsage();
           rpc.threadStart = process.threadCpuUsage();
@@ -155,7 +151,6 @@ function installObserver() {
       active.jsonStringifyCount++;
     }
   };
-  // Captured for restoration; Reflect.apply preserves the socket receiver.
   const write = Socket.prototype.write;
   const countedWrite = function (...args) {
     if (!active || this.localPort !== port) {

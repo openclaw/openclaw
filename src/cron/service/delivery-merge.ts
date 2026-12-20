@@ -17,13 +17,14 @@ export function clearRetargetedCronDeliveryAccount(
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
   before: Pick<CronDelivery, "channel"> | null,
   after: Pick<CronDelivery, "channel"> | null,
+  inherited = false,
 ): boolean {
   if (
     delivery &&
     delivery.accountId &&
     patch &&
     !("accountId" in patch) &&
-    ("channel" in patch || "to" in patch) &&
+    (inherited || "channel" in patch || "to" in patch) &&
     before?.channel &&
     before.channel !== "last" &&
     after?.channel &&
@@ -36,11 +37,22 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+function canKeepRecipientThread(
+  before: string,
+  after: string,
+  channel?: string,
+  independentThread = false,
+): boolean {
   const prefixes = ["telegram", "tg"];
   const from = stripPrefixes(before, prefixes);
   const to = stripPrefixes(after, prefixes);
   if (channel === "telegram" || from !== before || to !== after) {
+    if (independentThread) {
+      // The host may not have loaded the Telegram session adapter yet.
+      const chat = (id: string) =>
+        stripPrefixes(id, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
+      return chat(from) === chat(to);
+    }
     const conversation = (rawId: string) =>
       resolveSessionConversation({
         channel: "telegram",
@@ -57,6 +69,19 @@ function canKeepRecipientThread(before: string, after: string, channel?: string)
   return channel
     ? stripPrefixes(before, [channel]) === stripPrefixes(after, [channel])
     : before === after;
+}
+
+export function sameFailureAlertRecipient(
+  before: { channel?: string; to?: string },
+  after: { channel?: string; to?: string },
+): boolean {
+  return (
+    before.channel === after.channel &&
+    (before.to === after.to ||
+      (before.to !== undefined &&
+        after.to !== undefined &&
+        canKeepRecipientThread(before.to, after.to, after.channel, true)))
+  );
 }
 
 export function mergeCronDelivery(
@@ -82,8 +107,6 @@ export function mergeCronDelivery(
     const previousMode = next.mode;
     next.mode = patch.mode;
     if (previousMode !== next.mode && (previousMode === "webhook" || next.mode === "webhook")) {
-      // `to` has different meaning for channel targets and webhook URLs; clear
-      // it when crossing that boundary so stale destinations do not leak.
       next.to = undefined;
     }
     if (next.mode === "webhook") {
@@ -113,9 +136,10 @@ export function mergeCronDelivery(
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
   } else if (
     next.threadId != null &&
-    next.to &&
+    "to" in patch &&
     next.to !== existing?.to &&
-    (!existing?.to ||
+    (!next.to ||
+      !existing?.to ||
       next.channel !== existing.channel ||
       !canKeepRecipientThread(existing.to, next.to, next.channel))
   ) {
@@ -197,7 +221,6 @@ export function mergeCronDelivery(
     next.completionDestination === undefined &&
     next.failureDestination === undefined
   ) {
-    // Clearing an absent override must preserve implicit detached-job delivery.
     return undefined;
   }
 

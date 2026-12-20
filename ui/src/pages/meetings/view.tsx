@@ -43,7 +43,6 @@ import type { TranscriptsViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerTranscriptsEnglish);
 registerEnglishCatalog(registerMeetingsEnglish);
 
-// Matches the phone breakpoint of the shared page header and meetings.css.
 const PHONE_LAYOUT_QUERY =
   "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
 
@@ -120,7 +119,7 @@ function ReadBoundary(props: {
 }) {
   return (
     <Show when={props.scope} keyed>
-      {/* A value-taking child lets keyed Show replace the error scope. */}
+      {}
       {(_scope) => (
         <Errored
           fallback={(error, reset) =>
@@ -251,7 +250,6 @@ function Library(props: TranscriptsViewProps) {
             <>
               {days().size ? (
                 <section class="meetings-timeline" aria-label={t("meetings.listLabel")}>
-                  <p class="transcripts-caption">{t("meetings.newestFirst")}</p>
                   <For each={[...days().keys()]}>
                     {(day) => (
                       <section class="meetings-day">
@@ -403,7 +401,9 @@ function Reader(props: TranscriptsViewProps) {
                     scope={readScope()}
                     error={<p>{t("meetings.liveRetrying")}</p>}
                   >
-                    <p>{t(props.reader.error ? "meetings.liveRetrying" : "meetings.liveHint")}</p>
+                    <Show when={props.reader.error}>
+                      <p>{t("meetings.liveRetrying")}</p>
+                    </Show>
                   </ReadBoundary>
                 </div>
               ) : null}

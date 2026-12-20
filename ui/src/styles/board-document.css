@@ -21,8 +21,6 @@ openclaw-board-document > .board-document {
   flex-direction: column;
 }
 
-/* Document dismissal stays outside the scrollport: a widget menu can occupy
-   the top corner on first paint or after scrolling a later card there. */
 .board-document__close {
   align-self: flex-end;
   flex: none;

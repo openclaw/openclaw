@@ -17,14 +17,12 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 function captureRuntimeOwner(entry: SubagentRunRecord): SubagentRunReadRecord {
-  // Display facts never acquire authority; only this separate copy retains its live owner.
   return copySubagentRunRuntimeOwner(
     entry,
     Object.freeze({ ...immutableSubagentRunSessionList(entry) }),
   );
 }
 
-/** Capture only runtime owners selected by this projection, in the consuming frame. */
 export function captureSubagentSessionListReadIndex(
   runs: Map<string, SubagentRunReadRecord>,
   now = Date.now(),
@@ -40,7 +38,6 @@ export function captureSubagentSessionListReadIndex(
   });
 }
 
-/** One prepared projection supplies compact topology, selected payloads and current liveness. */
 export function withSubagentSessionListRead<S extends SubagentRunReadSelection, T>(
   sessionKeys: readonly string[],
   select: (latest: LatestSubagentRunReadIndex<SubagentRunReadRecord>) => S,
@@ -62,7 +59,6 @@ export function withSubagentSessionListRead<S extends SubagentRunReadSelection, 
   );
 }
 
-/** A resident list index consumes keyed publications until its source is replaced. */
 export function createSubagentSessionListReadIndex(
   source: SubagentSessionListReadView,
   now: number,

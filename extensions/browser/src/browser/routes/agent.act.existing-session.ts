@@ -1,4 +1,3 @@
-/** Existing-session action waits, navigation verification, and deadline ownership. */
 import { setTimeout as sleep } from "node:timers/promises";
 import { EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS } from "../act-policy.js";
 import type { ChromeMcpTargetOperation } from "../chrome-mcp-contracts.js";
@@ -15,7 +14,6 @@ import {
 } from "../navigation-guard.js";
 import { matchBrowserUrlPattern } from "../url-pattern.js";
 
-/** Abort nested operations without racing the route's response/error owner. */
 export function createExistingSessionDeadline(
   timeoutMs: number,
   parentSignal: AbortSignal | undefined,
@@ -33,7 +31,6 @@ export function createExistingSessionDeadline(
     signal,
     remainingMs: () => Math.max(0, deadlineAt - performance.now()),
     throwIfAborted: () => {
-      // A busy event loop must not turn a late completion into a successful action.
       if (performance.now() >= deadlineAt && !signal.aborted) {
         controller.abort(error);
       }
@@ -116,9 +113,6 @@ export async function assertExistingSessionPostInteractionNavigationAllowed(
     return;
   }
 
-  // If the loop exhausted without confirming stability but we did observe
-  // at least one allowed URL, run a single follow-up probe so a late URL
-  // transition that has already settled is not treated as a false failure.
   if (lastObservedUrl) {
     const lastDelay =
       EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS[
@@ -183,8 +177,6 @@ export async function waitForExistingSessionCondition(
     params.loadState === "domcontentloaded" &&
       `document.readyState === "interactive" || document.readyState === "complete"`,
     params.loadState === "load" && `document.readyState === "complete"`,
-    // `fn` is admitted only by the same evaluateEnabled gate as evaluate.
-    // Preserve its async semantics; document binding guards scheduler rebinding.
     params.fn && `Boolean(await (${normalizeBrowserEvaluateFunctionSource(params.fn)})())`,
   ];
   const predicate =

@@ -17,7 +17,6 @@ import type { WorkerCleanup } from "./session-accessor.sqlite-worker-transport.j
 
 export type SqliteReclamationClaim = Pick<OpenClawAgentDatabaseClaim, "identity" | "assertCurrent">;
 
-/** A captured existing-file expectation is not an admitted native claim. */
 export type SqliteReclamationExistingSource = Pick<
   DatabasePathIdentity,
   "key" | "canonicalPath"

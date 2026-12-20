@@ -1,7 +1,3 @@
-// pnpm exec tsx scripts/perf/snapshot-checkpoint-uploads.mts <scratch-root> <baseline-actions.ts>
-// Real node workspace commands and HTTP receivers; five interleaved pairs on warm local storage.
-// Acceptance: identical manifests/publication, two upload commands become concurrent,
-// and lower median/p95 reconcile time. No provider or full-Gateway latency claim.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";

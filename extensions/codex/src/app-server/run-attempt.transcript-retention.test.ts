@@ -131,7 +131,7 @@ async function completeMirroredTurn(
   harness.requests.length = 0;
 }
 
-it("releases completed Codex transcript histories while tool metadata is still reachable", async () => {
+it("releases completed Codex transcript histories while late hooks and tool metadata remain reachable", async () => {
   let session = -1;
   let turn = 0;
   const harness = createStartedThreadHarness(
@@ -158,13 +158,44 @@ it("releases completed Codex transcript histories while tool metadata is still r
         await completeMirroredTurn(harness, session, turn);
       }
     }
-    await nativeHookRelayUnregisterQueue.flush();
-    await harness.client.closeAndWait();
     expect(histories).toHaveLength(sessionCount * turnsPerSession);
     expect(markers.size).toBe(histories.length);
     await expectCollected(...histories.flatMap(({ array, firstMessage }) => [array, firstMessage]));
   } finally {
+    await nativeHookRelayUnregisterQueue.flush();
+    await harness.client.closeAndWait();
     histories.length = 0;
     markers.clear();
   }
 }, 30_000);
+
+it.each(["before", "after"])(
+  "drains and releases a Codex hook relay disposed %s scheduling unregister",
+  async (disposeWhen) => {
+    const disposal = new AbortController();
+    let drainCalls = 0;
+    function scheduleRelay() {
+      const relay = {
+        childRouteSignal: disposal.signal,
+        unregister: () => disposal.abort(),
+        async drain() {
+          drainCalls++;
+        },
+      };
+      nativeHookRelayUnregisterQueue.schedule(relay, 60_000);
+      return new WeakRef(relay);
+    }
+
+    try {
+      if (disposeWhen === "before") {
+        disposal.abort();
+      }
+      const relay = scheduleRelay();
+      disposal.abort();
+      await expectCollected(relay);
+      expect(drainCalls).toBe(1);
+    } finally {
+      await nativeHookRelayUnregisterQueue.clear();
+    }
+  },
+);
