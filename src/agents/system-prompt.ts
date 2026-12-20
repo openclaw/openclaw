@@ -19,6 +19,7 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -406,15 +407,26 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       : []),
     ...buildWorkspaceMemoryPromptSection(memoryParams),
   ];
+  const reachableReferencePath = (referencePath?: string) => {
+    const trimmed = referencePath?.trim();
+    if (!trimmed || sandboxedRuntime || params.fsWorkspaceOnly !== true || hasExec) {
+      return referencePath;
+    }
+    return [params.workspaceDir, runtimeCwd].some((root) => isPathInside(root, trimmed))
+      ? referencePath
+      : undefined;
+  };
+  const docsPath = reachableReferencePath(params.docsPath);
+  const sourcePath = reachableReferencePath(params.sourcePath);
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
-        docsPath: params.docsPath,
-        sourcePath: params.sourcePath,
+        docsPath,
+        sourcePath,
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
-        sandboxed: sandboxedRuntime,
+        localDocsUnavailable: sandboxedRuntime || (Boolean(params.docsPath?.trim()) && !docsPath),
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);
 

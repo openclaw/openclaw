@@ -74,7 +74,7 @@ export function buildAgentHarnessBasePrompt(params: {
       restartCommandsEnabled: params.config ? isRestartEnabled(params.config) : true,
     }),
     toolGuidance.flatMap((section) => [section, ""]),
-    isMinimal ? [] : buildDocumentationSection({ availableTools, sandboxed: false }),
+    isMinimal ? [] : buildDocumentationSection({ availableTools, localDocsUnavailable: false }),
   ];
   return sections
     .flat()

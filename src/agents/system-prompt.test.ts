@@ -227,6 +227,64 @@ describe("buildAgentSystemPrompt", () => {
       ["mark recalled behavior as unverified"],
     ],
     [
+      "falls back to public docs for workspace-only host runs without exec or web tools",
+      {
+        docsPath: "/opt/openclaw/docs",
+        sourcePath: "/opt/openclaw",
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      },
+      [
+        "Docs: https://docs.openclaw.ai",
+        "Source: https://github.com/openclaw/openclaw",
+        "say the docs could not be checked and mark recall as unverified",
+      ],
+      ["/opt/openclaw", "read the docs mirror first when a web tool exists"],
+    ],
+    [
+      "keeps mirror guidance for workspace-only host runs with a web tool",
+      {
+        docsPath: "/opt/openclaw/docs",
+        sourcePath: "/opt/openclaw",
+        toolNames: ["read", "web_fetch"],
+        fsWorkspaceOnly: true,
+      },
+      ["Docs: https://docs.openclaw.ai", "read the docs mirror first when a web tool exists"],
+      ["/opt/openclaw", "say the docs could not be checked"],
+    ],
+    [
+      "keeps local docs inside the workspace for workspace-only host runs",
+      {
+        docsPath: "/tmp/openclaw/docs",
+        sourcePath: "/tmp/openclaw",
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      },
+      ["Docs: /tmp/openclaw/docs", "Source: /tmp/openclaw"],
+    ],
+    [
+      "keeps local docs inside the working directory for workspace-only host runs",
+      {
+        workspaceDir: "/tmp/agent-workspace",
+        runtimeCwd: "/tmp/repo",
+        docsPath: "/tmp/repo/docs",
+        sourcePath: "/tmp/repo",
+        toolNames: ["read"],
+        fsWorkspaceOnly: true,
+      },
+      ["Docs: /tmp/repo/docs", "Source: /tmp/repo"],
+    ],
+    [
+      "keeps local docs for workspace-only host runs with exec",
+      {
+        docsPath: "/opt/openclaw/docs",
+        sourcePath: "/opt/openclaw",
+        toolNames: ["read", "exec"],
+        fsWorkspaceOnly: true,
+      },
+      ["Docs: /opt/openclaw/docs", "Source: /opt/openclaw"],
+    ],
+    [
       "uses limited bootstrap wording for constrained user-facing runs",
       { bootstrapMode: "limited" },
       ["## Bootstrap Pending", "cannot safely finish full BOOTSTRAP.md"],
