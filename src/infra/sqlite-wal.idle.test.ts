@@ -15,11 +15,7 @@ import {
   createSqliteWalMaintenanceScheduler,
   registerDeferredSqliteWalWriteAdmission,
 } from "./sqlite-wal-write-admission.js";
-import {
-  configureSqliteWalMaintenance,
-  DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES,
-  EMERGENCY_SQLITE_WAL_BYTES,
-} from "./sqlite-wal.js";
+import { configureSqliteWalMaintenance, EMERGENCY_SQLITE_WAL_BYTES } from "./sqlite-wal.js";
 
 const resources = sqliteMaintenanceFixture();
 const tick = { maxPages: 0, checkpointMode: "PASSIVE" as const };
@@ -668,8 +664,10 @@ describe("idle WAL checkpoint ticks", () => {
     });
     resources.retain(counter.restore);
 
+    const sizeLimit = Number(writer.prepare("PRAGMA journal_size_limit").get()?.journal_size_limit);
+    expect(sizeLimit).toBe(64 * 1024 * 1024);
     const realStatSync = fs.statSync.bind(fs);
-    let simulatedWalBytes = DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES + 8 * 1024 * 1024;
+    let simulatedWalBytes = sizeLimit + 8 * 1024 * 1024;
     const statSpy = vi.spyOn(fs, "statSync").mockImplementation(((
       target: fs.PathLike,
       ...rest: unknown[]
@@ -704,7 +702,7 @@ describe("idle WAL checkpoint ticks", () => {
 
     modes.length = 0;
     setElapsed(0);
-    simulatedWalBytes = DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES + 1;
+    simulatedWalBytes = sizeLimit + 1;
     writer.exec("INSERT INTO events VALUES ('lagging-health')");
     maintenance.maintainPeriodic?.({ ...tick, scheduled: true, emergency: true });
     expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
