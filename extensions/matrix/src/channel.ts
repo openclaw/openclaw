@@ -67,6 +67,7 @@ import {
   isMatrixEventId,
   normalizeMatrixMessagingTarget,
   normalizeMatrixResolvableTarget,
+  normalizeThreadId,
   requireMatrixThreadRoot,
   resolveMatrixDirectUserId,
   resolveMatrixTargetIdentity,
@@ -275,9 +276,7 @@ function normalizeMatrixAcpConversationId(conversationId: string) {
 }
 
 function readMatrixDeliveryThreadId({ threadId }: Readonly<Record<string, unknown>>) {
-  return threadId == null
-    ? undefined
-    : requireMatrixThreadRoot(typeof threadId === "string" ? threadId.trim() : threadId);
+  return normalizeThreadId(threadId) ?? undefined;
 }
 
 function matchesMatrixToolContextRoom(params: {

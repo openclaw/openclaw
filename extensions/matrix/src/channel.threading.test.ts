@@ -23,7 +23,7 @@ describe("matrix message-tool threading", () => {
     expect(() => reply.resolveTarget({ target, threadId, replyTo: "17" })).toThrow("--reply-to");
   });
 
-  it.each([undefined, "$", "other", "$bad event", "$" + "é".repeat(128)])(
+  it.each([undefined, "", " ", "$", "other", "$bad event", "$" + "é".repeat(128)])(
     "rejects a missing or malformed root %s even with a reply target",
     (threadId) => {
       expect(() =>
@@ -37,9 +37,11 @@ describe("matrix message-tool threading", () => {
   it.each(["send", "poll"] as const)("checks Matrix roots before binding %s", (action) => {
     const select = threading.deliveryThreadIds?.[action];
     expect(select?.({ replyTo: "$quote" })).toBeUndefined();
-    expect(select?.({ threadId: null })).toBeUndefined();
+    for (const threadId of [null, "", "  "]) {
+      expect(select?.({ threadId, replyTo: "$quote" })).toBeUndefined();
+    }
     expect(select?.({ threadId: " $Root ", replyTo: "$quote" })).toBe("$Root");
-    for (const threadId of [" ", 17, "!room:example.org", "$bad event"]) {
+    for (const threadId of [17, "$", "$" + "é".repeat(128), "!room:example.org", "$bad event"]) {
       expect(() => select?.({ threadId, replyTo: "$quote" })).toThrow("--thread-id");
     }
   });
