@@ -165,6 +165,16 @@ describe("qa-channel thread delivery contracts", () => {
     }
   });
 
+  it.each([
+    ["thread:room", "channel:room"],
+    ["channel:room", "thread:room"],
+  ])("never infers a thread from malformed evidence (%s, %s)", (target, currentChannelId) => {
+    const toolContext = { currentChannelId, currentThreadTs: "one" };
+    const threading = qaChannelPlugin.threading;
+    expect.soft(threading?.matchesToolContextTarget?.({ target, toolContext })).toBe(false);
+    expect(threading?.resolveAutoThreadId?.({ cfg: {}, to: target, toolContext })).toBeUndefined();
+  });
+
   it("inherits only with a current source and separate thread metadata", () => {
     for (const [toolContext, expected] of [
       [undefined, undefined],
@@ -217,11 +227,36 @@ describe("qa-channel thread delivery contracts", () => {
     const reply = qaChannelPlugin.threading?.operations?.reply;
     expect(reply?.action).toBe("thread-reply");
     expect(() => reply?.resolveTarget(input)).toThrow(/thread:room|conflicts/u);
+    expect(
+      qaChannelPlugin.actions?.extractToolSend?.({
+        args: { action: "thread-reply", ...input },
+      }),
+    ).toBeNull();
   });
+
+  it.each(["send", "thread-reply"])("omits malformed addresses during %s tracking", (action) => {
+    expect(
+      qaChannelPlugin.actions?.extractToolSend?.({
+        args: { action, target: "thread:room" },
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps a bare send destination direct and validates embedded thread IDs", () => {
+    const extract = qaChannelPlugin.actions?.extractToolSend;
+    expect(extract?.({ args: { action: "send", to: "peer" } })).toEqual({ to: "dm:peer" });
+    const args = { action: "send", to: "thread:room/one" };
+    expect(extract?.({ args })).toEqual({ to: "thread:room/one", threadId: "one" });
+    expect(extract?.({ args: { ...args, threadId: "two" } })).toBeNull();
+  });
+
   it.each([
     { channelId: "qa-room", threadId: "thread-1" },
+    { channelId: "qa-room", to: "qa-room", threadId: "thread-1" },
+    { to: "qa-room", channelId: "other", threadId: "thread-1" },
+    { to: "qa-room", threadId: "thread-1" },
     { target: "channel:qa-room", threadId: "thread-1" },
-    { target: "thread:qa-room/thread-1", channelId: "other" },
+    { target: "thread:qa-room/thread-1", channelId: "other", to: "stale" },
     { to: "thread:qa-room/thread-1" },
   ])("extracts thread replies with structured thread identity (%o)", (address) => {
     expect(

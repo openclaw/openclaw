@@ -424,7 +424,18 @@ describe("message action bus", () => {
       message: { threadId, text: "embedded" },
       receipt: { threadId },
     });
+    expect(
+      await act("thread-reply", { to: "room", channelId: "old", threadId, message: "alias" }),
+    ).toMatchObject({
+      message: { conversation: { id: "room", kind: "channel" }, threadId, text: "alias" },
+      receipt: { threadId },
+    });
     const before = state.getSnapshot();
+    for (const to of ["group:room", "dm:room"]) {
+      await expect(act("thread-reply", { to, threadId, message: "wrong kind" })).rejects.toThrow(
+        "requires a channel thread target",
+      );
+    }
     await expect(act("thread-create", { target, threadName: "Nested" })).rejects.toThrow(
       "parent channel",
     );

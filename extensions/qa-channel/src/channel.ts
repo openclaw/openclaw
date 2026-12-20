@@ -143,24 +143,30 @@ const qaChannelMessageAdapter = defineChannelMessageAdapter({
 
 const qaChannelPluginBase = createQaChannelPluginBase();
 
-function matchesQaToolContextTarget(target: string, toolContext: ChannelThreadingToolContext) {
+function matchingQaToolTarget(target: string, toolContext: ChannelThreadingToolContext) {
   const currentTarget = toolContext.currentChannelId || toolContext.currentMessagingTarget;
   if (
     !currentTarget ||
     (toolContext.currentChannelProvider && toolContext.currentChannelProvider !== QA_CHANNEL_ID)
   ) {
-    return false;
+    return undefined;
   }
-  const requested = parseQaTarget(target, { defaultChatType: "channel" });
-  const current = parseQaTarget(currentTarget, {
-    defaultChatType: toolContext.currentChatType ?? requested.chatType,
-  });
-  return (
-    current.chatType === requested.chatType &&
-    current.conversationId === requested.conversationId &&
-    (!requested.threadId ||
-      requested.threadId === (toolContext.currentThreadTs ?? current.threadId))
-  );
+  // Completion can try implicit routing after dispatch rejected a malformed target.
+  // A parse failure never identifies the current room or authorizes inheritance.
+  try {
+    const requested = parseQaTarget(target, { defaultChatType: "channel" });
+    const current = parseQaTarget(currentTarget, {
+      defaultChatType: toolContext.currentChatType ?? requested.chatType,
+    });
+    return current.chatType === requested.chatType &&
+      current.conversationId === requested.conversationId &&
+      (!requested.threadId ||
+        requested.threadId === (toolContext.currentThreadTs ?? current.threadId))
+      ? requested
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createChatChannelPlugin({
@@ -253,13 +259,14 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
         return { replyToId: currentMessageId };
       },
       matchesToolContextTarget: ({ target, toolContext }) =>
-        matchesQaToolContextTarget(target, toolContext),
-      resolveAutoThreadId: ({ to, toolContext }) =>
-        toolContext?.currentThreadTs &&
-        !parseQaTarget(to).threadId &&
-        matchesQaToolContextTarget(to, toolContext)
-          ? toolContext.currentThreadTs
-          : undefined,
+        Boolean(matchingQaToolTarget(target, toolContext)),
+      resolveAutoThreadId: ({ to, toolContext }) => {
+        if (!toolContext?.currentThreadTs) {
+          return undefined;
+        }
+        const matched = matchingQaToolTarget(to, toolContext);
+        return matched && !matched.threadId ? toolContext.currentThreadTs : undefined;
+      },
       buildToolContext: ({ context, hasRepliedRef }) => {
         const currentMessagingTarget = context.To?.trim() || undefined;
         const chatType =

@@ -58,14 +58,17 @@ function readQaSendText(params: Record<string, unknown>) {
   );
 }
 
-function readQaSendTarget(params: Record<string, unknown>) {
+function readQaSendTarget(
+  params: Record<string, unknown>,
+  defaultTo: "direct" | "channel" = "direct",
+) {
   const target = readStringParam(params, "target");
   if (target) {
     return buildQaTarget(parseQaTarget(target, { defaultChatType: "channel" }));
   }
   const explicitTo = readStringParam(params, "to");
   if (explicitTo) {
-    return buildQaTarget(parseQaTarget(explicitTo));
+    return buildQaTarget(parseQaTarget(explicitTo, { defaultChatType: defaultTo }));
   }
   const channelId = readStringParam(params, "channelId");
   if (channelId) {
@@ -94,7 +97,8 @@ function resolveQaActionTarget(target: string, params: Record<string, unknown>) 
 }
 
 function readQaThreadReply(params: Record<string, unknown>) {
-  const rawTarget = readQaSendTarget(params);
+  // Tracking copies channelId into to. Bare reply destinations always name channels.
+  const rawTarget = readQaSendTarget(params, "channel");
   if (!rawTarget) {
     return null;
   }
@@ -150,18 +154,19 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
   },
   extractToolSend: ({ args }: { args: Record<string, unknown> }) => {
     const action = typeof args.action === "string" ? args.action.trim() : "";
-    if (action === "send") {
-      const to = readQaSendTarget(args);
-      const threadId = readStringParam(args, "threadId");
-      return to ? { to, threadId } : null;
-    }
     if (action === "sendMessage") {
       return extractToolSend(args, "sendMessage") ?? null;
     }
-    if (action === "thread-reply") {
-      return readQaThreadReply(args);
+    // Completion also tracks rejected calls. Only dispatch should surface address errors.
+    try {
+      if (action === "send") {
+        const to = readQaSendTarget(args);
+        return to ? { to, threadId: resolveQaActionTarget(to, args).threadId } : null;
+      }
+      return action === "thread-reply" ? readQaThreadReply(args) : null;
+    } catch {
+      return null;
     }
-    return null;
   },
   handleAction: async (context) => {
     const { action, cfg, accountId, params } = context;
