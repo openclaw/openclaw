@@ -245,6 +245,11 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
     expect(await loadSessionDiff({ sessionKey })).toMatchObject({ files: [], additions: 0 });
     const named = await loadSessionDiff({ sessionKey, scope: "commit", commit });
     expect(named.files.map((file) => file.path)).toEqual(["committed.txt"]);
+    if (worktree) {
+      await updateRegistryWorktree(process.env, worktree.id, { removedAt: 0 });
+      await expect(loadSessionDiff({ sessionKey })).rejects.toThrow("worktree was removed");
+      await updateRegistryWorktree(process.env, worktree.id, { removedAt: undefined });
+    }
     const prepareWorkspace = sessionFileWorkspace.prepareSessionFileWorkspace;
     using preparation = vi.spyOn(sessionFileWorkspace, "prepareSessionFileWorkspace");
     preparation.mockImplementationOnce(async (...args) => {
@@ -274,9 +279,5 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
     expect(response.mock.calls[0]?.[1]?.files.map((file: { path: string }) => file.path)).toEqual([
       "first-edit.txt",
     ]);
-    if (worktree) {
-      await updateRegistryWorktree(process.env, worktree.id, { removedAt: 0 });
-      await expect(loadSessionDiff({ sessionKey })).rejects.toThrow("worktree was removed");
-    }
   });
 });
