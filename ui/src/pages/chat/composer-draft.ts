@@ -1,14 +1,15 @@
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
+  ChatInputDraft,
   ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatInputRecall } from "./input-history.ts";
 
 export const goalEditDrafts = new WeakMap<
   ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
+  ChatInputDraft & { chatInputRecall?: ChatInputRecall; chatAttachments: ChatAttachment[] }
 >();
 
 export function normalizeChatComposerDraft(value: string): string {

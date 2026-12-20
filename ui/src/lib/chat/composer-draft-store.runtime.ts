@@ -678,9 +678,7 @@ export async function writeDurableComposerDraft(
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
-      ...(draft.goalMode?.action === "edit" && draft.goalAttachments?.length
-        ? { goalAttachments: draft.goalAttachments }
-        : {}),
+      goalAttachments: draft.goalAttachments,
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length

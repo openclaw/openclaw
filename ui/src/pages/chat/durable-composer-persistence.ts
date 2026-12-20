@@ -127,9 +127,7 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
       ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
       attachments: snapshot.storedAttachments ?? [],
-      ...(snapshot.storedGoalAttachments
-        ? { goalAttachments: snapshot.storedGoalAttachments }
-        : {}),
+      goalAttachments: snapshot.storedGoalAttachments ?? undefined,
     },
     {
       expectedRevision: snapshot.expectedRevision,
