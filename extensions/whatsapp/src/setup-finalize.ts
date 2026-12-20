@@ -1,4 +1,3 @@
-import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import {
   DEFAULT_ACCOUNT_ID,
   createSetupTranslator,
@@ -8,13 +7,17 @@ import {
 } from "openclaw/plugin-sdk/setup";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { resolveMergedWhatsAppAccountConfig } from "./account-config.js";
-import type { WhatsAppAccountConfig } from "./account-types.js";
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { hasWebCredsSync } from "./creds-files.js";
 import {
   normalizeWhatsAppAllowFromEntries,
   normalizeWhatsAppAllowFromEntry,
 } from "./normalize-target.js";
+import {
+  isDefaultWhatsAppAccountKey,
+  mergeWhatsAppConfig,
+  resolveWhatsAppAccountWriteKey,
+} from "./setup-core.js";
 import {
   isWildcardSender,
   promptWhatsAppDmAccess,
@@ -25,39 +28,6 @@ const t = createSetupTranslator();
 
 type SetupPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
 type SetupRuntime = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["runtime"];
-
-function isDefaultWhatsAppAccountKey(accountId: string): boolean {
-  return accountId.trim().toLowerCase() === DEFAULT_ACCOUNT_ID;
-}
-
-function resolveWhatsAppAccountWriteKey(
-  cfg: OpenClawConfig,
-  accountId: string,
-): string | undefined {
-  const accounts = cfg.channels?.whatsapp?.accounts;
-  if (isDefaultWhatsAppAccountKey(accountId) && Object.keys(accounts ?? {}).length === 0) {
-    return undefined;
-  }
-  return resolveAccountKey(accounts, accountId) ?? accountId;
-}
-
-function mergeWhatsAppConfig(
-  cfg: OpenClawConfig,
-  accountKey: string | undefined,
-  patch: Pick<WhatsAppAccountConfig, "enabled" | "selfChatMode" | "dmPolicy" | "allowFrom">,
-): OpenClawConfig {
-  const channel = cfg.channels?.whatsapp;
-  const current = accountKey === undefined ? channel : channel?.accounts?.[accountKey];
-  const updated = { ...current, ...patch };
-  if ("allowFrom" in patch && patch.allowFrom === undefined) {
-    delete updated.allowFrom;
-  }
-  const whatsapp =
-    accountKey === undefined
-      ? updated
-      : { ...channel, accounts: { ...channel?.accounts, [accountKey]: updated } };
-  return { ...cfg, channels: { ...cfg.channels, whatsapp } };
-}
 
 export function addWhatsAppLinkedOwner(
   cfg: OpenClawConfig,
