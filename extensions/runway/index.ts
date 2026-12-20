@@ -68,6 +68,7 @@ const GENERATE_CAPABILITIES = {
 const ALEPH_CAPABILITIES = {
   videoToVideo: {
     enabled: true,
+    supportsDuration: false,
     maxVideos: 1,
     maxInputVideos: 1,
     aspectRatios: [...RUNWAY_EDIT_ASPECT_RATIOS, "3:2", "2:3"],

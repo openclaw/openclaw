@@ -460,3 +460,21 @@ testVideoGenerationDeadlines({
   pendingStatus: "RUNNING",
   loadPlugin: async () => plugin,
 });
+
+it("reports the requested duration as ignored for Aleph 2 edits", async () => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: "runway/aleph2",
+      inputVideos: [{ url: "https://example.com/input.mp4" }],
+      durationSeconds: 3,
+    },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).not.toHaveProperty(
+    "duration",
+  );
+  expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 3 }]);
+});
