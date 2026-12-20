@@ -1,4 +1,4 @@
-import { assert, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { agentSessionAutomaticCompaction } from "./agent-session-compaction.js";
@@ -62,13 +62,11 @@ it.each([
       timestamp: 3,
     };
     sessionManager.appendMessage(pendingUser);
-    const contextId = sessionManager.appendCustomMessageEntry(
+    firstKeptEntryId = sessionManager.appendCustomMessageEntry(
       "runtime-context",
       "Retained context",
       false,
     );
-    assert(contextId);
-    firstKeptEntryId = contextId;
   }
   const hook = vi.fn(async () => ({
     compaction: {

@@ -246,14 +246,16 @@ export class SessionManagerEntries extends SessionManagerAppend {
     display: boolean,
     details?: unknown,
     timestamp?: number,
-  ): string | undefined {
+  ): string {
     prepareSessionManagerSync("appendCustomMessageEntry", this.persistenceTarget, this);
     const entry = this.createCustomMessageEntry(
       { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
       this[sessionManagerCaptureCustomMessageWrite]?.(),
     );
     if (!entry) {
-      return undefined;
+      throw new Error(
+        "Custom message write blocked by before_message_write; use appendCustomMessageEntryAsync to handle blocked writes",
+      );
     }
     this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
     return entry.id;

@@ -1,5 +1,5 @@
 import type { Model } from "openclaw/plugin-sdk/llm";
-import { assert, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
@@ -148,7 +148,6 @@ describe("AgentSession small-context compaction", () => {
         "Current runtime context",
         false,
       );
-      assert(carrierId);
       const { session } = await createTestSession({
         sessionManager,
         settingsManager: SettingsManager.inMemory({

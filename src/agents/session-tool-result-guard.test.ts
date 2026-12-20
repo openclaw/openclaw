@@ -125,7 +125,13 @@ describe("installSessionToolResultGuard", () => {
               };
         },
       });
-      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBeUndefined();
+      if (append === "appendCustomMessageEntry") {
+        expect(() => sm[append]("context", "blocked", false, { text: "private" })).toThrow(
+          "blocked by before_message_write",
+        );
+      } else {
+        expect(await sm[append]("context", "blocked", false, { text: "private" })).toBeUndefined();
+      }
       expect(sm.getEntries()).toEqual([]);
       await sm[append]("context", "private", false, { text: "private" });
       expect(sm.buildSessionContext().messages).toEqual([

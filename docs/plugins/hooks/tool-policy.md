@@ -466,7 +466,9 @@ that transcript write. Blocking persistence is not a tool-execution veto.
 runtime context. Their `content` and `details` can both contain sensitive text;
 redact both when returning a replacement. OpenClaw preserves its message-type and
 replay-order metadata when details are replaced. Hooks affect new writes, not
-previously stored transcripts.
+previously stored transcripts. `appendCustomMessageEntryAsync` returns `undefined`
+when blocked; the deprecated `appendCustomMessageEntry` keeps its `string` result
+contract and throws for a blocked write.
 
 These hooks operate on OpenClaw-owned transcript writes. They do not rewrite
 Codex-native tool records; see
