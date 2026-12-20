@@ -2,19 +2,6 @@ import type { IndexHtmlTransformContext, Plugin } from "vite";
 import { CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE } from "../../src/gateway/control-ui-route-preloads.ts";
 import { controlUiBootEntryRoute, controlUiBootManifestKey } from "./control-ui-chunking.ts";
 
-const sharedInteractionEntries = new Set([
-  "ui/src/pages/chat/components/chat-composer-mention-menu-engine.ts",
-  "ui/src/pages/chat/components/chat-composer-emoji-engine.ts",
-  "ui/src/pages/chat/components/chat-composer-slash-menu.tsx",
-  "ui/src/pages/chat/components/chat-composer-slash-menu-options.tsx",
-  "ui/src/pages/chat/components/chat-composer-skill-menu.tsx",
-  "ui/src/pages/chat/components/chat-composer-skill-menu-options.tsx",
-  "ui/src/pages/chat/components/chat-composer-mention-menu.tsx",
-  "ui/src/pages/chat/components/chat-composer-mention-menu-options.tsx",
-  "ui/src/pages/chat/components/chat-composer-emoji.tsx",
-  "ui/src/pages/chat/components/chat-composer-emoji-options.tsx",
-  "ui/src/components/app-sidebar-online.tsx",
-]);
 const chatInteractionEntries = new Set([
   "ui/src/components/markdown-live.ts",
   "ui/src/pages/chat/chat-send-delivery.runtime.ts",
@@ -107,7 +94,7 @@ export function collectControlUiBootAssets(
         entries.some((id) => {
           const key = controlUiBootManifestKey(id);
           return (
-            sharedInteractionEntries.has(key) ||
+            key === "ui/src/components/app-sidebar-online.tsx" ||
             (route === "chat" && chatInteractionEntries.has(key))
           );
         })

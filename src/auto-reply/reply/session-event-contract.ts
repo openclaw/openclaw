@@ -13,6 +13,7 @@ import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import type { SessionPendingInputRow } from "../../config/sessions/session-pending-input.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
@@ -92,6 +93,15 @@ export type SessionEventTarget = {
   toolsAllow?: ToolGrant;
   agentId?: string;
   sessionKey?: string;
+  retainedScriptWake?: { jobId: string; jobRevision: string };
+};
+
+export type ScriptWakeOrigin = {
+  kind: "script-wake";
+  jobId: string;
+  jobRevision: string;
+  policy: string;
+  gatewayAccessGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
 };
 
 type RestartProgressTarget = {
@@ -155,6 +165,7 @@ export type SessionEventOptions = {
   suppressErrorDelivery?: true;
   replyExpectation?: "optional";
   assertCurrent?: () => void;
+  recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
 };
 
 export type SessionEventSourcePolicy = Readonly<

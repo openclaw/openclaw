@@ -17,13 +17,14 @@ export function clearRetargetedCronDeliveryAccount(
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
   before: Pick<CronDelivery, "channel"> | null,
   after: Pick<CronDelivery, "channel"> | null,
+  inherited = false,
 ): boolean {
   if (
     delivery &&
     delivery.accountId &&
     patch &&
     !("accountId" in patch) &&
-    ("channel" in patch || "to" in patch) &&
+    (inherited || "channel" in patch || "to" in patch) &&
     before?.channel &&
     before.channel !== "last" &&
     after?.channel &&
