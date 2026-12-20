@@ -202,6 +202,7 @@ function terminal(result: AgentHarnessAttemptResult) {
 describe("Vibe app-server harness", () => {
   it("applies portable prompt hooks to each admitted input, including a resumed chat", async () => {
     const { run, requests } = setup({ idleReleaseMs: 20 });
+    const end = vi.fn();
     const build = vi
       .fn()
       .mockImplementation(({ currentUserMessage }: { currentUserMessage: string }) => ({
@@ -209,7 +210,10 @@ describe("Vibe app-server harness", () => {
         appendSystemContext: "standing intent",
       }));
     initializeGlobalHookRunner(
-      createMockPluginRegistry([{ hookName: "before_prompt_build", handler: build }]),
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: build },
+        { hookName: "agent_end", handler: end },
+      ]),
     );
     for (const prompt of ["first", "second"]) {
       const { recorder } = await correctionRecorder("admitted-" + prompt);
@@ -233,6 +237,10 @@ describe("Vibe app-server harness", () => {
       expect(inputs[index]).toContain("recall:admitted-" + prompt);
       expect(inputs[index]).toContain("standing intent");
       expect(inputs[index]?.split("quote-" + prompt)).toHaveLength(2);
+      expect(end.mock.calls[index]?.[0].messages).toMatchObject([
+        { role: "user", content: "admitted-" + prompt },
+        { role: "assistant" },
+      ]);
     }
     expect(inputs[1]).not.toContain("recall:admitted-first");
   });
@@ -892,6 +900,10 @@ describe("Vibe app-server harness", () => {
   it.each(["mid-sentence", "two-corrections", "stop-with-steer"])(
     "keeps transcript order during %s",
     async (prompt) => {
+      const end = vi.fn();
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([{ hookName: "agent_end", handler: end }]),
+      );
       let handle: Parameters<typeof AgentHarnessRuntime.setActiveEmbeddedRun>[1] | undefined;
       vi.spyOn(AgentHarnessRuntime, "setActiveEmbeddedRun").mockImplementation(
         (_id, registered) => {
@@ -903,6 +915,7 @@ describe("Vibe app-server harness", () => {
       const started = Promise.withResolvers<void>();
       const running = run({
         prompt,
+        userTurnTranscriptRecorder: (await correctionRecorder("original")).recorder,
         onAgentEvent: async (event) => {
           if (event.stream === "assistant") {
             started.resolve();
@@ -956,6 +969,13 @@ describe("Vibe app-server harness", () => {
         [{ message: { content: [{ text: "After correction." }] } }],
       ]);
       expect(previous).toBeLessThan(writes.append.mock.invocationCallOrder[1]);
+      expect(end.mock.calls[0]?.[0].messages).toMatchObject([
+        { role: "user", content: "original" },
+        { role: "assistant" },
+        { role: "user", content: "change" },
+        ...(prompt === "two-corrections" ? [{ role: "user", content: "again" }] : []),
+        { role: "assistant" },
+      ]);
     },
   );
 

@@ -822,10 +822,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             try {
               await projection.persistSteer(async () => {
                 await recorder.persistApproved();
+                if (!recorder.hasPersisted()) {
+                  throw new Error("Vibe steered input was not committed to its transcript");
+                }
+                const message = await recorder.resolveMessage();
+                if (message) {
+                  projection.messages.push(message);
+                }
               });
-              if (!recorder.hasPersisted()) {
-                throw new Error("Vibe steered input was not committed to its transcript");
-              }
             } catch (error) {
               return {
                 transcriptCommit: "unconfirmed" as const,
@@ -986,8 +990,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         assertCurrent();
         await recorder?.persistApproved();
         assertCurrent();
-        const currentUserMessage = recorder?.message ?? (await recorder?.resolveMessage());
+        const currentUserMessage = await recorder?.resolveMessage();
         assertCurrent();
+        if (currentUserMessage && recorder?.hasPersisted()) {
+          projection.messages.push(currentUserMessage);
+        }
         const toolNames = tools.definitions.map((tool) => tool.name);
         const { prompt, developerInstructions } = await resolveAgentHarnessBeforePromptBuildResult({
           prompt: params.prompt,
@@ -1128,6 +1135,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             })
           : interruption;
         const { messages, finalKey } = projection;
+        const outputCount = messages.filter((message) => message.role !== "user").length;
         const lastAssistant = messages.findLast((message) => message.role === "assistant");
         const clientCalls = new Set(tools?.toolMetas.map((meta) => meta.toolCallId));
         const toolMetas = [
@@ -1200,8 +1208,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             : {}),
           itemLifecycle: {
             activeCount: 0,
-            completedCount: messages.length,
-            startedCount: messages.length,
+            completedCount: outputCount,
+            startedCount: outputCount,
           },
           sessionIdUsed: params.sessionId,
           sessionFileUsed: params.sessionFile,
