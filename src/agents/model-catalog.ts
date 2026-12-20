@@ -407,11 +407,11 @@ export async function buildPreparedModelCatalogSnapshot(
   const configuredModels = buildConfiguredModelCatalog(configuredCatalogParams);
   logStage("configured-models-prepared", `entries=${models.length}`);
 
-  if (
+  const augmentProviders =
     cfg.models?.mode !== "replace" &&
     !params.readOnly &&
-    params.includeProviderPluginAugmentation !== false
-  ) {
+    params.includeProviderPluginAugmentation !== false;
+  if (augmentProviders) {
     const augmentEntries = [...models];
     if (configuredModels.length > 0) {
       mergeCatalogEntries(augmentEntries, configuredModels, {
@@ -488,7 +488,10 @@ export async function buildPreparedModelCatalogSnapshot(
   logStage("plugin-models-merged", `entries=${models.length}`);
 
   if (configuredModels.length > 0) {
-    const configuredOverrides = buildConfiguredModelCatalog(configuredCatalogParams);
+    // Only provider augmentation crosses an async boundary that can change provider policies.
+    const configuredOverrides = augmentProviders
+      ? buildConfiguredModelCatalog(configuredCatalogParams)
+      : configuredModels;
     routeVariants.indexByKey.clear();
     const keyOf = createModelCatalogIdentityKeyResolver();
     routeVariants.entries.forEach((entry, index) => {
@@ -498,10 +501,12 @@ export async function buildPreparedModelCatalogSnapshot(
       }
     });
     mergeCatalogEntries(models, configuredOverrides, {
+      identityKeyOf: keyOf,
       catalogRoutes: routeVariants,
       preserveBaseCompat: true,
     });
     mergeCatalogEntries(routeVariants.entries, configuredOverrides, {
+      identityKeyOf: keyOf,
       routeVariantIndex: routeVariants.indexByKey,
       preserveBaseCompat: true,
     });
