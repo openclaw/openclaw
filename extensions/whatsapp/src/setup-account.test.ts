@@ -9,11 +9,14 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { WhatsAppConfigSchema } from "../config-api.js";
 import type { WhatsAppAccountConfig } from "./account-types.js";
 import { whatsappSetupPlugin } from "./channel.setup.js";
+import { loginWeb } from "./login.js";
 import { addWhatsAppLinkedOwner } from "./setup-finalize.js";
+
+vi.mock("./login.js", () => ({ loginWeb: vi.fn() }));
 
 function configurePersonalPhone(
   cfg: OpenClawConfig,
@@ -42,6 +45,27 @@ function unsetSenders(cfg: OpenClawConfig, key: string) {
     }).prompter,
   });
 }
+
+it("rejects conflicting Personal setup before the CLI links an open account", async () => {
+  const whatsapp = {
+    dmPolicy: "open" as const,
+    allowFrom: ["*"],
+    accounts: { Default: {}, Work: {} },
+  };
+  const setup = runSetupWizardConfigure({
+    configure: createPluginSetupWizardConfigure(whatsappSetupPlugin),
+    cfg: { channels: { whatsapp } },
+    accountOverrides: { whatsapp: "Default" },
+    shouldPromptAccountIds: true,
+    prompter: createQueuedWizardPrompter({
+      confirmValues: [true],
+      selectValues: ["personal"],
+      textValues: ["+15550101001"],
+    }).prompter,
+  });
+  await expect(setup).rejects.toThrow("Work");
+  expect(loginWeb).not.toHaveBeenCalled();
+});
 
 it("asks for the owner before Personal setup can restore an inherited wildcard", async () => {
   const owner = "+15550101001";

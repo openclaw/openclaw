@@ -90,9 +90,9 @@ export async function finalizeWhatsAppSetup(params: {
   const { cfg } = params;
   const account = resolveWhatsAppAccount({ cfg, accountId: params.accountId });
   const { accountId, authDir } = account;
-  const linked = hasWebCredsSync(authDir);
 
-  if (!params.options?.deferDeviceLinkToClient) {
+  async function promptDeviceLink() {
+    const linked = hasWebCredsSync(authDir);
     if (!linked) {
       await params.prompter.note(
         [
@@ -237,6 +237,9 @@ export async function finalizeWhatsAppSetup(params: {
     if (hasInheritedSenders()) {
       access.allowFrom = [];
     }
+  }
+  if (!params.options?.deferDeviceLinkToClient) {
+    await promptDeviceLink();
   }
   const patch =
     accountKey !== undefined && !isDefault
