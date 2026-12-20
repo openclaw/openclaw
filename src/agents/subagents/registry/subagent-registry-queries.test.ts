@@ -4,7 +4,8 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { getSubagentSessionReadLookup, subagentRuns } from "./subagent-registry-memory.js";
+import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import {
   buildSubagentRunReadIndexFromRuns,
   listRunsForRequesterFromRuns,
@@ -465,19 +466,78 @@ describe("subagent registry query regressions", () => {
       generation: 2,
     });
     const sibling = makeRun("bucket-sibling", { requesterSessionKey: root });
-    const rows = [child, sibling, otherAgent];
+    const controllerOnly = makeRun("bucket-controller", { controllerSessionKey: root });
+    const rows = [child, sibling, otherAgent, controllerOnly];
     try {
       for (const row of rows) {
         subagentRuns.set(row.runId, row);
       }
-      const read = () => listSubagentRunsForRequester(root);
+      using get = vi.spyOn(subagentRuns, "get");
+      const read = () => listSubagentRunsForRequester(` ${root} `);
       expect(read()).toEqual([subagentRuns.get(child.runId), subagentRuns.get(sibling.runId)]);
+      expect(get).not.toHaveBeenCalledWith(otherAgent.runId);
+      expect(get).not.toHaveBeenCalledWith(controllerOnly.runId);
+      const lookup = getSubagentSessionReadLookup(subagentRuns);
+      expect(lookup.selectReadScope([root], lookup, false)).toEqual(rows.map((row) => row.runId));
       subagentRuns.set(child.runId, { ...child, task: "updated task" });
       expect(read()).toEqual([subagentRuns.get(child.runId), subagentRuns.get(sibling.runId)]);
     } finally {
       for (const row of rows) {
         subagentRuns.delete(row.runId);
       }
+    }
+  });
+
+  it.each([true, false])("tracks a published in-place requester move (targeted %s)", (targeted) => {
+    const root = "agent:main:requester-before";
+    const moved = "agent:main:requester-after";
+    const child = makeRun("published-move", { requesterSessionKey: root });
+    try {
+      subagentRuns.set(child.runId, child);
+      expect(listSubagentRunsForRequester(root)).toEqual([child]);
+      child.requesterSessionKey = moved;
+      publishSubagentRunChanges(undefined, targeted ? [child.runId] : undefined, "persistence");
+      expect(listSubagentRunsForRequester(root)).toEqual([]);
+      expect(listSubagentRunsForRequester(moved)).toEqual([child]);
+    } finally {
+      child.requesterSessionKey = root;
+      subagentRuns.delete(child.runId);
+    }
+  });
+
+  it("keeps a requester run with no physical ID under its cache alias", () => {
+    const root = "agent:main:requester-legacy";
+    const legacy = makeRun("", { requesterSessionKey: root, childSessionKey: "legacy-child" });
+    try {
+      subagentRuns.set("legacy-alias", legacy);
+      expect(listSubagentRunsForRequester(root)).toEqual([legacy]);
+    } finally {
+      subagentRuns.delete("legacy-alias");
+    }
+  });
+
+  it("keeps requester order through aliases, moves and re-registration", () => {
+    const root = "agent:main:requester-order";
+    const first = makeRun("physical-a", { requesterSessionKey: root });
+    const second = makeRun("physical-b", { requesterSessionKey: root });
+    const other = makeRun("other", { schedulerSlotId: second.runId });
+    const list = () => listSubagentRunsForRequester(root);
+    try {
+      subagentRuns.set("cached-a", first);
+      subagentRuns.set(other.runId, other);
+      subagentRuns.set(second.runId, second);
+      expect(list()).toEqual([first, second]);
+      subagentRuns.set("cached-a", { ...first, requesterSessionKey: "agent:main:moved" });
+      expect(list()).toEqual([second]);
+      subagentRuns.set("cached-a", first);
+      expect(list()).toEqual([first, second]);
+      subagentRuns.delete("cached-a");
+      subagentRuns.set("cached-a", first);
+      expect(list()).toEqual([second, first]);
+    } finally {
+      subagentRuns.delete("cached-a");
+      subagentRuns.delete(other.runId);
+      subagentRuns.delete(second.runId);
     }
   });
 

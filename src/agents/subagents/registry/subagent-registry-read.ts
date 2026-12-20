@@ -531,9 +531,7 @@ export function listSubagentRunsForRequester(
     subagentRuns,
     requesterSessionKey,
     options,
-    lookup
-      .selectReadScope([requesterSessionKey], lookup, false)
-      .map((runId) => subagentRuns.get(runId)!),
+    lookup.selectRequester(requesterSessionKey).map((runId) => subagentRuns.get(runId)!),
   );
 }
 
