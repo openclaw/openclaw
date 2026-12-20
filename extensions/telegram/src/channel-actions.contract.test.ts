@@ -371,6 +371,17 @@ describe("telegram actions contract", () => {
     });
     expect(() => list("-1001:topic:23")).toThrow(/parent/);
     expect(() => list("123:topic:2")).toThrow(/parent/);
+    expect(telegramPlugin.threading?.discovery).toEqual({ source: "known", scope: "parent" });
+    const action = telegramPlugin.threading?.operations?.list;
+    expect(action).toBe("thread-list");
+    const cfg = telegramConfig({
+      accounts: {
+        reader: { botToken: "tok-reader", actions: { sendMessage: false } },
+        disabled: { botToken: "tok-disabled", enabled: false },
+      },
+    });
+    expect(describeActions(cfg, "reader")?.actions).toContain(action);
+    expect(describeActions(cfg, "disabled")?.actions ?? []).not.toContain(action);
     expect(describeActions(telegramConfig({ botToken: "tok" }))?.actions).toContain("thread-list");
     expect(pluginActions?.isToolDeliveryAction?.({ args: { action: "thread-list" } })).toBe(false);
   });

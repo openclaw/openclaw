@@ -85,7 +85,6 @@ export function expectChannelThreadingReturnValuesNormalized(
   if (threading.discovery) {
     expect(["parent", "guild", "current"]).toContain(threading.discovery.scope);
     expect(["native", "known"]).toContain(threading.discovery.source);
-    expect(resolveThreadActions(["thread-list"], operations)).toEqual({ list: "thread-list" });
   }
   const account = <const T>(extra: T) => ({ cfg: {}, accountId: "default", ...extra });
   const context = () =>
