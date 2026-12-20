@@ -6,5 +6,5 @@ export type GatewayTurnModel = {
   unsupportedChat?: true;
   replacedOverride?: true;
   probeFallback?: { provider: string; model: string };
-  channelSelection?: true;
+  channelSelection?: { provider: string; model: string };
 };

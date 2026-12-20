@@ -18,6 +18,7 @@ import { selectAttachments } from "../../media-understanding/attachments.select.
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { persistInboundImagesForTranscript } from "../chat-attachments.js";
+import { prepareOperatorModelPolicyPresentation } from "../operator-model-presentation.js";
 import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { buildGatewaySessionRow } from "../session-utils-row.js";
@@ -443,6 +444,7 @@ it.each([
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "denied" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "stale" },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "channel" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "matching" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "degraded" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "restored" },
@@ -488,12 +490,17 @@ it.each([
             : {}),
         }),
       });
+      const channel = reset === "channel";
+      const configured = channel ? "gemini-2.0-flash" : id;
+      if (channel) {
+        cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": `google/${id}` } } };
+      }
       if (reset) {
         cfg.agents = {
           ...cfg.agents,
           defaults: {
             ...cfg.agents?.defaults,
-            model: `google/${id}`,
+            model: `google/${configured}`,
             modelPolicy: {
               allow:
                 reset === "matching"
@@ -506,9 +513,10 @@ it.each([
         };
       }
       const entry = makeEntry({
+        ...(channel ? channelEntry : {}),
         providerOverride: "google",
         modelOverride: reset && reset !== "matching" ? "gemini-2.0-flash" : id,
-        modelOverrideSource: reset === "stale" || reset === "matching" ? "auto" : "user",
+        modelOverrideSource: channel || reset === "stale" || reset === "matching" ? "auto" : "user",
         ...(pinKey
           ? { authProfileOverride: "google:key", authProfileOverrideSource: "user" as const }
           : {}),
@@ -519,10 +527,12 @@ it.each([
         agentId: "main",
         entry,
       });
-      if (reset === "denied" || reset === "matching" || wildcard) {
+      if (channel || reset === "denied" || reset === "matching" || wildcard) {
         const copy = { ...entry };
-        const reply = await createInitialState(cfg, "google", id, {
-          model: entry.modelOverride,
+        const reply = await createInitialState(cfg, "google", configured, {
+          model: channel ? id : entry.modelOverride,
+          primaryProvider: "google",
+          primaryModel: id,
           preparedModelCatalog: {
             entries: [model],
             routeVariants: [model],
@@ -533,7 +543,34 @@ it.each([
           sessionKey: params.sessionKey,
         });
         expect(reply.model).toBe(id);
-        expect(copy.authProfileOverride).toBe(reset === "degraded" ? "google:key" : undefined);
+        expect(copy.authProfileOverride).toBe(
+          channel || reset === "degraded" ? "google:key" : undefined,
+        );
+      }
+      if (channel) {
+        const scope = {
+          agentId: "main",
+          sessionKey: params.sessionKey,
+          sessionEntry: entry,
+          turnModel: turn,
+        };
+        const read = await prepareSessionModelsList({
+          context,
+          client: null,
+          request: {
+            agentId: "main",
+            params: { view: "configured", sessionKey: params.sessionKey },
+            readScope: scope,
+            includeManualSelection: true,
+          },
+          publicationScope: scope,
+          assertCurrent: () => {},
+        });
+        const picker = read(cfg).catalog;
+        expect(picker.accountSelection).toMatchObject({ authProfileId: "google:key" });
+        const row = picker.models.find((candidate) => candidate.id === id);
+        assert(row);
+        expect.soft(row.input ?? []).not.toContain("audio");
       }
       const { result, respond } = await prepareAttachmentFixture({
         params,
@@ -1245,101 +1282,134 @@ it.each(["different", "incomplete", "self"])(
   },
 );
 
-it("refuses an explicitly non-chat saved model before a policy reset", async () => {
-  await withOpenClawTestState({ label: "blocked-nonchat" }, async (state) => {
-    const cfg = enabledConfig(state, { mode: "off" });
-    cfg.agents = {
-      ...cfg.agents,
-      defaults: {
-        ...cfg.agents?.defaults,
-        model: "fixture/voice",
-        modelPolicy: { allow: ["fixture/voice", "other/*"] },
-      },
-    };
-    const sessionKey = "agent:main:nonchat";
-    const entry = makeEntry({
-      providerOverride: "fixture",
-      modelOverride: "removed",
-      modelOverrideSource: "user",
-    });
-    const entries = [
-      { provider: "fixture", id: "removed", name: "Disabled", inference: { chat: false } },
-      {
-        provider: "fixture",
-        id: "voice",
-        name: "Voice",
-        api: "openai-responses" as const,
-        baseUrl: "https://fixture.invalid/v1",
-        input: ["text" as const, "audio" as const],
-      },
-    ];
-    const catalog = { entries, routeVariants: entries, authoritative: true };
-    const original = { ...entry };
-    await expect(
-      createInitialState(cfg, "fixture", "voice", {
-        model: "removed",
-        sessionEntry: entry,
-        sessionKey,
-        sessionStore: { [sessionKey]: entry },
-        preparedModelCatalog: catalog,
-      }),
-    ).rejects.toThrow(/support chat/);
-    const turn = await resolveGatewaySessionTurnModelRef({
-      cfg,
-      agentId: "main",
-      sessionKey,
-      entry,
-      catalog,
-    });
-    expect.soft(turn?.model).toBe("removed");
-    const context = createModelsListTestContext({
-      cfg,
-      catalog: entries,
-      catalogComplete: true,
-      preparedAuthStore: modelAuthStore({
-        "fixture:test": { type: "api_key", provider: "fixture", key: "fixture" },
-      }),
-    });
-    context.logGateway = createSubsystemLogger("test/native-audio");
-    const scope = { agentId: "main", sessionKey, sessionEntry: entry, turnModel: turn };
-    const read = await prepareSessionModelsList({
-      context,
-      client: null,
-      request: {
+it.each([false, true])(
+  "refuses an explicitly non-chat saved model before a policy reset (operator: %s)",
+  async (operator) => {
+    await withOpenClawTestState({ label: "blocked-nonchat" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: "fixture/voice",
+          modelPolicy: {
+            allow: ["fixture/voice", "other/*", ...(operator ? ["fixture/removed"] : [])],
+          },
+        },
+      };
+      const sessionKey = "agent:main:nonchat";
+      const entry = makeEntry({
+        providerOverride: "fixture",
+        modelOverride: "removed",
+        modelOverrideSource: "user",
+      });
+      const entries = [
+        { provider: "fixture", id: "removed", name: "Disabled", inference: { chat: false } },
+        {
+          provider: "fixture",
+          id: "voice",
+          name: "Voice",
+          api: "openai-responses" as const,
+          baseUrl: "https://fixture.invalid/v1",
+          input: ["text" as const, "audio" as const],
+        },
+      ];
+      const catalog = { entries, routeVariants: entries, authoritative: true };
+      const authority = operator
+        ? createTestOperatorAuthority({
+            profileId: "operator",
+            scopes: ["operator.write"],
+            modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["fixture/voice"] } }),
+          })
+        : undefined;
+      const original = { ...entry };
+      await expect(
+        createInitialState(cfg, "fixture", "voice", {
+          model: "removed",
+          operatorAuthority: authority,
+          sessionEntry: entry,
+          sessionKey,
+          sessionStore: { [sessionKey]: entry },
+          preparedModelCatalog: catalog,
+        }),
+      ).rejects.toThrow(/support chat/);
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
         agentId: "main",
-        params: { view: "configured", sessionKey },
-        includeManualSelection: true,
-        readScope: scope,
-      },
-      publicationScope: scope,
-      assertCurrent: () => {},
+        sessionKey,
+        entry,
+        catalog,
+      });
+      expect.soft(turn?.model).toBe("removed");
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: entries,
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "fixture:test": { type: "api_key", provider: "fixture", key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const scope = { agentId: "main", sessionKey, sessionEntry: entry, turnModel: turn };
+      const read = await prepareSessionModelsList({
+        context,
+        client: null,
+        authority,
+        request: {
+          agentId: "main",
+          params: { view: "configured", sessionKey },
+          includeManualSelection: true,
+          readScope: scope,
+        },
+        publicationScope: scope,
+        assertCurrent: () => {},
+      });
+      expect.soft(read(cfg).catalog.modelSelectionPolicy?.defaultModel).toBeNull();
+      if (authority) {
+        const policy = prepareOperatorModelPolicyPresentation({
+          cfg,
+          policy: authority.modelPolicy,
+          scopes: authority.scopes,
+          rolePolicy: authority.rolePolicy,
+        })?.forAgent("main", entries, scope);
+        assert(policy);
+        expect
+          .soft(policy.metadata({ swarmEnabled: false }).modelSelectionPolicy?.defaultModel)
+          .toBeNull();
+        expect
+          .soft(
+            policy.defaults({ model: "voice", modelProvider: "fixture", contextTokens: null })
+              .model,
+          )
+          .toBeNull();
+      }
+      const row = buildGatewaySessionRow({
+        cfg,
+        key: sessionKey,
+        entry,
+        agentId: "main",
+        store: { [sessionKey]: entry },
+        storePath: "",
+        modelCatalog: entries,
+        lightweightListRow: true,
+        skipTranscriptUsageFallback: true,
+      });
+      expect(row.model).toBe("removed");
+      const params = attachmentParams("unsupported", "clip.wav", wav, { message: "", sessionKey });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: turn },
+        admission: { operatorAuthority: authority },
+        abortCleanup: () => {},
+        context,
+      });
+      expect(result.ok).toBe(false);
+      expect(entry).toEqual(original);
     });
-    expect(read(cfg).catalog.modelSelectionPolicy?.defaultModel).toBeNull();
-    const row = buildGatewaySessionRow({
-      cfg,
-      key: sessionKey,
-      entry,
-      agentId: "main",
-      store: { [sessionKey]: entry },
-      storePath: "",
-      modelCatalog: entries,
-      lightweightListRow: true,
-      skipTranscriptUsageFallback: true,
-    });
-    expect(row.model).toBe("removed");
-    const params = attachmentParams("unsupported", "clip.wav", wav, { message: "", sessionKey });
-    assert(params.attachments[0]);
-    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-    const { result } = await prepareAttachmentFixture({
-      params,
-      session: { cfg, entry, resolvedSessionModel: turn },
-      abortCleanup: () => {},
-      context,
-    });
-    expect(result.ok).toBe(false);
-    expect(entry).toEqual(original);
-  });
-});
+  },
+);
 
 it.each(["voice", "plain"])(
   "keeps a matching originless automatic %s choice ahead of an opposite parent",

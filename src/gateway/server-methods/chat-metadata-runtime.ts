@@ -192,7 +192,9 @@ export function createGatewayChatMetadataRuntime(params: {
     authority?.assertCurrent?.();
     assertPreparedAgentCurrent(agent);
     const profiles = resolveSessionCatalogProfiles(sessionEntry, agent.owner.config, agent.agentId);
-    const channelModel = turnModel?.channelSelection ? turnModel : undefined;
+    const channelModel = turnModel?.channelSelection
+      ? { ...turnModel.channelSelection, channelSelection: turnModel.channelSelection }
+      : undefined;
     const neutral = !channelModel && !hasSessionCatalogContext(profiles);
     const defaultProfileId =
       useRequesterDefaults &&
@@ -566,6 +568,7 @@ export function createGatewayChatMetadataRuntime(params: {
             agent.owner.config,
             agentId,
             agent.modelCatalog,
+            readParams,
           );
       const projection = await withCurrentReadAuthority(authority, () =>
         projectAgent(
@@ -649,7 +652,7 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     const config = params.getConfig();
     const profiles = resolveSessionCatalogProfiles(
-      previewSessionCatalogEntry(readParams.sessionEntry, config, agentId, catalog),
+      previewSessionCatalogEntry(readParams.sessionEntry, config, agentId, catalog, readParams),
       config,
       readParams.agentId,
     );

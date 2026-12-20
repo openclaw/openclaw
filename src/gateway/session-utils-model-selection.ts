@@ -73,6 +73,7 @@ export function resolveGatewayStoredDecision(params: {
   entry: SessionEntry | undefined;
   primary: ReturnType<typeof resolveSessionConfiguredDefault>;
   stored: StoredModelOverride;
+  channelPrimary?: GatewayTurnModel["channelSelection"];
   sessionKey?: string;
   catalog?: ModelCatalogSnapshot;
 }) {
@@ -81,7 +82,8 @@ export function resolveGatewayStoredDecision(params: {
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
   const model = { provider: stored.provider ?? defaultProvider, model: stored.model };
   const incoming =
-    direct?.modelOverrideSource === "auto" && cfg.channels?.modelByChannel
+    params.channelPrimary ??
+    (direct?.modelOverrideSource === "auto" && cfg.channels?.modelByChannel
       ? (resolveSessionChannelModelRef({
           cfg,
           agentId,
@@ -89,7 +91,7 @@ export function resolveGatewayStoredDecision(params: {
           defaultProvider,
           allowPluginNormalization: false,
         }) ?? primary)
-      : primary;
+      : primary);
   const visibility = createModelVisibilityPolicy({
     cfg,
     agentId,
@@ -173,11 +175,12 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
   });
   const primary = channelModel ?? configuredDefault;
+  const channel = channelModel ? { channelSelection: channelModel } : {};
   const asPrimary = (replacement: boolean) =>
     primary && {
       ...primary,
       storedOverrideSource: null,
-      ...(channelModel ? { channelSelection: true as const } : {}),
+      ...channel,
       ...(replacement ? { replacedOverride: true as const } : {}),
     };
   if (!storedOverride) {
@@ -195,6 +198,7 @@ export function resolveSessionSelectedModelRef(
     sessionKey: params.sessionKey,
     primary: configuredDefault,
     stored: storedOverride,
+    channelPrimary: channelModel,
     catalog: params.catalog,
   });
   if (chat === false) {
@@ -221,6 +225,7 @@ export function resolveSessionSelectedModelRef(
     if (probe) {
       return {
         ...primary,
+        ...channel,
         probeFallback: stored,
         replacedOverride: true,
         storedOverrideSource: "session",
@@ -253,6 +258,7 @@ export function resolveSessionSelectedModelRef(
   }
   return {
     ...stored,
+    ...channel,
     storedOverrideSource: storedOverride.source,
     ...(direct ? {} : { inherited: true as const }),
   };

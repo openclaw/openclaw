@@ -489,6 +489,9 @@ export function prepareOperatorModelPolicyPresentation(params: {
         }));
       const resolveAllowedModel = (requested: ModelRef | undefined) => {
         const probe = session?.turnModel;
+        if (probe?.unsupportedChat) {
+          return undefined;
+        }
         const model =
           probe?.probeFallback &&
           requested?.provider === probe.provider &&

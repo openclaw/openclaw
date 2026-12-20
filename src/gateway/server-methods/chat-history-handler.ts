@@ -161,6 +161,10 @@ export async function handleChatHistoryRequest({
               agentId: sessionAgentId,
               sessionKey: canonicalKey,
               sessionEntry: entry,
+              turnModel:
+                selection.currentRecord?.entry?.sessionId === entry?.sessionId
+                  ? selection.currentRecord?.materialized?.source.selectedModel
+                  : undefined,
               readPolicy: method === "chat.history" ? "ready" : "current",
             });
           } catch (error) {

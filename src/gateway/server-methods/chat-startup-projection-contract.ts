@@ -1,10 +1,15 @@
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
-import type { ChatMetadataResult, ChatMetadataSessionEntry } from "./chat-metadata-contract.js";
+import type {
+  ChatMetadataReadParams,
+  ChatMetadataResult,
+  ChatMetadataSessionEntry,
+} from "./chat-metadata-contract.js";
 
 export type ChatStartupProjectionReadParams = {
   agentId: string;
   sessionKey?: string;
   sessionEntry?: ChatMetadataSessionEntry;
+  turnModel?: ChatMetadataReadParams["turnModel"];
   readPolicy?: "current" | "ready";
 };
 

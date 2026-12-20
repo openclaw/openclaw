@@ -174,7 +174,13 @@ export async function prepareModelsListResult({
   const agentId = sourceOwner?.agentId ?? initialAgentId;
   const sessionEntry: ChatMetadataSessionEntry | undefined = draft
     ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
-    : previewSessionCatalogEntry(scope?.sessionEntry, initialConfig, initialAgentId, snapshot);
+    : previewSessionCatalogEntry(
+        scope?.sessionEntry,
+        initialConfig,
+        initialAgentId,
+        snapshot,
+        scope,
+      );
   const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const workspaceDir =
     sourceOwner?.workspaceDir ??
@@ -372,7 +378,7 @@ export async function prepareModelsListResult({
       ]),
     );
     let modelSelectionPolicy: ModelsListResult["modelSelectionPolicy"];
-    const channelModel = scope?.turnModel?.channelSelection ? scope.turnModel : undefined;
+    const channelModel = scope?.turnModel?.channelSelection;
     if (scope?.turnModel?.unsupportedChat) {
       modelSelectionPolicy = { restricted: true, defaultModel: null };
     } else if (

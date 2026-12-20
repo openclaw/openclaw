@@ -73,6 +73,9 @@ export function readPreparedChatMetadata(
   const { agent } = projection;
   const metadata: ChatMetadataResult = {
     ...projection.read(),
+    ...(readParams.turnModel?.unsupportedChat
+      ? { modelSelectionPolicy: { restricted: true as const, defaultModel: null } }
+      : {}),
     ...(agent.commands !== undefined ? { commands: agent.commands } : {}),
     swarmEnabled: agent.swarmEnabled,
     accountSelection:
@@ -214,6 +217,7 @@ export function previewSessionCatalogEntry(
   cfg: OpenClawConfig,
   agentId: string,
   catalog: ModelCatalogSnapshot,
+  scope?: Pick<ChatMetadataReadParams, "sessionKey" | "turnModel">,
 ) {
   if (
     !entry?.authProfileOverride ||
@@ -239,13 +243,15 @@ export function previewSessionCatalogEntry(
     allowManifestNormalization: true,
     allowPluginNormalization: false,
   });
+  const incoming = scope?.turnModel?.channelSelection ?? primary;
   const decision = resolveStoredSelection({
     cfg,
+    sessionKey: scope?.sessionKey,
     agentId,
     entry,
     model: stored,
-    primary,
-    incoming: primary,
+    primary: incoming,
+    incoming,
     catalog: catalog.entries,
     visibility,
     authoritative: catalog.authoritative !== false || !needsSelectionCatalog(visibility, primary),
