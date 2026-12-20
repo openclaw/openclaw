@@ -8,7 +8,14 @@ import type { StoresSnapshot } from "./stores-contract.js";
 
 const answers: Record<string, unknown> = {
   stores_snapshot: { defaultAgent: "main", agents: [], stores: [] },
-  status: { agent: "main", vault: "vault-1", scope: "private", store: "ready", snapshot: "s1" },
+  status: {
+    agent: "main",
+    vault: "vault-1",
+    scope: "private",
+    store: "ready",
+    snapshot: "s1",
+    records: 614,
+  },
   ontology: {
     view: "catalog",
     nextOffset: null,
@@ -101,20 +108,23 @@ function mount(
     },
   } as unknown as UI.ControlUiHost;
   void plugin.activate(host);
-  const view = registerPage.mock.calls[0]![0].mount(document.body, {
+  const context: UI.ControlUiViewContext = {
     host,
     props,
     signal: controller.signal,
     presented: true,
     mountDefault: () => () => {},
-  });
+  };
+  const view = registerPage.mock.calls[0]![0].mount(document.body, context);
   onTestFinished(() => {
     controller.abort();
     view?.dispose?.();
     document.body.replaceChildren();
   });
   const release = (name: string) => gates.get(name)?.resolve();
-  return { calls, release, gates, request, roster, host, registerAction };
+  const update = (nextProps: Record<string, string>) =>
+    view?.update?.({ ...context, props: nextProps });
+  return { calls, release, gates, request, roster, host, registerAction, update };
 }
 
 const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
@@ -191,7 +201,13 @@ it.each([
               { binding: "named:team", kind: "named", label: "Team", members, state: "ready" },
             ],
           },
-          status: { agent: "main", writesEnabled: true, store: "ready", vault: "vault-1" },
+          status: {
+            agent: "main",
+            writesEnabled: true,
+            store: "ready",
+            vault: "vault-1",
+            records: 614,
+          },
           scribe_preflight: { missing: [] },
         },
         jobs: [
@@ -515,9 +531,85 @@ it("checks status beside store facts and shows both tab counts at once", async (
   expect($(".knowledge-copy-pending")).toBeNull();
   expect(tab("Browse").querySelector(".knowledge-tab-count-pending")).not.toBeNull();
   release("scribes");
-  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse614"));
   expect($(".knowledge-tab-count-pending")).toBeNull();
 });
+
+it.each([false, true])(
+  "opens claims after Back/Forward and preserves Pages (retry: %s)",
+  async (failFirst) => {
+    const failing = failFirst ? ["ontology"] : [];
+    const { request, host, release, update } = mount(
+      ["ontology"],
+      failing,
+      {},
+      {
+        actions: {
+          status: { ...(answers.status as object), records: 204 },
+          ontology: { view: "catalog", nextOffset: null, definitions: [] },
+        },
+      },
+    );
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (
+        method !== "plugins.sessionAction" ||
+        params?.actionId !== "records_detail" ||
+        (params.payload as { kind?: string }).kind !== "claim"
+      ) {
+        return original(method, params);
+      }
+      return {
+        ok: true,
+        result: {
+          records: [
+            {
+              id: "saved_claim",
+              kind: "claim",
+              type: "fact",
+              title: "Deliveries go to Hazel Park.",
+              lifecycle: "active",
+            },
+          ],
+          total: 204,
+          offset: 0,
+          nextOffset: 1,
+        },
+      };
+    });
+    await shows("No recent activity");
+    tab("Browse").click();
+    update({ agent: "main", vault: "vault-1" });
+    update({ agent: "main", vault: "vault-1", view: "browse" });
+    release("ontology");
+    if (failFirst) {
+      await shows("ontology failed");
+      failing.length = 0;
+      [...document.querySelectorAll<HTMLButtonElement>(".knowledge-content button")]
+        .find((button) => button.textContent === "Retry")!
+        .click();
+    }
+    await shows("Deliveries go to Hazel Park.");
+    expect(tab("Browse").textContent).toBe("Browse204");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("claim");
+    const pages = [
+      ...document.querySelectorAll<HTMLButtonElement>(".knowledge-kind-switch button"),
+    ].find((button) => button.textContent === "Pages")!;
+    pages.click();
+    await shows("Nothing here yet");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("page");
+    expect(host.navigation.openPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: expect.objectContaining({ kind: "page" }) }),
+      expect.anything(),
+    );
+    tab("Recent").click();
+    await shows("No recent activity");
+    tab("Browse").click();
+    await shows("Nothing here yet");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("page");
+    expect(tab("Browse").textContent).toBe("Browse204");
+  },
+);
 
 it.each([
   ["filter", "Project Orion"],

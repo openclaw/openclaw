@@ -100,7 +100,11 @@ export function renderBrowse(
   target: HTMLElement,
   result?: FeatureOutput<FullOutputContract, "records_detail">,
 ) {
-  const { s, empty, open, load } = ui;
+  const { s, empty, open } = ui;
+  const load = () => {
+    s.kindExplicit = true;
+    return ui.load();
+  };
   const layout = el("div", undefined, "knowledge-browse"),
     facets = el("nav", undefined, "knowledge-facets");
   facets.setAttribute("aria-label", t("knowledge.browse.typesLabel"));

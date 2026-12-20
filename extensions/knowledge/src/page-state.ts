@@ -25,6 +25,7 @@ export type PageState = {
   stoppingImports: Set<string>;
   query: string;
   kind: KnowledgeLocation["kind"];
+  kindExplicit: boolean;
   type: string;
   offset: number;
   browseBack: number[];
@@ -56,6 +57,8 @@ export type PageState = {
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
+  vocabularyRequest: ReturnType<typeof loadVocabulary> | undefined;
+  recordCount: number;
   scribesCountAgent: string;
   retainedViews: Map<string, Node[]>;
   refreshing: boolean;
@@ -84,6 +87,7 @@ export function createPageState(
     stoppingImports: new Set(),
     query: location.query,
     kind: location.kind,
+    kindExplicit: location.kindExplicit,
     type: location.type,
     offset: location.offset,
     browseBack: location.back,
@@ -115,6 +119,8 @@ export function createPageState(
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,
+    vocabularyRequest: undefined,
+    recordCount: 0,
     scribesCountAgent: "",
     retainedViews: new Map(),
     refreshing: false,

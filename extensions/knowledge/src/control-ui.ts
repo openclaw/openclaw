@@ -220,6 +220,7 @@ export default defineControlUiPlugin({
           scribe: s.scribe,
           section: s.settingsSection,
           kind: s.kind,
+          kindExplicit: s.kindExplicit,
           type: s.type,
           query: s.query,
           filter: s.browseQuery,
@@ -264,6 +265,7 @@ export default defineControlUiPlugin({
             scribe: s.scribe,
             section: s.settingsSection,
             kind: s.kind,
+            kindExplicit: s.kindExplicit,
             type: s.type,
             query: s.query,
             filter: s.browseQuery,
@@ -275,7 +277,9 @@ export default defineControlUiPlugin({
           } = next);
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           ++s.generation;
-          ++s.statusGeneration;
+          if (!sameScope) {
+            ++s.statusGeneration;
+          }
           ++s.suggestGeneration;
           s.loadingGeneration = 0;
           s.snapshot = undefined;
@@ -290,6 +294,8 @@ export default defineControlUiPlugin({
             s.scopeMismatch = false;
             s.identity = "";
             s.vocabulary = undefined;
+            s.vocabularyRequest = undefined;
+            s.recordCount = 0;
             s.viewReady = false;
             s.mountedScreen = "";
             s.retainedViews.clear();
@@ -401,6 +407,7 @@ export default defineControlUiPlugin({
           s.loadingGeneration = 0;
           s.viewing = agent;
           s.expectedVault = "";
+          s.kindExplicit &&= Boolean(s.type || s.browseQuery || s.originFilter || s.includeHistory);
           s.scopeChecked = false;
           s.scopeMismatch = false;
           s.identity = "";
@@ -409,6 +416,8 @@ export default defineControlUiPlugin({
           ++s.suggestGeneration;
           s.viewReady = false;
           s.vocabulary = undefined;
+          s.vocabularyRequest = undefined;
+          s.recordCount = 0;
           s.browseBack = [];
           s.retainedViews.clear();
           root.querySelector(".knowledge-chat-handoff")?.remove();
@@ -477,7 +486,6 @@ export default defineControlUiPlugin({
           }
           writeLocation();
           const n = ++s.generation,
-            nextView = viewKey(),
             nextScreen = JSON.stringify([s.tab, s.selectedId]);
           if (!s.context.host.connection.connected) {
             void refresh();
@@ -489,16 +497,53 @@ export default defineControlUiPlugin({
           const target = el("div");
           s.staging = target;
           s.loadingGeneration = n;
-          if (!background) {
-            prepareLoading(ui, n);
-          }
           try {
+            if (
+              s.tab === "browse" &&
+              !s.selectedId &&
+              !s.kindExplicit &&
+              !s.type &&
+              !s.browseQuery &&
+              !s.originFilter &&
+              !s.includeHistory &&
+              !s.offset &&
+              s.storeState === "ready" &&
+              !s.scopeMismatch
+            ) {
+              if (!s.vocabulary && !s.vocabularyRequest) {
+                void refresh();
+                return false;
+              }
+              if (!s.vocabulary && !background) {
+                prepareLoading(ui, n);
+              }
+              await s.vocabularyRequest;
+              if (!live(n) || n !== s.generation) {
+                return false;
+              }
+              s.kind =
+                s.recordCount > 0 &&
+                s.vocabulary?.definitions.every((definition) => definition.recordCount === 0)
+                  ? "claim"
+                  : "page";
+              if (s.recordCount > 0) {
+                s.kindExplicit = true;
+                writeLocation(true);
+              }
+            }
+            const nextView = viewKey();
+            if (!background) {
+              prepareLoading(ui, n);
+            }
             await (async () => {
               if (s.scopeMismatch) {
                 target.replaceChildren(
                   empty(t("knowledge.page.otherStoreTitle"), t("knowledge.page.otherStoreBody")),
                   button(t("knowledge.page.openCurrentStore"), () => {
                     s.expectedVault = "";
+                    s.kindExplicit &&= Boolean(
+                      s.type || s.browseQuery || s.originFilter || s.includeHistory,
+                    );
                     s.scopeChecked = false;
                     s.scopeMismatch = false;
                     s.selectedId = "";
