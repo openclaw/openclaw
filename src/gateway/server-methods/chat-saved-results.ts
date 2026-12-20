@@ -11,7 +11,7 @@ import type { GatewayRequestHandlers } from "./types.js";
 export const chatSavedResultsHandlers: GatewayRequestHandlers = {
   "chat.tasks.resume": async (invocation) => {
     const { params, respond, sessionAccessAuthority } = invocation;
-    const { sessionKey, agentId, sessionId, statusId } = params;
+    const { sessionKey, agentId, sessionId, statusId, retryAbortedAttempt } = params;
     if (
       typeof sessionKey !== "string" ||
       !sessionKey.trim() ||
@@ -21,8 +21,13 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
       typeof statusId !== "string" ||
       !statusId ||
       statusId.length > 8192 ||
+      (retryAbortedAttempt !== undefined &&
+        (typeof retryAbortedAttempt !== "string" ||
+          !retryAbortedAttempt ||
+          retryAbortedAttempt.length > 128)) ||
       Object.keys(params).some(
-        (key) => !["sessionKey", "agentId", "sessionId", "statusId"].includes(key),
+        (key) =>
+          !["sessionKey", "agentId", "sessionId", "statusId", "retryAbortedAttempt"].includes(key),
       )
     ) {
       respond(
@@ -150,6 +155,7 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
           expectedSessionId: sessionId,
           expectedLeafEntryId: saved.value.entryId,
           requireIdle: true,
+          ...(retryAbortedAttempt ? { retryAbortedAttempt } : {}),
           idempotencyKey: runId,
           message: [
             "The user chose Continue for the saved task results below.",

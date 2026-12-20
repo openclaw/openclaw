@@ -13,6 +13,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { canOpenModelProviderSettings } from "../../model-providers/settings-action-access.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
+import { normalizeChatSendAck } from "../chat-send-ack.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatSubagentCompletion } from "./chat-subagent-completion.tsx";
 import "./chat-saved-task-results.css";
@@ -33,6 +34,7 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
   const [accepted, setAccepted] = createSignal(false);
   const [error, setError] = createSignal<string>();
   let submitting = false;
+  let retryAbortedAttempt: string | undefined;
   const saved = () => props.item.savedTaskResults!;
   const agentId = () => props.recovery?.fullMessageAgentId ?? props.recovery?.currentAgentId;
   const names = () =>
@@ -47,6 +49,13 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     const laterRuns = new Set(
       messages.flatMap((message) => {
         const raw = asOptionalRecord(message);
+        const provenance = asOptionalRecord(raw?.provenance);
+        if (
+          provenance?.kind === "internal_system" &&
+          provenance.sourceTool === "subagent_results_resume"
+        ) {
+          return [];
+        }
         const runId = userTurnRunId(message);
         return runId && typeof raw?.timestamp === "number" && raw.timestamp > props.item.timestamp
           ? [runId]
@@ -110,14 +119,19 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     setSending(true);
     setError(undefined);
     try {
-      const result = await client.request<{ status?: string }>("chat.tasks.resume", {
-        sessionKey: key,
-        agentId: agentId(),
-        sessionId: identity.sessionId,
-        statusId: identity.id,
-      });
+      const result = await client.request<{ status?: string; runId?: string }>(
+        "chat.tasks.resume",
+        {
+          sessionKey: key,
+          agentId: agentId(),
+          sessionId: identity.sessionId,
+          statusId: identity.id,
+          ...(retryAbortedAttempt ? { retryAbortedAttempt } : {}),
+        },
+      );
       if (saved() === identity && props.recovery?.sessionKey === key) {
-        if (["started", "accepted", "in_flight", "completed"].includes(result.status ?? "")) {
+        retryAbortedAttempt = normalizeChatSendAck(result, result.runId ?? "").retryAbortedAttempt;
+        if (["started", "accepted", "in_flight", "completed", "ok"].includes(result.status ?? "")) {
           setAccepted(true);
         } else {
           setError(t("chat.systemNotice.savedTaskNotContinued"));

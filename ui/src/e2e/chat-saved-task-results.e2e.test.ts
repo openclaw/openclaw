@@ -235,6 +235,94 @@ suite.define(() => {
     });
   });
 
+  it("retries a confirmed pre-admission Stop with the existing server token", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, notice("unknown")],
+        heldMethods: [method],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      const button = task.getByRole("button", { name: /^Continue from saved results:/u });
+      await button.click();
+      await gateway.waitForRequest(method);
+      const token = "11111111-1111-4111-8111-111111111111";
+      await gateway.resolveDeferred(method, {
+        status: "timeout",
+        summary: "aborted",
+        stopReason: "rpc",
+        endedAt: now,
+        runId: "saved-task-results:fixture",
+        retryAbortedAttempt: token,
+      });
+      await task.getByRole("alert").waitFor();
+      await gateway.deferNext(method);
+      await button.click();
+      await expect.poll(async () => (await gateway.getRequests(method)).length).toBe(2);
+      expect((await gateway.getRequests(method))[1]!.params).toMatchObject({
+        statusId,
+        sessionId,
+        retryAbortedAttempt: token,
+      });
+      await gateway.resolveDeferred(method, {
+        status: "started",
+        runId: "saved-task-results:fixture",
+      });
+      await expect.poll(() => task.count()).toBe(0);
+    });
+  });
+
+  it("does not clear a sibling saved result when another result is resumed", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const first = notice("unknown");
+      first.details.savedResults.tasks = first.details.savedResults.tasks.slice(0, 1);
+      const second = notice("unknown");
+      second.details.runId = "second-status";
+      second.details.savedResults.id = "second-status";
+      second.details.savedResults.tasks = second.details.savedResults.tasks.slice(1);
+      second["__openclaw"].id = "second-notice";
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [
+          request,
+          first,
+          second,
+          {
+            role: "user",
+            content: "Server-owned continuation.",
+            timestamp: now + 1,
+            provenance: {
+              kind: "internal_system",
+              sourceTool: "subagent_results_resume",
+              runId: statusId,
+            },
+            __openclaw: { id: "resumed", runId: "selected-turn" },
+          },
+          {
+            role: "assistant",
+            content: "The selected review is complete.",
+            stopReason: "stop",
+            timestamp: now + 2,
+            __openclaw: { id: "selected-answer", runId: "selected-turn" },
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      await task.getByText("Check documentation", { exact: true }).waitFor();
+      expect(await task.getByText("Review parser changes", { exact: true }).count()).toBe(0);
+      await task
+        .getByRole("button", {
+          name: "Continue from saved results: Check documentation",
+          exact: true,
+        })
+        .waitFor();
+    });
+  });
+
   it("shows stopped tasks without offering continuation", async () => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
       const saved = notice("unknown");
