@@ -468,37 +468,41 @@ it("delays fallback speech for a final caller question until non-interruptible p
   expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("The answer."));
 });
 
+async function startTwoQuestions() {
+  const sendUserMessage = vi.fn();
+  const submitToolResult = vi.fn();
+  const consult = vi.fn(async (_args: unknown) => ({ text: "Rain is likely." }));
+  consult.mockResolvedValueOnce({ text: "It is noon." });
+  const { call, handler, request, ws, acknowledgePlayback } = await connectCall(
+    "CA-two-questions",
+    {
+      bridge: { sendUserMessage, submitToolResult, handlesInputAudioBargeIn: true },
+      interruptResponseOnInputAudio: false,
+      consultPolicy: "always",
+    },
+  );
+  handler.registerToolHandler("openclaw_agent_consult", consult);
+  request.onReady?.();
+  handler.speak(call.callId, twoPassages, "statement");
+  completePassage(request, "first");
+  await sendFrames(ws, 4);
+  request.onTranscript?.("user", "What time is it?", true);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sendUserMessage).not.toHaveBeenCalled();
+  await acknowledgePlayback();
+  completePassage(request, "last");
+  await sendFrames(ws, 16, 0xff);
+  await sendFrames(ws, 4);
+  request.onTranscript?.("user", "Will it rain?", true);
+  return { consult, request, ws, acknowledgePlayback, sendUserMessage, submitToolResult };
+}
+
 it.each(["play", "reset"])(
   "retains two completed consult answers through deferred delivery (%s)",
   async (action) => {
-    const sendUserMessage = vi.fn();
-    const consult = vi.fn(async (_args: unknown) => ({ text: "Rain is likely." }));
-    consult.mockResolvedValueOnce({ text: "It is noon." });
-    const { call, handler, request, ws, acknowledgePlayback } = await connectCall(
-      "CA-two-questions",
-      {
-        bridge: { sendUserMessage, handlesInputAudioBargeIn: true },
-        interruptResponseOnInputAudio: false,
-        consultPolicy: "always",
-      },
-    );
-    handler.registerToolHandler("openclaw_agent_consult", consult);
-    request.onReady?.();
-    handler.speak(call.callId, twoPassages, "statement");
-    for (const [id, question] of [
-      ["first", "What time is it?"],
-      ["last", "Will it rain?"],
-    ] as const) {
-      completePassage(request, id);
-      await sendFrames(ws, 16, 0xff);
-      await sendFrames(ws, 4);
-      request.onTranscript?.("user", question, true);
-      await vi.advanceTimersByTimeAsync(500);
-      expect(sendUserMessage).not.toHaveBeenCalled();
-      if (id === "first") {
-        await acknowledgePlayback();
-      }
-    }
+    const { consult, request, acknowledgePlayback, sendUserMessage } = await startTwoQuestions();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sendUserMessage).not.toHaveBeenCalled();
     expect(consult.mock.calls.map(([args]) => args)).toEqual([
       { question: "What time is it?" },
       { question: "Will it rain?" },
@@ -519,7 +523,54 @@ it.each(["play", "reset"])(
   },
 );
 
-it.each(["auto", "always", "quiet"])(
+it("keeps the first answer playing when the second fallback timer crosses the final mark", async () => {
+  const { ws, request, acknowledgePlayback, sendUserMessage } = await startTwoQuestions();
+  const clear = vi.fn();
+  ws.on("message", (data) => {
+    if (JSON.parse(rawDataToString(data)).event === "clear") {
+      clear();
+    }
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  await acknowledgePlayback();
+  expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("It is noon."));
+  request.onAudio(modelAudio(1_000));
+  await vi.advanceTimersByTimeAsync(500);
+  await flushCarrier(ws);
+  expect(sendUserMessage).toHaveBeenNthCalledWith(2, expect.stringContaining("Rain is likely."));
+  expect(clear).not.toHaveBeenCalled();
+});
+
+it.each(["completed", "failed"])(
+  "suppresses duplicate native requests for a queued answer after the next consult %s",
+  async (outcome) => {
+    const { consult, request, submitToolResult, acknowledgePlayback, sendUserMessage } =
+      await startTwoQuestions();
+    if (outcome === "failed") {
+      consult.mockRejectedValueOnce(new Error("second consult failed"));
+    }
+    await vi.advanceTimersByTimeAsync(2_600);
+    request.onToolCall?.({
+      itemId: "native",
+      callId: "native",
+      name: "openclaw_agent_consult",
+      args: { question: "What time is it?" },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(consult).toHaveBeenCalledTimes(2);
+    expect(submitToolResult).toHaveBeenCalledWith(
+      "native",
+      expect.objectContaining({ status: "already_delivered" }),
+      { suppressResponse: true },
+    );
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    await acknowledgePlayback();
+    expect(sendUserMessage).toHaveBeenCalledOnce();
+    expect(sendUserMessage).toHaveBeenCalledWith(expect.stringContaining("It is noon."));
+  },
+);
+
+it.each(["auto", "always", "quiet", "reset", "fresh speech after reset"])(
   "reports only outstanding caller speech at the last mark (%s)",
   async (mode) => {
     const { handler, call, request, ws, triggerGreeting, acknowledgePlayback } = await connectCall(
@@ -531,6 +582,10 @@ it.each(["auto", "always", "quiet"])(
     );
     handler.registerToolHandler("openclaw_agent_consult", async () => ({ text: "Answer." }));
     request.onReady?.();
+    if (mode === "reset" || mode === "fresh speech after reset") {
+      await sendFrames(ws, 4);
+      request.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    }
     handler.speak(call.callId, twoPassages, "statement");
     completePassage(request, "first");
     await acknowledgePlayback();
@@ -540,12 +595,12 @@ it.each(["auto", "always", "quiet"])(
     playback.signal.addEventListener("abort", () => {
       waiting = playback.hasPendingCallerSpeech?.() === true;
     });
-    if (mode !== "quiet") {
+    if (mode !== "quiet" && mode !== "reset") {
       await sendFrames(ws, 4);
       request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
     }
     await acknowledgePlayback();
-    expect(waiting).toBe(mode === "auto");
+    expect(waiting).toBe(mode === "auto" || mode === "fresh speech after reset");
   },
 );
 

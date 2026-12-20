@@ -512,6 +512,9 @@ export function createRealtimeCallAudioController(params: {
     },
     canAcceptUserTranscript,
     hasCallerSpeech: () => callerSpeechDetected,
+    resetCallerSpeech: () => {
+      callerSpeechDetected = false;
+    },
     acceptUserTranscript(isFinal: boolean) {
       const accept = canAcceptUserTranscript();
       callerSpeechDetected = accept && !isFinal;

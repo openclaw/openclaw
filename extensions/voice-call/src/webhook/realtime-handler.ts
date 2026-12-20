@@ -142,7 +142,6 @@ type ForcedConsultState = {
   handle: RealtimeVoiceForcedConsultHandle;
   promise: Promise<unknown>;
   sendSpeechPrompt: boolean;
-  pendingSpeech: Map<RealtimeVoiceForcedConsultHandle, string>;
   cancelled: boolean;
   cancel: () => void;
   completedAt?: number;
@@ -805,11 +804,13 @@ export class RealtimeCallHandler {
       `[voice-call] Realtime bridge starting for call ${callId} (providerCallId=${callSid}, initialGreeting=${initialGreetingInstructions ? "queued" : "absent"})`,
     );
 
-    const speechDetector = createSpeechThresholdGate({
-      rmsThreshold: CALLER_SPEECH_RMS_THRESHOLD,
-      speechFrames: BARGE_IN_REQUIRED_LOUD_CHUNKS,
-      silenceFrames: 12,
-    });
+    const createSpeechDetector = () =>
+      createSpeechThresholdGate({
+        rmsThreshold: CALLER_SPEECH_RMS_THRESHOLD,
+        speechFrames: BARGE_IN_REQUIRED_LOUD_CHUNKS,
+        silenceFrames: 12,
+      });
+    let speechDetector = createSpeechDetector();
     const interruptResponseOnInputAudio =
       typeof providerConfig.interruptResponseOnInputAudio === "boolean"
         ? providerConfig.interruptResponseOnInputAudio
@@ -883,6 +884,7 @@ export class RealtimeCallHandler {
     const scheduleForcedAgentConsult = (
       transcript: string,
       consultTranscript: TranscriptSnapshot | undefined,
+      duringReading: boolean,
     ): void => {
       if (
         this.config.consultPolicy !== "always" ||
@@ -915,7 +917,7 @@ export class RealtimeCallHandler {
         handle: RealtimeVoiceForcedConsultHandle,
       ): Promise<void> => {
         coordinator.markStarted(handle);
-        const deferred = reading?.isActive();
+        const deferred = duringReading || reading?.isActive();
         if (!deferred) {
           audioPacer.clearAudio();
         }
@@ -925,7 +927,6 @@ export class RealtimeCallHandler {
           owner: session,
           handle,
           sendSpeechPrompt: true,
-          pendingSpeech,
           cancelled: false,
           cancel: () => {
             abortController.abort(new Error("Realtime forced consult owner was cancelled."));
@@ -1051,6 +1052,7 @@ export class RealtimeCallHandler {
                   { question: request.prompt },
                   harness.ensureTurn(),
                   harness,
+                  pendingSpeech,
                   userTranscriptOwner,
                   transcript,
                   { signal: request.signal },
@@ -1176,6 +1178,7 @@ export class RealtimeCallHandler {
             ? { type: "call.speech", isFinal: true }
             : { type: "call.assistant-speech" }),
         };
+        const duringReading = reading?.isActive() === true;
         transcriptPersistence = this.manager.processEvent(event).then(() => {
           if (
             role !== "user" ||
@@ -1185,7 +1188,7 @@ export class RealtimeCallHandler {
           ) {
             return;
           }
-          scheduleForcedAgentConsult(transcript, consultTranscript);
+          scheduleForcedAgentConsult(transcript, consultTranscript, duringReading);
         });
         void transcriptPersistence.catch(reportTranscriptFailure);
       },
@@ -1220,6 +1223,7 @@ export class RealtimeCallHandler {
             toolEvent.args,
             turnId,
             harness,
+            pendingSpeech,
             userTranscriptOwner,
             transcript,
           );
@@ -1243,6 +1247,8 @@ export class RealtimeCallHandler {
         }
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           pendingSpeech.clear();
+          speechDetector = createSpeechDetector();
+          audioController.resetCallerSpeech();
           reading?.cancel(true);
           outboundGreeting.resetSession();
           audioController.finishGreeting();
@@ -1618,6 +1624,7 @@ export class RealtimeCallHandler {
     args: unknown,
     turnId: string,
     harness: RealtimeVoiceSessionHarness,
+    pendingSpeech: ReadonlyMap<RealtimeVoiceForcedConsultHandle, string>,
     userTranscriptOwner: UserTranscriptState,
     consultTranscript: NativeConsultTranscript | undefined,
     delegation?: { signal?: AbortSignal },
@@ -1674,9 +1681,16 @@ export class RealtimeCallHandler {
         result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
       );
     };
-    const submitFinalToolResult = async (result: unknown): Promise<unknown> => {
+    const submitFinalToolResult = async (
+      result: unknown,
+      suppressResponse = false,
+    ): Promise<unknown> => {
       if (!delegation) {
-        await bridge.submitToolResult(bridgeCallId, result);
+        await bridge.submitToolResult(
+          bridgeCallId,
+          result,
+          suppressResponse ? { suppressResponse: true } : undefined,
+        );
       }
       harness.emit({
         type: hasResultError(result) ? "tool.error" : "tool.result",
@@ -1754,10 +1768,8 @@ export class RealtimeCallHandler {
         forcedConsultState?.owner === bridge && !forcedConsultState.cancelled
           ? forcedConsultState
           : undefined;
-      if (
-        forcedMatch.kind === "already_delivered" ||
-        (forcedMatch.kind === "in_flight" && forcedConsult?.pendingSpeech.has(forcedMatch.handle))
-      ) {
+      const queuedMatch = forcedMatch.kind === "in_flight" && pendingSpeech.has(forcedMatch.handle);
+      if (forcedMatch.kind === "already_delivered" || queuedMatch) {
         const cancelled = coordinator.isCancelled(forcedMatch.handle);
         if (cancelled && forcedConsult?.handle === forcedMatch.handle) {
           forcedConsult.sendSpeechPrompt = false;
@@ -1773,6 +1785,7 @@ export class RealtimeCallHandler {
                 message:
                   "OpenClaw already delivered this consult result internally. Do not repeat it.",
               },
+          queuedMatch,
         );
       }
       if (
