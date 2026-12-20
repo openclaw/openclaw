@@ -938,6 +938,7 @@ describe("chat pane connection lifecycle", () => {
     scheduleChatScroll(state);
     const stop = vi.fn(() => {
       expect(state.realtimeTalk.snapshot.realtimeTalkSession).toBeNull();
+      return Promise.resolve();
     });
     state.realtimeTalk.update({
       realtimeTalkSession: {

@@ -2,12 +2,18 @@ import { PassThrough } from "node:stream";
 import { ApiError, APIWebSocketError } from "@google/genai";
 import { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cancelGoogleDuplexBrowserSession } from "./realtime-voice-duplex.js";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
 import { GOOGLE_LIVE_DUPLEX_MODEL } from "./realtime-voice-metadata.js";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
 const { interactions, bidiConnect } = vi.hoisted(() => ({
-  interactions: { create: vi.fn(), connect: vi.fn(), cancel: vi.fn() },
+  interactions: {
+    create: vi.fn(),
+    connect: vi.fn(),
+    cancel: vi.fn(),
+    authTokens: { create: vi.fn(), delete: vi.fn() },
+  },
   bidiConnect: vi.fn(),
 }));
 vi.mock("./google-genai-runtime.js", () => ({
@@ -314,14 +320,59 @@ describe("Google Live Duplex relay", () => {
     await expect(bridge.close()).rejects.toThrow("output.audio.append");
   });
 
-  it("does not expose unsupported text operations or mint a Bidi token", async () => {
+  it("reports the mint error without using the background cancellation endpoint", async () => {
+    const { providerConfig } = setup();
+    interactions.authTokens.create.mockRejectedValue(
+      new ApiError({ status: 403, message: "private upstream" }),
+    );
+    await expect(
+      createLazyGoogleRealtimeVoiceProvider().createBrowserSession?.({ providerConfig }),
+    ).rejects.toThrow("Gemini Live Duplex connection failed (HTTP 403)");
+    expect(interactions.cancel).not.toHaveBeenCalled();
+    expect(interactions.authTokens.delete).not.toHaveBeenCalled();
+  });
+
+  it("uses a scoped WebRTC token while the relay keeps its audio-only contract", async () => {
     const { providerConfig } = setup();
     const lazy = createLazyGoogleRealtimeVoiceProvider();
     const bridge = lazy.createBridge({ providerConfig, onAudio: vi.fn(), onClearAudio: vi.fn() });
     expect(bridge.pacesInputAudio).toBe(true);
     expect(typeof bridge.sendUserMessage).toBe("undefined");
     expect(typeof bridge.triggerGreeting).toBe("undefined");
-    await expect(lazy.createBrowserSession?.({ providerConfig })).rejects.toThrow("gateway relay");
-    expect(interactions.create).not.toHaveBeenCalled();
+    const scopedToken = "auth_tokens/test-browser-token";
+    interactions.authTokens.create.mockResolvedValue({ auth_token: scopedToken });
+    const session = await lazy.createBrowserSession?.({ providerConfig });
+    expect(session).toMatchObject({
+      transport: "webrtc",
+      protocol: "google-live-interactions-webrtc",
+      providerSessionId: "test-interaction",
+      clientSecret: scopedToken,
+    });
+    expect(interactions.authTokens.create).toHaveBeenCalledWith(
+      "test-interaction",
+      { api_version: "v1beta" },
+      expect.anything(),
+    );
+    expect(interactions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: GOOGLE_LIVE_DUPLEX_MODEL,
+        store: false,
+        generation_config: expect.not.objectContaining({ audio_config: expect.anything() }),
+      }),
+      expect.anything(),
+    );
+    expect(JSON.stringify(session)).not.toContain("test-key");
+    if (!session) {
+      throw new Error("expected a browser session");
+    }
+    await cancelGoogleDuplexBrowserSession(session);
+    await cancelGoogleDuplexBrowserSession(session);
+    expect(interactions.authTokens.delete).toHaveBeenCalledExactlyOnceWith(
+      "test-interaction",
+      scopedToken,
+      { api_version: "v1beta" },
+      expect.anything(),
+    );
+    expect(interactions.cancel).not.toHaveBeenCalled();
   });
 });

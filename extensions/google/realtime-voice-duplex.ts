@@ -4,6 +4,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
+  RealtimeVoiceBrowserSession,
   RealtimeVoiceRole,
   RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
@@ -13,7 +14,7 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { asRecord, asSafeIntegerInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
-import { createGoogleGenAI } from "./google-genai-runtime.js";
+import { createGoogleGenAI, type GoogleGenAIClient } from "./google-genai-runtime.js";
 import {
   GoogleDuplexError as DuplexError,
   parseGoogleDuplexEvent,
@@ -24,7 +25,10 @@ import {
   GoogleLiveInputAudio,
 } from "./realtime-voice-input-audio.js";
 import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.js";
-import { GOOGLE_LIVE_DUPLEX_MODEL } from "./realtime-voice-metadata.js";
+import {
+  GOOGLE_DUPLEX_WEBRTC_PROTOCOL,
+  GOOGLE_LIVE_DUPLEX_MODEL,
+} from "./realtime-voice-metadata.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
 
 const API_VERSION = "v1beta";
@@ -52,6 +56,97 @@ function safeDuplexError(cause: unknown): Error {
   return status === undefined
     ? new Error(message)
     : Object.assign(new Error(`${message} (HTTP ${status})`), { status });
+}
+
+type InteractionConfig = Pick<
+  DuplexConfig,
+  "instructions" | "language" | "tools" | "voice" | "thinkingLevel"
+>;
+
+function duplexInteractionParams(config: InteractionConfig, transport: "websocket" | "webrtc") {
+  return {
+    model: GOOGLE_LIVE_DUPLEX_MODEL,
+    store: false,
+    api_version: API_VERSION,
+    system_instruction: buildGoogleRealtimeSystemInstruction(config.instructions, config.language),
+    tools: config.tools,
+    generation_config: {
+      ...(transport === "websocket"
+        ? { audio_config: { input_stream: "audio/pcm;rate=16000" } }
+        : {}),
+      speech_config: [{ voice: config.voice ?? "Fola", language: config.language }],
+      thinking_level: config.thinkingLevel === "minimal" ? undefined : config.thinkingLevel,
+    },
+  } satisfies Parameters<GoogleGenAIClient["interactions"]["create"]>[0];
+}
+
+// The browser completes the connected interaction. The Gateway owns the issued token and revokes it
+// on close, including when the browser never receives it. Idle Duplex interactions expire after 60s.
+const browserSessions = new WeakMap<RealtimeVoiceBrowserSession, () => Promise<unknown>>();
+
+export async function cancelGoogleDuplexBrowserSession(
+  session: RealtimeVoiceBrowserSession,
+): Promise<void> {
+  const cancel = browserSessions.get(session);
+  if (cancel) {
+    browserSessions.delete(session);
+    try {
+      await cancel();
+    } catch (cause) {
+      throw safeDuplexError(cause);
+    }
+  }
+}
+
+export async function createGoogleDuplexBrowserSession(
+  apiKey: string,
+  config: InteractionConfig,
+): Promise<RealtimeVoiceBrowserSession> {
+  if (config.thinkingLevel === "minimal") {
+    throw new Error("Gemini Live Duplex 1 supports low, medium, or high thinking.");
+  }
+  const { interactions } = createGoogleGenAI({ apiKey, apiVersion: API_VERSION });
+  try {
+    const interaction = await interactions.create(duplexInteractionParams(config, "webrtc"), {
+      timeout_ms: CONNECT_MS,
+    });
+    const id = interaction.id;
+    if (!id) {
+      throw new DuplexError("Gemini Live Duplex did not return an interaction ID");
+    }
+    const token = await interactions.authTokens.create(
+      id,
+      { api_version: API_VERSION },
+      { timeout_ms: CONNECT_MS },
+    );
+    if (!token.auth_token) {
+      throw new DuplexError("Gemini Live Duplex did not return a scoped browser token");
+    }
+    const expiresAt = Date.parse(token.expires_at ?? "");
+    const session: RealtimeVoiceBrowserSession = {
+      provider: "google",
+      transport: "webrtc",
+      protocol: GOOGLE_DUPLEX_WEBRTC_PROTOCOL,
+      providerSessionId: id,
+      clientSecret: token.auth_token,
+      model: GOOGLE_LIVE_DUPLEX_MODEL,
+      voice: config.voice ?? "Fola",
+      ...(Number.isFinite(expiresAt) ? { expiresAt } : {}),
+    };
+    browserSessions.set(session, () =>
+      interactions.authTokens.delete(
+        id,
+        session.clientSecret,
+        { api_version: API_VERSION },
+        { timeout_ms: COMPLETE_MS },
+      ),
+    );
+    return session;
+  } catch (cause) {
+    // Live Interactions are in-memory. Before a token is issued there is nothing to revoke;
+    // the background Interactions REST cancel endpoint does not accept these sessions.
+    throw safeDuplexError(cause);
+  }
 }
 
 export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
@@ -114,20 +209,8 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     let id: string | undefined;
     const req = this.req;
     try {
-      const generationConfig = {
-        audio_config: { input_stream: "audio/pcm;rate=16000" },
-        speech_config: [{ voice: req.voice ?? "Fola", language: req.language }],
-        thinking_level: req.thinkingLevel === "minimal" ? undefined : req.thinkingLevel,
-      };
       const interaction = await this.interactions.create(
-        {
-          model: GOOGLE_LIVE_DUPLEX_MODEL,
-          store: false,
-          api_version: API_VERSION,
-          system_instruction: buildGoogleRealtimeSystemInstruction(req.instructions, req.language),
-          tools: req.tools,
-          generation_config: generationConfig,
-        },
+        duplexInteractionParams(req, "websocket"),
         { timeout_ms: CONNECT_MS },
       );
       id = interaction.id;
