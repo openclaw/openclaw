@@ -26,6 +26,7 @@ import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custo
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import type {
   CaptureGatewayOwner,
+  GatewayLeaseRenewal,
   GatewayReleaseProof,
 } from "../infra/update-postgres-gateway-release.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
@@ -420,6 +421,7 @@ export function fingerprintPostgresUpdate(
     databaseIdentity: string;
     imageGeneration?: string;
     ownerRelease?: GatewayReleaseProof;
+    renewal?: GatewayLeaseRenewal;
   }>(
     { operation: "fingerprint-update", params: { sourcePath, config, includeImage, captureOwner } },
     () => signal?.throwIfAborted(),

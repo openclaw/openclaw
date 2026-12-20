@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
 import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
 import { decodeGatewayOwnerLease, gatewayOwnerKey } from "./gateway-owner-lease.read.js";
+import { STARTUP_MIGRATION_LEASE_TTL_MS } from "./startup-migration-lease-policy.js";
 import { readStateLeaseProcessOwnerStatus } from "./state-lease-process-owner.js";
 
 export const captureGatewayOwnerSchema = z.object({
@@ -27,6 +29,48 @@ const leaseSchema = z.object({
   heartbeat_at: z.number().int().safe().nullable(),
   payload_json: z.string(),
 });
+const renewalRow = leaseSchema
+  .extend({
+    updated_at: z.number().int().safe(),
+    expires_at: z.number().int().safe(),
+    heartbeat_at: z.number().int().safe(),
+  })
+  .strict();
+
+export function observeGatewayLeaseRenewal(value: unknown) {
+  const row = renewalRow.safeParse(value).data;
+  if (
+    !row ||
+    row.created_at < 0 ||
+    row.created_at > row.heartbeat_at ||
+    row.heartbeat_at !== row.updated_at ||
+    row.heartbeat_at > Date.now() ||
+    row.expires_at - row.heartbeat_at !== STARTUP_MIGRATION_LEASE_TTL_MS
+  ) {
+    return undefined;
+  }
+  return {
+    fixedFields: sha256Hex(
+      JSON.stringify([row.scope, row.lease_key, row.owner, row.created_at, row.payload_json]),
+    ),
+    heartbeatAt: row.heartbeat_at,
+  };
+}
+export type GatewayLeaseRenewal = NonNullable<ReturnType<typeof observeGatewayLeaseRenewal>>;
+
+export function isForwardGatewayLeaseRenewal(
+  before: GatewayLeaseRenewal | undefined,
+  after: GatewayLeaseRenewal | undefined,
+): boolean {
+  return (
+    before !== undefined &&
+    after !== undefined &&
+    before.fixedFields === after.fixedFields &&
+    after.heartbeatAt > before.heartbeatAt &&
+    after.heartbeatAt - before.heartbeatAt < STARTUP_MIGRATION_LEASE_TTL_MS
+  );
+}
+
 export function matchesRecoveryGatewayLease(
   value: unknown,
   owner: CaptureGatewayOwner,

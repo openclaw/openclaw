@@ -21,6 +21,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
+import { STARTUP_MIGRATION_LEASE_TTL_MS } from "./startup-migration-lease-policy.js";
 import {
   parseStateLeaseProcessOwner,
   type StateLeaseProcessOwner,
@@ -38,7 +39,7 @@ const STARTUP_MIGRATION_LEASE = {
   key: "global",
 };
 const STARTUP_MIGRATION_LEASE_POLL_INTERVAL_MS = 250;
-export const STARTUP_MIGRATION_LEASE_TTL_MS = 5 * 60_000;
+export { STARTUP_MIGRATION_LEASE_TTL_MS };
 
 export type StartupMigrationLease = {
   assertOwned: () => void;

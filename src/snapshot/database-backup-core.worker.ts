@@ -16,6 +16,8 @@ import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import {
   matchesRecoveryGatewayLease,
+  observeGatewayLeaseRenewal,
+  type GatewayLeaseRenewal,
   type CaptureGatewayOwner,
 } from "../infra/update-postgres-gateway-release.js";
 import { isPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
@@ -377,6 +379,7 @@ export async function fingerprintPostgresUpdateDatabase(params: {
   try {
     const owner = !params.includeImage && params.captureOwner;
     const otherLeases = owner ? createHash("sha256") : undefined;
+    let renewal: GatewayLeaseRenewal | undefined;
     let matching = 0;
     let remaining = 0;
     let sourceCatalog: PostgresCatalogFact[] | undefined;
@@ -390,8 +393,10 @@ export async function fingerprintPostgresUpdateDatabase(params: {
       },
       owner && otherLeases
         ? (row) => {
-            if (matchesRecoveryGatewayLease(JSON.parse(row), owner, "live")) {
+            const value: unknown = JSON.parse(row);
+            if (matchesRecoveryGatewayLease(value, owner, "live")) {
               matching++;
+              renewal = observeGatewayLeaseRenewal(value);
             } else {
               otherLeases.update(row).update("\n");
               remaining++;
@@ -414,6 +419,7 @@ export async function fingerprintPostgresUpdateDatabase(params: {
       matching === 1 &&
       generation.tables.state_leases?.rows === remaining + 1
         ? {
+            renewal,
             ownerRelease: {
               owner,
               afterReleaseGeneration: fingerprintPostgresGeneration(anchor, {

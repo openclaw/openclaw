@@ -26,6 +26,7 @@ import { isPathStrictlyInside } from "../infra/path-guards.js";
 import {
   captureGatewayOwnerSchema,
   gatewayReleaseProofSchema,
+  isForwardGatewayLeaseRenewal,
 } from "../infra/update-postgres-gateway-release.js";
 import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import {
@@ -287,10 +288,11 @@ export async function preparePostgresRecovery(params: {
       ? await readCaptureOwner(sourcePath, params.env, params.signal)
       : undefined;
     assertCurrent();
-    const before = await readOptionalFingerprint(
-      () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
-      params.signal,
-    );
+    const fingerprintSource = () =>
+      owner
+        ? fingerprintPostgresUpdate(sourcePath, params.config, params.signal, false, owner)
+        : fingerprintPostgresUpdate(sourcePath, params.config, params.signal);
+    const before = await readOptionalFingerprint(fingerprintSource, params.signal);
     assertCurrent();
     if (!before) {
       changed++;
@@ -382,13 +384,7 @@ export async function preparePostgresRecovery(params: {
       }
       needsCleanup = true;
       assertCurrent();
-      const after = await readOptionalFingerprint(
-        () =>
-          owner
-            ? fingerprintPostgresUpdate(sourcePath, params.config, params.signal, false, owner)
-            : fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
-        params.signal,
-      );
+      const after = await readOptionalFingerprint(fingerprintSource, params.signal);
       const captured =
         after &&
         (await readOptionalFingerprint(
@@ -399,7 +395,6 @@ export async function preparePostgresRecovery(params: {
         !after ||
         !captured ||
         !captured.imageGeneration ||
-        before.generation !== after.generation ||
         before.databaseIdentity !== after.databaseIdentity ||
         captured.databaseIdentity !== after.databaseIdentity ||
         before.refreshMetadata !== after.refreshMetadata ||
@@ -418,6 +413,17 @@ export async function preparePostgresRecovery(params: {
           ? after.ownerRelease
           : undefined;
       assertCurrent();
+      if (
+        before.generation !== after.generation &&
+        !(
+          release &&
+          isDeepStrictEqual(before.ownerRelease, release) &&
+          isForwardGatewayLeaseRenewal(before.renewal, after.renewal)
+        )
+      ) {
+        changed++;
+        continue;
+      }
       const sealed = sealClone.run(
         after.generation,
         captured.imageGeneration,

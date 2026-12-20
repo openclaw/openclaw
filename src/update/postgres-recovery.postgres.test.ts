@@ -791,6 +791,18 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     "still live",
     "unknown",
     "malformed proof",
+    "renewed before clone",
+    "renewed after clone",
+    "renewal with changed payload",
+    "renewal with changed creation",
+    "renewal with changed owner",
+    "renewal with other lease write",
+    "renewal with app write",
+    "renewal with different ttl",
+    "renewal with mismatched update time",
+    "renewal with backward time",
+    "renewal with missing lock",
+    "renewal with moving lock",
   ] as const)(
     "reuses the exact prepared image only after the authenticated outgoing Gateway releases its lease: %s",
     async (scenario) => {
@@ -840,10 +852,10 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           lease_key: "global",
           owner: owner!.ownerId,
         });
-        if (scenario === "missing lock") {
+        if (scenario === "missing lock" || scenario === "renewal with missing lock") {
           vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue(undefined);
         }
-        if (scenario === "moving lock") {
+        if (scenario === "moving lock" || scenario === "renewal with moving lock") {
           const first = { ...owner!, role: "gateway" as const };
           vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity")
             .mockResolvedValueOnce(first)
@@ -855,7 +867,88 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           );
         }
         await f.write("last-acknowledged");
-        expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+        if (scenario === "renewed before clone" || scenario === "renewed after clone") {
+          const heartbeat = async () =>
+            Number(
+              (
+                await f.client.query(
+                  "SELECT heartbeat_at FROM " +
+                    table +
+                    " WHERE scope='gateway-owner' AND lease_key='global' AND owner=$1",
+                  [owner!.ownerId],
+                )
+              ).rows[0]?.heartbeat_at,
+            );
+          const clone = backup.clonePostgresUpgrade;
+          vi.spyOn(backup, "clonePostgresUpgrade").mockImplementationOnce(async (...args) => {
+            const before = await heartbeat();
+            expect(Number.isSafeInteger(before)).toBe(true);
+            const waitForRenewal = () =>
+              vi.waitFor(
+                async () => {
+                  expect(await heartbeat()).toBeGreaterThan(before);
+                },
+                { timeout: 30_000, interval: 150 },
+              );
+            if (scenario === "renewed before clone") {
+              await waitForRenewal();
+              return clone(...args);
+            }
+            const image = await clone(...args);
+            await waitForRenewal();
+            return image;
+          });
+        }
+        if (scenario.startsWith("renewal with ")) {
+          const clone = backup.clonePostgresUpgrade;
+          vi.spyOn(backup, "clonePostgresUpgrade").mockImplementationOnce(async (...args) => {
+            const advance = scenario === "renewal with backward time" ? -1 : 1;
+            const expiryAdvance = advance + Number(scenario === "renewal with different ttl");
+            const updatedAdvance =
+              advance - Number(scenario === "renewal with mismatched update time");
+            const extra =
+              scenario === "renewal with changed payload"
+                ? ", payload_json = payload_json || ' '"
+                : scenario === "renewal with changed creation"
+                  ? ", created_at = created_at - 1"
+                  : scenario === "renewal with changed owner"
+                    ? ", owner = 'replacement'"
+                    : "";
+            const updated = await f.client.query(
+              "UPDATE " +
+                table +
+                " SET heartbeat_at = heartbeat_at + $2, expires_at = expires_at + $3, updated_at = heartbeat_at + $4" +
+                extra +
+                " WHERE scope='gateway-owner' AND lease_key='global' AND owner=$1",
+              [owner!.ownerId, advance, expiryAdvance, updatedAdvance],
+            );
+            expect(updated.rowCount).toBe(1);
+            if (scenario === "renewal with other lease write") {
+              await f.client.query("UPDATE " + table + " SET updated_at=2 WHERE scope='other'");
+            } else if (scenario === "renewal with app write") {
+              await f.write("concurrent-ack");
+            }
+            return clone(...args);
+          });
+        }
+        const prepareResult = await f.prepare();
+        if (scenario === "renewed after clone" || scenario.startsWith("renewal with ")) {
+          expect(prepareResult).toEqual({ prepared: 0, changed: 1 });
+          using db = openNodeSqliteDatabase(
+            path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite"),
+            { readOnly: true },
+          );
+          expect(
+            db.prepare("SELECT run_id FROM prepared_postgres_recovery WHERE run_id=?").all(f.runId),
+          ).toEqual([]);
+          expect(await f.value(f.sourcePath)).toBe(
+            scenario === "renewal with app write" ? '"concurrent-ack"' : '"last-acknowledged"',
+          );
+          child.send("stop");
+          expect((await exit)[0]).toBe(0);
+          return;
+        }
+        expect(prepareResult).toEqual({ prepared: 1, changed: 0 });
         const dir = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
         const image = (() => {
           using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"), { readOnly: true });
@@ -960,7 +1053,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           if (restored.engine !== "postgres") {
             throw new Error("Expected PostgreSQL recovery");
           }
-          if (scenario === "released") {
+          if (scenario === "released" || scenario === "renewed before clone") {
             expect(restored).toEqual(anchor);
             expect(await oid(restored.namespace)).toBe(capturedOid);
             expect(sha256FileSync(f.preimage)).toBe(image.anchor_sha256);

@@ -1,0 +1,1 @@
+export const STARTUP_MIGRATION_LEASE_TTL_MS = 5 * 60_000;
