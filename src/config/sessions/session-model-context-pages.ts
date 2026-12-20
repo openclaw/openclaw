@@ -213,6 +213,7 @@ export function readModelContextNavigationPages(params: {
     | {
         rows: Map<number, ModelContextNavigationRow>;
         entries: ContextEntry[];
+        appendParentId?: string;
         observedSeqs: number[];
       }
     | undefined;
@@ -331,7 +332,7 @@ export function readModelContextNavigationPages(params: {
   if (compacted) {
     entries = compacted.entries;
     leafId = entries.at(-1)?.id ?? null;
-    appendParentId = leafId;
+    appendParentId = compacted.appendParentId ?? leafId;
     anchorFound = true;
   } else {
     const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));

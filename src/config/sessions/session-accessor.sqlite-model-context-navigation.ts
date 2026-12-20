@@ -435,13 +435,29 @@ export function readCompactedModelContextNavigation(
       if (reset) {
         // A reset window depends only on its own rows and the inherited thinking row; warm
         // refreshes reject later boundaries and placements, so receipts for those pages suffice.
+        // A side entry written after the window is where the canonical tree appends next; name
+        // it only when it is the newest indexed row, so a warm refresh accepts the next append.
+        const newest =
+          fence === undefined && anchorPosition === undefined
+            ? executeSqliteQueryTakeFirstSync(
+                database.db,
+                db
+                  .selectFrom("transcript_event_identities")
+                  .select(["seq", "event_id", "event_type"])
+                  .where("session_id", "=", sessionId)
+                  .where("seq", "<=", projection.state.indexedSeq)
+                  .orderBy("seq", "desc")
+                  .limit(1),
+              )
+            : undefined;
         return {
           rows,
           entries,
+          ...(newest?.seq === projection.state.indexedSeq && newest.event_type !== "leaf"
+            ? { appendParentId: newest.event_id }
+            : {}),
           observedSeqs:
-            options.kind === "messages"
-              ? []
-              : [...carried, ...window].map((row) => row.event_seq),
+            options.kind === "messages" ? [] : [...carried, ...window].map((row) => row.event_seq),
         };
       }
       if (token !== undefined && !reusePrefix && pending.size === 0) {
