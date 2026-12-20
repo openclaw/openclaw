@@ -77,6 +77,7 @@ export async function prepareGatewaySessionEntryReader(params: {
         entry: params.entry,
         primary: configured,
         stored: direct,
+        sessionKey: params.sessionKey,
         catalog: params.catalog,
       }).reset !== "reset"
     ) {

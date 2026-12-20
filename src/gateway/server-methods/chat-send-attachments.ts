@@ -92,6 +92,7 @@ export async function prepareChatSendAttachments(params: {
       if (
         explicitOriginTargets.acp ||
         explicitOriginTargetsPlugin ||
+        resolvedSessionModel?.unsupportedChat ||
         !resolvedSessionModel?.model
       ) {
         throw new Error(unsupported);

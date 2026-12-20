@@ -493,9 +493,12 @@ it.each([false, true])(
       modelOverrideSource: "user",
     });
     const child = await f.saveSession(sessionKey, { parentSessionKey });
+    const retained = new Set<string | undefined>();
     const turns = new Set<string | undefined>();
     f.context.readPreparedModelsList = async ({ readScope }) => {
-      turns.add(readScope?.turnModel?.model);
+      const turn = readScope?.turnModel;
+      retained.add(turn?.retainedOverride?.model ?? turn?.model);
+      turns.add(turn?.model);
       return {
         models: [
           { id: "plain", provider: "openai", name: "Plain" },
@@ -505,7 +508,8 @@ it.each([false, true])(
     };
     const read = () => f.request({ sessionKey, view: "configured" });
     const first = await read();
-    expect(turns).toEqual(new Set(["old"]));
+    expect(retained).toEqual(new Set(["old"]));
+    expect(turns).toEqual(new Set([agentPermitsParent ? "old" : "gpt-5.6-luna"]));
     expectReply(first, {
       modelSelectionPolicy: {
         restricted: true,
@@ -520,8 +524,61 @@ it.each([false, true])(
     expectReply(await read(), {
       modelSelectionPolicy: { restricted: true, defaultModel: "openai/gpt-5.6-luna" },
     });
-    expect(turns).toEqual(new Set(["old", "gpt-5.6-luna"]));
+    expect(retained).toEqual(new Set(["old", "gpt-5.6-luna"]));
+    expect(turns).toEqual(new Set([...(agentPermitsParent ? ["old"] : []), "gpt-5.6-luna"]));
     expect(loadSessionEntry(child)?.modelOverride).toBeUndefined();
+  },
+);
+
+it.each(["denied", "allowed", "locked"])(
+  "handles an absent inherited %s model before catalog projection",
+  async (kind, f) => {
+    const cfg: OpenClawConfig = f.config;
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        model: "fixture/voice",
+        modelPolicy: {
+          allow: ["fixture/voice", ...(kind === "allowed" ? ["fixture/removed"] : [])],
+        },
+      },
+    };
+    await f.state.writeConfig(cfg);
+    const parentSessionKey = "agent:main:no-row-parent",
+      sessionKey = "agent:main:no-row-child";
+    const parent = await f.saveSession(parentSessionKey, {
+      modelOverride: "removed",
+      providerOverride: "fixture",
+      modelOverrideSource: "user",
+    });
+    const child = await f.saveSession(sessionKey, {
+      parentSessionKey,
+      modelSelectionLocked: kind === "locked",
+    });
+    const entry = expectDefined(loadSessionEntry(child), "child");
+    const turn = await resolveGatewaySessionTurnModelRef({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      entry,
+    });
+    const row = buildGatewaySessionRow({
+      cfg,
+      key: sessionKey,
+      agentId: "main",
+      entry,
+      store: {
+        [sessionKey]: entry,
+        [parentSessionKey]: expectDefined(loadSessionEntry(parent), "parent"),
+      },
+      storePath: "",
+      lightweightListRow: true,
+      skipTranscriptUsageFallback: true,
+    });
+    const expected = kind === "denied" ? "voice" : "removed";
+    expect([turn?.model, row.model]).toEqual([expected, expected]);
+    expect(loadSessionEntry(child)).toEqual(entry);
   },
 );
 

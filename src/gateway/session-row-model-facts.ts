@@ -381,6 +381,14 @@ export function readSessionRowModelFacts(
     source,
     agentId,
     rowContext,
+    catalog: preparedCatalog
+      ? {
+          ...preparedCatalog,
+          routeVariants: preparedCatalog.routeVariants ?? preparedCatalog.entries,
+        }
+      : Array.isArray(params.modelCatalog)
+        ? { entries: params.modelCatalog, routeVariants: params.modelCatalog }
+        : undefined,
     preparedRuntimeOwnership: params.preparedRuntimeOwnership,
     allowPluginNormalization: !lightweight,
     manifestPlugins: metadataSnapshot === null ? [] : metadataSnapshot,

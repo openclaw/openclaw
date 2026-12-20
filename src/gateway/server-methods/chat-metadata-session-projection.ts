@@ -9,7 +9,6 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import {
-  resolveStoredModelReset,
   createModelVisibilityPolicy,
   needsSelectionCatalog,
 } from "../../agents/model-visibility-policy.js";
@@ -21,6 +20,7 @@ import {
   resolveSessionConfiguredDefault,
 } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveStoredSelection } from "../../agents/stored-model-decision.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
@@ -219,7 +219,6 @@ export function previewSessionCatalogEntry(
     !entry?.authProfileOverride ||
     !entry.modelOverride ||
     entry.modelSelectionLocked ||
-    entry.modelOverrideSource === "auto" ||
     entry.modelOverrideSource === "default"
   ) {
     return entry;
@@ -240,15 +239,19 @@ export function previewSessionCatalogEntry(
     allowManifestNormalization: true,
     allowPluginNormalization: false,
   });
-  if (
-    !primary ||
-    resolveStoredModelReset({
-      visibility,
-      model: stored,
-      entry,
-      authoritative: catalog.authoritative !== false || !needsSelectionCatalog(visibility, primary),
-    }) !== "reset"
-  ) {
+  const decision = resolveStoredSelection({
+    cfg,
+    agentId,
+    entry,
+    model: stored,
+    primary,
+    incoming: primary,
+    catalog: catalog.entries,
+    visibility,
+    authoritative: catalog.authoritative !== false || !needsSelectionCatalog(visibility, primary),
+    normalization: { allowPluginNormalization: false, allowManifestNormalization: true },
+  });
+  if (!decision.clearAccount) {
     return entry;
   }
   const preview = { ...entry };

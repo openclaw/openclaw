@@ -197,11 +197,12 @@ export async function prepareModelsListResult({
       catalog: snapshot.entries,
     });
     const savedModel =
-      !scope?.turnModel || scope.turnModel.replacedOverride
+      scope?.turnModel?.retainedOverride ??
+      (!scope?.turnModel || scope.turnModel.replacedOverride
         ? resolveSessionModelRef(cfg, scope?.sessionEntry, agentId, {
             allowPluginNormalization: false,
           })
-        : undefined;
+        : undefined);
     const selectedModel = scope?.turnModel ?? savedModel;
     const retainedModel =
       params.includeManualSelection &&
@@ -372,7 +373,9 @@ export async function prepareModelsListResult({
     );
     let modelSelectionPolicy: ModelsListResult["modelSelectionPolicy"];
     const channelModel = scope?.turnModel?.channelSelection ? scope.turnModel : undefined;
-    if (
+    if (scope?.turnModel?.unsupportedChat) {
+      modelSelectionPolicy = { restricted: true, defaultModel: null };
+    } else if (
       view !== "provider-config" &&
       (channelModel || visibilityPolicy.hasProviderWildcards) &&
       !providerFilter

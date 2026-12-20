@@ -443,6 +443,7 @@ it.each([
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "denied" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "stale" },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "matching" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "degraded" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "restored" },
 ])(
@@ -493,14 +494,21 @@ it.each([
           defaults: {
             ...cfg.agents?.defaults,
             model: `google/${id}`,
-            modelPolicy: { allow: wildcard ? [`google/${id}`, "other/*"] : [`google/${id}`] },
+            modelPolicy: {
+              allow:
+                reset === "matching"
+                  ? ["google/allowed"]
+                  : wildcard
+                    ? [`google/${id}`, "other/*"]
+                    : [`google/${id}`],
+            },
           },
         };
       }
       const entry = makeEntry({
         providerOverride: "google",
-        modelOverride: reset ? "gemini-2.0-flash" : id,
-        modelOverrideSource: reset === "stale" ? "auto" : "user",
+        modelOverride: reset && reset !== "matching" ? "gemini-2.0-flash" : id,
+        modelOverrideSource: reset === "stale" || reset === "matching" ? "auto" : "user",
         ...(pinKey
           ? { authProfileOverride: "google:key", authProfileOverrideSource: "user" as const }
           : {}),
@@ -511,7 +519,7 @@ it.each([
         agentId: "main",
         entry,
       });
-      if (reset === "denied" || wildcard) {
+      if (reset === "denied" || reset === "matching" || wildcard) {
         const copy = { ...entry };
         const reply = await createInitialState(cfg, "google", id, {
           model: entry.modelOverride,
@@ -1182,6 +1190,156 @@ it.each([
     });
   },
 );
+
+it.each(["different", "incomplete", "self"])(
+  "compares automatic Codex cleanup with the reply builder (%s origin)",
+  async (origin) => {
+    await withOpenClawTestState({ label: "codex-auto-lineage" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: "openai/gpt-x",
+          models: { "openai/gpt-x": { agentRuntime: { id: "codex" } }, "fixture/voice": {} },
+        },
+      };
+      const sessionKey = "agent:main:codex-child",
+        parentSessionKey = "agent:main:codex-parent";
+      const entry = makeEntry({
+        parentSessionKey,
+        providerOverride: "openai",
+        modelOverride: "gpt-x",
+        modelOverrideSource: "auto",
+        modelOverrideRouteResolution: "resolved",
+        modelOverrideFallbackOriginProvider: origin === "different" ? "another" : "openai",
+        modelOverrideFallbackOriginModel: origin === "incomplete" ? undefined : "gpt-x",
+      });
+      const parent = makeEntry({
+        providerOverride: "fixture",
+        modelOverride: "voice",
+        modelOverrideSource: "user",
+      });
+      const store = { [sessionKey]: entry, [parentSessionKey]: parent };
+      const copy = { ...entry };
+      const reply = await createInitialState(cfg, "openai", "gpt-x", {
+        sessionEntry: copy,
+        sessionKey,
+        parentSessionKey,
+        sessionStore: { ...store, [sessionKey]: copy },
+      });
+      expect(reply.model).toBe(origin === "self" ? "gpt-x" : "voice");
+      const row = buildGatewaySessionRow({
+        cfg,
+        agentId: "main",
+        key: sessionKey,
+        entry,
+        store,
+        storePath: "",
+        lightweightListRow: true,
+        skipTranscriptUsageFallback: true,
+      });
+      expect(row.model).toBe(reply.model);
+      expect(entry.modelOverride).toBe("gpt-x");
+    });
+  },
+);
+
+it("refuses an explicitly non-chat saved model before a policy reset", async () => {
+  await withOpenClawTestState({ label: "blocked-nonchat" }, async (state) => {
+    const cfg = enabledConfig(state, { mode: "off" });
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        model: "fixture/voice",
+        modelPolicy: { allow: ["fixture/voice", "other/*"] },
+      },
+    };
+    const sessionKey = "agent:main:nonchat";
+    const entry = makeEntry({
+      providerOverride: "fixture",
+      modelOverride: "removed",
+      modelOverrideSource: "user",
+    });
+    const entries = [
+      { provider: "fixture", id: "removed", name: "Disabled", inference: { chat: false } },
+      {
+        provider: "fixture",
+        id: "voice",
+        name: "Voice",
+        api: "openai-responses" as const,
+        baseUrl: "https://fixture.invalid/v1",
+        input: ["text" as const, "audio" as const],
+      },
+    ];
+    const catalog = { entries, routeVariants: entries, authoritative: true };
+    const original = { ...entry };
+    await expect(
+      createInitialState(cfg, "fixture", "voice", {
+        model: "removed",
+        sessionEntry: entry,
+        sessionKey,
+        sessionStore: { [sessionKey]: entry },
+        preparedModelCatalog: catalog,
+      }),
+    ).rejects.toThrow(/support chat/);
+    const turn = await resolveGatewaySessionTurnModelRef({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      entry,
+      catalog,
+    });
+    expect.soft(turn?.model).toBe("removed");
+    const context = createModelsListTestContext({
+      cfg,
+      catalog: entries,
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "fixture:test": { type: "api_key", provider: "fixture", key: "fixture" },
+      }),
+    });
+    context.logGateway = createSubsystemLogger("test/native-audio");
+    const scope = { agentId: "main", sessionKey, sessionEntry: entry, turnModel: turn };
+    const read = await prepareSessionModelsList({
+      context,
+      client: null,
+      request: {
+        agentId: "main",
+        params: { view: "configured", sessionKey },
+        includeManualSelection: true,
+        readScope: scope,
+      },
+      publicationScope: scope,
+      assertCurrent: () => {},
+    });
+    expect(read(cfg).catalog.modelSelectionPolicy?.defaultModel).toBeNull();
+    const row = buildGatewaySessionRow({
+      cfg,
+      key: sessionKey,
+      entry,
+      agentId: "main",
+      store: { [sessionKey]: entry },
+      storePath: "",
+      modelCatalog: entries,
+      lightweightListRow: true,
+      skipTranscriptUsageFallback: true,
+    });
+    expect(row.model).toBe("removed");
+    const params = attachmentParams("unsupported", "clip.wav", wav, { message: "", sessionKey });
+    assert(params.attachments[0]);
+    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+    const { result } = await prepareAttachmentFixture({
+      params,
+      session: { cfg, entry, resolvedSessionModel: turn },
+      abortCleanup: () => {},
+      context,
+    });
+    expect(result.ok).toBe(false);
+    expect(entry).toEqual(original);
+  });
+});
 
 it.each(["voice", "plain"])(
   "keeps a matching originless automatic %s choice ahead of an opposite parent",
