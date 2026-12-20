@@ -48,6 +48,7 @@ type VerifiedPrefix = {
   token: string;
   start: number;
   version: SessionTranscriptContextVersion;
+  pendingPosition?: number;
   thinking?: {
     event_seq: number;
     active_position: number;
@@ -307,6 +308,9 @@ export function readCompactedModelContextNavigation(
         prefixes.delete(sessionId);
         prefixes.set(sessionId, verified);
       }
+      // A settled result stays settled in this snapshot. Recheck a pending result
+      // by position without retaining the message or its navigation JSON.
+      const pendingPosition = reusePrefix ? verified.pendingPosition : undefined;
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -319,7 +323,11 @@ export function readCompactedModelContextNavigation(
               .onRef("facts.seq", "=", "active.event_seq"),
           )
           .select("facts.dependency_navigation_json")
-          .where("active.active_position", "<", start)
+          .where(
+            "active.active_position",
+            pendingPosition === undefined ? "<" : "=",
+            pendingPosition ?? start,
+          )
           .where((eb) =>
             eb.or([
               eb("identity.event_type", "is not", "message"),
@@ -358,7 +366,7 @@ export function readCompactedModelContextNavigation(
       );
       const pending = new Map<string, (typeof window)[number]>();
       let thinking = reusePrefix ? verified.thinking : undefined;
-      for (const row of reusePrefix ? [] : prefix) {
+      for (const row of reusePrefix && pendingPosition === undefined ? [] : prefix) {
         if (
           row.event_id === null ||
           row.event_type === null ||
@@ -397,6 +405,9 @@ export function readCompactedModelContextNavigation(
         for (const id of placement?.resultEntryIds ?? []) {
           pending.delete(id);
         }
+      }
+      if (pendingPosition !== undefined && pending.size !== 1) {
+        return undefined;
       }
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
@@ -452,9 +463,15 @@ export function readCompactedModelContextNavigation(
       if (!hasModel) {
         return undefined;
       }
-      if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
+      if (token !== undefined && !reusePrefix && pending.size <= 1 && prefixes) {
         prefixes.delete(sessionId);
-        prefixes.set(sessionId, { token, start, version: projection.version, thinking });
+        prefixes.set(sessionId, {
+          token,
+          start,
+          version: projection.version,
+          thinking,
+          pendingPosition: pending.values().next().value?.active_position,
+        });
         pruneMapToMaxSize(prefixes, MAX_VERIFIED_PREFIXES);
       }
       return {
