@@ -200,6 +200,13 @@ Models page keeps the pull running; it does not resume after a disconnect.
 
 After a successful pull, the model appears in the pickers.
 
+With llmman selected, a **Search llmman models** box above the model field lists
+results from llmman's own Docker Hub and Hugging Face search, with each model's
+pulls, size and share of the llmman server's model memory (green up to 60%,
+amber up to 90%, red above). Choosing a result fills the model field and does
+not start a pull. Like the pull, search sends no API key; if the server
+requires one, use `llmman search` in a terminal.
+
 ### Smoke tests
 
 These skip tools, memory, and session context:
