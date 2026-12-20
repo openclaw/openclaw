@@ -55,6 +55,28 @@ function rowParams(
 
 const read = (...args: Parameters<typeof rowParams>) => readSessionRowInputs(rowParams(...args));
 
+test.each([true, false])(
+  "exposes an automatic selection only with its fallback origin (%s)",
+  (valid) => {
+    const entry: SessionEntry = {
+      ...BASE_ENTRY,
+      providerOverride: "fixture",
+      modelOverride: "old",
+      modelOverrideSource: "auto",
+      ...(valid
+        ? {
+            modelOverrideFallbackOriginProvider: "fixture",
+            modelOverrideFallbackOriginModel: "primary",
+          }
+        : {}),
+    };
+    expect(buildGatewaySessionRow(rowParams(entry)).modelOverrideSource).toBe(
+      valid ? "auto" : null,
+    );
+    expect(entry.modelOverrideSource).toBe("auto");
+  },
+);
+
 test.each([
   ["main", "agent:main:main", undefined],
   ["main", "global", "global"],

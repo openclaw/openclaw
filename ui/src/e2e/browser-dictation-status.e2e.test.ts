@@ -437,9 +437,9 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
-  it.each(["voice", "plain"])(
-    "uses the agent primary instead of a retained denied %s pin",
-    (saved) =>
+  it.each([{ saved: "voice" }, { saved: "plain" }, { saved: "plain", stale: true }])(
+    "uses the agent primary instead of a retained denied $saved pin (stale runtime: $stale)",
+    ({ saved, stale }) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
         const allowed = saved === "voice" ? "plain" : "voice";
         const models = recordingScenario.models.map((model) => ({
@@ -457,6 +457,7 @@ suite.define(() => {
               model: saved,
               modelProvider: "demo",
               modelOverrideSource: "user",
+              ...(stale ? { agentRuntime: { id: "codex", source: "session" as const } } : {}),
             },
           ],
         });
@@ -551,6 +552,7 @@ suite.define(() => {
         const voice = runtimeModel("allowed", "openai", "Allowed", [], {
           agentRuntime: { id: accepts ? "codex" : "openclaw", source: "model" },
           input: accepts ? ["text"] : ["text", "audio"],
+          ...(accepts ? { available: false, unavailableReason: "missing-auth" as const } : {}),
           runtimeChoices: [
             {
               agentRuntime: { id: runtime, source: "session" },

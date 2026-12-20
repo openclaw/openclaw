@@ -27,7 +27,10 @@ import {
   resolveProjectedSessionContextBudgetStatus,
   SESSION_TOTAL_TOKENS_VERSION,
 } from "../config/sessions.js";
-import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
+import {
+  hasSessionAutoModelSelection,
+  resolveSessionModelOverrideSource,
+} from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
@@ -325,6 +328,7 @@ export function materializeSessionRow(
   },
 ) {
   const { cfg, key, entry } = input;
+  const overrideSource = resolveSessionModelOverrideSource(entry);
   const observerDigest =
     entry?.observerDigest &&
     (entry.startedAt === undefined || entry.observerDigest.updatedAt > entry.startedAt)
@@ -502,7 +506,9 @@ export function materializeSessionRow(
       "modelOverrideSource",
       input.selectedModel?.storedOverrideSource === "parent"
         ? "inherited"
-        : resolveSessionModelOverrideSource(entry),
+        : overrideSource === "auto" && !hasSessionAutoModelSelection(entry)
+          ? null
+          : overrideSource,
     ),
     ...definedSessionRowField("modelSelectionLocked", entry?.modelSelectionLocked),
     ...definedSessionRowField(

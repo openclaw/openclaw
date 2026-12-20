@@ -10,6 +10,7 @@ import {
   hasChatModelCatalogSelection,
   hasNoConnectedChatModel,
   resolveChatModelOverrideValue,
+  resolveChatModelTarget,
   resolveChatModelUnavailableReason,
 } from "../../lib/chat/model-select-state.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
@@ -33,15 +34,24 @@ export function resolveChatModelSetup(
     > & { onSetup: () => void; onOpenModels: (provider?: string) => void },
 ) {
   const policy = state.modelCatalogState.modelSelectionPolicy;
-  const model = policy?.restricted
-    ? resolveChatModelOverrideValue(state) || policy.defaultModel
-    : state.modelCatalogState.initialized === false
-      ? undefined
-      : (state.activeSession?.model ?? state.selectedAgent?.model?.primary);
-  const modelSetupRequired = requiresChatModelSetup(state);
-  const provider = policy?.restricted ? undefined : state.activeSession?.modelProvider;
-  const agentRuntime = policy?.restricted ? undefined : state.activeSession?.agentRuntime?.id;
   const catalog = state.chatModelCatalog;
+  const fallback = policy?.restricted ? policy.defaultModel : state.selectedAgent?.model?.primary;
+  const { currentOverride, selectedAgentRuntime: agentRuntime } = resolveChatModelTarget({
+    current: resolveChatModelOverrideValue(state),
+    fallback: fallback ?? "",
+    restricted: policy?.restricted,
+    locked: state.activeSession?.modelSelectionLocked,
+    source: state.activeSession?.modelOverrideSource,
+    runtime: state.activeSession?.agentRuntime?.id,
+    catalog,
+  });
+  const model =
+    !policy?.restricted && state.modelCatalogState.initialized === false
+      ? undefined
+      : currentOverride || fallback;
+  const modelSetupRequired = requiresChatModelSetup(state);
+  const provider =
+    currentOverride && !policy?.restricted ? state.activeSession?.modelProvider : undefined;
   const onSetup = state.onSetup;
   const retired = state.modelCatalogState.retired === true;
   const inference =

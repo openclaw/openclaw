@@ -10,6 +10,7 @@ import {
   prepareChatModelSelectCatalog,
   resolveChatFastModeSelectState,
   resolveChatModelSelectState,
+  resolveChatModelTarget,
 } from "../../../lib/chat/model-select-state.ts";
 import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
@@ -164,13 +165,16 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       },
       selectCatalog(),
     );
-    const currentRow = catalog.entry(rawCurrentOverride);
-    const agentDenied =
-      currentRow?.manualSelectionAllowed === false &&
-      !modelSelectionLocked &&
-      modelOverrideSource !== "auto";
-    const currentOverride =
-      !agentDenied && (!catalogOwnsChoices || (!retired && currentRow)) ? rawCurrentOverride : "";
+    const { currentOverride, selectedEntry, selectedAgentRuntime } = resolveChatModelTarget({
+      current: retired ? "" : rawCurrentOverride,
+      fallback: defaultModel,
+      restricted: catalogOwnsChoices,
+      locked: modelSelectionLocked,
+      source: modelOverrideSource,
+      runtime: selectedRuntimeOverride ?? sessionRuntimeId,
+      entry: (value) => catalog.entry(value),
+      catalog: modelCatalog,
+    });
     const runtimeSelectionLocked = sessionRuntimeLocked === true;
     const currentProviderHint = sessionProvider ?? "";
     const defaultProviderHint = defaultsProvider ?? "";
@@ -181,7 +185,6 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       modelCatalog,
     );
     const selectedValue = currentOverride || defaultModel;
-    const selectedEntry = catalog.entry(selectedValue);
     const labelValue =
       uninitialized && !retired && sessionRowCurrent ? rawCurrentOverride : selectedValue;
     const rowLabel =
@@ -193,7 +196,8 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
       defaultModel && canonicalDefaultLabel !== defaultLabel
         ? translate("chat.modelControls.defaultWithModel", { model: canonicalDefaultLabel })
         : defaultLabel;
-    const defaultCommit = policy?.restricted && !currentOverride ? defaultModel : "";
+    const defaultCommit =
+      policy?.restricted && !currentOverride && sessionRuntimePinned ? defaultModel : "";
     const normalizedDefaultModel = defaultModel.trim().toLowerCase();
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
@@ -317,12 +321,6 @@ export function createChatModelSelection(readModel: Accessor<ChatModelControlsPr
         provider: catalog.provider(currentOverride, currentProviderHint),
       });
     }
-    const selectedAgentRuntime =
-      policy?.restricted && !currentOverride
-        ? (selectedEntry?.runtimeChoices?.find((choice) =>
-            isSessionRuntimePinned(choice.agentRuntime),
-          )?.agentRuntime.id ?? selectedEntry?.agentRuntime?.id)
-        : (selectedRuntimeOverride ?? sessionRuntimeId ?? selectedEntry?.agentRuntime?.id);
     const defaultRuntime = defaultCatalogEntry?.agentRuntime?.id ?? defaultsRuntimeId;
     const pickerValue =
       modelOverrideSource === null &&
