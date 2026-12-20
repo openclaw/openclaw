@@ -100,7 +100,7 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
   actionFields(["read"], { before: optionalStringSchema("For Discord read, use a message ID.") }),
   actionFields(["thread-list"], {
     includeArchived: optionalBooleanSchema(
-      "List public archives in a parent channel. Omit for active threads.",
+      "For Discord thread-list, list public archives in a parent channel. Omit for active threads.",
     ),
     before: optionalStringSchema(
       "For Discord thread-list, pass nextBefore from the previous page (thread ID for active threads or timestamp for public archives).",

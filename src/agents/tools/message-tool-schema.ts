@@ -320,6 +320,18 @@ const CONVERSATION_ID_ACTIONS: readonly ChannelMessageActionName[] = [
   "download-file",
 ];
 
+const PAGINATION_ACTIONS: readonly ChannelMessageActionName[] = [
+  "read",
+  "reactions",
+  "search",
+  "channel-list",
+  "channel-info",
+  "list-pins",
+  "event-list",
+  "sticker-search",
+  "emoji-list",
+];
+
 const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   build: () => Record<string, TSchema>;
   actions: readonly ChannelMessageActionName[];
@@ -371,6 +383,11 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   {
     build: () => ({
       limit: optionalPositiveIntegerSchema({ description: "Maximum number of results to return." }),
+    }),
+    actions: [...PAGINATION_ACTIONS, "thread-list"],
+  },
+  {
+    build: () => ({
       pageSize: optionalPositiveIntegerSchema(),
       pageToken: optionalStringSchema(),
       before: optionalStringSchema(),
@@ -378,20 +395,9 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       around: optionalStringSchema(),
       fromMe: optionalBooleanSchema(),
     }),
-    actions: [
-      "read",
-      "reactions",
-      "search",
-      "channel-list",
-      "channel-info",
-      "list-pins",
-      "event-list",
-      "sticker-search",
-      "emoji-list",
-    ],
+    actions: PAGINATION_ACTIONS,
   },
   { build: () => ({ includeArchived: optionalBooleanSchema() }), actions: ["channel-list"] },
-  { build: () => ({ limit: optionalPositiveIntegerSchema() }), actions: ["thread-list"] },
   {
     build: () => ({ query: optionalStringSchema() }),
     actions: ["search", "sticker-search", "channel-list"],

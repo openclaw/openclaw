@@ -457,6 +457,31 @@ describe("registered Discord metadata reads", () => {
     },
   );
 
+  it.each([false, true])(
+    "scopes archive help when channel-list and thread-list share a tool (threads=%s)",
+    (threads) => {
+      const allow = threads ? ["channel-list", "thread-list"] : ["channel-list"];
+      fixture.cfg.tools = { message: { actions: { allow } } };
+      const { parameters } = createMessageTool({
+        config: fixture.cfg,
+        agentAccountId: "default",
+        currentChannelProvider: "discord",
+        currentChannelId: current,
+      });
+      expect(parameters).toHaveProperty("properties.includeArchived.type", "boolean");
+      const help = "properties.includeArchived.description";
+      if (threads) {
+        expect(parameters).toHaveProperty(
+          help,
+          expect.stringMatching(/^For Discord thread-list, .*public archives/),
+        );
+      } else {
+        expect(parameters).not.toHaveProperty(help);
+      }
+      expect(fixture.requests).toEqual([]);
+    },
+  );
+
   it.each([
     { messages: true, threads: true, allow: undefined },
     { messages: true, threads: false, allow: undefined },
