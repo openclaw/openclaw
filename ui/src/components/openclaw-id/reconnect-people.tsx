@@ -5,6 +5,7 @@ import {
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
 import { changeMembership, readMembership } from "../../lib/openclaw-id/membership.ts";
 import type { FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -12,22 +13,21 @@ import { buildNodeJoinCommands } from "../../pages/access/node-commands.ts";
 import { administratorWarning, grantableRoles } from "../../pages/access/people-roles.ts";
 import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
-import { showEnrollmentDialog } from "./enrollment-dialog.tsx";
+import { EnrollmentReview } from "./enrollment-dialog.tsx";
 
 type Person = FormerPeople["members"][number] | FormerPeople["nodes"][number];
 export function ReconnectPeople(props: {
   people: FormerPeople;
   gateway: ApplicationGateway;
   client: GatewayBrowserClient;
-  revision: number;
   hostname: string;
   clawId: string;
   current: () => boolean;
 }) {
   const [busy, setBusy] = createSignal(false);
-  const [results, setResults] = createSignal(new Map<Person, string>());
+  const [results, setResults] = createSignal(new Map<string, string>());
   const [error, setError] = createSignal("");
-  const invite = async (person: Person) => {
+  const invite = async (person: Person, key: string) => {
     if (busy() || !props.current()) {
       return;
     }
@@ -82,7 +82,7 @@ export function ReconnectPeople(props: {
           result.url;
       }
       if (props.current()) {
-        setResults((previous) => new Map(previous).set(person, value));
+        setResults((previous) => new Map(previous).set(key, value));
       }
     } catch {
       setError(t("openclawId.remoteInviteError"));
@@ -90,70 +90,118 @@ export function ReconnectPeople(props: {
       setBusy(false);
     }
   };
+  const [copied, setCopied] = createSignal<string>();
+  const copy = async () => {
+    setCopied(
+      t(
+        (await copyToClipboard(`https://${props.hostname}`))
+          ? "common.copied"
+          : "common.copyFailed",
+      ),
+    );
+  };
+  const rows = () => [...props.people.members, ...props.people.nodes];
+  const labels = {
+    waiting: "openclawId.remoteWaiting",
+    paired: "openclawId.remotePaired",
+    joined: "openclawId.remoteJoined",
+    invited: "openclawId.remoteInvited",
+    not_invited: "openclawId.remoteNotInvited",
+  } as const;
   return (
     <>
-      <strong>{props.hostname}</strong>
-      <Show when={props.people.ownerDevices.length}>
-        <p>{t("openclawId.remoteDeviceHelp")}</p>
+      <div class="remote-setup__row">
+        <strong class="remote-setup__address">{props.hostname}</strong>
+        <button type="button" class="btn" onClick={() => void copy()}>
+          {copied() ?? t("openclawId.remoteCopy")}
+        </button>
+      </div>
+      <p>{t("openclawId.remoteDeviceHelp")}</p>
+      <section class="remote-setup__approval">
+        <EnrollmentReview
+          gateway={props.gateway}
+          client={props.client}
+          current={() => props.current()}
+        />
+      </section>
+      <div class="remote-setup__rows" aria-live="polite">
         <For each={props.people.ownerDevices}>
           {(device) => (
-            <div class="id-reset__copy">
-              <strong>{device.label}</strong>
-              <button
-                type="button"
-                class="btn"
-                onClick={() =>
-                  void showEnrollmentDialog({
-                    client: props.client,
-                    gateway: props.gateway,
-                    revision: props.revision,
-                  })
-                }
-              >
-                {t("openclawId.enrollmentApprove")}
-              </button>
+            <div class="remote-setup__row">
+              <div>
+                <strong>{device.label}</strong>
+                <small>{t("openclawId.remoteOwnerDevice")}</small>
+              </div>
+              <span class={["remote-setup__state", { complete: device.state === "reconnected" }]}>
+                {t(
+                  device.state === "reconnected"
+                    ? "openclawId.remoteReconnected"
+                    : "openclawId.remoteWaiting",
+                )}
+              </span>
             </div>
           )}
         </For>
-      </Show>
-      <For each={[...props.people.members, ...props.people.nodes]}>
-        {(person) => (
-          <div class="id-reset__copy">
-            <strong>
-              {"accountId" in person ? `${person.label} · ${person.role}` : person.name}
-            </strong>
-            <Show
-              when={results().get(person)}
-              fallback={
-                <button
-                  type="button"
-                  class="btn"
-                  disabled={busy()}
-                  onClick={() => void invite(person)}
+        <For each={rows()}>
+          {(person, index) => {
+            const key = () =>
+              "accountId" in person
+                ? `member:${person.accountId}`
+                : `node:${index()}:${person.name}`;
+            const actionable = () => person.state === "not_invited" || person.state === "waiting";
+            return (
+              <div class="remote-setup__row">
+                <div>
+                  <strong>{"accountId" in person ? person.label : person.name}</strong>
+                  <small>{"accountId" in person ? person.role : t("openclawId.remoteNode")}</small>
+                </div>
+                <span
+                  class={[
+                    "remote-setup__state",
+                    { complete: person.state === "paired" || person.state === "joined" },
+                  ]}
                 >
-                  {t("accountId" in person ? "openclawId.remoteInvite" : "openclawId.remotePair")}
-                </button>
-              }
-            >
-              {(value) => (
-                <label class="field">
-                  {t("accountId" in person ? "openclawId.remoteShare" : "openclawId.remoteRun")}
-                  <textarea
-                    readonly
-                    value={value()}
-                    onFocus={(event) => event.currentTarget.select()}
-                  />
-                </label>
-              )}
-            </Show>
-          </div>
-        )}
-      </For>
+                  {t(labels[person.state])}
+                </span>
+                <Show when={actionable()}>
+                  <Show
+                    when={results().get(key())}
+                    fallback={
+                      <button
+                        type="button"
+                        class="btn"
+                        disabled={busy()}
+                        onClick={() => void invite(person, key())}
+                      >
+                        {t(
+                          "accountId" in person
+                            ? "openclawId.remoteInvite"
+                            : "openclawId.remotePair",
+                        )}
+                      </button>
+                    }
+                  >
+                    {(value) => (
+                      <label class="field">
+                        {t(
+                          "accountId" in person ? "openclawId.remoteShare" : "openclawId.remoteRun",
+                        )}
+                        <textarea
+                          readonly
+                          value={value()}
+                          onFocus={(event) => event.currentTarget.select()}
+                        />
+                      </label>
+                    )}
+                  </Show>
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+      </div>
       <Show when={error()}>
         <p role="alert">{error()}</p>
-      </Show>
-      <Show when={props.people.pendingInvites}>
-        <p>{t("openclawId.remoteExpired", { count: String(props.people.pendingInvites) })}</p>
       </Show>
       <AutomationResetReview gateway={props.gateway} />
     </>

@@ -58,10 +58,11 @@ For a new claw, choose **Set up remote access** and check the address you want.
 If setup stops after you confirm, reopen the local Control UI and sign in again
 when prompted. Keep the kit you already saved.
 
-Choose which former members to invite back. Sign in with the owner account, save
-the new recovery kit and compare the codes before confirming the switch. Until the
-switch starts, v1 keeps working. Cancelling or restarting the Gateway before then
-discards the attempt.
+Choose which members to invite back with the roles shown. Everyone is selected
+by default. Sign in with the owner account and save the new recovery kit. Compare
+the address and kit ID with the downloaded file name. If either differs, cancel.
+Until you switch, v1 keeps working. Cancelling or restarting the Gateway before
+then discards the attempt and the new kit never becomes active.
 
 Local access still works during the switch. If the local Control UI reports
 unconfirmed background work, the switch hasn't started. Reconnect the listed
@@ -72,10 +73,11 @@ the switch, remote access pauses until it can verify the outcome. Check
 local Control UI. Once v2 is active, you cannot switch back to v1.
 
 The address stays the same, but old sessions and approvals do not carry over.
-Selected members get fresh access grants with their former roles. They can sign in
-at the same address and ask you to approve a new browser. Compare the codes before
-approving. Use the reconnect list to follow progress, reconnect remote owner devices
-and pair nodes again. Review and restore paused automations, then dismiss the list.
+Selected members get fresh access grants with their former roles. Open the address
+on each remote device and sign in. Compare the codes before approving each browser,
+including those of returning members. Pair nodes again and review paused automations
+before restoring them. Choose **Finish later** to keep the list. Reopen it from
+the account menu under **Reconnect people**.
 
 ## Reset all remote access
 

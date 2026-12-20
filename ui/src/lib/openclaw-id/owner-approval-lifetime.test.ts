@@ -35,18 +35,39 @@ vi.mock("./owner-approval.ts", () => ({
   },
 }));
 
-let status: { channel: string; owner: boolean; clawId: string };
+let status: {
+  v2?: boolean;
+  channel: string;
+  owner: boolean;
+  clawId: string;
+  upgrade?: { state: string };
+};
 const fakeClient = (gatewayUrl = "ws://127.0.0.1:18789") =>
   ({
     gatewayUrl,
     request: async (method: string) =>
       method === "openclawId.status"
-        ? { channel: status.channel, owner: status.owner, link: { linked: true } }
+        ? {
+            channel: status.channel,
+            owner: status.owner,
+            link: {
+              linked: true,
+              clawId: status.clawId,
+              rootPub: status.v2 ? undefined : "root",
+              version: status.v2 ? 2 : undefined,
+            },
+            upgrade: status.upgrade,
+          }
         : { link: { linked: true, clawId: status.clawId } },
   }) as unknown as GatewayBrowserClient;
 function fakeGateway(client: GatewayBrowserClient) {
   const listeners = new Set<() => void>();
+  let changed = () => {};
   const gateway = {
+    subscribeEvents(listener: (event: { event: string }) => void) {
+      changed = () => listener({ event: "openclawId.people.changed" });
+      return () => {};
+    },
     snapshot: { client, phase: "connected" } as ApplicationGatewaySnapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -55,6 +76,7 @@ function fakeGateway(client: GatewayBrowserClient) {
   };
   return {
     gateway: gateway as unknown as ApplicationGateway,
+    changed: () => changed(),
     set: (next: Partial<ApplicationGatewaySnapshot>) => {
       gateway.snapshot = { ...gateway.snapshot, ...next };
       listeners.forEach((listener) => listener());
@@ -80,6 +102,31 @@ async function bound(client = fakeClient()) {
 }
 
 describe("owner approval reader lifetime", () => {
+  it.each(["preparing", "confirmed", "switching", "retiring"])(
+    "pauses notices in %s and preserves pending approvals until v2 takes over",
+    async (state) => {
+      const g = fakeGateway(fakeClient());
+      const suppression = vi.fn();
+      dispose = bindOwnerApproval(g.gateway, vi.fn(), vi.fn(), vi.fn(), suppression);
+      await vi.waitFor(() => expect(held.owners).toHaveLength(1));
+      const reader = held.owners[0]!;
+      held.accountListeners.forEach((listener) => listener({ sub: "owner" }));
+      expect(reader.stop).not.toHaveBeenCalled();
+      status.upgrade = { state };
+      g.changed();
+      await vi.waitFor(() => expect(reader.suspend).toHaveBeenCalledOnce());
+      expect(suppression).toHaveBeenLastCalledWith(true);
+      expect(reader.stop).not.toHaveBeenCalled();
+      status.upgrade = { state: "available" };
+      g.changed();
+      await vi.waitFor(() => expect(reader.resume).toHaveBeenCalledOnce());
+      expect(suppression).toHaveBeenLastCalledWith(false);
+      status.v2 = true;
+      g.changed();
+      await vi.waitFor(() => expect(reader.stop).toHaveBeenCalledOnce());
+      expect(suppression).toHaveBeenLastCalledWith(true);
+    },
+  );
   it.each([
     ["a transport reconnect of the same client", (client: GatewayBrowserClient) => client],
     ["a replacement client for the same Gateway", () => fakeClient()],

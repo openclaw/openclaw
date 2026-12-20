@@ -2,16 +2,17 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
+import * as clipboard from "../../lib/clipboard.ts";
 import * as downloads from "../../lib/download.ts";
 import * as account from "../../lib/openclaw-id/account.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import * as setup from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
+import * as toast from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as confirm from "../confirm-dialog.ts";
-import * as enrollment from "./enrollment-dialog.tsx";
 import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
 let finish: () => void;
 const hostname = "studio.example.test";
@@ -45,6 +46,10 @@ function upgrade(
     upgrade: {
       state,
       hostname,
+      members: [
+        { accountId: "morgan", label: "Morgan", role: "operator" },
+        { accountId: "sam", label: "Sam", role: "reader" },
+      ],
       impact: { ownerDevices: 1, members: 2, nodes: 3, pendingInvites: 4, automations: null },
       reason: "Check Discovery",
     },
@@ -80,9 +85,19 @@ async function click(label: string) {
 function open(
   status: OpenClawIdStatusResult,
   next = active,
-  people: setup.FormerPeople | null = null,
+  initialPeople: setup.FormerPeople | null = null,
+  inventory?: Promise<{ jobs: [] }>,
 ) {
+  let people = initialPeople;
+  let pending: unknown = null;
   const request = vi.fn(async (method, params) => {
+    if (method === "openclawId.enrollment.pending") {
+      return { pending };
+    }
+    if (method === "openclawId.enrollment.approve") {
+      pending = null;
+      return { ok: true };
+    }
     if (method === "openclawId.status") {
       return next;
     }
@@ -106,7 +121,11 @@ function open(
           };
     }
     if (method === "cron.listSuspended") {
-      return { jobs: [{ id: "one", name: "Morning digest", revision: "rev1", wasEnabled: true }] };
+      return (
+        inventory ?? {
+          jobs: [{ id: "one", name: "Morning digest", revision: "rev1", wasEnabled: true }],
+        }
+      );
     }
     if (method === "cron.reauthorize") {
       return { restored: [{ id: "one", enabled: true }], skipped: [] };
@@ -117,7 +136,7 @@ function open(
     if (params.action === "setup_cancel") {
       return { cancelled: true };
     }
-    if (params.action === "setup_resume") {
+    if (params.action === "setup_commit" || params.action === "setup_resume") {
       return { published: true, clawId: "next" };
     }
     throw new Error("Unexpected call");
@@ -133,13 +152,25 @@ function open(
     interrupted: false,
     attempt: vi.fn(),
   });
-  return { request, result, h };
+  return {
+    request,
+    result,
+    h,
+    updatePeople(value: setup.FormerPeople) {
+      people = value;
+      h.emitEvent("openclawId.people.changed", {});
+    },
+    pendingDevice(value: unknown) {
+      pending = value;
+      h.emitEvent("openclawId.people.changed", {});
+    },
+  };
 }
 it.each([
   ["preparing", "Preparing remote access"],
   ["confirmed", "Address confirmed"],
-  ["switching", "Switching remote access"],
-  ["retiring", "Disconnecting old devices"],
+  ["switching", "Checking whether the upgrade completed"],
+  ["retiring", "Checking whether the upgrade completed"],
 ] as const)("reads progress from %s without repeating confirmation", async (state, text) => {
   const { request } = open(upgrade(state));
   await shows(text);
@@ -151,14 +182,14 @@ it("shows the failure reason and starts again", async () => {
   open(upgrade("failed"));
   await shows("Check Discovery");
   await click("Start again");
-  await shows("What changes");
+  await shows("Upgrade remote access");
 });
 it("explains an expired attempt", async () => {
   open(upgrade("switching"), upgrade("available"));
   await click("Refresh");
   await shows("The upgrade didn't finish");
   await click("Start again");
-  await shows("What changes");
+  await shows("Upgrade remote access");
 });
 it("stops unsupported browsers before sign-in or setup", async () => {
   vi.mocked(setup.supportsOwnerKit).mockResolvedValue(false);
@@ -217,9 +248,9 @@ it("checks the name and cancels the prepared attempt", async () => {
 });
 it("targets former accounts and nodes with new invitations and dismisses explicitly", async () => {
   const { request, result } = open(active, active, {
-    ownerDevices: [{ label: "Phone" }],
-    members: [{ accountId: "morgan", label: "Morgan", role: "operator" }],
-    nodes: [{ name: "Studio" }],
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
+    members: [{ accountId: "morgan", label: "Morgan", role: "operator", state: "not_invited" }],
+    nodes: [{ name: "Studio", state: "waiting" }],
     pendingInvites: 1,
   });
   await shows("Phone");
@@ -239,6 +270,9 @@ it("targets former accounts and nodes with new invitations and dismisses explici
     "openclawId.membership",
     expect.objectContaining({ action: "inviteNode", label: "Studio" }),
   );
+  vi.spyOn(confirm, "showConfirmDialog").mockResolvedValueOnce(false).mockResolvedValue(true);
+  await click("Dismiss list");
+  expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
   request.mockRejectedValueOnce(new Error("Unavailable"));
   await click("Dismiss list");
   await shows("Couldn’t dismiss");
@@ -249,21 +283,54 @@ it("targets former accounts and nodes with new invitations and dismisses explici
 });
 
 it("opens device approval and restores only reviewed schedules after confirmation", async () => {
-  const approve = vi.spyOn(enrollment, "showEnrollmentDialog").mockResolvedValue(false);
   const consent = vi
     .spyOn(confirm, "showConfirmDialog")
     .mockResolvedValueOnce(false)
     .mockResolvedValueOnce(true);
-  const { h, request } = open(active, active, {
-    ownerDevices: [{ label: "Phone" }],
+  const { h, request, pendingDevice } = open(active, active, {
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
     members: [],
     nodes: [],
     pendingInvites: 0,
   });
   h.setScopes(["operator.admin"]);
   await shows("Morning digest");
+  await shows("No device is waiting");
+  pendingDevice({
+    operationId: "owner",
+    code: "1234-5678",
+    expiresAtMs: Date.now() + 60000,
+    role: "owner",
+  });
+  await shows("1234-5678");
+  const approve = () =>
+    [...document.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "Approve device",
+    );
+  expect(approve()?.disabled).toBe(true);
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
   await click("Approve device");
-  expect(approve).toHaveBeenCalledOnce();
+  await shows("Device approved");
+  expect(request).toHaveBeenCalledWith("openclawId.enrollment.approve", {
+    operationId: "owner",
+    code: "1234-5678",
+  });
+  pendingDevice({
+    operationId: "member",
+    code: "9999-8888",
+    expiresAtMs: Date.now() + 60000,
+    role: "member",
+    accountId: "morgan",
+  });
+  await shows("9999-8888");
+  await click("Deny device");
+  await shows("Device request denied");
+  expect(request).toHaveBeenCalledWith("openclawId.enrollment.approve", {
+    operationId: "member",
+    code: "9999-8888",
+    deny: true,
+  });
   await click("Turn all back on");
   await waitForSolid(() => expect(consent).toHaveBeenCalledOnce());
   expect(request).not.toHaveBeenCalledWith("cron.reauthorize", expect.anything());
@@ -294,7 +361,7 @@ it("blocks insecure Discovery on the first upgrade step, before sign-in or kit c
     ...upgrade("available"),
     services: { ...first.services, discoveryUrl: "http://discovery.example.test" },
   });
-  await shows("What changes");
+  await shows("Upgrade remote access");
   expect(document.body.textContent).toContain(secureDiscovery);
   expect(document.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
   expect(account.signInWithOpenClawId).not.toHaveBeenCalled();
@@ -303,13 +370,10 @@ it("blocks insecure Discovery on the first upgrade step, before sign-in or kit c
 
 it("returns to the first step when setup_key reports an insecure address", async () => {
   const { request } = open(upgrade("available"));
-  await click("Continue");
-  await click("Sign in with OpenClaw ID");
-  await shows("Your address");
   request.mockRejectedValueOnce(refusal("upgrade_requires_https"));
-  await click("Continue");
+  await click("Sign in to continue");
   await shows(secureDiscovery);
-  expect(document.body.textContent).toContain("What changes");
+  expect(document.body.textContent).toContain("Upgrade remote access");
   expect(document.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
   expect(request.mock.calls).toEqual([["openclawId.authority", { action: "setup_key", hostname }]]);
 });
@@ -328,15 +392,12 @@ it.each([
     prove: async () => "proof",
   });
   const { request } = open(upgrade("available"), upgrade("available"));
-  await click("Continue");
-  await click("Sign in with OpenClaw ID");
-  await shows("Your address");
-  await click("Continue");
-  await click("Download as text file");
+  await click("Sign in to continue");
+  await click("Download recovery kit");
   document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
   flush();
   await click("Continue");
-  await shows("Confirm your address");
+  await shows("Confirm and switch");
   document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
   flush();
   request.mockRejectedValueOnce(refusal(code));
@@ -345,4 +406,144 @@ it.each([
   expect(document.body.textContent).toContain(reason);
   expect(document.body.textContent).not.toContain("Private server diagnostic");
   expect(request).toHaveBeenCalledWith("openclawId.status", {});
+});
+
+it.each([
+  ["all", ["morgan", "sam"]],
+  ["some", ["morgan"]],
+  ["none", []],
+] as const)("commits only the reviewed member selection: %s", async (choice, ids) => {
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
+    kit: "private",
+    hostname,
+    bindingDigest,
+    expiresAtMs: Date.now() + 60000,
+    prove: async () => "proof",
+  });
+  const { request } = open(upgrade("available"));
+  await shows("Sam · reader");
+  const inputs = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  expect(inputs().map((input) => input.checked)).toEqual([true, true, true]);
+  if (choice !== "all") {
+    inputs()[choice === "none" ? 0 : 2]!.click();
+    flush();
+  }
+  await click("Sign in to continue");
+  await shows("Save your new recovery kit");
+  expect(inputs()[0]?.disabled).toBe(true);
+  await click("Download recovery kit");
+  inputs()[0]!.click();
+  flush();
+  await click("Continue");
+  await shows("Confirm and switch");
+  expect(document.body.textContent?.includes("Sam · reader")).toBe(choice === "all");
+  expect(document.body.textContent).toContain("can’t be undone");
+  inputs()[0]!.click();
+  flush();
+  await click("Switch remote access");
+  await shows("Remote access is ready");
+  expect(request).toHaveBeenCalledWith(
+    "openclawId.authority",
+    expect.objectContaining({
+      action: "setup_commit",
+      reinvite: { accountIds: ids },
+      confirmed: true,
+      ownerProof: "proof",
+    }),
+  );
+});
+it("refreshes the reconnect list live and leaves the snapshot intact for later", async () => {
+  const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+  const { request, result, updatePeople } = open(active, active, {
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
+    members: [],
+    nodes: [],
+    pendingInvites: 0,
+  });
+  await shows("Waiting");
+  await click("Copy address");
+  expect(copy).toHaveBeenCalledWith(`https://${hostname}`);
+  updatePeople({
+    ownerDevices: [{ label: "Phone", state: "reconnected" }],
+    members: [{ label: "Sam", role: "reader", accountId: "sam", state: "joined" }],
+    nodes: [{ name: "Studio", state: "paired" }],
+    pendingInvites: 0,
+  });
+  await shows("Reconnected");
+  await shows("Joined");
+  await shows("Paired");
+  await click("Finish later");
+  await result;
+  expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
+});
+
+it("tells the owner the canceled downloaded kit is inactive", async () => {
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
+    kit: "private",
+    hostname,
+    bindingDigest,
+    expiresAtMs: Date.now() + 60000,
+    prove: vi.fn(),
+  });
+  const { request, result } = open(upgrade("available"));
+  await click("Sign in to continue");
+  await click("Download recovery kit");
+  await click("Cancel");
+  await result;
+  expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
+  expect(notice).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining("never became active") }),
+  );
+});
+
+it("does not lose device consent to activity, but resets it when the pending request changes", async () => {
+  const { h, pendingDevice, request } = open(active, active, {
+    ownerDevices: [],
+    members: [],
+    nodes: [],
+    pendingInvites: 0,
+  });
+  await shows("No device is waiting");
+  const device = {
+    operationId: "one",
+    code: "1234-5678",
+    expiresAtMs: Date.now() + 60000,
+    role: "owner",
+  };
+  pendingDevice(device);
+  await shows(device.code);
+  const checkbox = () => document.querySelector<HTMLInputElement>("input[type=checkbox]");
+  checkbox()?.click();
+  flush();
+  expect(checkbox()?.checked).toBe(true);
+  const reads = () =>
+    request.mock.calls.filter(([method]) => method === "openclawId.enrollment.pending").length;
+  const count = reads();
+  h.emitEvent("openclawId.people.changed", { activityOnly: true });
+  expect(reads()).toBe(count);
+  pendingDevice({ ...device });
+  await waitForSolid(() => expect(reads()).toBe(count + 1));
+  expect(checkbox()?.checked).toBe(true);
+  pendingDevice({ ...device, operationId: "new", code: "2345-6789" });
+  await shows("2345-6789");
+  expect(checkbox()?.checked).toBe(false);
+});
+it("asks before discarding a list when automation status is still unknown", async () => {
+  const inventory = Promise.withResolvers<{ jobs: [] }>();
+  const consent = vi.spyOn(confirm, "showConfirmDialog").mockResolvedValue(false);
+  const { h, request } = open(
+    active,
+    active,
+    { ownerDevices: [], members: [], nodes: [], pendingInvites: 0 },
+    inventory.promise,
+  );
+  h.setScopes(["operator.admin"]);
+  await shows("Remote access upgraded");
+  await click("Dismiss list");
+  expect(consent).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
+  inventory.resolve({ jobs: [] });
 });

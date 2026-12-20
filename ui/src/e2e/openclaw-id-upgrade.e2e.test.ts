@@ -41,7 +41,11 @@ const status = {
   upgrade: {
     state: "available",
     hostname,
-    impact: { members: 1, ownerDevices: 2, nodes: 1, pendingInvites: 1, automations: 0 },
+    members: [
+      { accountId: "morgan", label: "Morgan", role: "operator" },
+      { accountId: "sam", label: "Sam", role: "reader" },
+    ],
+    impact: { members: 2, ownerDevices: 2, nodes: 1, pendingInvites: 1, automations: 0 },
   },
   services: {
     issuerUrl: "https://issuer.example.test",
@@ -74,7 +78,9 @@ suite.define(() => {
       const alert = firstStep.getByRole("alert");
       await alert.waitFor({ timeout: 5000 });
       expect(await alert.textContent()).toContain("gateway.openclawId.discoveryUrl");
-      expect(await firstStep.getByRole("button", { name: "Continue" }).isDisabled()).toBe(true);
+      expect(
+        await firstStep.getByRole("button", { name: "Sign in to continue" }).isDisabled(),
+      ).toBe(true);
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [alert], {
@@ -132,6 +138,8 @@ suite.define(() => {
             "openclawId.status",
             authority,
             "openclawId.formerPeople",
+            "openclawId.enrollment.pending",
+            "openclawId.enrollment.approve",
           ],
           methodResponses: {
             "openclawId.status": {
@@ -140,12 +148,20 @@ suite.define(() => {
               upgrade: null,
               link: first ? { linked: false } : status.link,
             },
+            "openclawId.enrollment.pending": { pending: null },
+            "openclawId.enrollment.approve": { ok: true },
             "openclawId.formerPeople": first
               ? null
               : {
-                  ownerDevices: [{ label: "Laptop" }, { label: "Phone" }],
-                  members: [{ label: "Morgan", accountId: "morgan", role: "operator" }],
-                  nodes: [{ name: "Studio" }],
+                  ownerDevices: [
+                    { label: "Laptop", state: "waiting" },
+                    { label: "Phone", state: "waiting" },
+                  ],
+                  members: [
+                    { label: "Morgan", accountId: "morgan", role: "operator", state: "invited" },
+                    { label: "Sam", accountId: "sam", role: "reader", state: "not_invited" },
+                  ],
+                  nodes: [{ name: "Studio", state: "waiting" }],
                   pendingInvites: 1,
                 },
           },
@@ -239,11 +255,19 @@ suite.define(() => {
           await banner.click({ timeout: 5000 });
         }
         await capture("changes");
-        await click("Continue");
-        await capture("sign");
+        if (first) {
+          await click("Continue");
+          await capture("sign");
+        } else {
+          const all = dialog.getByRole("checkbox", { name: "Select all" });
+          expect(await all.isChecked()).toBe(true);
+          await dialog.getByRole("checkbox", { name: /Sam/ }).uncheck();
+          expect(await all.isChecked()).toBe(false);
+          await gateway.deferNext(authority, { action: "setup_prepare" });
+        }
         const [popup] = await Promise.all([
           context.waitForEvent("page"),
-          click("Sign in with OpenClaw ID"),
+          click(first ? "Sign in with OpenClaw ID" : "Sign in to continue"),
         ]);
         await popup.waitForURL("https://issuer.example.test/authorize");
         await popup.route("**/openclaw-id/callback?*", async (route) => {
@@ -265,12 +289,12 @@ suite.define(() => {
           await dialog.getByRole("textbox").fill("studio");
           await click("Check name");
           await dialog.getByText(hostname, { exact: true }).waitFor();
+          await capture("address");
+          expect(await dialog.textContent()).toContain(hostname);
+          expect(await dialog.locator("input").count()).toBe(1);
+          await gateway.deferNext(authority, { action: "setup_prepare" });
+          await click("Continue");
         }
-        await capture("address");
-        expect(await dialog.textContent()).toContain(hostname);
-        expect(await dialog.locator("input").count()).toBe(first ? 1 : 0);
-        await gateway.deferNext(authority, { action: "setup_prepare" });
-        await click("Continue");
         const request = await gateway.waitForRequest(authority, {
           match: { action: "setup_prepare" },
         });
@@ -317,15 +341,22 @@ suite.define(() => {
         expect(await dialog.getByRole("checkbox").isDisabled()).toBe(true);
         const [download] = await Promise.all([
           page.waitForEvent("download"),
-          click("Download as text file"),
+          click("Download recovery kit"),
         ]);
         expect(download.suggestedFilename()).toContain(plan.bindingDigest.slice(0, 12));
+        expect(download.suggestedFilename()).toMatch(
+          /^studio\.example\.test-recovery-\d{4}-\d{2}-\d{2}-/,
+        );
         const kit = await text(await download.createReadStream());
         expect(kit.length).toBeGreaterThan(32);
         expect(await dialog.getByRole("button", { name: "Continue" }).isDisabled()).toBe(true);
         await dialog.getByRole("checkbox").check();
         await click("Continue");
         await capture("confirm");
+        if (!first) {
+          expect(await dialog.textContent()).toContain("Morgan · operator");
+          expect(await dialog.textContent()).not.toContain("Sam · reader");
+        }
         expect(await dialog.locator("code").textContent()).toBe(plan.bindingDigest.slice(0, 12));
         await dialog.getByRole("checkbox").check();
         await gateway.deferNext(authority, { action: "setup_commit" });
@@ -334,6 +365,9 @@ suite.define(() => {
         const commit = await gateway.waitForRequest(authority, {
           match: { action: "setup_commit" },
         });
+        expect(requireRecord(commit.params).reinvite).toEqual(
+          first ? undefined : { accountIds: ["morgan"] },
+        );
         expect(
           await verifyOwnership(
             plan.owner,
@@ -358,6 +392,64 @@ suite.define(() => {
         }
         await capture("people");
         expect(await dialog.textContent()).toContain("Morgan");
+        await click("Finish later");
+        expect(
+          await gateway.getRequests("openclawId.formerPeople", { dismiss: true }),
+        ).toHaveLength(0);
+        await page.locator("openclaw-app-sidebar:visible .sidebar-identity-card").click();
+        await menu.getByText("Reconnect people", { exact: true }).click({ timeout: 8000 });
+        await dialog.getByText("Morgan", { exact: true }).waitFor();
+        expect(await dialog.getByRole("button", { name: "Approve device" }).count()).toBe(0);
+        await gateway.setMethodResponse("openclawId.enrollment.pending", {
+          pending: {
+            operationId: "synthetic",
+            code: "ABCD-2345",
+            role: "member",
+            accountId: "morgan",
+            expiresAtMs: Date.now() + 120000,
+          },
+        });
+        await gateway.emitGatewayEvent("openclawId.people.changed", {});
+        const approve = dialog.getByRole("button", { name: "Approve device" });
+        await dialog.getByText("ABCD-2345").waitFor();
+        expect(await approve.isDisabled()).toBe(true);
+        await capture("approval", dialog);
+        await page.setViewportSize({ width: 390, height: 700 });
+        const finishLater = dialog.getByRole("button", { name: "Finish later" });
+        await expect
+          .poll(async () =>
+            finishLater.evaluate(
+              (button) => button.getBoundingClientRect().bottom <= window.innerHeight,
+            ),
+          )
+          .toBe(true);
+        expect(await dialog.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await dialog.getByRole("checkbox").check();
+        await approve.click();
+        await gateway.waitForRequest("openclawId.enrollment.approve", {
+          match: { operationId: "synthetic", code: "ABCD-2345" },
+        });
+        await gateway.setMethodResponse("openclawId.enrollment.pending", { pending: null });
+        await gateway.setMethodResponse("openclawId.formerPeople", {
+          ownerDevices: [
+            { label: "Laptop", state: "reconnected" },
+            { label: "Phone", state: "reconnected" },
+          ],
+          members: status.upgrade.members.map(({ accountId: id, label, role }) => ({
+            accountId: id,
+            label,
+            role,
+            state: "joined",
+          })),
+          nodes: [{ name: "Studio", state: "paired" }],
+          pendingInvites: 0,
+        });
+        await gateway.emitGatewayEvent("openclawId.people.changed", {});
+        await dialog.getByText("Paired", { exact: true }).waitFor();
+        expect(await dialog.getByText("Joined", { exact: true }).count()).toBe(2);
+        expect(await dialog.getByText("Reconnected", { exact: true }).count()).toBe(2);
+        await capture("reconnected", dialog);
         await click("Dismiss list");
         await gateway.waitForRequest("openclawId.formerPeople", { match: { dismiss: true } });
       });

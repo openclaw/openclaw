@@ -1,9 +1,11 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
+import { pauseOwnerApprovalNotifications } from "../../lib/openclaw-id/owner-approval-notifications.ts";
 import { remoteSetupMode, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -65,6 +67,8 @@ export function RemoteSetupBanner() {
       return;
     }
     opened = owner.revision;
+    const resumeNotices =
+      owner.mode === "upgrade" ? pauseOwnerApprovalNotifications(gateway) : undefined;
     try {
       const { showRemoteSetupDialog } = await retryControlUiImport(
         () => import("./remote-setup-dialog.tsx"),
@@ -85,6 +89,7 @@ export function RemoteSetupBanner() {
         showToast({ severity: "error", message: t("openclawId.error_setup") });
       }
     } finally {
+      resumeNotices?.();
       if (opened === owner.revision) {
         opened = undefined;
         if (current(owner)) {
@@ -160,7 +165,10 @@ export function RemoteSetupBanner() {
       opened = undefined;
       void load(true);
     };
-    const onEvent: GatewayEventListener = ({ event }) => {
+    const onEvent: GatewayEventListener = ({ event, payload }) => {
+      if (asNullableRecord(payload)?.activityOnly === true) {
+        return;
+      }
       if (event === "openclawId.people.changed" && opened === undefined) {
         void load(false);
       }

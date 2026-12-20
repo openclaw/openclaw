@@ -12,9 +12,14 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { OpenClawIdStatusResult } from "./types.ts";
 
 export type FormerPeople = {
-  ownerDevices: { label: string }[];
-  members: { accountId: string; label: string; role: string }[];
-  nodes: { name: string }[];
+  ownerDevices: { label: string; state: "waiting" | "reconnected" }[];
+  members: {
+    accountId: string;
+    label: string;
+    role: string;
+    state: "invited" | "joined" | "not_invited";
+  }[];
+  nodes: { name: string; state: "waiting" | "paired" }[];
   pendingInvites: number;
 };
 export function remoteSetupMode(status: OpenClawIdStatusResult) {

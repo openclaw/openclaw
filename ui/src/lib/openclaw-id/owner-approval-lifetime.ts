@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway, ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { openClawIdAccount, subscribeOpenClawIdAccount } from "./account.ts";
@@ -32,6 +33,7 @@ export function bindOwnerApproval(
   onRequest: (client: GatewayBrowserClient, request: OwnerApprovalRequest) => void,
   onKitUsed: (client: GatewayBrowserClient, device: string | undefined) => void,
   onMemberDeviceAdded: (recoveryUse: OpenClawIdRecoveryUse | undefined) => void,
+  onSuppressed?: (paused: boolean) => void,
 ) {
   let client: GatewayBrowserClient | null = null;
   let reader: { owner: OwnerApproval; client: GatewayBrowserClient; clawId: string } | null = null;
@@ -50,10 +52,39 @@ export function bindOwnerApproval(
     retire();
     client = null;
   };
-  const admit = (next: GatewayBrowserClient) => {
-    const epoch = generation;
+  let paused = false;
+  const admit = (next: GatewayBrowserClient, changed = false) => {
+    const epoch = ++generation;
     void (async () => {
       const status = await next.request<OpenClawIdStatusResult>("openclawId.status", {});
+      if (disposed || epoch !== generation || client !== next) {
+        return;
+      }
+      const upgrading = Boolean(
+        status.upgrade && status.upgrade.state !== "available" && status.upgrade.state !== "failed",
+      );
+      const retired = status.protocol?.active === "v2" || status.link.version === 2;
+      onSuppressed?.(upgrading || retired);
+      if (retired) {
+        retire();
+        return;
+      }
+      if (upgrading) {
+        reader?.owner.suspend();
+        paused = true;
+        return;
+      }
+      if (
+        changed &&
+        !paused &&
+        reader?.client === next &&
+        reader.clawId === status.link.clawId &&
+        status.owner &&
+        status.channel === "local_operator"
+      ) {
+        return;
+      }
+      paused = false;
       const link =
         status.channel === "local_operator" &&
         status.owner &&
@@ -119,9 +150,21 @@ export function bindOwnerApproval(
   };
   const stops = [
     gateway.subscribe(reconcile),
+    gateway.subscribeEvents(({ event, payload }) => {
+      if (
+        client &&
+        event === "openclawId.people.changed" &&
+        asNullableRecord(payload)?.activityOnly !== true
+      ) {
+        admit(client, true);
+      }
+    }),
     subscribeOpenClawIdAccount((next) => {
+      const same = next && account && next.sub === account.sub;
       account = next;
-      restart();
+      if (!same) {
+        restart();
+      }
     }),
     subscribeOwnerDeviceKey(restart),
   ];
