@@ -302,17 +302,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
       await page?.close();
     });
 
-    it("correlates concurrent caretaker replies with their original requests", async () => {
-      const replies = await requestPreviewGateway(page, [
-        { method: "openclaw.chat", params: { sessionId: "delayed", message: "hello" } },
-        { method: "openclaw.chat", params: { sessionId: "welcome" } },
-      ]);
-      expect(replies).toMatchObject([
-        { sessionId: "delayed", reply: expect.stringContaining("demo turn 0") },
-        { sessionId: "welcome", reply: expect.stringContaining("system caretaker") },
-      ]);
-    });
-
     it("keeps generated search-session metadata in the canonical fixture catalog", async () => {
       const replies = await requestPreviewGateway(
         page,

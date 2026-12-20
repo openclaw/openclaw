@@ -22,9 +22,8 @@ const PAGES = [
 
 function install(page: Page) {
   return installMockGateway(page, {
-    featureMethods: ["openclaw.chat", "openclaw.chat.history", "openclaw.changes.list"],
+    featureMethods: ["agents.create", "openclaw.changes.list"],
     methodResponses: {
-      "openclaw.chat.history": { turns: [] },
       "openclaw.changes.list": { entries: [] },
     },
   });

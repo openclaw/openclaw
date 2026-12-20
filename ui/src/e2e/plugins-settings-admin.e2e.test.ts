@@ -141,7 +141,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         featureMethods: [
           ...pluginMethods,
-          "openclaw.chat",
+          "sessions.create",
           "mcp.authLogin",
           "wizard.next",
           "wizard.cancel",

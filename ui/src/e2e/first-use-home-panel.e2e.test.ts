@@ -16,7 +16,6 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
 });
 const WORK_SESSION_KEY = "agent:main:work";
-const SETUP_REPLY = "Your AI is ready. The web app works now.";
 const savedDock = JSON.stringify({ open: true, dock: "right", width: 440, height: 420 });
 const savedTarget = JSON.stringify({ destination: "home" });
 const contextOptions = { colorScheme: "dark", ...createControlUiE2eContextOptions() } as const;
@@ -47,7 +46,7 @@ function installFirstUseGateway(page: Page) {
       "openclaw.setup.detect",
       "openclaw.setup.activate.start",
       "wizard.next",
-      "openclaw.chat",
+      "openclaw.setup.welcome",
     ],
     methodResponses: {
       "openclaw.setup.detect": {
@@ -72,7 +71,7 @@ function installFirstUseGateway(page: Page) {
         status: "running",
       },
       "wizard.next": { done: true, status: "done", modelActivation: { modelRef: "openai/gpt-5" } },
-      "openclaw.chat": { sessionId: "e2e-first-use", reply: SETUP_REPLY, action: "none" },
+      "openclaw.setup.welcome": { sessionKey: null },
     },
   });
 }
@@ -111,20 +110,8 @@ suite.define(() => {
         const useModel = await openSetup(page);
         await expectClosed(page, dock);
         await useModel.click();
-        await waitForControlUiRoute(page, {
-          pathname: "/custodian",
-          routeId: "custodian",
-          search: "?onboarding=1",
-        });
-        const setupChat = page.locator("openclaw-custodian-page");
-        await setupChat.getByText(SETUP_REPLY).first().waitFor();
-        await expectClosed(page, dock);
-
-        await setupChat.locator("textarea").fill("Thanks");
-        await setupChat.locator("textarea").press("Enter");
-        await expect.poll(() => setupChat.getByText(SETUP_REPLY).count()).toBe(2);
-        await setupChat.getByRole("button", { name: "Exit setup", exact: true }).click();
         await waitForControlUiRoute(page, { pathname: "/chat/main", routeId: "chat" });
+        await gateway.waitForRequest("openclaw.setup.welcome");
 
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.waitFor();

@@ -72,7 +72,13 @@ suite.define(() => {
         setupContext({ viewport: { width: 1280, height: 800 } }),
         async ({ page }) => {
           const gateway = await installSetupGateway(page, {
-            featureMethods: [rpc.detect, rpc.activate, rpc.next, rpc.cancel, "openclaw.chat"],
+            featureMethods: [
+              rpc.detect,
+              rpc.activate,
+              rpc.next,
+              rpc.cancel,
+              "openclaw.setup.welcome",
+            ],
             methodResponses: {
               [rpc.detect]: {
                 ...detection,
@@ -106,11 +112,7 @@ suite.define(() => {
                 ],
               },
               [rpc.cancel]: { status: "cancelled" },
-              "openclaw.chat": {
-                sessionId: "consent-onboarding",
-                reply: "Your reviewed model is ready.",
-                action: "none",
-              },
+              "openclaw.setup.welcome": { sessionKey: null },
             },
           });
           await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
@@ -128,7 +130,7 @@ suite.define(() => {
           const dialog = page.locator("openclaw-modal-dialog");
           await dialog.getByRole("heading", { name: "Review model setup" }).waitFor();
           expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
-          expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
+          expect(await gateway.getRequests("openclaw.setup.welcome")).toHaveLength(0);
           await button(dialog, "Continue").click();
           await dialog.getByText("Apply the reviewed changes?", { exact: true }).waitFor();
           await expect.poll(() => button(dialog, "Yes").isEnabled()).toBe(true);
@@ -137,12 +139,12 @@ suite.define(() => {
             { sessionId },
             { sessionId, answer: { stepId: "review" } },
           ]);
-          expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
+          expect(await gateway.getRequests("openclaw.setup.welcome")).toHaveLength(0);
 
           await button(dialog.locator("openclaw-modal-actions"), decision).click();
           if (decision === "Yes") {
-            await expect.poll(() => new URL(page.url()).pathname).toBe("/custodian");
-            await page.getByText("Your reviewed model is ready.", { exact: true }).waitFor();
+            await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
+            await gateway.waitForRequest("openclaw.setup.welcome");
           } else {
             if (decision === "No") {
               await dialog
@@ -156,7 +158,7 @@ suite.define(() => {
               .poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey))
               .toBeNull();
             expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
-            expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
+            expect(await gateway.getRequests("openclaw.setup.welcome")).toHaveLength(0);
             expect(await page.locator(".model-setup-success").count()).toBe(0);
           }
           const answered = await gateway.getRequests(rpc.next);

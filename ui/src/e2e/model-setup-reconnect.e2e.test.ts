@@ -37,12 +37,6 @@ function connectParams(value: unknown) {
   return value;
 }
 
-const onboardingWelcome = {
-  sessionId: "e2e-first-run",
-  reply: "Your model is ready. Let's finish setting up OpenClaw.",
-  action: "none",
-};
-
 const detection = (modelRef: string) =>
   makeDetection({ configuredModel: modelRef, setupComplete: true });
 
@@ -56,21 +50,13 @@ suite.define(() => {
         ],
       });
       const gateway = await installSetupGateway(page, {
-        featureMethods: [
-          rpc.detect,
-          rpc.auth,
-          rpc.verify,
-          rpc.next,
-          "openclaw.chat",
-          "openclaw.chat.history",
-        ],
+        featureMethods: [rpc.detect, rpc.auth, rpc.verify, rpc.next, "openclaw.setup.welcome"],
         methodResponses: {
           [rpc.detect]: initialDetection,
           [rpc.auth]: runningWizard(),
           [rpc.next]: runningStep("endpoint", "text", "API Base URL"),
           [rpc.verify]: { ok: true, modelRef },
-          "openclaw.chat.history": { turns: [] },
-          "openclaw.chat": onboardingWelcome,
+          "openclaw.setup.welcome": { sessionKey: null },
         },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
@@ -90,7 +76,7 @@ suite.define(() => {
       await page.locator(".model-setup__recovery").waitFor();
       expect(await gateway.getRequests(rpc.verify)).toHaveLength(0);
       await button(page, "Verify & use selected model").click();
-      await expect.poll(() => new URL(page.url()).pathname).toBe("/custodian");
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
       await expectRequestCounts(gateway, { [rpc.auth]: 1, [rpc.activate]: 0, [rpc.verify]: 1 });
     });
   });
@@ -113,12 +99,10 @@ suite.define(() => {
             rpc.activate,
             rpc.next,
             rpc.verify,
-            "openclaw.chat",
-            "openclaw.chat.history",
+            "openclaw.setup.welcome",
           ],
           methodResponses: {
-            "openclaw.chat.history": { turns: [] },
-            "openclaw.chat": onboardingWelcome,
+            "openclaw.setup.welcome": { sessionKey: null },
             [rpc.detect]: makeDetection({ manualProviders: [{ id: "openai", label: "OpenAI" }] }),
             [rpc.activate]: runningWizard("activation-session"),
             [rpc.next]: activationFailure("401: invalid test API key", "auth"),
@@ -158,10 +142,9 @@ suite.define(() => {
           await page.close();
           destination = await context.newPage();
           reconnectedGateway = await installSetupGateway(destination, {
-            featureMethods: [rpc.detect, rpc.verify, "openclaw.chat", "openclaw.chat.history"],
+            featureMethods: [rpc.detect, rpc.verify, "openclaw.setup.welcome"],
             methodResponses: {
-              "openclaw.chat.history": { turns: [] },
-              "openclaw.chat": onboardingWelcome,
+              "openclaw.setup.welcome": { sessionKey: null },
               [rpc.detect]: detection(modelRef),
               [rpc.verify]: pendingVerification,
             },
@@ -182,7 +165,7 @@ suite.define(() => {
         await reconnectedGateway.waitForRequest(rpc.verify);
         await destination.getByText(pendingVerification.error, { exact: false }).waitFor();
         expect(new URL(destination.url()).pathname).toBe("/settings/model-providers");
-        expect(await reconnectedGateway.getRequests("openclaw.chat")).toHaveLength(0);
+        expect(await reconnectedGateway.getRequests("openclaw.setup.welcome")).toHaveLength(0);
 
         await reconnectedGateway.setMethodResponse(rpc.verify, {
           ok: true,
@@ -190,7 +173,7 @@ suite.define(() => {
           latencyMs: 31,
         });
         await destination.getByRole("button", { name: "Verify & use selected model" }).click();
-        await expect.poll(() => new URL(destination.url()).pathname).toBe("/custodian");
+        await expect.poll(() => new URL(destination.url()).pathname).toBe("/chat/main");
         if (restart === "reconnect") {
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(2);
           const connections = await gateway.getRequests("connect");
@@ -200,11 +183,7 @@ suite.define(() => {
         } else {
           expect(await reconnectedGateway.getRequests(rpc.activate)).toHaveLength(0);
         }
-        await destination.getByText(onboardingWelcome.reply, { exact: true }).waitFor();
-        const welcomeRequest = await reconnectedGateway.waitForRequest("openclaw.chat");
-        expect(welcomeRequest.params).toMatchObject({ welcomeVariant: "onboarding" });
-        await destination.locator(".custodian__header--minimal").waitFor();
-        expect(new URL(destination.url()).searchParams.get("onboarding")).toBe("1");
+        await reconnectedGateway.waitForRequest("openclaw.setup.welcome");
       });
     },
   );
@@ -222,12 +201,10 @@ suite.define(() => {
             rpc.auth,
             rpc.prepare,
             rpc.next,
-            "openclaw.chat",
-            "openclaw.chat.history",
+            "openclaw.setup.welcome",
           ],
           methodResponses: {
-            "openclaw.chat.history": { turns: [] },
-            "openclaw.chat": onboardingWelcome,
+            "openclaw.setup.welcome": { sessionKey: null },
             [rpc.detect]: makeDetection({
               candidates:
                 entry === "clicked candidate"
@@ -285,9 +262,8 @@ suite.define(() => {
         await gateway.setMethodResponse(rpc.detect, detection(modelRef));
         await gateway.closeLatest(1012, "activation refresh restart");
         await gateway.waitForRequest(rpc.verify);
-        await expect.poll(() => new URL(page.url()).pathname).toBe("/custodian");
-        expect(new URL(page.url()).searchParams.get("onboarding")).toBe("1");
-        await page.getByText(onboardingWelcome.reply, { exact: true }).waitFor();
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
+        await gateway.waitForRequest("openclaw.setup.welcome");
         expect(await gateway.getRequests(rpc.activate)).toHaveLength(
           entry === "provider sign-in" ? 0 : 1,
         );
