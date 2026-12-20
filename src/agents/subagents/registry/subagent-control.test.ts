@@ -32,6 +32,7 @@ import {
   retireSessionControllerInput,
   releaseSessionControllerClaim,
   tryClaimSessionControllerTask,
+  trackSessionControllerSourceWork,
 } from "../../../sessions/session-controller.mailbox.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
@@ -371,20 +372,24 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
-  it.each([false, true])(
-    "respects the requester claim before reporting retirement (%s)",
-    async (claimed) => {
-      const endedAt = Date.now() - 1_000;
-      const { run, storePath, childSessionKey } = await storedRun("requester-claimed-completion", {
-        ...adminOwner,
-        endedAt,
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        completion: { required: true, resultText: "completed", capturedAt: endedAt },
-        delivery: { status: "pending" },
-      });
-      const input = reserveSessionControllerSource(run.requesterSessionKey, {
+  it.each([
+    { name: "unclaimed", claimed: false, retainedWork: false, late: false },
+    { name: "claimed", claimed: true, retainedWork: false, late: false },
+    { name: "cleanup pending", claimed: false, retainedWork: true, late: false },
+    { name: "late reservation", claimed: false, retainedWork: false, late: true },
+  ])("respects requester input ownership ($name)", async ({ claimed, retainedWork, late }) => {
+    const endedAt = Date.now() - 1_000;
+    const { run, storePath, childSessionKey } = await storedRun("requester-claimed-completion", {
+      ...adminOwner,
+      endedAt,
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      outcome: { status: "ok" },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "completed", capturedAt: endedAt },
+      delivery: { status: "pending" },
+    });
+    const reserve = () =>
+      reserveSessionControllerSource(run.requesterSessionKey, {
         sourceTurnId: subagentCompletionSourceId(run),
         policy: { mode: "followup" },
         target: captureSessionTarget({
@@ -395,36 +400,56 @@ describe("killSubagentRunAdmin", () => {
           incarnation: "requester-claim",
         }),
       });
-      const claim = claimed ? tryClaimSessionControllerTask(input) : undefined;
-      try {
-        if (claimed) {
-          expect(claim).toBeDefined();
-          expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
-        }
-        expect(hasSubagentControllerInput(run)).toBe(true);
-        const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
-        expect(result).not.toHaveProperty("error");
-        if (claimed) {
-          expect(result).not.toHaveProperty("continuationRetired");
-          expect(input.claim).toBe(claim);
-          expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
-        } else {
-          expect(result).toMatchObject({ continuationRetired: true });
-        }
-        expect(input.abortSignal.aborted).toBe(!claimed);
-        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
-          claimed ? "pending" : "not_required",
-        );
-      } finally {
-        if (claim) {
-          releaseSessionControllerClaim(claim);
-          await claim.settlement.promise;
-        }
+    let input = late ? undefined : reserve();
+    const heldWork = createDeferred();
+    if (input && retainedWork) {
+      trackSessionControllerSourceWork(input, heldWork.promise);
+    }
+    const claim = input && claimed ? tryClaimSessionControllerTask(input) : undefined;
+    const retire = subagentRegistry.retireSubagentObligations;
+    using retirement = vi.spyOn(subagentRegistry, "retireSubagentObligations");
+    retirement.mockImplementation((...args) => {
+      const pending = retire(...args);
+      if (late) {
+        input = reserve();
+      }
+      return pending;
+    });
+    try {
+      if (claimed) {
+        expect(claim).toBeDefined();
+        expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
+      }
+      expect(hasSubagentControllerInput(run)).toBe(!late);
+      const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+      expect(result).not.toHaveProperty("error");
+      if (!input) {
+        throw new Error("Expected a requester input reservation");
+      }
+      if (claimed) {
+        expect(result).not.toHaveProperty("continuationRetired");
+        expect(input.claim).toBe(claim);
+        expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
+      } else {
+        expect(result).toMatchObject({ continuationRetired: true });
+        expect(tryClaimSessionControllerTask(input)).toBeUndefined();
+      }
+      expect(input.abortSignal.aborted).toBe(!claimed);
+      expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+        claimed ? "pending" : "not_required",
+      );
+    } finally {
+      heldWork.resolve();
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+      }
+      if (input) {
         retireSessionControllerInput(input);
         await input.settlement.promise;
       }
-    },
-  );
+    }
+  });
 
   it("keeps pending delivery while a parent declines Stop", async () => {
     const endedAt = Date.now() - 1_000;

@@ -86,6 +86,15 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
 
+export function hasClaimedSubagentControllerInput(entry: SubagentRunRecord): boolean {
+  for (const input of subagentControllerInputs(entry)) {
+    if (input.claim) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function retireSubagentControllerInputs(entry: SubagentRunRecord): void {
   captureSubagentControllerInputRetirement(entry)();
 }
