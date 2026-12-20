@@ -56,6 +56,7 @@ import {
   withResolvedTelegramForumFlag,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
+import { consumeTelegramButtonPress } from "./callback-press.js";
 import {
   getTelegramCallbackQueryAnswerPromise,
   startTelegramCallbackQueryAnswer,
@@ -631,7 +632,21 @@ export function createTelegramCallbackRouter({
         return;
       }
 
-      if (callbackDataOnMessage) {
+      // richButtons: a press is claimed once (persisted) and greys out its row or keyboard;
+      // a repeat press, however fast or however long after a restart, starts no turn.
+      const press = await consumeTelegramButtonPress({
+        api: bot.api,
+        cfg: runtimeCfg,
+        accountId,
+        callbackMessage,
+        callbackData: callback.data ?? "",
+        senderId,
+        callbackDataOnKeyboard: callbackDataOnMessage,
+      });
+      if (press === "repeat") {
+        return;
+      }
+      if (press === "stock" && callbackDataOnMessage) {
         await clearRoutedCallbackButtons();
       }
       const syntheticMessage = buildSyntheticTextMessage({

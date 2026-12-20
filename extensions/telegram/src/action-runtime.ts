@@ -28,6 +28,7 @@ import {
   normalizeTelegramDeliveryPin,
   readTelegramChatId,
   readTelegramForumTopicIconColor,
+  readTelegramEphemeralReceiver,
   readTelegramMessageEffectId,
   readTelegramPositiveIntegerParam,
   readTelegramReplyToMessageId,
@@ -402,6 +403,7 @@ export async function handleTelegramAction(
     const messageThreadId = readTelegramThreadId(params);
     const quoteText = readStringParam(params, "quoteText", { trim: false });
     const messageEffectId = readTelegramMessageEffectId(params, to);
+    const ephemeralReceiverUserId = readTelegramEphemeralReceiver(params, to);
     requireToken();
     const asVoice = readBooleanParam(params, "asVoice");
     const silent = readBooleanParam(params, "silent");
@@ -409,11 +411,12 @@ export async function handleTelegramAction(
       readBooleanParam(params, "forceDocument") ?? readBooleanParam(params, "asDocument") ?? false;
     const pin = normalizeTelegramDeliveryPin(params);
     const telegramData =
-      buttons || quoteText || messageEffectId
+      buttons || quoteText || messageEffectId || ephemeralReceiverUserId !== undefined
         ? {
             ...(buttons ? { buttons } : {}),
             ...(quoteText ? { quoteText } : {}),
             ...(messageEffectId ? { messageEffectId } : {}),
+            ...(ephemeralReceiverUserId !== undefined ? { ephemeralReceiverUserId } : {}),
           }
         : undefined;
     const payload: ReplyPayload = {

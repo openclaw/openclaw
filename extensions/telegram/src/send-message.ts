@@ -145,11 +145,21 @@ export async function sendMessageTelegram(
       opts.replyToMode !== undefined &&
       isSingleUseReplyToMode(opts.replyToMode);
     let threadParamsWithoutReply: ReturnType<typeof buildTelegramThreadReplyParams> | undefined;
+    // Ephemeral sends carry their receiver on every request, plain, rich and media alike.
+    const ephemeralParams =
+      opts.ephemeralReceiverUserId !== undefined
+        ? { ephemeral_message_parameters: { receiver_user_id: opts.ephemeralReceiverUserId } }
+        : undefined;
     const buildThreadParams = (includeReplyTo: boolean) => {
       if (includeReplyTo) {
-        return preparedThreadParams;
+        return ephemeralParams
+          ? { ...preparedThreadParams, ...ephemeralParams }
+          : preparedThreadParams;
       }
-      threadParamsWithoutReply ??= buildTelegramThreadReplyParams({ thread: threadSpec });
+      threadParamsWithoutReply ??= {
+        ...buildTelegramThreadReplyParams({ thread: threadSpec }),
+        ...ephemeralParams,
+      };
       return threadParamsWithoutReply;
     };
     const textMode = opts.textMode ?? "markdown";

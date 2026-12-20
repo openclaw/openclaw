@@ -44,6 +44,7 @@ export type TelegramSendOpts = {
   quotePosition?: number;
   quoteEntities?: unknown[];
   messageEffectId?: string;
+  ephemeralReceiverUserId?: number;
   messageThreadId?: number;
   directMessagesTopicId?: number;
   buttons?: TelegramInlineButtons;

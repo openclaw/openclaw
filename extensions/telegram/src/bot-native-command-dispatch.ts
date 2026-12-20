@@ -37,6 +37,7 @@ import {
   resolveTelegramCommandIngressAuthorization,
   telegramConversation,
 } from "./ingress.js";
+import { resolveTelegramRichButtons } from "./rich-buttons.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { getTelegramRuntime } from "./runtime.js";
 
@@ -426,6 +427,7 @@ export async function prepareTelegramCommandDispatch(
     accountConfig: runtimeTelegramCfg,
   };
   const richMessages = resolveTelegramRichMessages(richMessagesParams);
+  const richButtons = resolveTelegramRichButtons(richMessagesParams);
   const tableMode = resolveTelegramTableMode(richMessagesParams);
   const chunkMode = nativeCommandRuntime.resolveChunkMode(runtimeCfg, "telegram", route.accountId);
   const deliveryOptions: DeliveryBaseOptions = {
@@ -449,6 +451,7 @@ export async function prepareTelegramCommandDispatch(
     chunkMode,
     linkPreview: runtimeTelegramCfg.linkPreview,
     richMessages,
+    richButtons,
   };
   const storePath = nativeCommandRuntime.resolveStorePath(runtimeCfg.session?.store, {
     agentId: route.agentId,

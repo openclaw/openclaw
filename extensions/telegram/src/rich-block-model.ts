@@ -1,4 +1,4 @@
-import type { RichTextDateTime, User } from "grammy/types";
+import type { InputRichBlockButtons, RichTextDateTime, User } from "grammy/types";
 
 export type TelegramRichBlocksDegradationReason = "list-limit" | "table-ascii" | "nesting-limit";
 
@@ -118,6 +118,8 @@ export type InputRichBlock =
   | { type: "voice_note"; voice_note: InputMediaUrl<"voice_note">; caption?: RichBlockCaption }
   | { type: "collage"; blocks: InputRichBlock[]; caption?: RichBlockCaption }
   | { type: "slideshow"; blocks: InputRichBlock[]; caption?: RichBlockCaption }
+  // Bot API 10.3 button row; built only from signed islands (rich-button-rows.ts).
+  | InputRichBlockButtons
   | {
       type: "map";
       location: { latitude: number; longitude: number };
@@ -275,6 +277,11 @@ export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
         case "map":
           measureRichBlockCaption(block.caption, size, depth + 1);
           break;
+        case "buttons":
+          for (const button of block.buttons) {
+            size.chars += buttonLabel(button.text).length;
+          }
+          break;
         case "anchor":
         case "divider":
           break;
@@ -282,6 +289,11 @@ export function measureInputRichBlocks(blocks: readonly InputRichBlock[]) {
     }
   }
   return size;
+}
+
+// Rows built here carry plain-text labels (rich-button-rows.ts).
+function buttonLabel(text: InputRichBlockButtons["buttons"][number]["text"]): string {
+  return typeof text === "string" ? text : "";
 }
 
 export function richTextToPlainString(text: RichText): string {
@@ -422,6 +434,9 @@ export function inputRichBlocksToPlainText(blocks: readonly InputRichBlock[]): s
         push(
           `${captionToPlainText(block.caption)} ${block.location.latitude},${block.location.longitude}`.trim(),
         );
+        break;
+      case "buttons":
+        push(block.buttons.map((button) => `[${buttonLabel(button.text)}]`).join(" "));
         break;
       case "divider":
       case "anchor":

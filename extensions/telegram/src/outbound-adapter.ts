@@ -25,6 +25,7 @@ import {
   resolveTelegramPromptContextSource,
 } from "./prompt-context-projection.js";
 import { registerTelegramQuestionDelivery } from "./question-finalization.js";
+import { resolveTelegramRichButtons } from "./rich-buttons.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import type { TelegramSendOpts } from "./send-message-types.js";
 import { loadTelegramSendModule, type TelegramSendModule } from "./send-runtime.js";
@@ -48,6 +49,8 @@ type TelegramPayloadData = {
   quotePosition?: number;
   quoteEntities?: unknown[];
   messageEffectId?: string;
+  /** Message tool `ephemeralTo`: the one group member who sees the message. */
+  ephemeralReceiverUserId?: number;
   reaction?: { emoji?: unknown; replyToId?: unknown; replyToCurrent?: unknown };
 };
 
@@ -197,6 +200,11 @@ export async function sendTelegramPayloadMessages(params: {
     allowWebAppButtons: parseTelegramTarget(params.to).chatType === "direct",
     richTables: richMessages,
     htmlText: params.baseOpts.textMode === "html",
+    richButtons: resolveTelegramRichButtons({
+      cfg: params.baseOpts.cfg,
+      accountId: params.baseOpts.accountId,
+      htmlTextMode: params.baseOpts.textMode === "html",
+    }),
   });
   const telegramData = payload.channelData?.telegram as TelegramPayloadData | undefined;
   const quote = {
@@ -233,6 +241,9 @@ export async function sendTelegramPayloadMessages(params: {
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
+    ...(typeof telegramData?.ephemeralReceiverUserId === "number"
+      ? { ephemeralReceiverUserId: telegramData.ephemeralReceiverUserId }
+      : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
     ...(payload.videoAsNote === true ? { asVideoNote: true } : {}),
   };
@@ -395,6 +406,11 @@ export function createTelegramOutboundAdapter(
             htmlTextMode: ctx.formatting?.parseMode === "HTML",
           }),
           htmlText: ctx.formatting?.parseMode === "HTML",
+          richButtons: resolveTelegramRichButtons({
+            cfg: ctx.cfg,
+            accountId: ctx.accountId,
+            htmlTextMode: ctx.formatting?.parseMode === "HTML",
+          }),
         },
       ),
     afterDeliverPayload: ({ cfg, target, payload, results }) => {
