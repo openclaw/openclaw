@@ -6,10 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { getEnvironmentData } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sha256FileSync } from "../infra/crypto-digest.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import { openEngineStore } from "../infra/database-engine/open.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { materializeDatabasePort } from "../infra/database-engine/port.worker.js";
 import { statePortProvider } from "../infra/database-engine/state-port.js";
@@ -25,6 +28,7 @@ import {
   retirePostgresUpgradeInWorker,
 } from "../snapshot/database-backup.operations.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { inspectStateSqlite, stateEngineSchema } from "../state/openclaw-state-db-engine.js";
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
 import {
@@ -64,7 +68,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     roles.clear();
   });
 
-  async function fixture(sourceVersion = 41) {
+  async function fixture(sourceVersion: number | "native" = 41) {
     const root = directories.make("postgres-cutover-");
     const releaseRoot = path.join(root, "releases", "candidate", "openclaw");
     fs.mkdirSync(releaseRoot, { recursive: true });
@@ -73,7 +77,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     const seedPath = path.join(root, "seed.sqlite");
     const id = randomUUID().replaceAll("-", "");
     const storeId = randomUUID();
-    const namespace = `cutover_${id}`;
+    let namespace = `cutover_${id}`;
     const role = `cutover_role_${id}`;
     const password = randomUUID();
     await admin.query(`CREATE ROLE "${role}" LOGIN NOSUPERUSER PASSWORD '${password}'`);
@@ -94,38 +98,63 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       (await client.query("SELECT current_setting('is_superuser') AS superuser")).rows[0]
         ?.superuser,
     ).toBe("off");
-    const descriptor = await statePortProvider.loadDescriptor(undefined, sourceVersion);
-    {
-      using source = openNodeSqliteDatabase(seedPath);
-      source.exec(descriptor.sqlite);
-      for (const fragment of descriptor.fragments ?? []) {
-        source.exec(fragment.sqlite);
-      }
-      source.exec(`PRAGMA user_version = ${sourceVersion}`);
-      source
-        .prepare("INSERT INTO schema_meta VALUES ('primary', 'global', ?, NULL, ?, 1, 1)")
-        .run(sourceVersion, sourceVersion === 41 ? "2026.12.5" : "2026.12.14");
-      source
-        .prepare(
-          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
-        )
-        .run("proof.ack", '"before-capture"', 1);
-      await materializeDatabasePort({
-        source: { engine: "sqlite", db: source },
-        destination: { engine: "postgres", db: client, namespace },
-        descriptor,
-        storeId,
-        assertCurrent() {},
+    if (sourceVersion === "native") {
+      withEngineStoreAdmission(() => {
+        using handle = openNodeSqliteDatabase(sourcePath);
+        openEngineStore({
+          anchor: handle,
+          schema: stateEngineSchema,
+          input: { connection: url.href, schemaPrefix: "cutover" },
+          inspectSqlite: () => inspectStateSqlite(handle),
+          prepareAnchor() {},
+          openSqlite() {
+            throw new Error("Expected native PostgreSQL state");
+          },
+        }).close();
       });
-    }
-    {
-      using anchor = openNodeSqliteDatabase(sourcePath);
-      anchor.exec(
-        "CREATE TABLE openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL, schema TEXT NOT NULL)",
+      const anchor = readBackupEngine(sourcePath);
+      if (anchor.engine !== "postgres") {
+        throw new Error("Missing native PostgreSQL anchor");
+      }
+      namespace = anchor.namespace;
+      await client.query(
+        `INSERT INTO ${quote(namespace)}.config_machine_state(state_key,value_json,updated_at_ms) VALUES ('proof.ack',$1,1)`,
+        [JSON.stringify("before-capture")],
       );
-      anchor
-        .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
-        .run(storeId, namespace);
+    } else {
+      const descriptor = await statePortProvider.loadDescriptor(undefined, sourceVersion);
+      {
+        using source = openNodeSqliteDatabase(seedPath);
+        source.exec(descriptor.sqlite);
+        for (const fragment of descriptor.fragments ?? []) {
+          source.exec(fragment.sqlite);
+        }
+        source.exec(`PRAGMA user_version = ${sourceVersion}`);
+        source
+          .prepare("INSERT INTO schema_meta VALUES ('primary', 'global', ?, NULL, ?, 1, 1)")
+          .run(sourceVersion, sourceVersion === 41 ? "2026.12.5" : "2026.12.14");
+        source
+          .prepare(
+            "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+          )
+          .run("proof.ack", '"before-capture"', 1);
+        await materializeDatabasePort({
+          source: { engine: "sqlite", db: source },
+          destination: { engine: "postgres", db: client, namespace },
+          descriptor,
+          storeId,
+          assertCurrent() {},
+        });
+      }
+      {
+        using anchor = openNodeSqliteDatabase(sourcePath);
+        anchor.exec(
+          "CREATE TABLE openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL, schema TEXT NOT NULL)",
+        );
+        anchor
+          .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
+          .run(storeId, namespace);
+      }
     }
     const config = {
       database: { engine: "postgres" as const, postgres: { connection: url.toString() } },
@@ -529,7 +558,15 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       if (sql === `DROP SCHEMA ${quote(copied.namespace)} CASCADE`) {
         return Promise.resolve(Reflect.apply(original, this, ["SHOW synchronous_commit"])).then(
           (result) => {
-            setting = result.rows[0]?.synchronous_commit;
+            if (
+              !isRecord(result) ||
+              !Array.isArray(result.rows) ||
+              !isRecord(result.rows[0]) ||
+              typeof result.rows[0].synchronous_commit !== "string"
+            ) {
+              throw new Error("Expected PostgreSQL synchronous_commit probe result");
+            }
+            setting = result.rows[0].synchronous_commit;
             return Reflect.apply(original, this, args);
           },
         );
@@ -734,6 +771,73 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(target)).toBe('"before-capture"');
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
     await backup.retirePostgresUpgrade(target, f.config, [f.sourcePath], clone.databaseIdentity);
+  });
+
+  it("prepares a reusable image of natively initialized PostgreSQL state", async () => {
+    const f = await fixture("native");
+    const metadata = async (ns: string) =>
+      (
+        await f.client.query<{ value: Record<string, unknown> }>(
+          `SELECT to_jsonb(m) AS value FROM ${quote(ns)}.openclaw_schema_meta m`,
+        )
+      ).rows[0]!.value;
+    const original = await metadata(f.namespace);
+    expect(original).toMatchObject({
+      store: "state",
+      fingerprint: expect.any(String),
+      ddl_hash: expect.any(String),
+      server_major: expect.any(Number),
+    });
+    expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+    const dir = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"), { readOnly: true });
+    const rows = db
+      .prepare(
+        "SELECT anchor_name,source_generation,image_generation FROM prepared_postgres_recovery WHERE run_id=? AND source_path=? AND retired=0",
+      )
+      .all(f.runId, f.sourcePath);
+    expect(rows).toHaveLength(1);
+    const file = path.join(dir, String(rows[0]!.anchor_name));
+    const image = readBackupEngine(file);
+    if (image.engine !== "postgres") {
+      throw new Error("Missing PostgreSQL recovery image");
+    }
+    expect(image.namespace).not.toBe(f.namespace);
+    expect(await metadata(image.namespace)).toEqual({
+      store: original.store,
+      version: original.version,
+      store_id: original.store_id,
+    });
+    expect(await metadata(f.namespace)).toEqual(original);
+    expect(await f.value(file)).toBe('"before-capture"');
+    const sourceScan = () => backup.fingerprintPostgresUpdate(f.sourcePath, f.config);
+    const imageScan = () => backup.fingerprintPostgresUpdate(file, f.config, undefined, true);
+    const before = await sourceScan(),
+      captured = await imageScan();
+    expect(before.generation).toBe(rows[0]!.source_generation);
+    expect(captured.imageGeneration).toBe(rows[0]!.image_generation);
+    expect(captured.contents).toBe(before.contents);
+    const src = `${quote(f.namespace)}.openclaw_schema_meta`;
+    for (const cache of ["fingerprint", "ddl_hash", "server_major"] as const) {
+      await f.client.query(`UPDATE ${src} SET ${quote(cache)}=$1`, [
+        cache === "server_major" ? 0 : "0".repeat(64),
+      ]);
+      const changed = await sourceScan();
+      expect(changed.generation).not.toBe(before.generation);
+      expect(changed.contents).not.toBe(captured.contents);
+      await f.client.query(`UPDATE ${src} SET ${quote(cache)}=$1`, [original[cache]]);
+    }
+    await f.client.query(`ALTER TABLE ${src} ADD COLUMN unrecognized text`);
+    expect((await sourceScan()).contents).not.toBe(captured.contents);
+    await f.client.query(
+      `ALTER TABLE ${quote(image.namespace)}.openclaw_schema_meta ADD COLUMN min_reader bigint`,
+    );
+    await f.client.query(
+      `UPDATE ${quote(image.namespace)}.openclaw_schema_meta SET min_reader=version-1`,
+    );
+    const differentFloor = await imageScan();
+    expect(differentFloor.contents).not.toBe(before.contents);
+    expect(differentFloor.imageGeneration).not.toBe(captured.imageGeneration);
   });
 
   it.each(["unchanged", "after capture", "during capture", "history only"] as const)(

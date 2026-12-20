@@ -110,7 +110,7 @@ export function withPostgresSearchExtensions(
   return { ...schema, searchExtensions: JSON.parse(snapshot.metadata.search_extensions ?? "{}") };
 }
 
-function postgresSchemaFingerprint(
+export function postgresSchemaFingerprint(
   catalog: readonly PostgresCatalogFact[],
   scratch?: { from: string; to: string },
 ): string {

@@ -10,6 +10,7 @@ import {
   inspectDatabasePort,
   readDatabasePortAllocations,
 } from "../infra/database-engine/port.worker.js";
+import type { PostgresCatalogFact } from "../infra/database-engine/postgres-catalog.js";
 import { sha256File } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -21,6 +22,7 @@ import {
   fingerprintPostgresGeneration,
   fingerprintPostgresUpdateContents,
   inspectPostgresGeneration,
+  projectNativeStatePortMetadata,
   readPostgresConnectionIdentity,
 } from "./postgres-generation.js";
 
@@ -368,11 +370,15 @@ export async function fingerprintPostgresUpdateDatabase(params: {
   const { client, anchor } = params;
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
+    let sourceCatalog: PostgresCatalogFact[] | undefined;
     const inspected = await inspectPostgresGeneration(
       client,
       anchor,
       undefined,
       !params.includeImage,
+      (facts) => {
+        sourceCatalog = facts;
+      },
     );
     const generation = {
       ...inspected,
@@ -384,7 +390,12 @@ export async function fingerprintPostgresUpdateDatabase(params: {
     };
     return {
       generation: fingerprintPostgresGeneration(anchor, generation),
-      contents: fingerprintPostgresUpdateContents(anchor, generation),
+      contents: fingerprintPostgresUpdateContents(
+        anchor,
+        sourceCatalog
+          ? await projectNativeStatePortMetadata(client, anchor, generation, sourceCatalog)
+          : generation,
+      ),
       imageGeneration: params.includeImage
         ? fingerprintPostgresGeneration(anchor, inspected)
         : undefined,

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Client } from "pg";
 import {
   postgresCatalogQuery,
@@ -49,6 +51,7 @@ export async function inspectPostgresGeneration(
   anchor: Anchor,
   limits = GENERATION_LIMITS,
   updateRecovery = false,
+  onStateCatalog?: (facts: PostgresCatalogFact[]) => void,
 ): Promise<PostgresGeneration> {
   const metadata = await client.query<{
     store: string;
@@ -73,7 +76,7 @@ export async function inspectPostgresGeneration(
     throw new Error("PostgreSQL anchor does not match its owned generation metadata");
   }
   await client.query("SELECT set_config('search_path',$1,true)", [quote(anchor.namespace)]);
-  const catalog = readPostgresCatalog(
+  const nativeCatalog = readPostgresCatalog(
     JSON.parse(
       (
         await client.query<{ catalog: string }>(
@@ -81,7 +84,11 @@ export async function inspectPostgresGeneration(
         )
       ).rows[0]!.catalog,
     ),
-  ).filter((fact) => fact.kind !== "functionDefinition");
+  );
+  if (updateRecovery && row.store === "state") {
+    onStateCatalog?.(nativeCatalog);
+  }
+  const catalog = nativeCatalog.filter((fact) => fact.kind !== "functionDefinition");
   const routines = await client.query<{ name: string; definition: string }>(
     `SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS definition
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -389,6 +396,124 @@ function normalizeUpdateCatalog(fact: PostgresCatalogFact, namespace: string): u
               : value,
         ]),
     ),
+  };
+}
+
+export async function projectNativeStatePortMetadata(
+  client: Client,
+  anchor: Anchor,
+  generation: PostgresGeneration,
+  nativeCatalog: PostgresCatalogFact[],
+): Promise<PostgresGeneration> {
+  const table = "openclaw_schema_meta";
+  const cache = new Map([
+    ["fingerprint", "text"],
+    ["ddl_hash", "text"],
+    ["server_major", "bigint"],
+  ]);
+  const cols = nativeCatalog
+    .filter((f) => f.table === table && f.kind === "column")
+    .map((f) => f.value)
+    .filter(isRecord)
+    .toSorted((a, b) => Number(a.position) - Number(b.position));
+  const projected = ["store", "version", "store_id"];
+  const names = cols.map((c) => c.name);
+  if (names.at(-1) === "min_reader") {
+    projected.push("min_reader");
+  }
+  if (
+    !isDeepStrictEqual(names, [
+      "store",
+      "version",
+      "store_id",
+      ...cache.keys(),
+      ...projected.slice(3),
+    ])
+  ) {
+    return generation;
+  }
+  for (const [name, type] of cache) {
+    const column = cols.find((c) => c.name === name);
+    if (
+      column?.type !== type ||
+      column.nullable !== true ||
+      column.identity !== false ||
+      column.default !== null
+    ) {
+      return generation;
+    }
+    const definitions = nativeCatalog.filter(
+      (f) =>
+        f.table === table &&
+        f.kind === "columnDefinition" &&
+        isRecord(f.value) &&
+        f.value.name === name,
+    );
+    if (
+      definitions.length !== 1 ||
+      !isDeepStrictEqual(definitions[0]?.value, {
+        name,
+        default: null,
+        generated: "",
+        identity: "",
+        collation: type === "text" ? '"default"' : "-",
+      })
+    ) {
+      return generation;
+    }
+  }
+  const { stateEngineSchema } = await import("../state/openclaw-state-db-engine.js");
+  if (
+    generation.store !== stateEngineSchema.id ||
+    generation.version !== stateEngineSchema.version
+  ) {
+    return generation;
+  }
+  const { postgresSchemaFingerprint, postgresSchemaHash } =
+    await import("../infra/database-engine/postgres-schema.js");
+  const rows = await client.query<{
+    row: string;
+    fingerprint: string;
+    ddl_hash: string;
+    current_major: boolean;
+  }>(
+    `SELECT row_to_json(port)::text AS row, m.fingerprint, m.ddl_hash,
+     m.server_major = current_setting('server_version_num')::int / 10000 AS current_major
+     FROM ${quote(anchor.namespace)}.${quote(table)} m
+     CROSS JOIN LATERAL (SELECT ${projected.map((name) => "m." + quote(name)).join(",")}) port`,
+  );
+  const row = rows.rows[0];
+  if (
+    rows.rows.length !== 1 ||
+    !row?.current_major ||
+    row.fingerprint !== postgresSchemaFingerprint(nativeCatalog) ||
+    row.ddl_hash !== postgresSchemaHash(stateEngineSchema, nativeCatalog)
+  ) {
+    return generation;
+  }
+  const catalog = generation.catalog.flatMap((fact) => {
+    if (
+      fact.table !== table ||
+      !isRecord(fact.value) ||
+      (fact.kind !== "column" && fact.kind !== "columnDefinition")
+    ) {
+      return [fact];
+    }
+    if (typeof fact.value.name === "string" && cache.has(fact.value.name)) {
+      return [];
+    }
+    if (fact.kind === "column" && fact.value.name === "min_reader") {
+      return [{ ...fact, value: { ...fact.value, position: 4 } }];
+    }
+    return [fact];
+  });
+  return {
+    ...generation,
+    catalog,
+    tables: {
+      ...generation.tables,
+      [table]: { rows: 1, sha256: createHash("sha256").update(row.row).update("\n").digest("hex") },
+    },
   };
 }
 
