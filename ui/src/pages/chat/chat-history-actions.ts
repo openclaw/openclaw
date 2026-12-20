@@ -1,5 +1,6 @@
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import {
+  isNativeAudioMime,
   MAX_AUDIO_BYTES,
   MAX_DOCUMENT_BYTES,
   MAX_VIDEO_BYTES,
@@ -136,16 +137,17 @@ export function restoreChatEditorDraft(
   releaseChatAttachmentPayloads(current);
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
-  for (const { type, mimeType, data, fileName } of result.editorAttachments ?? []) {
+  for (const { type, mimeType, data, fileName, origin } of result.editorAttachments ?? []) {
     const kind = mediaKindFromMime(mimeType);
     const recording = restoreRecordingIntent(type, mimeType);
-    const limit = recording.recordedAudio
-      ? MAX_AUDIO_BYTES
-      : kind === "document"
-        ? MAX_DOCUMENT_BYTES
-        : kind === "video"
-          ? MAX_VIDEO_BYTES
-          : RESTORED_MEDIA_MAX_BYTES;
+    const limit =
+      recording.recordedAudio || (origin && isNativeAudioMime(mimeType))
+        ? MAX_AUDIO_BYTES
+        : kind === "document"
+          ? MAX_DOCUMENT_BYTES
+          : kind === "video"
+            ? MAX_VIDEO_BYTES
+            : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
       estimateBase64DecodedBytes(data) > limit ||
@@ -158,6 +160,7 @@ export function restoreChatEditorDraft(
       id: generateAttachmentId(),
       mimeType,
       ...recording,
+      ...(origin ? { origin } : {}),
       ...(fileName ? { fileName } : {}),
       dataUrl: `data:${mimeType};base64,${data}`,
     });

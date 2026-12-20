@@ -86,6 +86,8 @@ export async function prepareChatSendAttachments(params: {
       admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
     const readAudioSupport = async () => {
       if (
+        admission.remotePlacement ||
+        cfg.cloudWorkers?.requiredProfile ||
         request.turnKind === "btw" ||
         explicitOriginTargets.acp ||
         explicitOriginTargetsPlugin ||

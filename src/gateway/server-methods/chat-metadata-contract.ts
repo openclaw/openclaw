@@ -10,6 +10,7 @@ export const chatMetadataSessionFields = [
   "sessionId",
   "lifecycleRevision",
   "sessionStartedAt",
+  "spawnDepth",
   "agentHarnessId",
   "agentRuntimeOverride",
   "modelSelectionLocked",

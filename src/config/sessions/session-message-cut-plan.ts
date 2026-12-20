@@ -497,7 +497,7 @@ function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undef
   if (!Array.isArray(media)) {
     return undefined;
   }
-  const refs = media.flatMap((entry) => {
+  const refs = media.flatMap<SessionEditorMediaRef>((entry) => {
     const record = asRecord(entry);
     const mediaUrl = typeof record?.url === "string" ? record.url.trim() : undefined;
     const mediaPath =
@@ -515,6 +515,9 @@ function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undef
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+            ...(record?.origin === "file" || record?.origin === "paste"
+              ? { origin: record.origin }
+              : {}),
             ...(record?.nativeAudio === true && !record.origin
               ? { nativeAudio: true as const }
               : {}),

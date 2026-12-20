@@ -14,9 +14,10 @@ import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
 import type { PreparedGenerationFacts } from "./chat-metadata-facts.js";
-import type {
-  GatewayModelCatalogContext,
-  PreparedModelsListRequest,
+import {
+  preparedRecordingCatalog,
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
 } from "./models-list-context.js";
 import type { prepareModelsListResult } from "./models-list-result.js";
 
@@ -103,6 +104,10 @@ export function retainPublishedModelsList(
   };
   const { models, decisionModels, providerOutcomes, pendingProviders, ...rest } = published;
   const retained = models.filter((model) => keep(model.provider));
+  const recording = preparedRecordingCatalog.get(models);
+  if (recording && retained.length) {
+    preparedRecordingCatalog.set(retained, recording);
+  }
   const fallback = rest.modelSelectionPolicy?.defaultModel;
   const selection = ({ config, agentId }: Pick<ProviderIdentitySource, "config" | "agentId">) => [
     config.agents?.defaults?.model,

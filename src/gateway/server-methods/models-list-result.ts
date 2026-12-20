@@ -71,7 +71,10 @@ import {
 import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
-import type { BuildModelsListResultParams } from "./models-list-context.js";
+import {
+  preparedRecordingCatalog,
+  type BuildModelsListResultParams,
+} from "./models-list-context.js";
 import {
   buildPublicModelProjection,
   projectModelCatalogRefreshStatus,
@@ -81,7 +84,6 @@ import {
 } from "./models-list-public-projection.js";
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
 import { prepareModelPickerRuntimeProjection } from "./models-list-runtime-choices.js";
-import { bindRecordingCatalog } from "./recording-decision.js";
 
 type StatedRuntimeModelChoice = ModelChoice & {
   agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
@@ -761,7 +763,7 @@ export async function prepareModelsListResult({
           ...readOutcomeProjection(),
         };
         if (view === "configured" && !providerFilter) {
-          bindRecordingCatalog(result, projector, projectorParams);
+          preparedRecordingCatalog.set(result.models, { projector, params: projectorParams });
         }
         return result;
       },

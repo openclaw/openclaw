@@ -8,6 +8,7 @@ import {
   resolveSubagentSpawnModelFallbacksOverride,
 } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
+import type { ModelFallbackAvailability } from "./model-fallback.types.js";
 import {
   type ModelManifestNormalizationContext,
   type ModelRef,
@@ -68,6 +69,17 @@ export function resolveConfiguredModelFallbacks(params: {
     }
   }
   return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
+}
+
+export function resolveDirectChatFallbacks(
+  availability: ModelFallbackAvailability,
+  params: { cfg: OpenClawConfig; agentId?: string; modelOverrideSource?: "user" | "auto" },
+): ModelFallbackAvailability {
+  if (availability.kind !== "disabled_by_model_override" || params.modelOverrideSource !== "user") {
+    return availability;
+  }
+  const models = resolveConfiguredModelFallbacks(params);
+  return models.length ? { kind: "active", models, source: "explicit" } : availability;
 }
 
 export function resolveAllowedModelRefCore(

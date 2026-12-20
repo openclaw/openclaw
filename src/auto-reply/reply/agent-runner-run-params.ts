@@ -7,7 +7,7 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
+import { resolveDirectChatFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
@@ -90,20 +90,17 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
-  if (
-    modelFallbackAvailability.kind === "disabled_by_model_override" &&
-    run.modelOverrideSource === "user" &&
-    // A parent can pin a different model on a visible child. Only a direct chat
-    // turn can use the chat picker's backups for that otherwise strict pin.
+  const availability = resolveModelSelectionFallbackPolicy(run, config);
+  const modelFallbackAvailability =
+    availability.kind === "disabled_by_model_override" &&
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
     resolveReplyRunTrigger({ followupRun: { run } }) === "user"
-  ) {
-    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
-    if (models.length > 0) {
-      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
-    }
-  }
+      ? resolveDirectChatFallbacks(availability, {
+          cfg: config,
+          agentId: run.agentId,
+          modelOverrideSource: run.modelOverrideSource,
+        })
+      : availability;
   return {
     cfg: config,
     provider: run.provider,

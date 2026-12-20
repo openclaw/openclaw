@@ -93,6 +93,7 @@ export async function resolveEditorMediaAttachments(
     }
     const metadata = {
       mimeType: ref.contentType,
+      ...(ref.origin ? { origin: ref.origin } : {}),
       ...(ref.nativeAudio ? { type: "native-audio" as const } : {}),
       ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
@@ -111,7 +112,7 @@ export async function resolveEditorMediaAttachments(
 
     const recording =
       recipient.isBrowser &&
-      metadata.type === "native-audio" &&
+      (metadata.type === "native-audio" || metadata.origin !== undefined) &&
       isNativeAudioMime(metadata.mimeType);
     const limit = Math.min(
       recording

@@ -5,15 +5,17 @@ import type {
   ModelsListResult,
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
-import {
-  createModelCatalogDecisions,
-  type ModelCatalogDecisionParams,
-} from "../../agents/model-catalog-decisions.js";
+import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { supportsRecordingInput } from "../../agents/model-input.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import {
+  resolveDefaultModelForAgent,
+  resolveModelFallbackAvailability,
+  modelFallbackOverrideFromAvailability,
+} from "../../agents/model-selection-config.js";
+import { resolveDirectChatFallbacks } from "../../agents/model-selection-resolve.js";
 import {
   allowsStoredModelOverride,
   createModelVisibilityPolicy,
@@ -22,24 +24,17 @@ import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import {
+  resolveSessionModelOverrideSource,
+  hasLegacyAutoFallbackWithoutOrigin,
+} from "../../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
+import { preparedRecordingCatalog } from "./models-list-context.js";
 
 type Recording = NonNullable<ModelsListResult["recording"]>;
 const unavailable: Recording = { supported: false, revision: "unavailable" };
-const prepared = new WeakMap<
-  ModelsListResult["models"],
-  { projector: ReturnType<typeof createModelCatalogDecisions>; params: ModelCatalogDecisionParams }
->();
-
-export function bindRecordingCatalog(
-  result: ModelsListResult,
-  projector: ReturnType<typeof createModelCatalogDecisions>,
-  params: ModelCatalogDecisionParams,
-) {
-  prepared.set(result.models, { projector, params });
-}
 
 export function recordingDecision(input: {
   cfg: OpenClawConfig;
@@ -56,7 +51,7 @@ export function recordingDecision(input: {
   if (scope?.workerInference === "worker" || scope?.turnModel?.unsupportedChat) {
     return unavailable;
   }
-  const facts = prepared.get(result.models);
+  const facts = preparedRecordingCatalog.get(result.models);
   const normalization = {
     cfg,
     agentId,
@@ -134,6 +129,20 @@ export function recordingDecision(input: {
         ? { cfg, provider }
         : undefined,
     );
+  const modelOverrideSource = draft
+    ? "user"
+    : hasLegacyAutoFallbackWithoutOrigin(session)
+      ? undefined
+      : (resolveSessionModelOverrideSource(session) ?? undefined);
+  const fallbackScope = { cfg, agentId, modelOverrideSource } as const;
+  const availability = resolveModelFallbackAvailability({
+    ...fallbackScope,
+    sessionKey: scope?.sessionKey,
+    hasSessionModelOverride: Boolean(modelOverrideSource),
+    selectedModel: requested,
+    modelSelectionLocked: locked,
+    subagentSpawnLineage: (session?.spawnDepth ?? 0) > 0,
+  });
   const attempt = previewModelFallbackAttempt({
     cfg,
     agentId,
@@ -147,7 +156,9 @@ export function recordingDecision(input: {
     userLockedAuthProfileId: pin,
     operatorModelPolicy,
     resolveAgentHarnessRuntimeOverride: runtimeFor,
-    ...(session?.modelSelectionLocked ? { fallbacksOverride: [] } : {}),
+    fallbacksOverride: modelFallbackOverrideFromAvailability(
+      resolveDirectChatFallbacks(availability, fallbackScope),
+    ),
   });
   if (!attempt) {
     return unavailable;
