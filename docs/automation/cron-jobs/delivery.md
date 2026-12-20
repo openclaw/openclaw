@@ -248,7 +248,11 @@ While provider network failures, request timeouts, overloads, rate limits, or se
 
 Known retired model routes fail before another request. `openclaw doctor --fix` replaces a provider-declared retired override with its declared successor when the agent's model policy allows it, or clears the override so the job inherits the agent default. If policy disallows the successor, Doctor keeps the reference and reports the required change.
 
-A failed run never turns a job off. A recurring job keeps its schedule with error backoff; a one-shot ends after its final attempt. Only repeated schedule-computation failures auto-disable a job: after 3 errors it records `state.autoDisabled.reason` as `schedule-errors`, `openclaw doctor` reports it, and its agent gets a notice. Older jobs can carry `consecutive-failures`. After fixing the cause, run `openclaw automations enable <jobId>` to clear the reason and failure streaks. Use `openclaw automations list --all` to see disabled jobs.
+Recurring automations back off after ordinary failures. [Timed one-shots](/automation/cron-jobs/managing-jobs#run-timing-and-one-shots) end after their final attempt. Execution errors stop `on-exit` watchers immediately.
+
+Refused operator authority or a permanent plugin-command failure disables an automation immediately without `state.autoDisabled`. Check history. For authority refusals, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).
+
+Three consecutive schedule-computation errors, or a missing or invalid required next-run time, record `state.autoDisabled.reason` as `schedule-errors`. Doctor reports it, and the agent gets a notice. Fix the schedule, then `openclaw automations enable <jobId>` clears failure state. Older records may show `consecutive-failures`. List disabled automations: `openclaw automations list --all`.
 
 A job linked to the conversation that created it pauses when that conversation is removed or archived, or its bound worktree no longer exists. The next occurrence runs nothing, the job is disabled, and its agent gets one notice naming the conversation and `openclaw automations enable <jobId>`. This records no `state.autoDisabled` reason. Re-enabling pauses it again while the conversation is still gone. `/new` does not pause the job, command jobs never pause, and [session maintenance](/gateway/config-agents/sessions) does not archive a conversation an enabled job depends on.
 
