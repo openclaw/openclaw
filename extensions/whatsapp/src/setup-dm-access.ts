@@ -14,10 +14,16 @@ import {
 
 const t = createSetupTranslator();
 
+type WhatsAppSenderConfig = Pick<
+  ResolvedWhatsAppAccount,
+  "dmPolicy" | "allowFrom" | "groupAllowFrom"
+>;
+
 export type WhatsAppDmAccess = {
   selfChatMode: boolean;
   dmPolicy: DmPolicy;
   allowFrom?: string[];
+  groupAllowFrom?: string[];
 };
 
 function trimPromptText(value: string | null | undefined): string {
@@ -26,6 +32,19 @@ function trimPromptText(value: string | null | undefined): string {
 
 export function isWildcardSender(entry: string): boolean {
   return entry.trim() === "*";
+}
+
+export function resolveWhatsAppPersonalAccess(account: WhatsAppSenderConfig): WhatsAppDmAccess {
+  const access: WhatsAppDmAccess = { selfChatMode: true, dmPolicy: "allowlist" };
+  if (account.dmPolicy === "disabled") {
+    if (!account.groupAllowFrom?.length && account.allowFrom?.length) {
+      access.groupAllowFrom = account.allowFrom;
+    }
+    return access;
+  }
+  const numbers = account.allowFrom?.filter((entry) => !isWildcardSender(entry));
+  access.allowFrom = numbers?.length ? numbers : undefined;
+  return access;
 }
 
 function normalizeOwnerNumber(value: string): string | null {
@@ -40,7 +59,7 @@ function parseWhatsAppAllowFromEntries(raw: string) {
 }
 
 export async function promptWhatsAppDmAccess(params: {
-  account: Pick<ResolvedWhatsAppAccount, "dmPolicy" | "allowFrom">;
+  account: WhatsAppSenderConfig;
   configPathPrefix: string;
   forceAllowFrom: boolean;
   prompter: WizardPrompter;
@@ -57,7 +76,8 @@ export async function promptWhatsAppDmAccess(params: {
     messageLines: string[],
   ): Promise<WhatsAppDmAccess> {
     await prompter.note(t("wizard.whatsapp.ownerNumberNote"), t("wizard.whatsapp.numberTitle"));
-    const numbers = existingAllowFrom.filter((entry) => !isWildcardSender(entry));
+    const access = resolveWhatsAppPersonalAccess(account);
+    const numbers = access.allowFrom ?? [];
     const entry = await prompter.text({
       message: t("wizard.whatsapp.personalNumberPrompt"),
       placeholder: "+15555550123",
@@ -78,9 +98,9 @@ export async function promptWhatsAppDmAccess(params: {
     if (!normalized) {
       throw new Error("Invalid WhatsApp owner number (expected E.164 after validation).");
     }
-    const allowFrom = normalizeWhatsAppAllowFromEntries([...numbers, normalized]);
+    access.allowFrom = normalizeWhatsAppAllowFromEntries([...numbers, normalized]);
     await prompter.note([...messageLines, `- allowFrom includes ${normalized}`].join("\n"), title);
-    return { selfChatMode: true, dmPolicy: "allowlist", allowFrom };
+    return access;
   }
 
   if (forceAllowFrom) {

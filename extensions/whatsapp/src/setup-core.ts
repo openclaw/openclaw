@@ -34,7 +34,7 @@ export function mergeWhatsAppConfig(
   accountKey: string | undefined,
   patch: Pick<
     WhatsAppAccountConfig,
-    "name" | "enabled" | "selfChatMode" | "dmPolicy" | "allowFrom"
+    "name" | "enabled" | "selfChatMode" | "dmPolicy" | "allowFrom" | "groupAllowFrom"
   >,
 ): OpenClawConfig {
   const channel = cfg.channels?.whatsapp;

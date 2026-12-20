@@ -32,70 +32,84 @@ const { setWhatsAppRuntime, resolveWhatsAppInboundPolicy, resolveWhatsAppIngress
     }) => Promise<{ senderAccess: { decision: string } }>;
   }>({ pluginId: "whatsapp", artifactBasename: "test-api.js" });
 
-it("keeps Personal access when naming Work on an open WhatsApp channel", async () => {
-  await withOpenClawTestState({ label: "whatsapp-name" }, async (state) => {
-    const owner = "+15550101001";
-    const authDir = state.path("existing");
-    await mkdir(authDir);
-    const other = { name: "Spare", dmPolicy: "disabled" };
-    await state.writeConfig({
-      channels: {
-        whatsapp: {
-          enabled: true,
-          dmPolicy: "open",
-          allowFrom: ["*"],
-          accounts: { Work: { name: "Before", authDir }, other },
-        },
-      },
-    });
+const groupSender = "+15550101002";
 
-    const { prompter } = createQueuedWizardPrompter({
-      selectValues: ["whatsapp", "Work", "personal", "__done__"],
-      confirmValues: [true, false, true, false],
-      textValues: [owner, "Personal line"],
-    });
-    await withTestChannelRegistry(whatsappPlugin, async () => {
-      const writeSnapshot = await readConfigFileSnapshotForWrite();
-      expect(writeSnapshot.snapshot.valid).toBe(true);
-      await runChannelsAddWizardFlow({
-        writeSnapshot,
-        runtime: createNonExitingRuntime(),
-        prompter,
+it.each([
+  { initial: "open", account: {}, groupDecision: "block" },
+  {
+    initial: "disabled",
+    account: { dmPolicy: "disabled", allowFrom: [groupSender] },
+    groupDecision: "allow",
+  },
+])(
+  "keeps Personal access when naming Work with initially $initial DMs",
+  async ({ account, groupDecision }) => {
+    await withOpenClawTestState({ label: "whatsapp-name" }, async (state) => {
+      const owner = "+15550101001";
+      const authDir = state.path("existing");
+      await mkdir(authDir);
+      const other = { name: "Spare", dmPolicy: "disabled" };
+      await state.writeConfig({
+        channels: {
+          whatsapp: {
+            enabled: true,
+            dmPolicy: "open",
+            allowFrom: ["*"],
+            groupPolicy: "allowlist",
+            accounts: { Work: { name: "Before", authDir, ...account }, other },
+          },
+        },
+      });
+
+      const { prompter } = createQueuedWizardPrompter({
+        selectValues: ["whatsapp", "Work", "personal", "__done__"],
+        confirmValues: [true, false, true, false],
+        textValues: [owner, "Personal line"],
+      });
+      await withTestChannelRegistry(whatsappPlugin, async () => {
+        const writeSnapshot = await readConfigFileSnapshotForWrite();
+        expect(writeSnapshot.snapshot.valid).toBe(true);
+        await runChannelsAddWizardFlow({
+          writeSnapshot,
+          runtime: createNonExitingRuntime(),
+          prompter,
+        });
+      });
+
+      const { snapshot } = await readConfigFileSnapshotForWrite();
+      expect(snapshot.valid).toBe(true);
+      const cfg = snapshot.runtimeConfig;
+      const policy = resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: owner });
+      await withRegisteredChannelIngress(
+        { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
+        async () => {
+          const decision = async (senderId: string, isGroup = false) => {
+            const access = await resolveWhatsAppIngressAccess({
+              cfg,
+              policy,
+              isGroup,
+              conversationId: isGroup ? "120363424282127706@g.us" : senderId,
+              senderId,
+            });
+            return access.senderAccess.decision;
+          };
+          expect(await decision(owner)).toBe("allow");
+          expect(await decision(groupSender)).toBe("block");
+          expect(await decision(groupSender, true)).toBe(groupDecision);
+        },
+      );
+      const saved = snapshot.sourceConfig.channels?.whatsapp;
+      expect(saved?.dmPolicy).toBe("open");
+      expect(saved?.allowFrom).toEqual(["*"]);
+      expect(saved?.accounts).toEqual({
+        Work: expect.objectContaining({
+          name: "Personal line",
+          authDir,
+          dmPolicy: "allowlist",
+          allowFrom: ["15550101001"],
+        }),
+        other,
       });
     });
-
-    const { snapshot } = await readConfigFileSnapshotForWrite();
-    expect(snapshot.valid).toBe(true);
-    const cfg = snapshot.runtimeConfig;
-    const policy = resolveWhatsAppInboundPolicy({ cfg, accountId: "work", selfE164: owner });
-    await withRegisteredChannelIngress(
-      { plugin: whatsappPlugin, config: cfg, setRuntime: setWhatsAppRuntime },
-      async () => {
-        const decision = async (senderId: string) => {
-          const access = await resolveWhatsAppIngressAccess({
-            cfg,
-            policy,
-            isGroup: false,
-            conversationId: senderId,
-            senderId,
-          });
-          return access.senderAccess.decision;
-        };
-        expect(await decision(owner)).toBe("allow");
-        expect(await decision("+15550101009")).toBe("block");
-      },
-    );
-    const saved = snapshot.sourceConfig.channels?.whatsapp;
-    expect(saved?.dmPolicy).toBe("open");
-    expect(saved?.allowFrom).toEqual(["*"]);
-    expect(saved?.accounts).toEqual({
-      Work: expect.objectContaining({
-        name: "Personal line",
-        authDir,
-        dmPolicy: "allowlist",
-        allowFrom: ["15550101001"],
-      }),
-      other,
-    });
-  });
-});
+  },
+);
