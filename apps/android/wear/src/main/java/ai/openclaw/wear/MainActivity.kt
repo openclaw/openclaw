@@ -431,7 +431,8 @@ internal fun OpenClawWearApp(
       else -> interaction
     }
 
-  val actionBusy = state.loading || state.sending || state.contextChangeBusy || state.hasActiveStream
+  val refreshBusy = state.loading || state.sending || state.contextChangeBusy
+  val actionBusy = refreshBusy || state.hasActiveStream
   val inputEnabled = state.connected && snapshot?.activeSessionId != null && state.canSubmitReply
   val editor = state.copyEditor?.takeIf { it.target == target }
   val original = editor?.original ?: retryAttempt
@@ -481,6 +482,7 @@ internal fun OpenClawWearApp(
         },
         realtimeThinkingOverride = realtimeThinkingTurnId != null,
         actionBusy = actionBusy,
+        refreshEnabled = !refreshBusy,
         inputEnabled = inputEnabled,
         recoveryActions = recoveryActions.takeIf { dialogActions == null },
         draftText = draft?.text.takeUnless { state.sending },

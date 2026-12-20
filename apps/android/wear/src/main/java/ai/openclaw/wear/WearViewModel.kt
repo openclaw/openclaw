@@ -567,6 +567,7 @@ internal class WearViewModel(
 
   fun refreshFromControls() {
     mutableState.update { state ->
+      if (state.hasActiveStream) return@update state
       state.copy(
         selectedSession = state.selectedSession?.copy(phoneAgentIdAtNotificationOpen = null),
         sessionToRestore = state.sessionToRestore?.copy(phoneAgentIdAtNotificationOpen = null),
