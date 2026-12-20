@@ -85,7 +85,11 @@ suite.define(() => {
         expect(await assistant.count()).toBe(0);
         expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
         await research.check();
-        await save.click();
+        await search.fill("Assistant");
+        await search.press("Enter");
+        expect(await gateway.getRequests(set)).toHaveLength(0);
+        expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
+        await save.press("Enter");
         const write = await gateway.waitForRequest(set);
         expect(write.params).toMatchObject({
           scope: "user",

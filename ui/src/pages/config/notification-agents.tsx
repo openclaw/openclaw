@@ -166,15 +166,7 @@ function AgentSelectionDialog(
         }
       }}
     >
-      <form
-        class="oc-dialog"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!blocked()) {
-            props.onSave(props.selection);
-          }
-        }}
-      >
+      <div class="oc-dialog">
         <DialogHeader
           title={t("configView.notifications.chooseAgents")}
           description={t(
@@ -310,11 +302,16 @@ function AgentSelectionDialog(
           <button class="btn" type="button" onClick={() => props.onClose()}>
             {t("common.cancel")}
           </button>
-          <button class="btn primary" type="submit" disabled={blocked()}>
+          <button
+            class="btn primary"
+            type="button"
+            disabled={blocked()}
+            onClick={() => props.onSave(props.selection)}
+          >
             {t("common.save")}
           </button>
         </openclaw-modal-actions>
-      </form>
+      </div>
     </ModalDialog>
   );
 }
