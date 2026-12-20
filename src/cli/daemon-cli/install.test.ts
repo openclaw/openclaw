@@ -22,11 +22,11 @@ vi.mock("node:fs", async (importOriginal) =>
     await importOriginal<typeof import("node:fs")>(),
   ),
 );
-vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) =>
-  (await import("../../test-utils/container-host-fs.js")).withSelectedTransport(
-    await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>(),
-  ),
-);
+vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: no npm prefix probe may spawn on the test host.

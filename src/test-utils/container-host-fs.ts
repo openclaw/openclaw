@@ -1,5 +1,4 @@
 import type * as NodeFs from "node:fs";
-import type * as SystemdUserTransport from "../daemon/systemd-user-transport.js";
 
 const RUNTIME_DIR = `/run/user/${process.geteuid?.()}`;
 const HOST_RUNTIME_DIR = `/run/host${RUNTIME_DIR}`;
@@ -27,12 +26,6 @@ export async function selectTestTransport(env: Record<string, string | undefined
   return address
     ? { kind: "session-bus" as const, address, runtimeDir }
     : { kind: "runtime-bus" as const, address: `unix:path=${runtimeDir}/bus`, runtimeDir };
-}
-
-export function withSelectedTransport(
-  actual: typeof SystemdUserTransport,
-): typeof SystemdUserTransport {
-  return { ...actual, resolveSystemdUserTransport: selectTestTransport };
 }
 
 const inodes = new Map<string, number>();

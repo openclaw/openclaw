@@ -40,11 +40,11 @@ vi.mock("node:fs", async (importOriginal) =>
     await importOriginal<typeof import("node:fs")>(),
   ),
 );
-vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) =>
-  (await import("../test-utils/container-host-fs.js")).withSelectedTransport(
-    await importOriginal<typeof import("../daemon/systemd-user-transport.js")>(),
-  ),
-);
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runExec,
