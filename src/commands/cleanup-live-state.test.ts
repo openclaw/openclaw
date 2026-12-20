@@ -42,6 +42,14 @@ import {
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import {
+  buildLaunchAgentEnvironmentWrapper,
+  LAUNCH_AGENT_ENV_FILE_HEADER,
+} from "../daemon/launchd-env-wrapper.js";
+import * as launchdExec from "../daemon/launchd-exec.js";
+import * as launchdPlist from "../daemon/launchd-plist.js";
+import * as launchdRuntime from "../daemon/launchd-runtime.js";
+import { macosAppCliScripts } from "../daemon/macos-app-cli-scripts.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
@@ -76,6 +84,7 @@ import {
 import { shortenHomeInString } from "../utils.js";
 import { resolveCleanupPlanForDryRun } from "./cleanup-plan.js";
 import * as cleanupUtils from "./cleanup-utils.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
 const gatewayService = vi.hoisted(() => ({
   notLoadedText: "is not installed",
@@ -496,6 +505,124 @@ function runCleanup(
     ? uninstallCommand(runtime, { ...options, ...(all ? { all: true } : { state: true }) })
     : resetCommand(runtime, { ...options, scope: "full" });
 }
+
+it.skipIf(process.platform === "win32")(
+  "keeps the installed Gateway files during macOS state uninstall",
+  async () => {
+    mockSystemAccountHome();
+    const label = "ai.openclaw.gateway";
+    const state = await createOpenClawTestState({
+      layout: "home",
+      scenario: "minimal",
+      env: { OPENCLAW_PROFILE: undefined, OPENCLAW_LAUNCHD_LABEL: undefined },
+    });
+    testStates.add(state);
+    const plist = path.join(state.home, "Library", "LaunchAgents", `${label}.plist`);
+    const dir = path.join(state.stateDir, "service-env");
+    const env = path.join(dir, `${label}.env`);
+    const wrapper = path.join(dir, `${label}-env-wrapper.sh`);
+    await fs.mkdir(path.dirname(plist), { recursive: true });
+    await fs.mkdir(dir);
+    await fs.writeFile(plist, "installed");
+    const custom = path.join(dir, "my-wrapper.sh");
+    const programArguments = ["/bin/sh", wrapper, env, custom, "gateway"];
+    vi.spyOn(launchdExec, "execLaunchctl").mockResolvedValue({
+      code: 113,
+      stdout: "",
+      stderr: "Could not find service",
+      termination: "exit",
+    });
+    const metadata = vi.spyOn(launchdPlist, "decodeLaunchdPlistMetadata");
+    const definition = {
+      Label: label,
+      WorkingDirectory: state.stateDir,
+      ProgramArguments: programArguments,
+      EnvironmentVariables: {
+        HOME: state.home,
+        OPENCLAW_STATE_DIR: state.stateDir,
+        OPENCLAW_CONFIG_PATH: state.configPath,
+        OPENCLAW_SERVICE_MARKER: "openclaw",
+        OPENCLAW_SERVICE_KIND: "gateway",
+      },
+    };
+    metadata.mockResolvedValue(definition);
+    const wrapperEnv = `export OPENCLAW_WRAPPER='${custom}'\n`;
+    await fs.writeFile(env, `${LAUNCH_AGENT_ENV_FILE_HEADER}\n${wrapperEnv}`);
+    await fs.writeFile(wrapper, buildLaunchAgentEnvironmentWrapper());
+    await fs.writeFile(custom, '#!/bin/sh\nexec openclaw "$@"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(dir, "old.env"), "unused");
+    const files = [plist, env, wrapper, custom];
+    const before = await readFiles(files);
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    await runCleanup(true, quietRuntime());
+    expect(await readFiles(files)).toEqual(before);
+    expect(await fs.readdir(dir)).toHaveLength(3);
+    await expect(fs.stat(state.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    metadata.mockResolvedValueOnce({ ...definition, ProgramArguments: ["openclaw", "gateway"] });
+    vi.spyOn(launchdRuntime, "readLoadedLaunchAgentState").mockResolvedValueOnce({
+      installed: true,
+      running: false,
+      env: state.env,
+      command: null,
+      loadState: { status: "loaded" },
+      launchAgent: {
+        target: `gui/501/${label}`,
+        sourcePath: plist,
+        program: "/bin/sh",
+        programArguments,
+        environment: definition.EnvironmentVariables,
+      },
+    });
+    await runCleanup(true, quietRuntime());
+    expect(await readFiles(files)).toEqual(before);
+
+    const actual =
+      await vi.importActual<typeof import("../daemon/service.js")>("../daemon/service.js");
+    vi.mocked(resolveGatewayService).mockReturnValueOnce(actual.resolveGatewayService());
+    await uninstallCommand(createNonExitingRuntime(), {
+      service: true,
+      yes: true,
+      nonInteractive: true,
+    });
+    await expect(fs.stat(plist)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readdir(dir)).toEqual(["my-wrapper.sh"]);
+
+    const npmRoot = "npm/lib/node_modules/openclaw";
+    await state.writeJson(`${npmRoot}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${npmRoot}/dist/index.js`, "gateway");
+    const executable = await state.writeText(`${npmRoot}/openclaw.mjs`, "cli");
+    const link = state.statePath("npm", "bin", "openclaw");
+    await fs.mkdir(path.dirname(link));
+    await fs.symlink(executable, link);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readFile(link, "utf8")).toBe("cli");
+    expect(await fs.readFile(entry, "utf8")).toBe("gateway");
+
+    const cli = macosAppCliScripts(state.stateDir, "default");
+    const command = await state.writeText("bin/openclaw", cli.script);
+    await fs.chmod(command, 0o755);
+    await fs.mkdir(state.statePath("runtime", "build"), { recursive: true });
+    await fs.symlink("build", state.statePath("runtime", "current"));
+    await fs.mkdir(cli.packageRoot, { recursive: true });
+    const owner = path.join(cli.packageRoot, "openclaw-install-owner.json");
+    await fs.writeFile(owner, MACOS_APP_INSTALL_OWNER_MARKER);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.readFile(command, "utf8")).toBe(cli.script);
+    expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
+
+    const { writeLauncher } = await import("../update/launcher.js");
+    const prefix = state.statePath("git-install");
+    const release = path.join(prefix, "releases", "current", "openclaw");
+    await fs.mkdir(release, { recursive: true });
+    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const launcher = await writeLauncher(prefix);
+    await fs.unlink(command);
+    await runCleanup(true, quietRuntime());
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
+    await fs.access(launcher);
+  },
+);
 
 async function readFiles(paths: readonly string[]): Promise<Buffer[]> {
   return Promise.all(paths.map((filePath) => fs.readFile(filePath)));
