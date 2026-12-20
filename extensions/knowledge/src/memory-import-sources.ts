@@ -43,11 +43,7 @@ export function assertMemoryImportPathsSelected(
 ) {
   const sources = hasMemorySourceSelection(scope) ? scope.sources : undefined;
   for (const sourcePath of paths) {
-    if (
-      inventory &&
-      !inventory.includes(sourcePath) &&
-      !["MEMORY.md", "DREAMS.md"].includes(sourcePath)
-    ) {
+    if (inventory && !inventory.includes(sourcePath) && sourcePath !== "MEMORY.md") {
       throw new Error("This source was not selected for the Memory import.");
     }
     const source =
@@ -333,10 +329,7 @@ export async function listMemoryImportPaths(
   const selection = tool.toolBindings?.knowledge_scribe;
   const sources = hasMemorySourceSelection(selection) ? selection.sources : undefined;
   const scanNotes = !sources || sources.includes("daily-notes");
-  const fixedNames = [
-    ...(!scanNotes && sources?.includes("memory-md") ? ["MEMORY.md"] : []),
-    ...(sources?.includes("dreams") ? ["DREAMS.md"] : []),
-  ];
+  const fixedNames = !scanNotes && sources?.includes("memory-md") ? ["MEMORY.md"] : [];
   if (!scanNotes && !fixedNames.length) {
     return [];
   }
@@ -435,7 +428,7 @@ export async function listMemoryImportPaths(
     const relative = sandbox
       ? path.posix.relative(sandbox.sourceRoot, absolute)
       : path.relative(workspace, absolute).split(path.sep).join("/");
-    if (relative === "USER.md") {
+    if (relative === "USER.md" || relative === "DREAMS.md" || relative === "dreams.md") {
       return [];
     }
     return [relative.startsWith("../") || path.isAbsolute(relative) ? absolute : relative];
@@ -461,7 +454,6 @@ export async function selectedMemoryFilePage(
   const paths = [
     ...new Set([
       ...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []),
-      ...(scope.sources.includes("dreams") ? ["DREAMS.md"] : []),
       ...notes.filter((file) =>
         scope.sources.includes(memoryImportSourceForPath(file) ?? "daily-notes"),
       ),

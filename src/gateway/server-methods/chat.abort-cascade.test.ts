@@ -5,11 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openFixtureReceiptChannel } from "../../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   acquireSessionMcpRuntime,
@@ -18,6 +14,7 @@ import {
 import { releaseSessionMcpRuntime } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
 import { writeListToolsMcpServer } from "../../agents/agent-bundle-mcp-stdio.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
@@ -465,7 +462,7 @@ describe("descendant cascade ownership", () => {
       const context = createChatAbortContext({ sources: [[runId, parent]] });
       context.chatRunState.getOrCreate(runId).buffer = initialText;
       armTestProducer(context, runId, parent);
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const proceed = createDeferred();
       const abortDescendants = chatAbortDescendants.abortControlledSubagents;
       const preparation = vi
@@ -488,14 +485,7 @@ describe("descendant cascade ownership", () => {
       });
       const fullText = `${initialText}Produced while Stop prepared.`;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            stopping,
-            "Stop skipped descendant preparation",
-          ),
-          signal,
-        );
+        await entered.waitBefore(stopping, "Stop skipped descendant preparation", signal);
         expect(parent.input.abortSignal.aborted).toBe(false);
         context.chatRunState.getOrCreate(runId).buffer = fullText;
         proceed.resolve();
@@ -772,7 +762,7 @@ describe("descendant cascade ownership", () => {
         const context = createChatAbortContext({
           sources: [["later-human-request", laterRun]],
         });
-        const nativeEntered = createDeferred();
+        const nativeEntered = createTestCheckpoint();
         const nativeSettled = createDeferred();
         const cancelNative = vi.fn(async () => {
           nativeEntered.resolve();
@@ -795,11 +785,7 @@ describe("descendant cascade ownership", () => {
           respond,
         });
         try {
-          await awaitGateBeforeSettlement(
-            nativeEntered.promise,
-            stopping,
-            "Stop bypassed the registered native owner",
-          );
+          await nativeEntered.waitBefore(stopping, "Stop bypassed the registered native owner");
           expect(respond).not.toHaveBeenCalled();
         } finally {
           nativeSettled.resolve();

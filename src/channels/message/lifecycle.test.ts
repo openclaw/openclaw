@@ -294,8 +294,6 @@ describe("message lifecycle primitives", () => {
     });
     expect(result.kind).toBe("normal-delivered");
     expect(events).toEqual(["discard", "deliver", "commit", "clear"]);
-    expect(deliverNormally).toHaveBeenCalledTimes(1);
-    expect(onNormalDelivered).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       "Live preview cleanup failed after delivery; a stale preview may remain",
     );

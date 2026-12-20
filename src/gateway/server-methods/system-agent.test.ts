@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import * as embedded from "../../agents/embedded-agent.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { SandboxContext } from "../../agents/sandbox/types.js";
 import {
   installSessionPlacementAdmissionProvider,
@@ -168,13 +169,9 @@ describe("openclaw.setup", () => {
   });
 
   it("returns a retryable busy error while another activation is running", async () => {
-    const firstStarted = createDeferred();
-    const releaseFirst = createDeferred();
-    const first = setupAdmission.runExclusiveSystemAgentSetupActivation(async () => {
-      firstStarted.resolve();
-      await releaseFirst.promise;
-    });
-    await firstStarted.promise;
+    const firstStartedGate = createEnteredGate();
+    const first = setupAdmission.runExclusiveSystemAgentSetupActivation(firstStartedGate.wait);
+    await firstStartedGate.entered;
 
     try {
       const { calls, respond } = makeRespond();
@@ -196,7 +193,7 @@ describe("openclaw.setup", () => {
         },
       ]);
     } finally {
-      releaseFirst.resolve();
+      firstStartedGate.release();
       await first;
     }
   });
@@ -209,13 +206,9 @@ describe("openclaw.setup", () => {
     ],
     ["openclaw.setup.prepare.start" as const, { sessionId: "busy-prepare", authChoice: "ollama" }],
   ])("rejects %s before creating a wizard session when setup is busy", async (method, params) => {
-    const ownerStarted = createDeferred();
-    const releaseOwner = createDeferred();
-    const owner = setupAdmission.runExclusiveSystemAgentSetupActivation(async () => {
-      ownerStarted.resolve();
-      await releaseOwner.promise;
-    });
-    await ownerStarted.promise;
+    const ownerStartedGate = createEnteredGate();
+    const owner = setupAdmission.runExclusiveSystemAgentSetupActivation(ownerStartedGate.wait);
+    await ownerStartedGate.entered;
     const { wizardSessions, context } = makeWizardContext();
 
     try {
@@ -236,7 +229,7 @@ describe("openclaw.setup", () => {
       ]);
       expect(wizardSessions.size).toBe(0);
     } finally {
-      releaseOwner.resolve();
+      ownerStartedGate.release();
       await owner;
     }
   });

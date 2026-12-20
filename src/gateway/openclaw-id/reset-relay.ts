@@ -13,7 +13,7 @@ import type { ResetImpact } from "../../shared/openclaw-id-reset.js";
 import type { DeliveryHead as Head, ResetPublication } from "./client-trust.js";
 import type { ResetApproval } from "./publication-reset.js";
 type Sign = (message: Bytes) => Promise<Bytes>;
-export type RelayedKeys = {
+type RelayedKeys = {
   generation: string;
   ownerKey: string;
   rootPin: string;
@@ -64,7 +64,7 @@ export type CeremonyRelay = {
   } | null>;
 };
 
-export type ResetRelayState =
+type ResetRelayState =
   | "idle"
   | "waiting_keys"
   | "keys"
@@ -245,6 +245,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
     if (!committed) {
       throw new Error("The reset was refused before it changed anything");
     }
+    signal.throwIfAborted();
     host.adopt(staged);
     await finish(signal, staged);
   }
@@ -410,6 +411,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
             { gatewayKeyId: successor.gatewayKeyId, impact, expiresAtMs },
             controller.signal,
           );
+          controller.signal.throwIfAborted();
           return { ...reset, expiresAtMs };
         })().catch(async (error: unknown) => {
           controller.abort();
@@ -458,6 +460,13 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         void host.discard(staged).catch(() => undefined);
       }
       return true;
+    },
+    retire() {
+      run?.abort();
+      run = undefined;
+      localStart = published = false;
+      staged = keys = approval = plan = undefined;
+      set({ state: "idle" });
     },
     stop() {
       run?.abort();

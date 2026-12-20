@@ -1,6 +1,6 @@
 import type { MemoryPluginRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { configureMemoryCoreState } from "./dreaming-state.js";
+import { configureMemoryCoreState } from "./memory-core-state.js";
 import {
   closeAllMemorySearchManagers,
   closeMemorySearchManager,

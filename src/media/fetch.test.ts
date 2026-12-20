@@ -184,7 +184,6 @@ describe("readRemoteMediaBuffer", () => {
       ssrfPolicy: { allowedHostnames: ["files.example.test"], allowRfc2544BenchmarkRange: true },
     }).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(Error);
-    expect(String(error)).not.toContain(botToken);
     expect(String(error)).toBe(expectedErrorText);
   });
 

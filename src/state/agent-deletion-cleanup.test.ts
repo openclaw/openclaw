@@ -4,12 +4,13 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { prepareAgentDeleteDatabases } from "../agents/agent-delete-databases.js";
 import { withAgentDeletion } from "../agents/agent-lifecycle-registry.js";
 import { acquireAuthProfileReadDatabase } from "../agents/auth-profiles/sqlite-read-pool.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly as readEntry } from "../config/sessions/session-accessor.js";
@@ -361,7 +362,7 @@ describe("agent deletion database cleanup authority", () => {
       await f.withDeletion(async (deletion) => {
         await prepareAgentDeleteDatabases(cfg, "worker", f.entry.agentDir, { env: f.options.env });
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const closeEntered = createDeferred();
+        const closeEntered = createTestCheckpoint();
         const inspectLateWrite = createDeferred();
         const releaseClose = createDeferred();
         const closeError = new Error("purge reader close failed");
@@ -393,8 +394,7 @@ describe("agent deletion database cleanup authority", () => {
           return failed;
         });
         try {
-          await awaitGateBeforeSettlement(
-            closeEntered.promise,
+          await closeEntered.waitBefore(
             running,
             "Purge settled before its resource close was entered",
           );
@@ -659,7 +659,7 @@ describe("agent deletion database cleanup authority", () => {
 it("preserves a surviving shared-store executor across another agent's deletion", async () => {
   const f = fixture({ shared: true, retained: true });
   const { target, retained } = await f.retain();
-  const purged = createDeferred();
+  const purged = createTestCheckpoint();
   const survivorUsed = createDeferred();
   const read = (agentId: string) =>
     withSessionEntryWorker(
@@ -698,11 +698,7 @@ it("preserves a surviving shared-store executor across another agent's deletion"
       await deletion.finish();
     });
     try {
-      await awaitGateBeforeSettlement(
-        purged.promise,
-        deleting,
-        "shared-store purge did not finish",
-      );
+      await purged.waitBefore(deleting, "shared-store purge did not finish");
       expect(await read("kept")).toMatchObject({ sessionId: "kept" });
       const fresh = execution.captureOpenClawAgentDatabaseExecution(target);
       await fresh.release();
@@ -721,7 +717,7 @@ it("keeps purge's native generation alive when a retained ordinary borrower is r
   const f = fixture({ retained: true });
   const { cfg, env } = f;
   const { target, retained } = await f.retain();
-  const prepared = createDeferred();
+  const prepared = createTestCheckpoint();
   const resumePurge = createDeferred();
   const closing = createDeferred();
   const create = native.createAgentDatabaseNativeGeneration;
@@ -762,11 +758,7 @@ it("keeps purge's native generation alive when a retained ordinary borrower is r
       );
       const purged = expect(purging).resolves.toBeUndefined();
       try {
-        await awaitGateBeforeSettlement(
-          prepared.promise,
-          purging,
-          "purge did not prepare its native generation",
-        );
+        await prepared.waitBefore(purging, "purge did not prepare its native generation");
         const staleOperation = vi.fn(async () => undefined);
         const refused = expect(
           retained.runExisting(
