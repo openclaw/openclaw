@@ -132,12 +132,19 @@ type SidebarPresentationHost = Pick<
   reconciledSidebarZone(): SidebarPinZone;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
-  projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
   agentUnreadCount(agentId: string): number;
   otherAgentsHaveUnread(): boolean;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
+};
+type SidebarHomeHost<Navigation> = SidebarPresentationHost & {
+  getSessionNavigationState(): Navigation;
+  projectHomeSession(
+    row: GatewaySessionRow,
+    agentId: string,
+    navigationState: Navigation,
+  ): SidebarRecentSession;
 };
 type SidebarPresentationReaders = {
   sections(): SidebarVisibleSections["sections"];
@@ -156,6 +163,7 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 export class SidebarSessionProjection {
   #mainRows: readonly GatewaySessionRow[] | undefined;
   #mainRowsByKey = new Map<string, GatewaySessionRow | null>();
+  #mainRowKeys: string[] = [];
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
   readonly #pluginPresentation = new SidebarProjectionMemo<string>();
@@ -182,8 +190,8 @@ export class SidebarSessionProjection {
     return Array.from(this.#mountedCatalogRows, ({ key }) => rows.get(key));
   }
 
-  shouldPublishSessionData(
-    host: SidebarPresentationHost,
+  shouldPublishSessionData<Navigation>(
+    host: SidebarHomeHost<Navigation>,
     readers: SidebarPresentationReaders,
   ): boolean {
     const data = host.sessionData;
@@ -207,12 +215,15 @@ export class SidebarSessionProjection {
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
     const tree = sessionsVisible ? readers.tree() : [];
-    const homes = [...new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])].flatMap(
-      (id) => {
-        const row = host.mainSessionRow(id);
-        return row ? [host.projectHomeSession(row, id)] : [];
-      },
-    );
+    let navigationState: Navigation | undefined;
+    const homes: SidebarRecentSession[] = [];
+    for (const id of new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])) {
+      const row = host.mainSessionRow(id);
+      if (row) {
+        navigationState ??= host.getSessionNavigationState();
+        homes.push(host.projectHomeSession(row, id, navigationState));
+      }
+    }
     const presentation = [
       host.navigationView,
       railRows.map(({ children: _children, ...row }) => row),
@@ -376,9 +387,9 @@ export class SidebarSessionProjection {
     return rows;
   }
 
-  childSessionParents(
+  childSessionParents<Navigation>(
     rows: SidebarRecentSession[],
-    host: SidebarPresentationHost,
+    host: SidebarHomeHost<Navigation>,
     moved?: Set<string>,
   ): Set<string> {
     const grouped = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
@@ -407,13 +418,16 @@ export class SidebarSessionProjection {
         }
       }
     }
+    let navigationState: Navigation | undefined;
     for (const agentId of homeAgents) {
       const mainRow = host.mainSessionRow(agentId);
       if (mainRow?.sidebarMoves) {
         moved?.add(mainRow.key);
       }
       if (mainRow?.childSessions?.length || mainRow?.sidebarMoves) {
-        for (const key of host.projectHomeSession(mainRow, agentId).childLoadParentKeys ?? []) {
+        navigationState ??= host.getSessionNavigationState();
+        const home = host.projectHomeSession(mainRow, agentId, navigationState);
+        for (const key of home.childLoadParentKeys ?? []) {
           revalidating.add(key);
         }
       }
@@ -430,19 +444,32 @@ export class SidebarSessionProjection {
     // hits and misses so a routed lineage change can still supply a new row.
     if (this.#mainRows !== rows) {
       this.#mainRows = rows;
+      this.#mainRowKeys = [];
       this.#mainRowsByKey = new Map();
     }
     let row = this.#mainRowsByKey.get(mainKey);
     if (row === undefined) {
       let normalized: string | undefined;
-      row =
-        rows.find(({ key }) => {
-          if (key === mainKey) {
-            return Boolean(key.trim());
+      row = null;
+      let index = 0;
+      for (const candidate of rows) {
+        let key = this.#mainRowKeys[index];
+        if (key === undefined) {
+          const raw = candidate.key;
+          if (raw === mainKey && raw.trim()) {
+            row = candidate;
+            break;
           }
-          normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
-          return Boolean(normalized) && normalizeDefaultMainSessionAliasForUi(key) === normalized;
-        }) ?? null;
+          key = normalizeDefaultMainSessionAliasForUi(raw);
+          this.#mainRowKeys[index] = key;
+        }
+        normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
+        if (normalized && key === normalized) {
+          row = candidate;
+          break;
+        }
+        index++;
+      }
       this.#mainRowsByKey.set(mainKey, row);
     }
     return row ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null);
