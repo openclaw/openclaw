@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
@@ -1034,6 +1035,88 @@ describe("handleEmbeddedAssistantFailure", () => {
 describe("assistant failure fallback guards", () => {
   beforeEach(() => {
     providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockReset();
+  });
+
+  const degradedMessage =
+    "Function id '00000000-0000-4000-8000-000000000001': DEGRADED function cannot be invoked";
+  it.each([
+    ["nvidia", { detail: degradedMessage }, true],
+    [
+      "nvidia",
+      { detail: "Invalid schema for function 'lookup': parameters must be an object" },
+      false,
+    ],
+    ["nvidia", { detail: `Invalid value "${degradedMessage}" for parameter 'mode'` }, false],
+    [
+      "nvidia",
+      {
+        error: {
+          code: "unknown_parameter",
+          message: "Unknown parameter",
+          param: degradedMessage,
+        },
+      },
+      false,
+    ],
+    ["openai", { detail: degradedMessage }, false],
+  ] as const)("handles %s HTTP 400: %j", async (provider, body, shouldFallback) => {
+    const { default: plugin } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({ pluginId: "nvidia", artifactBasename: "index.js" });
+    const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
+    plugin.register?.(api);
+    const server = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(400, { "content-type": "application/problem+json" });
+      response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
+    });
+    try {
+      const model = makeProviderModelFixture<"openai-completions">({
+        provider,
+        id: "nvidia/nemotron-3-ultra-550b-a55b",
+        api: "openai-completions",
+        baseUrl: await listenLoopback(server),
+      });
+      const stream = createOpenAICompletionsTransportStreamFn();
+      const assistant = await (
+        await stream(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+          { apiKey: "synthetic-key" },
+        )
+      ).result();
+      const input = makeAssistantFailureInput(assistant);
+      input.providerOwner = providers.find((candidate) => candidate.id === provider);
+      const run = vi.fn(async (current: string) => {
+        if (current === "google") {
+          return "Fallback answered";
+        }
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Expected the failed request to leave the current model");
+      });
+      const result = await runWithModelFallback({
+        cfg: createModelFallbackConfig(`${provider}/${model.id}`, ["google/fallback-model"]),
+        provider,
+        model: model.id,
+        skipAuthProfileRuntime: true,
+        run,
+      }).catch((error: unknown) => error);
+      if (shouldFallback) {
+        expect(result).toMatchObject({ outcome: "completed", result: "Fallback answered" });
+        expect(
+          input.providerOwner?.classifyFailoverReason?.({
+            status: 400,
+            errorMessage: assistant.errorMessage ?? "",
+          }),
+        ).toBeUndefined();
+      } else {
+        expect(result).toBeInstanceOf(FailoverError);
+        expect(result).toMatchObject({ reason: "format", status: 400 });
+        expect(run).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await closeHttpServer(server);
+    }
   });
 
   it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(

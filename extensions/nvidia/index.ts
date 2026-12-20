@@ -78,6 +78,24 @@ export default defineSingleProviderPluginEntry({
     label: "NVIDIA",
     docsPath: "/providers/nvidia",
     preserveLiteralProviderPrefix: true,
+    classifyFailoverReason: ({ provider, status, errorMessage }) => {
+      if (provider !== PROVIDER_ID || status !== 400) {
+        return undefined;
+      }
+      const body = errorMessage.match(/^400(?::\s*|\s+)(\{[\s\S]*\})$/)?.[1];
+      if (!body) {
+        return undefined;
+      }
+      try {
+        const detail = asOptionalObjectRecord(JSON.parse(body))?.detail;
+        return typeof detail === "string" &&
+          /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
+          ? "server_error"
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     wrapStreamFn: wrapNvidiaUltra,
     wrapSimpleCompletionStreamFn: wrapNvidiaUltra,
     manifestAuth: {
