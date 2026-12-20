@@ -248,6 +248,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
   const monitorContextRef: { current?: SlackMonitorContext } = {};
   const { app, receiver, socketClient, socketModeLogger } = createSlackBoltApp({
     interop: await getSlackBoltInterop(),
+    accountId: account.accountId,
     slackMode,
     token,
     appToken: slackMode === "socket" ? (appToken ?? undefined) : undefined,
@@ -321,7 +322,11 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     ? registerSlackSocketModeConnectionDiagnostics({
         client: socketClient,
         onSharedConnection: (activeConnections) => {
-          runtime.log?.(warn(formatSlackSocketModeSharedConnectionWarning(activeConnections)));
+          runtime.log?.(
+            warn(
+              formatSlackSocketModeSharedConnectionWarning(activeConnections, account.accountId),
+            ),
+          );
         },
       })
     : () => {};
