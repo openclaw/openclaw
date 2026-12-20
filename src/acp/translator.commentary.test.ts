@@ -1007,3 +1007,83 @@ it("matches retired turns with trailing whitespace during committed reply recove
     "\n\nDone.",
   ]);
 });
+
+it("reconciles cumulative replacement deltas against retired delivery credit", async () => {
+  await h.chat("Checking skills.");
+  await h.round("t-1");
+  await h.chat("Checking repo.", { replace: true });
+  await h.round("t-2");
+  await h.chat("Checking skills.\n\nChecking repo.\n\nDone.", { replace: true });
+  await expect(h.finish("Checking skills.\n\nChecking repo.\n\nDone.")).resolves.toEqual({
+    stopReason: "end_turn",
+  });
+  expect(h.updates()).toEqual([
+    "Checking skills.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking repo.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});
+
+it("preserves delivery credit across partial buffer retirement", async () => {
+  await h.chat("First.\n\nSecond.");
+  await h.round("t-1");
+  await h.chat("Second.", { replace: true });
+  await h.chat("Done.", { replace: true });
+  await expect(h.finish("First.\n\nSecond.\n\nDone.")).resolves.toEqual({
+    stopReason: "end_turn",
+  });
+  expect(h.updates()).toEqual(["First.\n\nSecond.", "t-1:in_progress", "t-1:completed", "Done."]);
+});
+
+it("preserves next-turn indentation when matching retired prefixes during recovery", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "First. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "    Second. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Done." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("First. ");
+  await h.round("t-1");
+  await h.chat("    Second. ", { replace: true });
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "First.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "    Second.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});
+
+it("matches contiguous retired spans during final reconciliation", async () => {
+  await h.chat("First.");
+  await h.round("t-1");
+  await h.chat("Second.", { replace: true });
+  await expect(h.finish("First.Second.Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["First.", "t-1:in_progress", "t-1:completed", "Second.", "Done."]);
+});

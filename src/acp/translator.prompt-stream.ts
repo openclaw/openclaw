@@ -46,11 +46,18 @@ function matchRetiredPrefix(fullText: string, turns: string[]): string | undefin
       continue;
     }
     if (i > 0) {
-      const separator = fullText.slice(offset).match(/^[ \t]*(?:\r?\n[ \t]*)+/u);
-      if (!separator) {
-        return undefined;
+      const rest = fullText.slice(offset);
+      const newlineSeparator = rest.match(/^[ \t]*(?:\r?\n[ \t]*)*\r?\n/u);
+      if (newlineSeparator && fullText.startsWith(turn, offset + newlineSeparator[0].length)) {
+        offset += newlineSeparator[0].length;
+      } else if (!fullText.startsWith(turn, offset)) {
+        const inlineWhitespace = rest.match(/^[ \t]+/u);
+        if (inlineWhitespace && fullText.startsWith(turn, offset + inlineWhitespace[0].length)) {
+          offset += inlineWhitespace[0].length;
+        } else {
+          return undefined;
+        }
       }
-      offset += separator[0].length;
     }
     if (!fullText.startsWith(turn, offset)) {
       return undefined;
@@ -63,6 +70,34 @@ function matchRetiredPrefix(fullText: string, turns: string[]): string | undefin
     offset += trailingWs[0].length;
   }
   return fullText.slice(0, offset);
+}
+
+function findPartialRetiredSplit(
+  sent: string,
+  fullText: string,
+  isReplace: boolean,
+): { retired: string; surviving: string } | undefined {
+  let pos = sent.indexOf("\n");
+  while (pos !== -1) {
+    let nextStart = pos + 1;
+    while (sent[nextStart] === "\n") {
+      nextStart += 1;
+    }
+    const retired = sent.slice(0, pos).trimEnd();
+    const surviving = sent.slice(nextStart);
+    if (retired && surviving && fullText.startsWith(surviving)) {
+      return { retired, surviving };
+    }
+    pos = sent.indexOf("\n", nextStart);
+  }
+  if (isReplace && fullText.length < sent.length && sent.endsWith(fullText)) {
+    const splitIdx = sent.length - fullText.length;
+    const retired = sent.slice(0, splitIdx).trimEnd();
+    if (retired && !/[\p{L}\p{N}_]/u.test(sent[splitIdx - 1] ?? "")) {
+      return { retired, surviving: fullText };
+    }
+  }
+  return undefined;
 }
 
 type ChatSendAck = {
@@ -345,15 +380,36 @@ export class AcpTranslatorPromptStream {
             continue;
           }
           let sent = pending[sentField] ?? "";
-          if (
-            state === "delta" &&
-            blockType === "text" &&
-            pending.toolSinceText &&
-            sent &&
-            (pending.bufferCleared || !fullText.startsWith(sent))
-          ) {
-            this.retireSentText(pending);
-            sent = "";
+          if (state === "delta" && blockType === "text") {
+            if (pending.retiredSentTexts?.length) {
+              const turns = sent ? [...pending.retiredSentTexts, sent] : pending.retiredSentTexts;
+              const matched = matchRetiredPrefix(fullText, turns);
+              if (matched !== undefined) {
+                pending.retiredSentTexts = undefined;
+                pending.sentText = matched;
+                pending.textLengthBeforeTool = undefined;
+                pending.bufferCleared = false;
+                sent = matched;
+              }
+            }
+            if (
+              pending.toolSinceText &&
+              sent &&
+              (pending.bufferCleared || !fullText.startsWith(sent))
+            ) {
+              const partial = !pending.bufferCleared
+                ? findPartialRetiredSplit(sent, fullText, isReplace)
+                : undefined;
+              if (partial) {
+                (pending.retiredSentTexts ??= []).push(partial.retired);
+                pending.sentText = partial.surviving;
+                pending.textLengthBeforeTool = undefined;
+                sent = partial.surviving;
+              } else {
+                this.retireSentText(pending);
+                sent = "";
+              }
+            }
           }
           if (
             state === "final" &&
