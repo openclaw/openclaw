@@ -10,9 +10,17 @@ export function createCronDeliveryTargetGuard(cfg: OpenClawConfig, accountIds: r
     deps: { cronConfig: cfg.cron, defaultAgentId: tryResolveAmbientOwnerAgentId(cfg) },
   };
   const supports = (id?: string) => !id || accountIds.includes(normalizeAccountId(id));
-  return (job: CronStoredJob, to: string) => {
+  return (
+    job: CronStoredJob,
+    to: string,
+    matchesThread: (threadId?: string | number) => boolean,
+  ) => {
     const { delivery } = job;
-    if (delivery?.mode !== "announce" || !supports(delivery.accountId)) {
+    if (
+      delivery?.mode !== "announce" ||
+      !supports(delivery.accountId) ||
+      !matchesThread(delivery.threadId)
+    ) {
       return false;
     }
     const before = resolveFailureAlert(state, job);
@@ -25,6 +33,7 @@ export function createCronDeliveryTargetGuard(cfg: OpenClawConfig, accountIds: r
       before.channel === delivery.channel &&
       before.to === delivery.to?.trim() &&
       supports(before.accountId) &&
+      matchesThread(before.threadId) &&
       isDeepStrictEqual({ ...before, to }, after)
     );
   };

@@ -34,6 +34,7 @@ const scopedTargetWritebackCases = [
   {
     name: "channel Direct Messages topic",
     rawTarget: "@mychannel:direct-topic:77",
+    confirmed: { directMessagesTopicId: 77 },
     matchingTarget: "t.me/MyChannel:direct-topic:77",
     resolvedTarget: "-100123:direct-topic:77",
     unmatchedTargets: [
@@ -47,6 +48,7 @@ const scopedTargetWritebackCases = [
   {
     name: "explicit forum topic",
     rawTarget: "@mychannel:topic:77",
+    confirmed: { messageThreadId: 77 },
     matchingTarget: "t.me/MyChannel:77",
     resolvedTarget: "-100123:topic:77",
     unmatchedTargets: ["@mychannel", "@mychannel:direct-topic:77", "@mychannel:topic:88"],
@@ -54,6 +56,7 @@ const scopedTargetWritebackCases = [
   {
     name: "shorthand forum topic",
     rawTarget: "@mychannel:77",
+    confirmed: { messageThreadId: 77 },
     matchingTarget: "t.me/MyChannel:topic:77",
     resolvedTarget: "-100123:77",
     unmatchedTargets: ["@mychannel", "@mychannel:direct-topic:77", "@mychannel:88"],
@@ -286,6 +289,97 @@ export function installMaybePersistResolvedTelegramTargetTests() {
       ]);
     });
 
+    it.each([undefined, 1, 77])(
+      "saves only confirmed split topic destinations for %s",
+      async (confirmed) => {
+        const to = "@mychannel";
+        const numeric = "-100123";
+        const runtimeConfig = { channels: { telegram: { accounts: { work: { defaultTo: to } } } } };
+        readConfigFileSnapshotForWrite.mockResolvedValue({
+          snapshot: { runtimeConfig, valid: true, hash: "original" },
+          writeOptions: {},
+        });
+        const delivery = { mode: "announce", channel: "telegram", accountId: "work", to };
+        const jobs = [
+          { id: "parent", delivery },
+          { id: "general", delivery: { ...delivery, threadId: 1 } },
+          { id: "topic", delivery: { ...delivery, threadId: 77 } },
+          { id: "string", delivery: { ...delivery, threadId: "77" } },
+          { id: "scoped", delivery: { ...delivery, threadId: "-100123:topic:77" } },
+          { id: "alias", delivery: { ...delivery, to: "t.me/MyChannel", threadId: "-100123:77" } },
+          {
+            id: "independent",
+            delivery: { ...delivery, threadId: 77 },
+            failureAlert: { channel: "discord", to: "channel:ops" },
+          },
+          { id: "same", delivery: { ...delivery, threadId: 77 }, failureAlert: { threadId: "77" } },
+          { id: "other", delivery: { ...delivery, threadId: 77 }, failureAlert: { threadId: 88 } },
+          { id: "alert-only", delivery: { ...delivery }, failureAlert: { threadId: 77 } },
+          ...["-100124:topic:77", "bad", 0, -1, Number.MAX_SAFE_INTEGER + 1, 88].map(
+            (threadId) => ({ id: String(threadId), delivery: { ...delivery, threadId } }),
+          ),
+        ];
+        loadCronStore.mockResolvedValue({ version: 1, jobs });
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot: undefined,
+          rawTarget: to,
+          resolvedChatId: numeric,
+          messageThreadId: confirmed,
+          gatewayClientScopes: ["operator.admin"],
+        });
+        const selected =
+          confirmed === undefined
+            ? ["parent"]
+            : confirmed === 1
+              ? ["general"]
+              : ["topic", "string", "scoped", "alias", "independent", "same"];
+        expect(writeConfigFile).toHaveBeenCalledTimes(confirmed === undefined ? 1 : 0);
+        if (confirmed === undefined) {
+          expect(requireWriteConfigCall()[0].channels?.telegram?.accounts?.work?.defaultTo).toBe(
+            numeric,
+          );
+        }
+        const expected = jobs.map((job) => structuredClone(job));
+        for (const job of expected) {
+          if (selected.includes(job.id)) {
+            job.delivery.to = numeric;
+          }
+        }
+        expect(requireSaveCronStoreCall()[1].jobs).toEqual(expected);
+      },
+    );
+
+    it.each(["topic", "direct-topic"])(
+      "keeps a conflicting split ID on an embedded %s",
+      async (kind) => {
+        const to = "@mychannel:" + kind + ":77";
+        const runtimeConfig = { channels: { telegram: { accounts: { work: {} } } } };
+        readConfigFileSnapshotForWrite.mockResolvedValue({
+          snapshot: { runtimeConfig, valid: true, hash: "original" },
+          writeOptions: {},
+        });
+        const delivery = { mode: "announce", channel: "telegram", accountId: "work", to };
+        const jobs = [
+          { id: "valid", delivery },
+          { id: "conflict", delivery: { ...delivery, threadId: 88 } },
+        ];
+        loadCronStore.mockResolvedValue({ version: 1, jobs });
+        await maybePersistResolvedTelegramTarget({
+          accountId: "work",
+          apiRoot: undefined,
+          rawTarget: to,
+          resolvedChatId: "-100123",
+          ...(kind === "topic" ? { messageThreadId: 77 } : { directMessagesTopicId: 77 }),
+          gatewayClientScopes: ["operator.admin"],
+        });
+        expect(requireSaveCronStoreCall()[1].jobs).toEqual([
+          { id: "valid", delivery: { ...delivery, to: "-100123:" + kind + ":77" } },
+          jobs[1],
+        ]);
+      },
+    );
+
     it.each(scopedTargetWritebackCases)(
       "rewrites only matching $name targets",
       async (testCase) => {
@@ -324,6 +418,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           apiRoot: undefined,
           rawTarget: testCase.rawTarget,
           resolvedChatId: "-100123",
+          ...testCase.confirmed,
           gatewayClientScopes: undefined,
           trustedInternalWriteback: true,
         });
@@ -372,6 +467,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           apiRoot,
           rawTarget: defaultTo,
           resolvedChatId: "-100123",
+          messageThreadId: 77,
           gatewayClientScopes: ["operator.admin"],
         });
 
@@ -414,6 +510,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           apiRoot: undefined,
           rawTarget: to,
           resolvedChatId: "-100123",
+          messageThreadId: 77,
           gatewayClientScopes: ["operator.admin"],
         });
         expect(requireSaveCronStoreCall()[1].jobs).toEqual([
@@ -459,6 +556,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           apiRoot: undefined,
           rawTarget: to,
           resolvedChatId: "-100123",
+          messageThreadId: 77,
           gatewayClientScopes: ["operator.admin"],
         });
         expect(saveCronStore).not.toHaveBeenCalled();
@@ -510,6 +608,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           apiRoot,
           rawTarget,
           resolvedChatId: "-100123",
+          messageThreadId: 77,
           gatewayClientScopes: ["operator.admin"],
         });
         expect(requireWriteConfigCall()[0].channels?.telegram?.accounts?.work?.defaultTo).toBe(
@@ -576,6 +675,7 @@ export function installMaybePersistResolvedTelegramTargetTests() {
           apiRoot,
           rawTarget: defaultTo,
           resolvedChatId: "-100123",
+          messageThreadId: 77,
           gatewayClientScopes: ["operator.admin"],
         });
 

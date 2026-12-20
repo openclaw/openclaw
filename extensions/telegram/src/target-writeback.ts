@@ -13,6 +13,7 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./account-config.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import { telegramMessagingTargetsMatch } from "./normalize.js";
+import { parseTelegramOutboundThread } from "./outbound-params.js";
 import {
   normalizeTelegramChatId,
   normalizeTelegramLookupTarget,
@@ -61,6 +62,8 @@ export async function maybePersistResolvedTelegramTarget(
   params: ConfirmedTelegramAccount & {
     rawTarget: string;
     resolvedChatId: string;
+    messageThreadId?: number;
+    directMessagesTopicId?: number;
     verbose?: boolean;
     gatewayClientScopes?: readonly string[];
     trustedInternalWriteback?: boolean;
@@ -78,6 +81,26 @@ export async function maybePersistResolvedTelegramTarget(
   const matchesSource = (value: unknown) =>
     (typeof value === "string" || typeof value === "number") &&
     telegramMessagingTargetsMatch(String(value).trim(), raw);
+  const matchesThread = (threadId?: string | number) => {
+    let topic = parsed.messageThreadId;
+    if (threadId !== undefined) {
+      const { messageThreadId, expectedThreadChatId } = parseTelegramOutboundThread(threadId);
+      if (
+        !messageThreadId ||
+        messageThreadId < 0 ||
+        (expectedThreadChatId !== undefined && expectedThreadChatId !== resolvedChatId) ||
+        parsed.directMessagesTopicId !== undefined ||
+        (topic !== undefined && topic !== messageThreadId)
+      ) {
+        return false;
+      }
+      topic = messageThreadId;
+    }
+    return (
+      topic === params.messageThreadId &&
+      parsed.directMessagesTopicId === params.directMessagesTopicId
+    );
+  };
   const resolvedTarget = replaceTelegramTargetChatId(raw, resolvedChatId);
   const hasGatewayAdminScope = params.gatewayClientScopes?.includes(TELEGRAM_ADMIN_SCOPE) === true;
   const trustedInternalWriteback =
@@ -101,7 +124,7 @@ export async function maybePersistResolvedTelegramTarget(
     }
     let configChanged = false;
     for (const holder of scope.defaults) {
-      if (matchesSource(holder.defaultTo)) {
+      if (matchesSource(holder.defaultTo) && matchesThread()) {
         holder.defaultTo = resolvedTarget;
         configChanged = true;
       }
@@ -144,7 +167,7 @@ export async function maybePersistResolvedTelegramTarget(
     const canReplace = await prepareCronDeliveryTargetGuard(snapshot.runtimeConfig, accounts);
     let cronChanged = false;
     for (const job of matching) {
-      if (job.delivery && canReplace(job, resolvedTarget)) {
+      if (job.delivery && canReplace(job, resolvedTarget, matchesThread)) {
         job.delivery.to = resolvedTarget;
         cronChanged = true;
       }

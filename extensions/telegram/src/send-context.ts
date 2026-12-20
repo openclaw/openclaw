@@ -262,6 +262,8 @@ export async function resolveTelegramChatTarget(
         apiRoot,
         rawTarget: params.persistTarget,
         resolvedChatId: chatId,
+        messageThreadId: confirmed.messageThreadId,
+        directMessagesTopicId: confirmed.directMessagesTopicId,
         verbose: params.verbose,
         gatewayClientScopes: params.gatewayClientScopes,
         ...(params.gatewayClientScopes === undefined ? { trustedInternalWriteback: true } : {}),
