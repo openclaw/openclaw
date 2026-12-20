@@ -100,6 +100,7 @@ export function ShellSettingsFeedback(props: { host: ShellViewHost }) {
       <SettingsTargetArrival
         router={props.host.context!.router}
         host={() => props.host.routeOutlet}
+        pane={() => props.host.contentElement}
       />
       <SettingsSaveIndicator {...indicator()} />
     </>

@@ -47,6 +47,7 @@ function findSettingsTarget(root: HTMLElement, targetId: string): HTMLElement | 
 
 export function createPendingSettingsTarget(host: () => HTMLElement) {
   let targetId: string | null = null;
+  let returning = false;
   let frame: number | null = null;
   let leave: (() => void) | undefined;
   let arrived: HTMLElement | undefined;
@@ -65,15 +66,27 @@ export function createPendingSettingsTarget(host: () => HTMLElement) {
     leave = undefined;
     arrived = undefined;
   };
+  const watchInput = () => {
+    const doc = host().ownerDocument;
+    stopInput = (["pointerdown", "keydown", "wheel"] as const).map((type) =>
+      listen(doc, type, cancel, { capture: true, passive: true }),
+    );
+  };
   return {
-    request(id: string | null) {
+    restore(pane: HTMLElement, top: number) {
       cancel();
+      watchInput();
+      frame = requestAnimationFrame(() => {
+        cancel();
+        pane.scrollTop = top;
+      });
+    },
+    request(id: string | null, restoreFocus = false) {
+      cancel();
+      returning = restoreFocus;
       targetId = id;
       if (id) {
-        const doc = host().ownerDocument;
-        stopInput = (["pointerdown", "keydown"] as const).map((type) =>
-          listen(doc, type, cancel, { capture: true, passive: true }),
-        );
+        watchInput();
       }
     },
     commit() {
@@ -93,7 +106,7 @@ export function createPendingSettingsTarget(host: () => HTMLElement) {
         }
         leave?.();
         arrived = target;
-        leave = arriveAtSettingsTarget(target, () => {
+        leave = arriveAtSettingsTarget(target, returning, () => {
           if (!enclosing || !targetId) {
             return cancel();
           }
@@ -112,7 +125,11 @@ export function createPendingSettingsTarget(host: () => HTMLElement) {
   };
 }
 
-function arriveAtSettingsTarget(target: HTMLElement, finish: () => void): (() => void) | undefined {
+function arriveAtSettingsTarget(
+  target: HTMLElement,
+  returning: boolean,
+  finish: () => void,
+): (() => void) | undefined {
   for (let parent = target.parentElement; parent; parent = parent.parentElement) {
     if (parent instanceof HTMLDetailsElement && !parent.open) {
       parent.open = true;
@@ -161,7 +178,7 @@ function arriveAtSettingsTarget(target: HTMLElement, finish: () => void): (() =>
       }
       target.tabIndex = -1;
     }
-    target.focus({ preventScroll: true });
+    target.focus({ preventScroll: !returning });
   };
   let settledFrames = 0;
   let frames = 0;

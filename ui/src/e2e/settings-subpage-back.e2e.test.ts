@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect } from "playwright/test";
+import { it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { pluginResponses } from "./plugins-settings-admin.test-support.ts";
@@ -7,6 +8,44 @@ const suite = createControlUiE2eSuite({ name: "Settings subpage back" });
 const phone = { viewport: { width: 390, height: 844 }, hasTouch: true };
 
 suite.define(() => {
+  it("opens the collection at the beginning and returns to the link that opened it", async () => {
+    await suite.withPage(phone, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      const link = page.getByRole("link", { name: /^Lobsterdex/ });
+      await link.tap();
+      const cards = page.getByRole("article");
+      await expect(cards.first()).toBeInViewport({ ratio: 1 });
+      await cards.last().scrollIntoViewIfNeeded();
+      await page.goBack();
+      await expect(link).toBeFocused();
+      await expect(link).toBeInViewport({ ratio: 1 });
+      await page.goForward();
+      await expect(cards.last()).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Escape");
+      await expect(link).toBeFocused();
+      await expect(link).toBeInViewport({ ratio: 1 });
+    });
+  });
+
+  it("starts a new Settings page at its heading without losing the previous visit", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      const link = page.getByRole("link", { name: /^Lobsterdex/ });
+      await link.waitFor();
+      const pane = page.getByRole("main");
+      await pane.evaluate((element) => {
+        element.scrollTop = 850;
+      });
+      await page.getByRole("link", { name: "Gateway", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Gateway", level: 1 })).toBeInViewport();
+      await page.goBack();
+      await link.waitFor();
+      await expect.poll(() => pane.evaluate((element) => element.scrollTop)).toBe(850);
+    });
+  });
+
   it.each([
     ["settings/ai-agents", "/settings/agents"],
     ["settings/lobsterdex", "/settings/appearance"],

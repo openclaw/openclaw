@@ -4,13 +4,20 @@ import {
   findControlUiSetting,
   type ControlUiSettingId,
 } from "../../../../src/shared/control-ui-settings/index.ts";
-import { sameRouteLocation } from "../../app-route-paths.ts";
+import { sameRouteLocation, type RouteId } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createPendingSettingsTarget } from "../settings-target-arrival.ts";
 import { useOptionalApplication } from "./context.ts";
+import { listen } from "./listener.ts";
 import { projectOwner } from "./projection.ts";
 
 const TARGET_WAIT_MS = 10_000;
+const PANE_PAGES: ReadonlySet<RouteId> = new Set([
+  "profile",
+  "appearance",
+  "connection",
+  "lobsterdex",
+]);
 
 function decodeTarget(hash: string): string | null {
   try {
@@ -34,27 +41,60 @@ export function createSettingsTargetId(): () => string | null {
 export function SettingsTargetArrival(props: {
   router: ApplicationContext["router"];
   host: () => HTMLElement | undefined;
+  pane?: () => HTMLElement | undefined;
 }): null {
   onSettled(() => {
     const root = props.host();
     if (!root) {
       return () => {};
     }
+    const pane = props.pane?.();
+    const positions = new WeakMap<NavigationHistoryEntry, number>();
+    let page: RouteId | undefined;
+    let fromAppearance = false;
     const pending = createPendingSettingsTarget(() => root);
+    const navigation = globalThis.navigation;
+    const stopHistory =
+      pane &&
+      navigation &&
+      listen(navigation, "currententrychange", (event) => {
+        if (event instanceof NavigationCurrentEntryChangeEvent && page && PANE_PAGES.has(page)) {
+          positions.set(event.from, pane.scrollTop);
+        }
+      });
     const observer = new MutationObserver(() => pending.commit());
     let timer: ReturnType<typeof setTimeout> | undefined;
     let previous: RouteLocation | undefined;
     const follow = () => {
-      const next = props.router.getState().location;
+      const state = props.router.getState();
+      const next = state.location;
       if (sameRouteLocation(next, previous)) {
         return;
       }
-      previous = next;
       observer.disconnect();
       clearTimeout(timer);
-      const targetId = decodeTarget(next.hash);
-      pending.request(targetId);
+      pending.dispose();
+      if (pane && state.pendingMatches.length) {
+        return;
+      }
+      const previousPage = page;
+      page = pane ? state.matches[0]?.routeId : undefined;
+      previous = next;
+      let targetId = decodeTarget(next.hash);
+      if (pane && previousPage && page && previousPage !== page) {
+        const returning = fromAppearance && previousPage === "lobsterdex" && page === "appearance";
+        fromAppearance = previousPage === "appearance" && page === "lobsterdex";
+        if (PANE_PAGES.has(page) && !next.hash && !next.search) {
+          if (returning) {
+            targetId = "appearance.lobsterdex";
+          } else {
+            const entry = navigation?.currentEntry;
+            pending.restore(pane, (entry && positions.get(entry)) ?? 0);
+          }
+        }
+      }
       if (targetId) {
+        pending.request(targetId, !next.hash);
         pending.commit();
         observer.observe(root, { childList: true, subtree: true, attributeFilter: ["id"] });
         timer = setTimeout(() => {
@@ -67,6 +107,7 @@ export function SettingsTargetArrival(props: {
     const stopRoute = props.router.subscribe(follow);
     return () => {
       stopRoute();
+      stopHistory?.();
       observer.disconnect();
       clearTimeout(timer);
       pending.dispose();
