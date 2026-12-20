@@ -1,8 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { setImmediate as nextTask } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAsyncGate } from "../../test-support/async-gate.test-support.js";
 import { startWebLoginWithQr, waitForWebLogin } from "./login-qr.js";
 import { renderQrPngDataUrl } from "./qr-image.js";
-import { createWaSocket, readWebAuthExistsForDecision, waitForWaConnection } from "./session.js";
+import * as session from "./session.js";
 
 vi.mock(import("./qr-image.js"), () => ({
   renderQrPngDataUrl: vi.fn(async (qr: string) => `image:${qr}`),
@@ -16,198 +17,284 @@ vi.mock(import("./session.js"), async (importOriginal) => ({
   waitForWaConnection: vi.fn(),
 }));
 
-const auth = vi.mocked(readWebAuthExistsForDecision);
-const createSocket = vi.mocked(createWaSocket, { partial: true });
+const unlinked = { outcome: "stable", exists: false } as const;
+const auth = vi.mocked(session.readWebAuthExistsForDecision);
+type Socket = { end(error: Error | undefined): void; ws: { isClosed: boolean } };
+type OpenSocket = (...args: Parameters<typeof session.createWaSocket>) => Promise<Socket>;
+const createSocket = vi.mocked<OpenSocket>(session.createWaSocket);
+const waitForConnection = vi.mocked(session.waitForWaConnection);
 
 function queueSocket(qr: string | undefined, beforeOpen?: () => Promise<void>) {
-  const end = vi.fn();
+  const ws = { isClosed: false };
+  const end = vi.fn(() => {
+    ws.isClosed = true;
+  });
   createSocket.mockImplementationOnce(async (_print, _verbose, options) => {
     await beforeOpen?.();
     if (qr) {
       options?.onQr?.(qr);
     }
-    return { end };
+    return { end, ws };
   });
   return end;
 }
 
-function pendingConnection() {
+let accountId: string;
+let connect: () => Promise<void>;
+beforeEach(({ task }) => {
+  accountId = task.id;
   const connected = Promise.withResolvers<void>();
-  createSocket.mockReset();
-  vi.mocked(renderQrPngDataUrl).mockReset();
-  auth.mockReset().mockResolvedValue({ outcome: "stable", exists: false });
-  vi.mocked(waitForWaConnection).mockReset().mockReturnValue(connected.promise);
-  return async (accountId: string) => {
+  vi.resetAllMocks();
+  auth.mockResolvedValue(unlinked);
+  waitForConnection.mockReturnValue(connected.promise);
+  connect = async () => {
     auth.mockResolvedValue({ outcome: "stable", exists: true });
     connected.resolve();
     await expect(waitForWebLogin({ accountId })).resolves.toMatchObject({ connected: true });
   };
+});
+
+afterEach(() => vi.useRealTimers());
+
+async function holdFirstLogin() {
+  const opening = createAsyncGate();
+  const close = queueSocket("first", opening.wait);
+  const first = startWebLoginWithQr({ accountId });
+  await opening.entered;
+  return async () => {
+    opening.release();
+    expect((await first).qrDataUrl).toBe("image:first");
+    expect(close).not.toHaveBeenCalled();
+    await connect();
+    expect(close).toHaveBeenCalledOnce();
+  };
 }
 
-it.each([
-  { finish: "opens", force: false },
-  { finish: "fails", force: false },
-  { finish: "opens", force: true },
-  { finish: "fails", force: true },
-])(
-  "keeps the newer QR when the older socket $finish late (force: $force)",
-  async ({ finish, force }) => {
-    const accountId = `overlap-${finish}-${force}`;
+describe.each([false, true])("force %s", (force) => {
+  it.each(["opens", "fails"])("keeps the newer QR when the first %s late", async (finish) => {
     const opening = createAsyncGate();
-    const connect = pendingConnection();
     const closeOlder = queueSocket("older", async () => {
       await opening.wait();
       if (finish === "fails") {
-        throw new Error("Provider initialization failed");
+        throw new Error("Socket failed");
       }
     });
     const closeNewer = queueSocket("newer");
-
     const older = startWebLoginWithQr({ accountId });
     await opening.entered;
     const newer = await startWebLoginWithQr({ accountId, force });
     expect(newer.qrDataUrl).toBe("image:newer");
     opening.release();
     const late = await older;
-
     const current = await waitForWebLogin({ accountId, currentQrDataUrl: "previous" });
     expect(current.qrDataUrl).toBe(newer.qrDataUrl);
     expect(late.qrDataUrl).toBeUndefined();
-    expect(late.message).toContain(
-      finish === "opens" ? "replaced" : "Provider initialization failed",
-    );
+    expect(late.message).toContain(finish === "opens" ? "replaced" : "Socket failed");
     expect(closeOlder).toHaveBeenCalledTimes(finish === "opens" ? 1 : 0);
     expect(closeNewer).not.toHaveBeenCalled();
-
-    await connect(accountId);
+    await connect();
     expect(closeNewer).toHaveBeenCalledOnce();
-  },
-);
+  });
+});
 
-it.each([
-  {
-    failure: "unstable auth",
-    authState: { outcome: "unstable" },
-    force: false,
-    expected: { code: "whatsapp-auth-unstable" },
-  },
-  {
-    failure: "failed forced relink",
-    authState: { outcome: "stable", exists: true },
-    force: true,
-    expected: { message: expect.stringContaining("existing auth could not be cleared") },
-  },
-] as const)("keeps the pending sign-in after $failure", async ({ authState, force, expected }) => {
-  const accountId = `overlap-rejected-${force}`;
-  const opening = createAsyncGate();
-  const connect = pendingConnection();
-  const close = queueSocket("first", opening.wait);
-  const first = startWebLoginWithQr({ accountId });
-  await opening.entered;
+it("keeps the pending sign-in after unstable auth", async () => {
+  const finishFirst = await holdFirstLogin();
+  auth.mockResolvedValueOnce({ outcome: "unstable" });
+  expect((await startWebLoginWithQr({ accountId })).code).toBe("whatsapp-auth-unstable");
+  await finishFirst();
+});
 
-  auth.mockResolvedValueOnce(authState);
-  const second = await startWebLoginWithQr({ accountId, force });
-  opening.release();
+describe.each([false, true])("pending recovery %s", (pending) => {
+  it.each(["forced", "401", "refused", "controller"])("checks prior link on %s", async (mode) => {
+    const cleared = mode !== "refused";
+    const close = queueSocket(pending ? undefined : "first");
+    const gate = createAsyncGate();
+    const linked = { outcome: "stable", exists: true } as const;
+    auth.mockResolvedValue(linked);
+    const delayedRead = () => gate.wait().then(() => linked);
+    if (mode === "controller") {
+      auth.mockResolvedValueOnce(linked).mockImplementationOnce(delayedRead);
+    }
+    waitForConnection.mockResolvedValueOnce();
+    const check = pending ? vi.fn(gate.wait).mockResolvedValueOnce() : undefined;
+    const first = startWebLoginWithQr({ accountId, beforeCredentialPersistence: check });
+    if (!pending) {
+      expect((await first).qrDataUrl).toBe("image:first");
+      await nextTask();
+      if (mode !== "controller") {
+        auth.mockImplementationOnce(delayedRead);
+      }
+    }
+    const waiting = pending ? first : waitForWebLogin({ accountId });
+    await gate.entered;
+    if (mode === "401") {
+      queueSocket(undefined);
+      waitForConnection.mockRejectedValueOnce({ output: { statusCode: 401 } });
+    }
+    vi.mocked(session.logoutWeb).mockImplementationOnce(async () => {
+      auth.mockResolvedValue({ outcome: "stable", exists: !cleared });
+      return cleared;
+    });
+    createSocket.mockImplementationOnce(async () => {
+      gate.release();
+      await waiting;
+      throw new Error("Retry socket failed");
+    });
+    const retry = await startWebLoginWithQr({ accountId, force: mode !== "401" });
+    expect(retry.message).toContain(cleared ? "Retry socket failed" : "could not be cleared");
+    gate.release();
+    const link = await waiting;
+    expect(link.connected ?? false).toBe(!cleared);
+    if (cleared && pending) {
+      expect(link.message).toMatch(/saved WhatsApp link.*Start a new login and scan the QR code/);
+    } else if (cleared) {
+      expect(link.code).toBe("qr-expired");
+    }
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
 
-  expect(second).toMatchObject(expected);
-  expect((await first).qrDataUrl).toBe("image:first");
-  expect(close).not.toHaveBeenCalled();
-  await connect(accountId);
+it.each([false, true])("keeps the first login when a retry fails (force %s)", async (force) => {
+  const finishFirst = await holdFirstLogin();
+  auth.mockResolvedValueOnce({ outcome: "stable", exists: force });
+  createSocket.mockRejectedValueOnce(new Error("Retry socket failed"));
+  const retry = await startWebLoginWithQr({ accountId, force });
+  expect(retry.message).toContain(force ? "auth could not be cleared" : "Retry socket failed");
+  await finishFirst();
+});
+
+it.each(["before", "after", "408"])("keeps the QR on retry disconnect (%s)", async (phase) => {
+  const finishFirst = await holdFirstLogin();
+  const closeRetry = queueSocket(phase === "before" ? undefined : "retry");
+  if (phase === "408") {
+    waitForConnection.mockRejectedValueOnce({ output: { statusCode: 408 } });
+    createSocket.mockImplementationOnce(async () => {
+      await nextTask();
+      throw new Error("Retry disconnected");
+    });
+  } else {
+    waitForConnection.mockRejectedValueOnce(new Error("Retry disconnected"));
+  }
+  const retry = await startWebLoginWithQr({ accountId, beforeCredentialPersistence: nextTask });
+  expect(retry.message).toContain("Retry disconnected");
+  expect(closeRetry).toHaveBeenCalledOnce();
+  await finishFirst();
+});
+
+it.each(["during", "after"])("keeps the QR on cancellation %s socket startup", async (phase) => {
+  const finishFirst = await holdFirstLogin();
+  const controller = new AbortController();
+  const cancel = async () => controller.abort(new Error("Retry cancelled"));
+  const closeRetry = queueSocket("retry", phase === "during" ? cancel : undefined);
+  if (phase === "after") {
+    waitForConnection.mockImplementationOnce(cancel);
+  }
+  const beforeCredentialPersistence = async () => controller.signal.throwIfAborted();
+  const retry = await startWebLoginWithQr({ accountId, beforeCredentialPersistence });
+  expect(retry.message).toContain("Retry cancelled");
+  expect(closeRetry).toHaveBeenCalledOnce();
+  await finishFirst();
+});
+
+it.each(["during", "after"])("keeps the QR on timeout %s socket startup", async (phase) => {
+  const finishFirst = await holdFirstLogin();
+  const expire = async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const closeRetry = queueSocket(undefined, phase === "during" ? expire : undefined);
+  if (phase === "after") {
+    waitForConnection.mockImplementationOnce(expire);
+  }
+  const retry = await startWebLoginWithQr({ accountId, timeoutMs: 5000 });
+  expect(retry.message).toContain("Timed out waiting for WhatsApp QR");
+  expect(closeRetry).toHaveBeenCalledOnce();
+  await finishFirst();
+});
+
+it("closes an expired QR even when the retry socket fails", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const close = queueSocket("old");
+  expect((await startWebLoginWithQr({ accountId })).qrDataUrl).toBe("image:old");
+  vi.setSystemTime(Date.now() + 3 * 60_000 + 1);
+  createSocket.mockRejectedValueOnce(new Error("Retry failed"));
+  expect((await startWebLoginWithQr({ accountId })).message).toContain("Retry failed");
   expect(close).toHaveBeenCalledOnce();
 });
 
-it("keeps the newer QR when a forced start finishes checking auth late", async () => {
-  const accountId = "overlap-auth";
+it("keeps a retry pending across QR reuse and confirms its scan for both waiters", async () => {
+  const opening = createAsyncGate();
   const checking = createAsyncGate();
-  const connect = pendingConnection();
-  auth.mockImplementationOnce(async () => {
-    await checking.wait();
-    return { outcome: "stable", exists: false };
-  });
-  const older = startWebLoginWithQr({ accountId, force: true });
+  const closeFirst = queueSocket("first", opening.wait);
+  const closeRetry = queueSocket("retry");
+  const first = startWebLoginWithQr({ accountId });
+  await opening.entered;
+  const beforeCredentialPersistence = checking.wait;
+  const retry = startWebLoginWithQr({ accountId, force: true, beforeCredentialPersistence });
   await checking.entered;
-  const closeNewer = queueSocket("newer");
-  const newer = await startWebLoginWithQr({ accountId });
-  expect(newer.qrDataUrl).toBe("image:newer");
-  queueSocket("older");
+  opening.release();
+  expect((await first).qrDataUrl).toBe("image:first");
+  expect((await startWebLoginWithQr({ accountId })).qrDataUrl).toBe("image:first");
+  expect(closeFirst).not.toHaveBeenCalled();
   checking.release();
+  expect((await retry).qrDataUrl).toBe("image:retry");
+  expect(closeFirst).toHaveBeenCalledOnce();
+  expect(closeRetry).not.toHaveBeenCalled();
+  const [otherWait] = await Promise.all([waitForWebLogin({ accountId }), connect()]);
+  expect(otherWait.connected).toBe(true);
+  expect(closeRetry).toHaveBeenCalledOnce();
+});
 
+async function replaceDuring(gate: ReturnType<typeof createAsyncGate>) {
+  const older = startWebLoginWithQr({ accountId, force: true });
+  await gate.entered;
+  const closeNewer = queueSocket("newer");
+  expect((await startWebLoginWithQr({ accountId })).qrDataUrl).toBe("image:newer");
+  gate.release();
   expect((await older).qrDataUrl).toBeUndefined();
   expect(closeNewer).not.toHaveBeenCalled();
-  await connect(accountId);
+  await connect();
+}
+
+it("keeps the newer QR when a forced start finishes checking auth late", async () => {
+  const checking = createAsyncGate();
+  auth.mockImplementationOnce(() => checking.wait().then(() => unlinked));
+  await replaceDuring(checking);
+  expect(createSocket).toHaveBeenCalledOnce();
 });
 
 it("keeps overlapping logins for different accounts independent", async () => {
-  const opening = createAsyncGate();
+  const finishFirst = await holdFirstLogin();
   const secondConnection = Promise.withResolvers<void>();
-  const connectFirst = pendingConnection();
-  vi.mocked(waitForWaConnection).mockReturnValueOnce(secondConnection.promise);
-  const closeFirst = queueSocket("first", opening.wait);
+  waitForConnection.mockReturnValueOnce(secondConnection.promise);
   const closeSecond = queueSocket("second");
-
-  const first = startWebLoginWithQr({ accountId: "first" });
-  await opening.entered;
-  const second = await startWebLoginWithQr({ accountId: "second", force: true });
-  expect(second.qrDataUrl).toBe("image:second");
-  opening.release();
-  expect((await first).qrDataUrl).toBe("image:first");
-  expect(closeFirst).not.toHaveBeenCalled();
-  await connectFirst("first");
-  expect(closeFirst).toHaveBeenCalledOnce();
+  expect((await startWebLoginWithQr({ accountId: "second" })).qrDataUrl).toBe("image:second");
+  await finishFirst();
   expect(closeSecond).not.toHaveBeenCalled();
   secondConnection.resolve();
-  await expect(waitForWebLogin({ accountId: "second" })).resolves.toMatchObject({
-    connected: true,
-  });
+  expect((await waitForWebLogin({ accountId: "second" })).connected).toBe(true);
   expect(closeSecond).toHaveBeenCalledOnce();
 });
 
 it("closes a retry socket that opens after its login was displaced", async () => {
-  const accountId = "overlap-retry";
   const retrying = createAsyncGate();
-  const connect = pendingConnection();
   queueSocket(undefined);
-  vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode: 408 } });
+  waitForConnection.mockRejectedValueOnce({ output: { statusCode: 408 } });
   const closeRetry = queueSocket("retry", retrying.wait);
-  const older = startWebLoginWithQr({ accountId });
-  await retrying.entered;
-  const closeNewer = queueSocket("newer");
-  const newer = await startWebLoginWithQr({ accountId });
-  expect(newer.qrDataUrl).toBe("image:newer");
-  vi.mocked(waitForWaConnection).mockRejectedValueOnce(new Error("Retry ended"));
-  retrying.release();
-
-  expect((await older).qrDataUrl).toBeUndefined();
-  expect(closeRetry).toHaveBeenCalledOnce();
-  expect(closeNewer).not.toHaveBeenCalled();
-  await connect(accountId);
+  await replaceDuring(retrying);
+  await vi.waitFor(() => expect(closeRetry).toHaveBeenCalledOnce());
 });
 
-it.each(["succeeds", "fails"])(
-  "discards the displaced QR when rendering %s late",
-  async (finish) => {
-    const accountId = `overlap-render-${finish}`;
-    const rendering = createAsyncGate();
-    const connect = pendingConnection();
-    const closeOlder = queueSocket("older");
-    const closeNewer = queueSocket("newer");
-    vi.mocked(renderQrPngDataUrl).mockImplementationOnce(async (qr) => {
-      await rendering.wait();
-      if (finish === "fails") {
-        throw new Error("Render failed");
-      }
-      return `image:${qr}`;
-    });
-
-    const older = startWebLoginWithQr({ accountId });
-    await rendering.entered;
-    const newer = await startWebLoginWithQr({ accountId, force: true });
-    expect(newer.qrDataUrl).toBe("image:newer");
-    expect(closeOlder).toHaveBeenCalledOnce();
-    rendering.release();
-
-    expect((await older).qrDataUrl).toBeUndefined();
-    expect(closeNewer).not.toHaveBeenCalled();
-    await connect(accountId);
-  },
-);
+it.each(["succeeds", "fails"])("discards a QR if its late render %s", async (finish) => {
+  const rendering = createAsyncGate();
+  const closeOlder = queueSocket("older");
+  vi.mocked(renderQrPngDataUrl).mockImplementationOnce(async (qr) => {
+    await rendering.wait();
+    if (finish === "fails") {
+      throw new Error("Render failed");
+    }
+    return `image:${qr}`;
+  });
+  await replaceDuring(rendering);
+  expect(closeOlder).toHaveBeenCalledOnce();
+});
