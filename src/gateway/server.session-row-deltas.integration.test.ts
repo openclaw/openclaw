@@ -894,7 +894,12 @@ test("roster frames omit custom bodies unless the client subscribed exactly or r
   await Promise.all([
     request(roster, "sessions.subscribe"),
     request(full, "sessions.subscribe", { includeMessageBodies: true }),
-    request(exact, "sessions.messages.subscribe", { key }),
+    // The Android open chat sends this exact subscription.
+    request(exact, "sessions.messages.subscribe", {
+      key,
+      agentId: "main",
+      subscriptionId: "android-chat",
+    }),
   ]);
   const target = await sessionTarget(key);
   const deliver = async (
