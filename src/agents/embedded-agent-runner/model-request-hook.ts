@@ -1,5 +1,4 @@
 import { getAiTransportHost } from "@openclaw/ai";
-import { awaitProviderLifecycleCallback } from "@openclaw/ai/transports";
 import {
   modelRequestBodyState,
   serializeModelRequestBody,
@@ -8,6 +7,7 @@ import {
   projectLegacyRuntimeContextMessage,
   sanitizeSurrogates,
 } from "@openclaw/ai/internal/shared";
+import { awaitProviderLifecycleCallback } from "@openclaw/ai/transports";
 import { getRuntimeContextDataRanges, getRuntimeContextDataText } from "@openclaw/llm-core/types";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";

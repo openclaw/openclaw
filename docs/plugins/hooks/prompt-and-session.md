@@ -374,7 +374,7 @@ a request. Its returned payload is what OpenClaw sends.
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | Embedded turns                                                                 | Once per provider request, including each call in a tool loop and each transport retry, after `onPayload` transforms |
 | Embedded compaction                                                            | Once per summary or server-side compaction request over older history                                                |
-| Host-managed background completions                                            | Once per provider request, including isolated completions, plugin `llm.complete`, and utility requests                |
+| Host-managed background completions                                            | Once per provider request, including isolated completions, plugin `llm.complete`, and utility requests               |
 | Side questions (`/btw`) and session forks (`api.runtime.subagent.forkSession`) | Once per provider request, on embedded and CLI runtimes. A thrown error fails the side question                      |
 | CLI-backed runtimes such as `claude-cli`                                       | Once per CLI turn dispatch (including recovery retries) and once per steered input, before image paths are attached  |
 
@@ -390,7 +390,7 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
 | Field          | Meaning                                                                                                                                                                                                                            |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `runtime`      | `"embedded"` or `"cli"`.                                                                                                                                                                                                           |
-| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, `"side_question"` (side question or session fork), or `"background"` (host-managed completion). Treat an unknown kind like `"turn"`. |
+| `requestKind`  | `"turn"` (including steered CLI input), `"compaction"`, `"side_question"` (side question or session fork), or `"background"` (host-managed completion). Treat an unknown kind like `"turn"`.                                       |
 | `payload`      | Embedded: the provider-specific request body. CLI: `{ prompt, prependContext?, appendContext? }`, plus `images` (image content blocks with optional `displayName`) on native harnesses that accept inline images.                  |
 | `messages`     | Detached copy of the model-facing history with host metadata such as `__openclaw.senderIsOwner` and input `provenance`. On CLI runs the current user message is last. Use this metadata, not message text, to decide sender trust. |
 | `contextSpans` | Optional ranges of quoted conversation data in embedded system updates and serialized compaction history. Each has `containerText` and UTF-16 `start` (inclusive) and `end` (exclusive) offsets.                                   |

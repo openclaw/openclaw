@@ -22,6 +22,7 @@ import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-hel
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   completionChunk,
   completionContext,
@@ -29,7 +30,6 @@ import {
   startCompletionServer,
 } from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 
 const mocks = vi.hoisted(() => ({
   complete: vi.fn(),
@@ -124,14 +124,23 @@ it.each([false, true])(
         (hookName) => ({ hookName, handler: observation }),
       ),
     );
-    addTestHook({ registry, pluginId: "test-plugin", hookName: "before_model_request", handler: policy });
+    addTestHook({
+      registry,
+      pluginId: "test-plugin",
+      hookName: "before_model_request",
+      handler: policy,
+    });
     initializeGlobalHookRunner(registry);
     const { completeSimple } =
       await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
     mocks.complete.mockImplementation(completeSimple);
     const invoke = (signal?: AbortSignal) =>
       completeWithPreparedSimpleCompletionModel({
-        model: completionModel({ provider: "openai", api: "openai-completions", baseUrl: server.baseUrl }),
+        model: completionModel({
+          provider: "openai",
+          api: "openai-completions",
+          baseUrl: server.baseUrl,
+        }),
         auth,
         hookContext: { agentId: "background-agent" },
         context: completionContext("private-marker"),
@@ -145,59 +154,69 @@ it.each([false, true])(
           : undefined,
       },
       async () => {
-      try {
-      const result = await invoke();
-      expect(requests).toHaveLength(1);
-      expect(requests[0]).toContain("redacted-marker");
-      expect(requests[0]).not.toContain("private-marker");
-      expect(
-        result.content
-          .filter((block) => block.type === "text")
-          .map((block) => block.text)
-          .join(""),
-      ).toBe("");
-      deny = true;
-      const rejected = await invoke();
-      expect(rejected).toMatchObject({
-        stopReason: "error",
-        errorCode: "model_request_policy_denied",
-        errorMessage: expect.stringContaining("Blocked by screening policy"),
-      });
-      expect(classifyAssistantFailoverReason(rejected)).toBeNull();
-      expect(requests).toHaveLength(1);
-      const entered = createDeferredCore<void>();
-      const release = createDeferredCore<void>();
-      waitForPolicy = async () => {
-        entered.resolve();
-        await release.promise;
-      };
-      deny = false;
-      const controller = new AbortController();
-      const cancelled = invoke(controller.signal);
-      let settled = false;
-      void cancelled.then(
-        () => { settled = true; },
-        () => { settled = true; },
-      );
-      try {
-        await Promise.race([
-          entered.promise,
-          cancelled.then(() => { throw new Error("Completion bypassed the held policy"); }),
-        ]);
-        controller.abort();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(settled).toBe(true);
-        expect(await cancelled).toMatchObject({ stopReason: "aborted" });
-        expect(requests).toHaveLength(1);
-      } finally {
-        release.resolve();
-        await cancelled.catch(() => undefined);
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-      expect(observation).not.toHaveBeenCalled();
-      } finally {
-        flushDiagnosticsTimeline();
-      }
+        try {
+          const result = await invoke();
+          expect(requests).toHaveLength(1);
+          expect(requests[0]).toContain("redacted-marker");
+          expect(requests[0]).not.toContain("private-marker");
+          expect(
+            result.content
+              .filter((block) => block.type === "text")
+              .map((block) => block.text)
+              .join(""),
+          ).toBe("");
+          deny = true;
+          const rejected = await invoke();
+          expect(rejected).toMatchObject({
+            stopReason: "error",
+            errorCode: "model_request_policy_denied",
+            errorMessage: expect.stringContaining("Blocked by screening policy"),
+          });
+          expect(classifyAssistantFailoverReason(rejected)).toBeNull();
+          expect(requests).toHaveLength(1);
+          const entered = createDeferredCore();
+          const release = createDeferredCore();
+          waitForPolicy = async () => {
+            entered.resolve();
+            await release.promise;
+          };
+          deny = false;
+          const controller = new AbortController();
+          const cancelled = invoke(controller.signal);
+          let settled = false;
+          void cancelled.then(
+            () => {
+              settled = true;
+            },
+            () => {
+              settled = true;
+            },
+          );
+          try {
+            await Promise.race([
+              entered.promise,
+              cancelled.then(() => {
+                throw new Error("Completion bypassed the held policy");
+              }),
+            ]);
+            controller.abort();
+            await new Promise<void>((resolve) => {
+              setImmediate(resolve);
+            });
+            expect(settled).toBe(true);
+            expect(await cancelled).toMatchObject({ stopReason: "aborted" });
+            expect(requests).toHaveLength(1);
+          } finally {
+            release.resolve();
+            await cancelled.catch(() => undefined);
+            await new Promise<void>((resolve) => {
+              setImmediate(resolve);
+            });
+          }
+          expect(observation).not.toHaveBeenCalled();
+        } finally {
+          flushDiagnosticsTimeline();
+        }
       },
     );
   },
