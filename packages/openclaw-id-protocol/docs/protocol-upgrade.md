@@ -89,6 +89,9 @@ Without it, setup is unchanged. With it, Discovery:
    does; a partial outcome must be impossible, enforced in SQL, not by request ordering.
 4. Empties the v1 mailbox afterwards, best effort, as unlink does.
 
+The moved hostname reservation keeps the same lifecycle as a native v2 claw's: after a later
+v2 unlink, the same account can set up a new claw at that address, and no other account can.
+
 Requests under `/v1/claws/{predecessor}/` then return `410 unlinked` with the stored
 `ClawUnlink`, plus `succession` when present.
 
@@ -126,8 +129,11 @@ none ─► preparing ─► confirmed ─► switching ─► retiring ─► a
   keeps serving. Cancel or restart discards the attempt.
 - **confirmed**: the owner signed in and confirmed the exact binding (`/v2/claws/confirm`).
 - **switching**: the Gateway durably records `{ successor, unlink, succession, request }`
-  **before** sending, then stops admitting v1 peers and stops publishing anything that changes
-  the v1 `binding_seq`. After a restart it asks Discovery about the predecessor:
+  **before** sending. Before the request leaves, it stops admitting v1 peers, closes existing
+  v1 remote sessions, pauses work that runs as remote principals, and stops publishing
+  anything that changes the v1 `binding_seq`. These stay quiesced while the outcome is
+  unknown, so no v1 session outlives the switch. After a restart it asks Discovery about the
+  predecessor:
   - `410` with a succession naming this successor and digest: the switch committed; retire.
   - `410` without it: refuse and stay closed with `upgrade.state = "failed"`.
   - Predecessor live and the confirmed approval not yet expired (with a 60-second clock-skew
@@ -139,7 +145,7 @@ none ─► preparing ─► confirmed ─► switching ─► retiring ─► a
   Remote access stays closed until one of these resolves.
 
 - **retiring**: runs the v1 unlink's local effects without sending another unlink (Discovery
-  already has it): close remote sessions, revoke tunnel device tokens, stop the v1 tunnel,
+  already has it): revoke tunnel device tokens, stop the v1 tunnel,
   clear the v1 owner devices, members, nodes and invites. Before clearing, save a
   **former-people snapshot** (labels, account ids, roles, node names). Suspend automations
   that depend on removed principals using the reset suspension path.
@@ -202,7 +208,7 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 | 1   | openclaw    | This design and `ClawSuccession` in the protocol package                           |
 | 2   | discovery   | Handover in v2 setup, atomic switch, retry, `410` with succession, protocol lookup |
 | 3   | openclaw    | Gateway policy, upgrade states, retirement, snapshot, status, CLI, docs            |
-| 4   | claw-loader | Upgraded-claw message and continuation into v2 enrollment                          |
+| 4   | claw-loader | Per-hostname build, upgraded-claw message, continuation                            |
 | 5   | openclaw    | Control UI setup/upgrade dialog and reconnect screen                               |
 
 PRs 2–4 build on PR 1. PR 5 builds on PR 3. Mac and iOS messaging follow.

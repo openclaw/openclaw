@@ -106,6 +106,22 @@ describe("claw succession", () => {
     ).rejects.toThrow("Invalid claw succession");
   });
 
+  it("returns null instead of throwing for non-canonical base64url", async () => {
+    const { record, expected, gatewayKey } = await fixture();
+    const signature = `${record.signature.slice(0, -1)}${record.signature.at(-1) === "B" ? "C" : "B"}`;
+    const digest = `${successorBindingDigest.slice(0, -1)}${successorBindingDigest.at(-1) === "B" ? "C" : "B"}`;
+    for (const altered of [
+      { ...record, signature },
+      { ...record, body: { ...record.body, successorBindingDigest: digest } },
+    ]) {
+      expect(parseClawSuccession(altered)).toBeNull();
+      await expect(verifyClawSuccession(altered, expected)).resolves.toBeNull();
+      await expect(
+        verifyPinnedClawSuccession(altered, { clawId: predecessorClawId, gatewayKey }),
+      ).resolves.toBeNull();
+    }
+  });
+
   it("lets a client pinning the predecessor key learn where the address went", async () => {
     const { record, gatewayKey } = await fixture();
     expect(

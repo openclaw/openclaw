@@ -10,8 +10,6 @@ import {
 } from "../keys.js";
 
 const DOMAIN = utf8("openclaw/claw-succession/v2\0");
-const DIGEST_RE = /^[A-Za-z0-9_-]{43}$/;
-const SIGNATURE_RE = /^[A-Za-z0-9_-]{86}$/;
 const HOSTNAME_RE = /^(?=.{1,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
 
 export type ClawSuccessionBody = Readonly<{
@@ -74,6 +72,17 @@ function isAudience(value: unknown): value is string {
   }
 }
 
+function decodesTo(text: unknown, length: number): text is string {
+  if (typeof text !== "string") {
+    return false;
+  }
+  try {
+    return base64urlToBytes(text).length === length;
+  } catch {
+    return false;
+  }
+}
+
 function parseBody(value: unknown): ClawSuccessionBody | null {
   if (!isRecord(value) || !hasExactKeys(value, BODY_KEYS)) {
     return null;
@@ -96,8 +105,7 @@ function parseBody(value: unknown): ClawSuccessionBody | null {
     predecessorBindingSeq < 1 ||
     !isClawId(successorClawId) ||
     successorClawId === predecessorClawId ||
-    typeof successorBindingDigest !== "string" ||
-    !DIGEST_RE.test(successorBindingDigest)
+    !decodesTo(successorBindingDigest, 32)
   ) {
     return null;
   }
@@ -118,12 +126,7 @@ export function parseClawSuccession(value: unknown): ClawSuccession | null {
   }
   const body = parseBody(value.body);
   const { signer, signature } = value;
-  if (
-    !body ||
-    !isEd25519PublicKey(signer) ||
-    typeof signature !== "string" ||
-    !SIGNATURE_RE.test(signature)
-  ) {
+  if (!body || !isEd25519PublicKey(signer) || !decodesTo(signature, 64)) {
     return null;
   }
   return { body, signer, signature };
