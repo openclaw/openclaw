@@ -75,6 +75,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -310,7 +311,7 @@ class MainViewModel internal constructor(
 
   @Volatile private var permissionRequester: PermissionRequester? = null
 
-  @Volatile private var foreground = false
+  private val foreground = MutableStateFlow(false)
 
   @Volatile private var runtimeStartupQueued = false
   private val initialIntentGate = MainActivityInitialIntentGate()
@@ -355,6 +356,7 @@ class MainViewModel internal constructor(
   }
 
   private var attachedComposerRuntime: NodeRuntime? = null
+  private var voiceWakeChatJob: Job? = null
   private var removeChatSessionDeletionListener: (() -> Unit)? = null
 
   // SavedStateHandle preserves a bounded set of complete owner-scoped drafts through process
@@ -402,7 +404,7 @@ class MainViewModel internal constructor(
   private fun ensureRuntime(): NodeRuntime {
     runtimeRef.value?.let { return it }
     val runtime = nodeApp.ensureRuntime()
-    runtime.setForeground(foreground)
+    runtime.setForeground(foreground.value)
     attachComposerRuntime(runtime)
     return runtime
   }
@@ -413,6 +415,7 @@ class MainViewModel internal constructor(
       return
     }
     removeChatSessionDeletionListener?.invoke()
+    voiceWakeChatJob?.cancel()
     attachedComposerRuntime = runtime
     removeChatSessionDeletionListener =
       runtime.addChatSessionDeletionListener { deletion ->
@@ -428,12 +431,23 @@ class MainViewModel internal constructor(
         }
       }
     runtimeRef.value = runtime
+    voiceWakeChatJob =
+      viewModelScope.launch {
+        combine(runtime.voiceWakeChatPending, foreground) { pending, visible -> pending && visible }
+          .collect { ready ->
+            if (ready && runtime.openVoiceWakeChat()) {
+              _requestedHomeDestination.value = HomeDestination.Chat
+            }
+          }
+      }
   }
 
   override fun onCleared() {
     gatewayAdditionRequestState.value = null
     removeChatSessionDeletionListener?.invoke()
     removeChatSessionDeletionListener = null
+    voiceWakeChatJob?.cancel()
+    voiceWakeChatJob = null
     attachedComposerRuntime = null
   }
 
@@ -448,7 +462,7 @@ class MainViewModel internal constructor(
       check(runtime.mode == NodeRuntimeMode.ScreenshotFixture) {
         "Screenshot fixture mode must be selected before live runtime startup"
       }
-      runtime.setForeground(foreground)
+      runtime.setForeground(foreground.value)
       runtime.setVoiceWakeEnabled(scene == AndroidScreenshotScene.VoiceWake)
       _requestedHomeDestination.value = scene.homeDestination
       requestedSettingsRouteState.value = scene.settingsRoute
@@ -463,7 +477,7 @@ class MainViewModel internal constructor(
     prefs.setVoiceWakeEnabled(scene == AndroidScreenshotScene.VoiceWake)
     prefs.setVoiceWakeWords(VoiceWakePreferences.defaultTriggerWords)
     val runtime = nodeApp.ensureScreenshotFixtureRuntime()
-    runtime.setForeground(foreground)
+    runtime.setForeground(foreground.value)
     attachComposerRuntime(runtime)
     _requestedHomeDestination.value = scene.homeDestination
     requestedSettingsRouteState.value = scene.settingsRoute
@@ -751,8 +765,8 @@ class MainViewModel internal constructor(
   fun setForeground(value: Boolean) {
     // The ViewModel survives configuration recreation. Ignore the replacement
     // Activity's duplicate true edge so it cannot restart gateway work.
-    if (foreground == value) return
-    foreground = value
+    if (foreground.value == value) return
+    foreground.value = value
     if (
       shouldStartRuntimeOnForeground(
         foreground = value,

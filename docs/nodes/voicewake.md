@@ -68,7 +68,7 @@ Limits: at most 32 routes, trigger text at most 64 characters. Route triggers ma
 
 - **macOS**: calls `voicewake.set`/`voicewake.get` and listens for `voicewake.changed` to stay in sync with other clients.
 - **iOS**: calls `voicewake.set`/`voicewake.get` and listens for `voicewake.changed` to keep local wake-word detection responsive.
-- **Android**: calls `voicewake.set`/`voicewake.get`, listens for `voicewake.changed`, and advertises `voiceWake` while enabled. Recognition stays on-device and can continue in the background while the node foreground service holds microphone access; a cold background start waits until the app is visible. It pauses while Talk, manual dictation, voice-note capture, or message speech owns audio.
+- **Android**: calls `voicewake.set`/`voicewake.get`, listens for `voicewake.changed`, and advertises `voiceWake` while enabled. Recognition stays on-device and can continue in the background while the node foreground service holds microphone access; a cold background start waits until the app is visible. It pauses while Talk, manual dictation, voice-note capture, or message speech owns audio. Recognized commands use the **Listening** status chime in **Settings → Voice** and open their chat after sending. Background commands open their chat when you return to the app.
 
 ## Related
 

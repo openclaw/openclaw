@@ -3,11 +3,17 @@ package ai.openclaw.app
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.node.ConnectionManager
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.content.Context
+import android.os.Bundle
 import android.os.Looper
 import android.speech.SpeechRecognizer
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,9 +24,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,7 +39,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 class VoiceWakeRuntimeTest {
@@ -53,6 +67,110 @@ class VoiceWakeRuntimeTest {
     assertEquals("Connect to a Gateway to save wake words", runtime.voiceWakeWordsNoticeText.value)
     assertFalse(runtime.voiceWakeWordsSaving.value)
   }
+
+  @Test
+  @Config(sdk = [34])
+  fun acceptedWakeCommandsOpenTheirReplyChatAndRespectTheListeningChime() =
+    drainWithMainLooper {
+      val app = RuntimeEnvironment.getApplication() as NodeApp
+      shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+      val runtime = createTestRuntime()
+      val gateway = NodeRuntimeGatewayTestFixture(runtime).also { gatewayUnderTest = it }
+      val previousRuntime = app.peekRuntime()
+      writeField(app, "runtimeInstance", runtime)
+      val viewModel = MainViewModel(app, readField<SecurePrefs>(runtime, "prefs"), SavedStateHandle())
+      val models = ViewModelStore().apply { put("wake", viewModel) }
+      val players = CopyOnWriteArrayList<ShadowMediaPlayer>()
+      ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(60_000, 0) }
+      ShadowMediaPlayer.setCreateListener { _, shadow -> players += shadow }
+      try {
+        withContext(Dispatchers.Main) {
+          viewModel.setForeground(true)
+          viewModel.setVoiceWakeEnabled(true)
+        }
+        gateway.respond = { request ->
+          if (request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "node") {
+            """{"server":{"host":"runtime-wire"},"auth":{"role":"node","scopes":[]}}"""
+          } else {
+            null
+          }
+        }
+        gateway.connect(mainSessionKey = "agent:main:voice")
+        val connectionManager = readField<ConnectionManager>(runtime, "connectionManager")
+        readField<GatewaySession>(runtime, "nodeSession").connect(
+          gateway.endpoint,
+          "synthetic-runtime-proof",
+          null,
+          null,
+          connectionManager.buildNodeConnectOptions(),
+        )
+        gateway.await {
+          readField<MutableStateFlow<Boolean>>(runtime, "_nodeConnected").value &&
+            readField<String?>(runtime, "voiceWakeWordsGatewayStableId") == gateway.endpoint.stableId
+        }
+        var previousRecognizer: SpeechRecognizer? = null
+        for (chimeEnabled in listOf(false, true)) {
+          withContext(Dispatchers.Main) {
+            viewModel.setTalkChimeEnabled(TalkChime.Listening, chimeEnabled)
+            viewModel.switchChatSession("agent:main:other")
+            viewModel.requestHomeDestination(HomeDestination.Settings)
+          }
+          gateway.await {
+            ShadowSpeechRecognizer.getLatestSpeechRecognizer()?.let { it !== previousRecognizer } == true
+          }
+          val platform = checkNotNull(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+          val recognizer = shadowOf(platform)
+          val earlierRequests = gateway.requests.toSet()
+          withContext(Dispatchers.Main) {
+            recognizer.triggerOnReadyForSpeech(Bundle())
+            recognizer.triggerOnSegmentResults(
+              Bundle().apply {
+                putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("computer show status"))
+              },
+            )
+          }
+          var request: GatewayWireRequest? = null
+          gateway.await {
+            request = gateway.requests.firstOrNull {
+              it !in earlierRequests && it.method == "node.event" && it.params["event"]?.jsonPrimitive?.content == "voice.transcript"
+            }
+            request != null
+          }
+          val payload = Json.parseToJsonElement(checkNotNull(request).params.getValue("payloadJSON").jsonPrimitive.content).jsonObject
+          val voiceSession = payload.getValue("sessionKey").jsonPrimitive.content
+          assertEquals("show status", payload.getValue("text").jsonPrimitive.content)
+          assertNotEquals("agent:main:other", voiceSession)
+          var heardCue = false
+          val presented = withTimeoutOrNull(5_000) {
+            while (true) {
+              heardCue = heardCue || players.any { it.state == ShadowMediaPlayer.State.STARTED }
+              if (viewModel.requestedHomeDestination.value == HomeDestination.Chat &&
+                runtime.chat.sessionKey.value == voiceSession && (!chimeEnabled || heardCue)
+              ) {
+                break
+              }
+              delay(1)
+            }
+            true
+          } ?: false
+          assertTrue("A wake command must open its own reply chat and play the enabled acknowledgement", presented)
+          if (!chimeEnabled) {
+            gateway.await { ShadowSpeechRecognizer.getLatestSpeechRecognizer() !== platform }
+            assertTrue("Muting the listening chime must not prevent opening the reply chat", players.isEmpty())
+          }
+          previousRecognizer = platform
+        }
+      } finally {
+        withContext(Dispatchers.Main) {
+          viewModel.setVoiceWakeEnabled(false)
+          models.clear()
+        }
+        gateway.await { players.all { it.state == ShadowMediaPlayer.State.END } }
+        writeField(app, "runtimeInstance", previousRuntime)
+        ShadowMediaPlayer.resetStaticState()
+      }
+    }
 
   @Test
   fun successfulSaveCommitsGatewayCanonicalWords() =

@@ -109,6 +109,8 @@ import ai.openclaw.app.voice.PreviewVoiceWakeRecognizer
 import ai.openclaw.app.voice.SystemSpeechSpeaker
 import ai.openclaw.app.voice.TalkAudioPlayer
 import ai.openclaw.app.voice.TalkFailureNotice
+import ai.openclaw.app.voice.TalkChime
+import ai.openclaw.app.voice.TalkChimePlayer
 import ai.openclaw.app.voice.TalkModeManager
 import ai.openclaw.app.voice.TalkPttOnceStart
 import ai.openclaw.app.voice.TalkPttStopPayload
@@ -839,6 +841,14 @@ class NodeRuntime internal constructor(
     val generation: Long,
   )
 
+  private data class VoiceWakeChatRequest(
+    val gatewayScope: GatewayDataScope,
+    val sessionKey: String,
+  )
+
+  private val pendingVoiceWakeChat = MutableStateFlow<VoiceWakeChatRequest?>(null)
+  internal val voiceWakeChatPending = pendingVoiceWakeChat.map { it != null }
+
   private inner class GatewaySummaryOwner<T> {
     val initialState = GatewaySummaryState<T>()
     private val mutableState = MutableStateFlow(initialState)
@@ -952,6 +962,7 @@ class NodeRuntime internal constructor(
   val sms = SmsManager(appContext)
   private val json = Json { ignoreUnknownKeys = true }
 
+  private val voiceWakeChimePlayer by lazy { TalkChimePlayer(appContext) }
   private val voiceWakeManager =
     VoiceWakeManager(
       context = appContext,
@@ -5958,6 +5969,7 @@ class NodeRuntime internal constructor(
     }
 
   private fun invalidateVoiceWakeWordsForGateway() {
+    synchronized(gatewayDataScopeLock) { pendingVoiceWakeChat.value = null }
     synchronized(voiceWakeWordsLock) {
       voiceWakeWordsRevision += 1
       voiceWakeWordsGatewayStableId = null
@@ -5989,22 +6001,51 @@ class NodeRuntime internal constructor(
         ?.let(VoiceWakePreferences::sanitizeTriggerWords)
     }.getOrNull()
 
-  private suspend fun sendVoiceWakeCommand(match: VoiceWakeMatch): Boolean {
-    val gatewayId = connectedEndpoint?.stableId ?: return false
-    if (!isVoiceWakeWordsReadyFor(gatewayId)) return false
-    if (!_nodeConnected.value) return false
+  private suspend fun sendVoiceWakeCommand(match: VoiceWakeMatch): Boolean = coroutineScope {
+    if (prefs.talkChimeEnabled(TalkChime.Listening).value) {
+      launch {
+        try {
+          voiceWakeChimePlayer.play(TalkChime.Listening, communication = false)
+        } catch (err: CancellationException) {
+          throw err
+        } catch (err: Exception) {
+          Log.w("OpenClawRuntime", "Voice wake chime failed", err)
+        }
+      }
+    }
+    val gatewayScope = captureGatewayDataScope() ?: return@coroutineScope false
+    val gatewayId = gatewayScope.stableId
+    if (!isVoiceWakeWordsReadyFor(gatewayId)) return@coroutineScope false
+    if (!_nodeConnected.value) return@coroutineScope false
+    val sessionKey = resolveMainSessionKey()
     val payload =
       buildJsonObject {
         put("eventId", JsonPrimitive(UUID.randomUUID().toString()))
         put("text", JsonPrimitive(match.command))
-        put("sessionKey", JsonPrimitive(resolveMainSessionKey()))
+        put("sessionKey", JsonPrimitive(sessionKey))
       }
-    return nodeSession.sendNodeEventForEndpoint(
+    val sent = nodeSession.sendNodeEventForEndpoint(
       expectedEndpointStableId = gatewayId,
       event = "voice.transcript",
       payloadJson = payload.toString(),
     )
+    if (sent) {
+      publishGatewayData(gatewayScope) {
+        pendingVoiceWakeChat.value = VoiceWakeChatRequest(gatewayScope, sessionKey)
+      }
+    }
+    sent
   }
+
+  internal fun openVoiceWakeChat(): Boolean =
+    synchronized(gatewayDataScopeLock) {
+      val request = pendingVoiceWakeChat.value ?: return@synchronized false
+      pendingVoiceWakeChat.value = null
+      withCurrentGatewayData(request.gatewayScope) {
+        applyChatSessionSelection(request.sessionKey, null)
+        true
+      }
+    }
 
   private fun handleExecApprovalGatewayEvent(
     event: String,
