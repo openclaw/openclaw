@@ -462,6 +462,14 @@ Each handler receives the message returned by the previous handler.
 `before_message_write` can return `{ message }` or `{ block: true }` to prevent
 that transcript write. Blocking persistence is not a tool-execution veto.
 
+`before_message_write` also receives custom prompt-context messages, including
+runtime context. Their `content` and `details` can both contain sensitive text;
+redact both when returning a replacement. OpenClaw preserves its message-type and
+replay-order metadata when details are replaced. Hooks affect new writes, not
+previously stored transcripts. Blocked writes are skipped without throwing. Both
+`appendCustomMessageEntryAsync` and the deprecated `appendCustomMessageEntry`
+return an empty string, not an entry ID. Accepted writes return the new entry ID.
+
 These hooks operate on OpenClaw-owned transcript writes. They do not rewrite
 Codex-native tool records; see
 [Codex transcript boundaries](/plugins/codex-harness/compaction#compaction-and-transcript-mirror).
