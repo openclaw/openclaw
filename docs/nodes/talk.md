@@ -223,12 +223,13 @@ realtime provider.
 
 ### Gemini Live Duplex 1
 
-Select Google in Settings → Talk, set
-`talk.realtime.model` to `gemini-live-duplex-1`, and select `gateway-relay`.
-Speak into the microphone to begin. Duplex supports continuous audio and
-function calls. Talk and Voice Call shorten excess digital silence to keep playback
-near 250 ms. A burst of uninterrupted speech plays in full and can take longer
-to catch up. Typed turns and camera frames are unavailable.
+In Settings → Talk, select Google, `gemini-live-duplex-1`, and WebRTC.
+Choose **Tap to talk** and speak first. Use **Turn camera on** to share the selected
+camera with Gemini. Turning the camera off or stopping Talk ends capture.
+
+For audio only, you can also select `gateway-relay`. The relay and Voice Call
+shorten excess digital silence to keep playback near 250 ms. Uninterrupted
+speech plays in full. Both transports support tools. Duplex accepts spoken turns.
 
 For a caller-first outbound Voice Call, set
 `plugins.entries.voice-call.config.realtime.providers.google.model` to

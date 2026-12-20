@@ -3217,6 +3217,9 @@ importers:
       '@codemirror/view':
         specifier: 6.43.15
         version: 6.43.15
+      '@google/genai':
+        specifier: 3.9.0
+        version: 3.9.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)
       '@grafana/faro-web-sdk':
         specifier: 2.16.0
         version: 2.16.0
