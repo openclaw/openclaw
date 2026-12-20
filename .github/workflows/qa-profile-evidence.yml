@@ -886,12 +886,12 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 61db0da2067b7bc9cd71af2c1953cd94e1a4b606 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 6bacf3e1ec1667cc31181aa0c1874c24290f7033 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
           git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/direct-command-reply.patch | cmp - "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml | cmp - "$out/changed"
           test ! -L scripts/qa/chaos-claw/direct-command-reply.patch
           echo '9fc2a8d39d565025a3a5edaf2bab56a21e6fbbb55fb58356524466d0ef215a2d  scripts/qa/chaos-claw/direct-command-reply.patch' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/direct-command-reply.patch > "$out/harness.sha256"
@@ -934,6 +934,64 @@ jobs:
           cat > "$work/spec.json" <<'SPEC'
           {"assertionLines": [124, 125, 126, 127], "base": "9194f9a749e49a26fb5f39f00759ff9dd99a419a", "case": "recovers the committed same-session command reply after normal delivery", "config": "test/vitest/vitest.gateway-methods.config.ts", "files": {"src/gateway/server-methods/chat-send-command-lifecycle.test.ts": "562e19e517f719bfd5efb620cd1f72961da34615c5b6ea94eef882a7bcb12771", "src/gateway/server-methods/chat-send-reply-finalization.ts": "4f7e90a2463376f1ffeda302b7499dac4d079579bb8535fc80c2a6beb8e11bc5", "src/gateway/server-methods/chat-transcript-inject.ts": "1d26d302318286f5eec1a03305164a1ff89e61e8a1164abb085ca3deb8f88b66", "src/gateway/server-methods/chat.directive-tags.test.ts": "4be3d32314a84b8e84d72f16566bba6d7c6064c269e9a193ed975641834d2d31"}, "marker": "direct command recovery must return the committed answer", "redTree": "8008562274f2b53c19f99a4dd9ad5842ed049ed1", "regression": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "required": ["recovers the committed same-session command reply after normal delivery", "replays an untagged command answer without rebinding it or accepting conflicts", "replays a tagged command answer without duplicating it or accepting conflicts", "does not broadcast a conflicting command answer as a successful replacement", "persists run-scoped abort partial with rpc metadata and idempotency", "chat.inject broadcasts and routes on the canonical key", "persists non-agent plugin-bound replies in the binding-owned session", "keeps the source command run off a binding-owned answer"], "sha256": "36fcaa8a26774b5036f6d21b3781cc60fadc3e9aaabf3f15eb4a63e740f35e31", "suites": ["src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "src/gateway/server-methods/chat.abort-persistence.test.ts", "src/gateway/server-methods/chat.directive-tags.test.ts"], "targets": {"chat.inject broadcasts and routes on the canonical key": "src/gateway/server-methods/chat.directive-tags.test.ts", "does not broadcast a conflicting command answer as a successful replacement": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "keeps the source command run off a binding-owned answer": "src/gateway/server-methods/chat.directive-tags.test.ts", "persists non-agent plugin-bound replies in the binding-owned session": "src/gateway/server-methods/chat.directive-tags.test.ts", "persists run-scoped abort partial with rpc metadata and idempotency": "src/gateway/server-methods/chat.abort-persistence.test.ts", "recovers the committed same-session command reply after normal delivery": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "replays a tagged command answer without duplicating it or accepting conflicts": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts", "replays an untagged command answer without rebinding it or accepting conflicts": "src/gateway/server-methods/chat-send-command-lifecycle.test.ts"}, "tree": "93764531bc543f772ca185371afafda713cdb266"}
           SPEC
+          python3 -I -S - "$work" "$out" "$patch" <<'PY'
+          import hashlib,json,os,re,subprocess as sp,sys
+          from pathlib import Path
+          work,out,patch=map(Path,sys.argv[1:])
+          spec=work/'spec.json'
+          rules=json.loads(spec.read_bytes())
+          name=rules['regression']
+          target=Path(name)
+          def sha(buf):return hashlib.sha256(buf).hexdigest()
+          def git(*args):return sp.check_output(['git',*args]).decode().strip()
+          before=target.read_bytes()
+          assert not target.is_symlink() and sha(before)==rules['files'][name]
+          assert git('write-tree')==rules['redTree']
+          home=work/'fmt'
+          home.mkdir(mode=0o700)
+          env=dict(PATH=os.environ['PATH'],HOME=str(home),CI='true',RUNNER_TEMP=str(home),TMPDIR=str(home),
+              COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
+              OPENCLAW_FORMAT_TOOL='oxfmt')
+          with (home/'format.log').open('xb') as log:
+              sp.run(['node','scripts/run-format.mts','--write',name],env=env,stdout=log,stderr=sp.STDOUT,timeout=90,check=True)
+          assert git('diff','--name-only')==name and git('write-tree')==rules['redTree']
+          assert not target.is_symlink() and target.stat().st_size<100000
+          after=target.read_bytes()
+          def parts(buf):
+              return re.split(rb'("(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[A-Za-z0-9_$]+|[^ \t\n,])',buf)
+          old,new=parts(before),parts(after)
+          assert old[1::2]==new[1::2] and old!=new
+          changes=[]
+          for i in range(0,len(old),2):
+              if old[i]==new[i]:continue
+              if old[i].count(b',')!=new[i].count(b','):
+                  assert i+1<len(new) and new[i+1].startswith((b')',b']',b'}')) and max(old[i].count(b','),new[i].count(b','))==1
+              changes.append([i,new[i].decode('ascii')])
+          assert 0<len(changes)<=200
+          lines=after.decode().splitlines()
+          m,=[i for i,line in enumerate(lines,1) if rules['marker'] in line]
+          assert lines[m-3].strip()=='expect(' and 'recovered.outputText' in lines[m-2] and lines[m].strip()==').toBe(true);'
+          git('add','--',name)
+          assert not git('diff','--name-only')
+          red=git('write-tree')
+          idx=dict(os.environ,GIT_INDEX_FILE=str(work/'check.index'))
+          def stage(*args):return sp.check_output(['git',*args],env=idx).decode().strip()
+          def apply_fix(base):
+              stage('read-tree',base)
+              paths=['--include='+f for f in sorted(rules['files']) if not f.endswith('.test.ts')]
+              stage('apply','--cached','--unidiff-zero','--whitespace=error',*paths,str(patch))
+              return stage('write-tree')
+          assert apply_fix(rules['redTree'])==rules['tree']
+          fixed=apply_fix(red)
+          assert git('diff','--name-only',rules['redTree'],red)==git('diff','--name-only',rules['tree'],fixed)==name
+          rules['files'][name]=sha(after)
+          rules['assertionLines']=list(range(m-2,m+2))
+          spec.write_text(json.dumps(rules))
+          (work/'expected').write_text(red+'\n'+fixed+'\n')
+          (out/'layout.json').write_text(json.dumps(dict(before=sha(before),after=sha(after),changes=changes,lines=rules['assertionLines'],red=red,fixed=fixed))+'\n')
+          PY
+          mapfile -t expected < "$work/expected"
+          [[ "$(git write-tree)" == "${expected[0]}" ]]
           cat > "$work/test.py" <<'PY'
           import subprocess as sp,sys,os,pathlib,json,hashlib,re
           from pathlib import Path
@@ -1018,14 +1076,14 @@ jobs:
           PY
           python3 -I -S "$work/test.py" before "$out"
           git diff --quiet
-          [[ "$(git write-tree)" == 8008562274f2b53c19f99a4dd9ad5842ed049ed1 ]]
+          [[ "$(git write-tree)" == "${expected[0]}" ]]
           git apply --index --unidiff-zero --whitespace=error --include=src/gateway/server-methods/chat-send-reply-finalization.ts --include=src/gateway/server-methods/chat-transcript-inject.ts "$patch"
           git diff --quiet
-          [[ "$(git write-tree)" == 93764531bc543f772ca185371afafda713cdb266 ]]
+          [[ "$(git write-tree)" == "${expected[1]}" ]]
           git diff --cached --check
           python3 -I -S "$work/test.py" after "$out"
           git diff --quiet
-          [[ "$(git write-tree)" == 93764531bc543f772ca185371afafda713cdb266 ]]
+          [[ "$(git write-tree)" == "${expected[1]}" ]]
           python3 -I -S - "$work" "$out" <<'PY'
           import json,os,pathlib,re,subprocess as sp,sys
           from pathlib import Path
@@ -1037,7 +1095,11 @@ jobs:
               COREPACK_HOME=os.environ['COREPACK_HOME'],COREPACK_ENABLE_NETWORK='0',npm_config_offline='true',
               OPENCLAW_BUN_PATH=os.environ['OPENCLAW_BUN_PATH'],GOMEMLIMIT='7GiB',GOMAXPROCS='2')
           project=home/'tsconfig.json'
-          project.write_text(json.dumps(dict(extends=str(Path('tsconfig.json').resolve()),compilerOptions=dict(noEmit=True,typeRoots=[str(Path('node_modules/@types').resolve())]),include=[str(Path(f).resolve()) for f in files]+[str(Path.cwd()/'src/types/**/*.d.ts')])))
+          project.write_text(json.dumps(dict(
+              extends=str(Path('test/tsconfig/tsconfig.core.test.gateway-methods.json').resolve()),
+              compilerOptions=dict(noEmit=True,rootDir=str(Path.cwd().resolve()),
+                  typeRoots=[str(Path('node_modules/@types').resolve())],tsBuildInfoFile=str(home/'methods.tsbuildinfo')),
+              include=[str(Path(f).resolve()) for f in files])))
           checks={'format':['node_modules/.bin/oxfmt','--check',*files],'lint':['node','scripts/run-oxlint.mjs',*files],'types':['node','scripts/run-tsgo.mjs','--project',str(project),'--noEmit','--pretty','false']}
           status={}
           for k,args in checks.items():
@@ -1048,8 +1110,8 @@ jobs:
           assert all(s['code']==0 for s in status.values())
           PY
           git diff --quiet
-          [[ "$(git write-tree)" == 93764531bc543f772ca185371afafda713cdb266 ]]
-          printf '%s\n' 8008562274f2b53c19f99a4dd9ad5842ed049ed1 93764531bc543f772ca185371afafda713cdb266 > "$out/trees"
+          [[ "$(git write-tree)" == "${expected[1]}" ]]
+          printf '%s\n' "${expected[0]}" "${expected[1]}" > "$out/trees"
           echo 0 > "$out/exit"
           echo "$GITHUB_SHA" > "$out/checked"
 
