@@ -141,7 +141,7 @@ export function persistedCurrentToolStreamIds(
     );
     for (const ref of extractToolMessageRefs(message, settledCalls)) {
       const identity = resolveMatchingLiveToolIdentity(ref, liveToolRefs);
-      if (identity) {
+      if (identity && (ref.runId || !state.toolStreamById.get(identity)?.retainedAfterSend)) {
         matchedToolIds.add(identity);
       }
     }

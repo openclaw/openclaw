@@ -160,20 +160,33 @@ export function resetToolStream(
   host.toolStreamPublishedAt = undefined;
   host.toolStreamStructureChanged = undefined;
   if (options?.preserveResults && host.toolStreamOrder.length) {
+    const retainedSequences = new Set<string>();
     host.toolStreamOrder = host.toolStreamOrder.filter((identity) => {
-      if (host.toolStreamById.get(identity)?.resultReceived) {
-        return true;
+      const entry = host.toolStreamById.get(identity);
+      if (!entry?.resultReceived) {
+        host.toolStreamById.delete(identity);
+        return false;
       }
-      host.toolStreamById.delete(identity);
-      return false;
+      entry.retainedAfterSend = true;
+      retainedSequences.add(`tool:${identity}`);
+      retainedSequences.add(`tool:${identity}:result`);
+      for (const item of entry.activity ?? []) {
+        retainedSequences.add(`item:${entry.runId}:${item.itemId}`);
+      }
+      return true;
     });
+    for (const key of host.activityEventSeqById?.keys() ?? []) {
+      if (!retainedSequences.has(key)) {
+        host.activityEventSeqById?.delete(key);
+      }
+    }
     syncToolStreamMessages(host);
   } else {
     host.toolStreamById.clear();
     host.toolStreamOrder = [];
     host.chatToolMessages = [];
+    host.activityEventSeqById?.clear();
   }
-  host.activityEventSeqById?.clear();
   if (!options?.preserveStreamSegments) {
     host.chatStreamSegments = [];
   }
