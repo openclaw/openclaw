@@ -696,6 +696,7 @@ export type ReplyPreRunRejectionCode =
 
 export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
+  providerFailureAudience?: FollowupRunPayload["providerFailureAudience"];
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
   followupQueueDisposition?: FollowupQueueDisposition;

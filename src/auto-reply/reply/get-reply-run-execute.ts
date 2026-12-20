@@ -77,6 +77,7 @@ import {
 import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
@@ -216,6 +217,11 @@ export async function executePreparedReplyRun(
     originatingChannel: replyRoute.channel,
     provider: ingressProvider,
   });
+  const providerFailureAudience = resolveProviderFailureAudience(command, messageProvider);
+  const runState = resolveReplyOperationRunState(opts);
+  if (runState) {
+    runState.providerFailureAudience = providerFailureAudience;
+  }
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
   const personalProfileId = opts?.scheduledAutomation
     ? undefined
@@ -508,7 +514,7 @@ export async function executePreparedReplyRun(
       ingressProvider,
     }),
     personalBootstrapEligible,
-    providerFailureAudience: resolveProviderFailureAudience(command, messageProvider),
+    providerFailureAudience,
     operatorAuthority: opts?.operatorAuthority,
     sessionPrincipalTurn: opts?.sessionPrincipalTurn,
     transcriptPrompt: transcriptCommandBody,

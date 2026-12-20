@@ -654,6 +654,7 @@ export async function runReplyAgent(
         returnWithQueuedFollowupDrain,
         sessionCtx,
         audience: followupRun.providerFailureAudience,
+        messageProvider: followupRun.run.messageProvider,
       });
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } finally {

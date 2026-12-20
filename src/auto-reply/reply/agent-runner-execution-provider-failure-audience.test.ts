@@ -19,6 +19,7 @@ import {
   createNonDirectFailureSessionCtx,
   createTestFallbackSummaryError,
   type EmbeddedAgentParams,
+  GENERIC_RUN_FAILURE_TEXT,
   getExecuteAgentTurnForTest,
   NON_DIRECT_FAILURE_SURFACE_CASES,
   setupAgentRunnerExecutionTestState,
@@ -103,6 +104,90 @@ function expectMemberNotice(text: string | undefined) {
   expect(text).not.toMatch(shellGuidance);
   expect(text).not.toMatch(readerRepair);
 }
+
+const memberFailure =
+  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again.";
+
+it.each([
+  ["group member", { ...member, ChatType: "group" }, memberFailure],
+  ["channel member", member, memberFailure],
+  ["owner", owner, GENERIC_RUN_FAILURE_TEXT],
+  ["direct chat", dm, GENERIC_RUN_FAILURE_TEXT],
+  ["unidentified sender", room, memberFailure],
+] as const)("delivers generic run failures to a %s", async (_label, sessionCtx, expected) => {
+  const payload = await replyTo(new Error("synthetic runner failure"), sessionCtx);
+  expect(payload.isError).toBe(true);
+  expect(getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression).toBe(true);
+  expect(payload.text).toBe(expected);
+});
+
+it("omits operator hints in a group without configured owners", async () => {
+  const payload = await replyTo(
+    new Error("synthetic runner failure"),
+    { ...member, ChatType: "group" },
+    [],
+  );
+  expect(payload).toMatchObject({ text: memberFailure, isError: true });
+  expect(getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression).toBe(true);
+});
+
+it("delivers a generic failure to a channel member after accepting the turn", async () => {
+  const { providerFailureAudience } = await admit(member);
+  const payload = await handleReplyAgentRunError(new Error("synthetic runner failure"), {
+    sessionCtx: member,
+    audience: providerFailureAudience,
+    userTurnAccepted: true,
+    replyExpectation: "required",
+    resolvedVerboseLevel: "off",
+    replyOperation: createMockReplyOperation().replyOperation,
+    resolveVisibleReplyDelivery: async () => false,
+    returnWithQueuedFollowupDrain: (value) => value,
+  });
+  expect(payload).toMatchObject({ text: memberFailure, isError: true });
+});
+
+it.each([
+  ["channel", member, "discord", memberFailure],
+  [
+    "Control UI",
+    { ...room, Provider: "webchat", Surface: "webchat" },
+    "webchat",
+    GENERIC_RUN_FAILURE_TEXT,
+  ],
+  [
+    "routed channel",
+    {
+      ...room,
+      Provider: "webchat",
+      Surface: "webchat",
+      OriginatingChannel: "discord",
+      ExplicitDeliverRoute: true,
+    },
+    "discord",
+    memberFailure,
+  ],
+] as const)(
+  "delivers a generic terminal error after private output to %s",
+  async (_label, sessionCtx, destination, expected) => {
+    state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+    const followupRun = await admit(sessionCtx);
+    followupRun.run.messageProvider = destination;
+    followupRun.run.sourceReplyDeliveryMode = "message_tool_only";
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "Private partial output" }],
+      meta: { stopReason: "error" },
+    });
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+    if (result.kind !== "success" || !result.terminalFailurePayload) {
+      throw new Error("Expected a terminal failure notice");
+    }
+    expect(
+      getReplyPayloadMetadata(result.terminalFailurePayload)?.deliverDespiteSourceReplySuppression,
+    ).toBe(true);
+    expect(result.terminalFailurePayload).toMatchObject({ text: expected, isError: true });
+  },
+);
 
 describe("provider failures in configured shared rooms", () => {
   it.each([
@@ -544,8 +629,10 @@ describe("provider failures in configured shared rooms", () => {
     },
   );
 
-  it("keeps failures that are not about the provider", async () => {
+  it("keeps the generic compaction warning but limits log instructions to the owner in a channel", async () => {
     const error = new Error("Preflight compaction required but failed: summary too large");
-    expect((await replyTo(error)).text).toBe((await replyTo(error, room)).text);
+    expect((await replyTo(error)).text).toBe(memberFailure);
+    expect((await replyTo(error, room)).text).toBe(memberFailure);
+    expect((await replyTo(error, owner)).text).toBe(GENERIC_RUN_FAILURE_TEXT);
   });
 });

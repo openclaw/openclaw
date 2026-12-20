@@ -377,8 +377,11 @@ export function renderSanitizedUserFacingText(
   return sanitized;
 }
 
+export const GENERIC_RUN_FAILURE_SUMMARY =
+  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again.";
 export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+  GENERIC_RUN_FAILURE_SUMMARY +
+  " For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 
 export const PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE =
   "⚠️ The model provider rejected the conversation state. Please try again, or use /new to start a fresh session.";

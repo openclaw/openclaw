@@ -545,6 +545,7 @@ export async function executeFollowupTurn(params: {
         kind: "rejected",
         ...goalUsage,
         payload: buildTerminalAgentRunFailureReplyPayload({
+          context: { sessionCtx, audience: turn.queued.providerFailureAudience },
           replyExpectation: terminalReplyExpectation,
           visibleReplyDelivered,
         }),

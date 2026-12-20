@@ -37,6 +37,7 @@ import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/me
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  GENERIC_RUN_FAILURE_SUMMARY,
   renderAuthProfileFailoverCopy,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
@@ -75,6 +76,7 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
   copyReplyPayloadMetadata,
@@ -181,6 +183,24 @@ type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
 
 type ExternalRunFailureInput = string | { message: string; error?: unknown };
 
+type FailureContext = {
+  sessionCtx: TemplateContext;
+  audience?: ReplyFailureAudience;
+  messageProvider?: string;
+};
+
+export function genericRunFailureText(context?: FailureContext) {
+  const ctx = context?.sessionCtx;
+  return ctx &&
+    context.audience !== "owner" &&
+    isNonDirectConversationContext(ctx) &&
+    !isInternalMessageChannel(
+      context.messageProvider ?? ctx.Surface ?? ctx.Provider ?? ctx.OriginatingChannel,
+    )
+    ? GENERIC_RUN_FAILURE_SUMMARY
+    : GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+}
+
 export function isVerboseFailureDetailEnabled(level: VerboseLevel | undefined): boolean {
   return level === "on" || level === "full";
 }
@@ -246,6 +266,7 @@ export function buildExternalRunFailureReply(
     failoverFacts?: ReplyFailoverFacts;
     failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
     shouldSurfaceToControlUi?: boolean;
+    context?: FailureContext;
   },
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
@@ -299,17 +320,14 @@ export function buildExternalRunFailureReply(
       isGenericRunnerFailure: false,
     };
   }
-  const buildUnclassifiedReply = (): ExternalRunFailureReply => {
-    const sanitizedMessage = sanitizeUserFacingText(normalizedMessage, { errorContext: true });
-    return {
-      text: options?.shouldSurfaceToControlUi
-        ? renderControlUiAgentFailureCopy()
-        : options?.includeDetails
-          ? formatVerboseExternalRunFailureText(sanitizedMessage)
-          : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-      isGenericRunnerFailure: true,
-    };
-  };
+  const buildUnclassifiedReply = (render = renderUserFacingText): ExternalRunFailureReply => ({
+    text: options?.shouldSurfaceToControlUi
+      ? renderControlUiAgentFailureCopy()
+      : options?.includeDetails
+        ? formatVerboseExternalRunFailureText(render(normalizedMessage, { errorContext: true }))
+        : genericRunFailureText(options?.context),
+    isGenericRunnerFailure: true,
+  });
   const approvalMessage = resolveExecutionApprovalFailureMessage(normalizedMessage);
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}`, isGenericRunnerFailure: false };
@@ -333,7 +351,7 @@ export function buildExternalRunFailureReply(
         ...(error.summaryAsTitle ? { summaryAsTitle: true } : {}),
       };
     }
-    return buildUnclassifiedReply();
+    return buildUnclassifiedReply(sanitizeUserFacingText);
   }
   const localFailure = findLocalWorkerTaskFailure(error);
   if (localFailure) {
@@ -475,16 +493,7 @@ export function buildExternalRunFailureReply(
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
   }
-  return {
-    text: options?.shouldSurfaceToControlUi
-      ? renderControlUiAgentFailureCopy()
-      : options?.includeDetails
-        ? formatVerboseExternalRunFailureText(
-            renderUserFacingText(normalizedMessage, { errorContext: true }),
-          )
-        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-    isGenericRunnerFailure: true,
-  };
+  return buildUnclassifiedReply();
 }
 
 export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {
@@ -531,13 +540,14 @@ export function resolveAgentRunFailureText(params: {
 }
 
 export function buildTerminalAgentRunFailureReplyPayload(params: {
+  context?: FailureContext;
   replyExpectation: ReplyExpectation;
   visibleReplyDelivered: boolean;
 }): ReplyPayload {
   return markAgentRunFailureReplyPayload({
     text: resolveAgentRunFailureText({
       ...params,
-      text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: genericRunFailureText(params.context),
       isGenericRunnerFailure: true,
     }),
   });
@@ -563,6 +573,7 @@ export function shouldAppendRefusalToMediaOnlyReply(
 }
 
 export async function resolveTerminalAgentRunFailurePayload(params: {
+  context?: FailureContext;
   result: EmbeddedAgentRunResult;
   run: Parameters<typeof shouldDeliverMissingReplyNotice>[0];
   visibleReplyDelivered: () => Promise<boolean>;
@@ -608,6 +619,7 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     return markAgentRunFailureReplyPayload({ text: terminalError.message });
   }
   return buildTerminalAgentRunFailureReplyPayload({
+    context: params.context,
     replyExpectation,
     visibleReplyDelivered:
       replyExpectation === "optional" ? await params.visibleReplyDelivered() : false,

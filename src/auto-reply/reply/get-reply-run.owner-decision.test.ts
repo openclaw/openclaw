@@ -11,11 +11,30 @@ import {
   cleanupPreparedReplyFixtures,
   createPreparedReplyTurn,
 } from "./get-reply-run.test-support.js";
+import {
+  REPLY_OPERATION_RUN_STATE,
+  type ReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 
 describe("runPreparedReply owner decision", () => {
   afterEach(async () => {
     await cleanupPreparedReplyFixtures();
     controllerTesting.resetSessionControllerForTest();
+  });
+
+  it("shares the group owner's admitted failure audience with dispatch recovery", async () => {
+    const receipt: ReplyOperationRunState = {};
+    const params = baseParams({ opts: { [REPLY_OPERATION_RUN_STATE]: receipt } });
+    params.command = {
+      ...params.command,
+      ownerList: ["owner-1"],
+      senderId: "owner-1",
+      senderIsOwner: true,
+    };
+    await runPreparedReply(params);
+    const call = expectDefined(vi.mocked(runReplyAgent).mock.calls.at(-1)?.[0], "run call");
+    expect(call.followupRun.providerFailureAudience).toBe("owner");
+    expect(receipt.providerFailureAudience).toBe("owner");
   });
 
   it("runs a provided reply operation with the owner decision its commands used", async () => {

@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
-import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import {
+  formatBillingErrorMessage,
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
@@ -320,6 +323,64 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
     expect(readAgentRunTerminalError(result)).toContain("stopped making progress");
   });
+
+  it.each([
+    ["group", "telegram", "adopted", undefined, false],
+    ["channel", "discord", "partial", undefined, false],
+    ["group", "telegram", "adopted", "owner", true],
+    ["channel", "discord", "partial", "owner", true],
+    ["direct", "telegram", "partial", undefined, true],
+    ["group", "webchat", "adopted", undefined, true],
+  ] as const)(
+    "recovers a %s %s %s failure with audience %s",
+    async (chatType, surface, phase, audience, operator) => {
+      const delivered: ReplyPayload[] = [];
+      const dispatcher = createReplyDispatcher({
+        deliver: async (payload, { kind }) => {
+          if (kind === "final") {
+            delivered.push(payload);
+          }
+        },
+      });
+      const replyResolver: ReplyResolver = async (_ctx, options) => {
+        const receipt = resolveReplyOperationRunState(options);
+        if (receipt) {
+          receipt.providerFailureAudience = audience;
+        }
+        if (phase === "adopted") {
+          await options?.turnAdoptionLifecycle?.onAdopted();
+        } else {
+          await options?.onPartialReply?.({ text: "Partial answer" });
+        }
+        throw new Error("synthetic resolver failure");
+      };
+      const params = createVisibleDispatchParams(replyResolver, {
+        dispatcher,
+        replyOptions: phase === "adopted" ? adoptedOptions() : { onPartialReply: async () => true },
+      });
+      Object.assign(params.ctx, {
+        Provider: surface,
+        Surface: surface,
+        OriginatingChannel: surface,
+        ChatType: chatType,
+        SessionKey: `agent:main:${surface}:${chatType}:fixture`,
+        WasMentioned: true,
+      });
+      const result = await withReplyDispatcher({
+        dispatcher,
+        run: () => dispatchReplyFromConfig(params),
+      });
+      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+      expect(delivered).toMatchObject([
+        {
+          isError: true,
+          text: operator
+            ? GENERIC_EXTERNAL_RUN_FAILURE_TEXT
+            : "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again.",
+        },
+      ]);
+    },
+  );
 
   it.each([
     ["group", true, true, "slack", true],

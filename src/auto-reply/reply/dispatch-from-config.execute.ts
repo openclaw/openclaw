@@ -4,7 +4,6 @@ import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
 } from "openclaw/plugin-sdk/reply-payload";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
@@ -24,7 +23,10 @@ import {
   markReplyPayloadForSourceSuppressionDelivery,
   readAskUserQuestionId,
 } from "../reply-payload.js";
-import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import {
+  buildTerminalAgentRunFailureReplyPayload,
+  genericRunFailureText,
+} from "./agent-runner-failure-reply.js";
 import { takeCommandSessionMetadataChanges } from "./command-session-metadata.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import { createDispatchBlockReplyHandler } from "./dispatch-from-config.block-reply.js";
@@ -549,16 +551,22 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       );
     }
     failDispatchReplyOperation(error, "failed");
+    const context = {
+      sessionCtx: { ChatType: state.replyRoute.chatType ?? ctx.ChatType },
+      messageProvider: state.deliveryChannel,
+      audience: state.replyOperationRunState.providerFailureAudience,
+    };
     if (!didDeliverVisiblePartialReply) {
       return adopted &&
         isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
         state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
         !state.suppressDelivery &&
         !state.getObservedReplyDelivery()
-        ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
+        ? { text: genericRunFailureText(context), isError: true }
         : undefined;
     }
     return buildTerminalAgentRunFailureReplyPayload({
+      context,
       replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
       visibleReplyDelivered: true,
     });

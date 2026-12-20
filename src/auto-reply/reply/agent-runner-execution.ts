@@ -609,6 +609,7 @@ async function executeAgentTurnInternalLoop(
   await modelPatch.finish(!terminalRunFailed && !patchedModelNeedsRevert);
   const terminalFailurePayload = terminalRunFailed
     ? await resolveTerminalAgentRunFailurePayload({
+        context: { sessionCtx: params.sessionCtx, audience, messageProvider },
         result: runResult,
         run: {
           ...params.followupRun.run,

@@ -707,6 +707,33 @@ describe("executeFollowupTurn lifecycle", () => {
     },
   );
 
+  it.each([
+    ["member", "discord"],
+    [undefined, "discord"],
+    [undefined, undefined],
+  ] as const)(
+    "keeps queued group failures concise with audience %s and channel %s",
+    async (audience, channel) => {
+      const turn = createTurn();
+      turn.queued.originatingChatType = "group";
+      turn.queued.originatingChannel = channel;
+      turn.queued.run.messageProvider = channel;
+      turn.queued.providerFailureAudience = audience;
+      turn.queued.run.terminalReplyExpectation = "required";
+      mockExecution(() => {
+        throw new Error("synthetic queued failure");
+      });
+      const { execution } = await executeTestTurn({ turn });
+      expect(execution.outcome).toMatchObject({
+        kind: "rejected",
+        payload: {
+          isError: true,
+          text: "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again.",
+        },
+      });
+    },
+  );
+
   it.each([true, false])(
     "preserves only observed work across the generic followup rejection: %s",
     async (meteredWorkStarted) => {

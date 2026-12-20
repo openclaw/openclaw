@@ -352,6 +352,15 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return { kind: "retry" };
   }
+  const failureOptions = {
+    includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
+    shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
+    context: {
+      sessionCtx: turn.sessionCtx,
+      audience: turn.followupRun.providerFailureAudience,
+      messageProvider: turn.followupRun.run.messageProvider,
+    },
+  };
   if (isAgentHarnessPreflightError(err)) {
     if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
       const text = renderUserFacingText(
@@ -365,13 +374,7 @@ export async function handleAgentExecutionError(params: {
       };
     }
     return await settleFailure(
-      buildExternalRunFailureReply(
-        { message, error: err },
-        {
-          includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
-          shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
-        },
-      ),
+      buildExternalRunFailureReply({ message, error: err }, failureOptions),
     );
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
@@ -422,9 +425,8 @@ export async function handleAgentExecutionError(params: {
   const sharedText = resolveSharedProviderFailureText({
     error: err,
     facts: failoverFacts,
-    sessionCtx: turn.sessionCtx,
+    ...failureOptions.context,
     attempts,
-    audience: turn.followupRun.providerFailureAudience,
     toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
@@ -472,11 +474,10 @@ export async function handleAgentExecutionError(params: {
       ? { failoverFacts, failureSummary }
       : {
           includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
-          includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
+          ...failureOptions,
           replayPrevented,
           failoverFacts,
           failureSummary,
-          shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
         },
   );
   const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";
