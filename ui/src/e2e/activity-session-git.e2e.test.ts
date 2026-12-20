@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
@@ -179,7 +180,8 @@ suite.define(() => {
         await expectText(openPr).toContain("control-ui#42");
         expect(await openPr.locator(".activity-feed__additions").textContent()).toBe("+184");
         expect(await openPr.locator(".activity-feed__deletions").textContent()).toBe("−27");
-        expect(await git(keys.frontend, 'pr[data-state="merged"]').count()).toBe(1);
+        const mergedPr = git(keys.frontend, 'pr[data-state="merged"]');
+        expect(await mergedPr.count()).toBe(1);
         expect(await git(keys.frontend, "branch").count()).toBe(0);
         expect(
           await openPr.evaluate((element) => element.parentElement?.closest("a") ?? null),
@@ -214,6 +216,14 @@ suite.define(() => {
         await expectCount(card).toBe(0);
 
         await page.setViewportSize({ width: 390, height: 844 });
+        await openPr.hover();
+        await page.mouse.wheel(400, 0);
+        await expectBrowser(mergedPr).toBeInViewport({ ratio: 0.99 });
+        await page.mouse.move(1, 1);
+        await openPr.focus();
+        await expectBrowser(openPr).toBeInViewport({ ratio: 0.99 });
+        await mergedPr.focus();
+        await expectBrowser(mergedPr).toBeInViewport({ ratio: 0.99 });
         await draftPr.scrollIntoViewIfNeeded();
         await expect
           .poll(() => activity.evaluate((element) => element.scrollWidth - element.clientWidth))

@@ -1404,6 +1404,12 @@ openclaw-activity-page {
   mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent);
 }
 
+.activity-feed__session-meta:has(.activity-feed__pr) {
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: none;
+}
+
 .activity-feed__session-meta > :not(:empty) ~ :not(:empty)::before {
   content: "·";
   margin-inline: 6px;
