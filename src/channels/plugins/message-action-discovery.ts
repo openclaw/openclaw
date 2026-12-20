@@ -394,9 +394,10 @@ function mergeToolSchemaProperties(
   scoped: Set<string> | undefined,
 ) {
   for (const [name, schema] of Object.entries(source ?? {})) {
-    if (name in target) {
+    const existing = target[name];
+    if (existing) {
       if (scoped?.has(name)) {
-        const first = plainStringHelp(target[name]);
+        const first = plainStringHelp(existing);
         const next = plainStringHelp(schema);
         if (
           first &&
