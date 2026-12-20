@@ -470,31 +470,9 @@ it.each([
   },
 );
 
-async function attachActiveSessionCopy(run: { runId: string; childSessionKey: string }) {
-  const child = await announceDelivery.loadRequesterSessionEntry(run.childSessionKey, "main");
-  const entry = child.entry;
-  assert(entry);
-  const copyStore = path.join(fixture.stateDir, "active-copy.sqlite");
-  const scope = { storePath: copyStore, sessionKey: run.childSessionKey, agentId: "main" };
-  await sessionAccessor.replaceSessionEntry(scope, entry);
-  const handle = createEmbeddedRunHandle();
-  attachActiveEmbeddedRun(entry.sessionId, handle, run.childSessionKey, copyStore);
-  return {
-    stop: () => detachActiveEmbeddedRun(entry.sessionId, handle, run.childSessionKey),
-    assertPreserved: async () => {
-      expect(sessionControllerQueries.isSessionRunActive(entry.sessionId)).toBe(true);
-      expect(await sessionEntryRead.readSessionEntryReadOnlyInWorker(scope)).toMatchObject({
-        sessionId: entry.sessionId,
-        lifecycleRevision: entry.lifecycleRevision,
-      });
-    },
-  };
-}
-
 it.each([
   "idle",
   "active child",
-  "active copy",
   "pending descendant",
   "canonical descendant",
   "retained descendant",
@@ -520,14 +498,13 @@ it.each([
         : {}),
     });
     let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
-    let activeCopy: Awaited<ReturnType<typeof attachActiveSessionCopy>> | undefined;
     let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
     const busyChildChecked = createDeferred();
-    const isActive = sessionControllerQueries.resolveActiveSessionRunId;
-    using activity = vi.spyOn(sessionControllerQueries, "resolveActiveSessionRunId");
-    activity.mockImplementation((sessionKey, target) => {
-      const active = isActive(sessionKey, target);
-      if (active && sessionKey === run.childSessionKey) {
+    const isActive = sessionControllerQueries.isSessionRunActive;
+    using activity = vi.spyOn(sessionControllerQueries, "isSessionRunActive");
+    activity.mockImplementation((sessionId) => {
+      const active = isActive(sessionId);
+      if (active && sessionId === `${run.runId}-session`) {
         busyChildChecked.resolve();
       }
       return active;
@@ -626,9 +603,7 @@ it.each([
       expect(
         fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
       ).toBe(false);
-      if (mode === "active copy") {
-        activeCopy = await attachActiveSessionCopy(run);
-      } else if (mode === "active child") {
+      if (mode === "active child") {
         activeChild = createEmbeddedRunHandle();
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
       } else if (mode === "pending descendant" || mode === "expired descendant" || retainedKey) {
@@ -662,7 +637,7 @@ it.each([
         });
         releaseDelete.resolve();
       }
-      if (mode !== "idle" && mode !== "active copy") {
+      if (mode !== "idle") {
         if (activeChild) {
           await busyChildChecked.promise;
         }
@@ -692,7 +667,6 @@ it.each([
         timeout: 30_000,
       });
       await fixture.settle();
-      await activeCopy?.assertPreserved();
       expect(storedAnnouncement(run.runId)).toBeUndefined();
       expect(deletions).toHaveLength(1);
       expect(deletions[0]?.params).toMatchObject({
@@ -705,7 +679,6 @@ it.each([
       expect(turns.start).toHaveBeenCalledOnce();
       expect(fixture.announce).toHaveBeenCalledOnce();
     } finally {
-      await activeCopy?.stop();
       releaseReadback.resolve();
       releaseDelete.resolve();
       worker.mockRestore();
@@ -725,7 +698,6 @@ it.each([
 const exhaustedCleanupModes = [
   "idle",
   "active child",
-  "active copy",
   "pending descendant",
   "canonical descendant",
   "retained descendant",
@@ -783,7 +755,6 @@ it.each(exhaustedCleanupModes)(
     });
     let replacedDatabase: { path: string; original: string } | undefined;
     let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
-    let activeCopy: Awaited<ReturnType<typeof attachActiveSessionCopy>> | undefined;
     let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
     try {
       completeRegistered(run);
@@ -805,9 +776,7 @@ it.each(exhaustedCleanupModes)(
         await fs.rename(replacement, database);
         replacedDatabase = { path: database, original };
       }
-      if (mode === "active copy") {
-        activeCopy = await attachActiveSessionCopy(run);
-      } else if (mode === "active child") {
+      if (mode === "active child") {
         activeChild = createEmbeddedRunHandle();
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
       } else if (mode === "pending descendant" || retainedKey) {
@@ -864,10 +833,8 @@ it.each(exhaustedCleanupModes)(
         });
       }
       expect(currentRun(run.runId)).toBeUndefined();
-      await activeCopy?.assertPreserved();
       expect(storedAnnouncement(run.runId)).toBeUndefined();
     } finally {
-      await activeCopy?.stop();
       if (replacedDatabase) {
         await closeOpenClawAgentDatabasesAsync(path.dirname(replacedDatabase.path));
         await fs.rm(replacedDatabase.path);

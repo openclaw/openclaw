@@ -169,6 +169,67 @@ it.each(["canonical", "retained", "bare"] as const)(
   },
 );
 
+it.each(
+  (["snapshot", "live"] as const).flatMap((layout) =>
+    [false, true].map((reverse) => ({ layout, reverse })),
+  ),
+)(
+  "keeps independent alias generations visible ($layout, reverse=$reverse)",
+  ({ layout, reverse }) => {
+    const root = "agent:main:alias-root";
+    const address = "agent:main:subagent:alias-child";
+    const cleaned = createRun("cleaned-bare", {
+      requesterSessionKey: root,
+      requesterAgentId: "main",
+      childSessionKey: "subagent:alias-child",
+      childAgentId: "main",
+      generation: 4,
+      execution: { status: "terminal", endedAt: 1 },
+      cleanupCompletedAt: 2,
+    });
+    const pending = createRun("pending-qualified", {
+      requesterSessionKey: root,
+      requesterAgentId: "main",
+      childSessionKey: address,
+      childAgentId: "main",
+      generation: 1,
+    });
+    const leaf = createRun("alias-leaf", {
+      requesterSessionKey: address,
+      requesterAgentId: "main",
+      childAgentId: "main",
+    });
+    const cycle = createRun("alias-cycle", {
+      requesterSessionKey: address,
+      requesterAgentId: "main",
+      childSessionKey: root,
+      childAgentId: "main",
+    });
+    const entries = [cleaned, pending, leaf, cycle];
+    if (reverse) {
+      entries.reverse();
+    }
+    const rows = runMap(...entries.filter((entry) => layout === "snapshot" || entry !== cleaned));
+    const index = buildScopedSubagentRunReadIndexFromRuns(
+      rows,
+      root,
+      "main",
+      undefined,
+      undefined,
+      {
+        inMemoryRuns: layout === "live" ? [cleaned] : [],
+      },
+    );
+    expect(index.countPendingDescendantRuns(root)).toBe(2);
+    expect(
+      index
+        .listDescendantRunsForRequester(root)
+        .map((entry) => entry.runId)
+        .toSorted(),
+    ).toEqual([cleaned.runId, leaf.runId, pending.runId].toSorted());
+  },
+);
+
 it("refreshes configured alias ownership without rescanning unchanged rows after a patch", () => {
   const config = (agentId: string): OpenClawConfig => ({
     agents: {

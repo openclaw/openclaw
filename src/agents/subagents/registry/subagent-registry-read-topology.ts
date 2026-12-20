@@ -54,11 +54,13 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
   let ownedChildren: Map<string, T[]> | undefined;
   const ownerKey = (sessionKey: string, agentId: string | undefined) =>
     JSON.stringify([agentId ?? null, resolveSubagentSessionAddress(sessionKey, agentId)]);
-  const childKey = (entry: T) => {
+  const childHistoryKey = (entry: T) => {
     const agentId = resolveSubagentChildAgentId(entry);
-    return agentId
-      ? ownerKey(entry.childSessionKey, agentId)
-      : JSON.stringify([null, resolveSubagentSessionAddress(entry.childSessionKey), entry.runId]);
+    return JSON.stringify([
+      agentId ?? null,
+      entry.childSessionKey,
+      ...(agentId ? [] : [entry.runId]),
+    ]);
   };
   let revision = {};
   const snapshotRunsByChildSessionKey = new Map<string, T[]>();
@@ -287,7 +289,7 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     ] as const) {
       for (const entries of buckets.values()) {
         for (const entry of entries) {
-          recordLatestSubagentRun(target, childKey(entry), entry);
+          recordLatestSubagentRun(target, childHistoryKey(entry), entry);
         }
       }
     }
@@ -313,17 +315,19 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     const children = getOwnedChildren();
     const pending = [root];
     const visited = new Set(pending);
+    const emitted = new Set<string>();
     const descendants: T[] = [];
     for (const requester of pending) {
       for (const entry of children.get(requester) ?? []) {
         const agentId = resolveSubagentChildAgentId(entry);
-        const child = childKey(entry);
-        if (visited.has(child)) {
+        const child = agentId ? ownerKey(entry.childSessionKey, agentId) : childHistoryKey(entry);
+        if (child === root || emitted.has(entry.runId)) {
           continue;
         }
-        visited.add(child);
+        emitted.add(entry.runId);
         descendants.push(entry);
-        if (agentId) {
+        if (agentId && !visited.has(child)) {
+          visited.add(child);
           pending.push(child);
         }
       }
