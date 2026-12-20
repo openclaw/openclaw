@@ -231,6 +231,37 @@ suite.define(() => {
     });
   });
 
+  it("opens Chat when the browser cannot decode the initial draft result", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, { awaitInitialRoster: false });
+      await page.addInitScript(() => {
+        // oxlint-disable-next-line typescript/unbound-method -- call below preserves the native store receiver.
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+          const request = get.call(this, key);
+          if (
+            this.name === "composerDrafts" &&
+            typeof key === "string" &&
+            key.includes("chat:v3:")
+          ) {
+            Object.defineProperty(request, "result", {
+              get() {
+                performance.mark("unreadable-draft");
+                throw new DOMException("Unreadable draft", "DataCloneError");
+              },
+            });
+          }
+          return request;
+        };
+      });
+      await page.goto(suite.server.baseUrl + "chat/main", { waitUntil: "commit" });
+      await page.waitForFunction(() => performance.getEntriesByName("unreadable-draft").length > 0);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.waitFor({ timeout: 10000 });
+      expect(await composer.isEditable()).toBe(true);
+    });
+  });
+
   it("keeps the text and warns when the first New Session draft cannot load storage", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       await installMockGateway(page);
