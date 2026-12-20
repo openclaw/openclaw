@@ -105,10 +105,9 @@ export const toolUsageHandlers: GatewayRequestHandlers = {
         agentRuntime: "openclaw",
       });
       const catalog = inventory.groups.flatMap((group) =>
-        group.tools.map((tool) => ({
-          id: `${tool.source === "mcp" ? "mcp" : "openclaw"}:${tool.pluginId || "core"}:${tool.id}`,
-          name: tool.id,
-        })),
+        group.tools
+          .filter((tool) => tool.source !== "mcp")
+          .map((tool) => ({ id: `openclaw:${tool.pluginId || "core"}:${tool.id}`, name: tool.id })),
       );
       authority.assertCurrent();
       const result = await importAgentToolUsage({

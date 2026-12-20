@@ -2,26 +2,40 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Atomic create-if-absent storage. A missing item differs from inaccessible/corrupt storage.
 public protocol OpenClawIDNodeIdentityStore: Sendable {
     func loadOrCreateSeed() async throws -> Data
 }
 
-/// Device-only Keychain owner for W, separate from native pairing and owner/member identities.
+public enum OpenClawIDKeyPurpose: String, Sendable {
+    case node = "ai.openclaw.node-enrollment"
+    case device = "ai.openclaw.openclaw-id-device"
+    case devicePeer = "ai.openclaw.openclaw-id-peer"
+}
+
 public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
     private let service: String
     private let account: String
     private let accessGroup: String?
 
-    /// A dedicated per-enrollment node identity on every Apple platform, including iOS.
-    /// Never reuse the phone's operator/client-pairing key or its Keychain namespace.
-    public init(enrollmentID: UUID, accessGroup: String? = nil) {
-        self.service = "ai.openclaw.node-enrollment"
+    public init(enrollmentID: UUID, purpose: OpenClawIDKeyPurpose = .node, accessGroup: String? = nil) {
+        self.service = purpose.rawValue
         self.account = enrollmentID.uuidString
         self.accessGroup = accessGroup
     }
 
-    /// Creates W only for a genuinely missing item; concurrent creators retain the winning key.
+    public func delete() throws {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: self.service, kSecAttrAccount as String: self.account,
+            kSecAttrSynchronizable as String: false,
+        ]
+        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw OpenClawIDNodeEnrollmentError.keychain(status)
+        }
+    }
+
     public func loadOrCreateSeed() throws -> Data {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -39,7 +53,6 @@ public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
         guard status == errSecSuccess || status == errSecDuplicateItem else {
             throw OpenClawIDNodeEnrollmentError.keychain(status)
         }
-        // Read back the retained winner rather than replace an identity after a concurrent creation.
         guard let retained = try Self.read(query) else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
         return retained
     }
@@ -57,7 +70,6 @@ public actor OpenClawIDNodeIdentityKeychainStore: OpenClawIDNodeIdentityStore {
     }
 }
 
-/// Swift-owned W signing material. It is never Codable and has no public seed getter.
 public struct OpenClawIDNodeIdentity: Sendable {
     private let key: Curve25519.Signing.PrivateKey
     public var peerKey: String {
@@ -68,7 +80,6 @@ public struct OpenClawIDNodeIdentity: Sendable {
         "ed25519:" + Self.hex(self.key.publicKey.rawRepresentation)
     }
 
-    /// Resolves the durable identity before any enrollment mail can be sent.
     public static func loadOrCreate(store: any OpenClawIDNodeIdentityStore) async throws -> Self {
         var seed = try await store.loadOrCreateSeed()
         defer { seed.resetBytes(in: 0..<seed.count) }
@@ -81,9 +92,7 @@ public struct OpenClawIDNodeIdentity: Sendable {
     }
 
     // periphery:ignore - Used only by the opt-in native iroh build (OPENCLAW_IROH_NATIVE), which the Periphery scans do not compile.
-    /// Module-only native adapter handoff. Never expose this to JSONL, configuration or diagnostics.
     func withNativeSeed<T>(_ body: (Data) async throws -> T) async rethrows -> T {
-        // CryptoKit can share its key storage with rawRepresentation; wipe only an owned copy.
         var seed = self.key.rawRepresentation.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
         defer { seed.resetBytes(in: 0..<seed.count) }
         return try await body(seed)

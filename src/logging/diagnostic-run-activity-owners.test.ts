@@ -16,7 +16,6 @@ import {
   closeDiagnosticEmbeddedRunOwner,
   createDiagnosticEmbeddedRunOwner,
   getDiagnosticSessionActivitySnapshot,
-  markDiagnosticArgumentChurnObservation,
   markDiagnosticEmbeddedRunStarted,
   markDiagnosticRunProgress,
   resetDiagnosticRunActivityForTest,
@@ -55,11 +54,7 @@ describe("core model owner generations", () => {
     expect(activity.lastProgressAgeMs).toBe(360_000);
     expect(activity.repeatedRequestNoProgressAgeMs).toBeUndefined();
     expect(activity.activeModelCallRequestTimeoutMs).toBe(900_000);
-    expect(
-      // Progress keeps the full sliding quiet allowance, even after the
-      // request's initial allowance has elapsed.
-      resolveRunStaleThresholdMs(activity, 360_000, 360_000),
-    ).toBe(900_000);
+    expect(resolveRunStaleThresholdMs(activity, 360_000, 360_000)).toBe(900_000);
     closeDiagnosticEmbeddedRunOwner(owner);
   });
 
@@ -143,7 +138,6 @@ describe("core model owner generations", () => {
     closeDiagnosticEmbeddedRunOwner(first);
 
     await waitForDiagnosticEventsDrained();
-    // The first batch enqueues the second owner's start behind its captured prefix.
     await waitForDiagnosticEventsDrained();
 
     expect(newerFenceAtDelivery).toBe(true);
@@ -185,7 +179,6 @@ describe("core model owner generations", () => {
     markDiagnosticEmbeddedRunStarted({ ...earlier, owner: earlierOwner });
     markDiagnosticEmbeddedRunStarted({ ...later, owner: laterOwner });
     markDiagnosticEmbeddedRunStarted({ ...earlier, owner: earlierOwner });
-    markDiagnosticArgumentChurnObservation({ ...ref, runId: earlier.runId, active: true });
     for (const callId of ["request-1", "request-2"]) {
       emitCoreModelRequestStartedDiagnosticEvent(
         { ...ref, runId: earlier.runId, callId, provider: "core", model: "request-model" },
@@ -197,7 +190,6 @@ describe("core model owner generations", () => {
 
     expect(getDiagnosticSessionActivitySnapshot(ref, startedAt + 30_000)).toMatchObject({
       activeWorkKind: "model_call",
-      lastProgressReason: "tool_loop:argument_churn",
       lastProgressAgeMs: 30_000,
       repeatedRequestNoProgressAgeMs: 30_000,
     });

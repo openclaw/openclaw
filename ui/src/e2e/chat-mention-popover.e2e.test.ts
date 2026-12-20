@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { createControlUiE2eSuite, tooltipTitleText } from "./control-ui-e2e-suite.test-support.ts";
 import * as e2e from "./new-session-page.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "chat mention popover" });
@@ -62,6 +62,9 @@ suite.define(() => {
           await e2e.pollValue(rawValue).toBe("@Casey Vale ");
           const mention = input.locator(".chat-composer-mention");
           expect(await mention.getAttribute("data-profile-id")).toBe(profileId);
+          expect(await tooltipTitleText(mention)).toBe(
+            "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
+          );
           const avatar = mention.locator(".markdown-person-reference__avatar");
           await expect
             .poll(() => avatar.evaluate((element) => getComputedStyle(element, "::after").content))
@@ -112,7 +115,6 @@ suite.define(() => {
       suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
         const users = Array.from({ length: count }, (_, index) => ({
           profileId: `${String(index + 1).padStart(8, "0")}-1111-4111-8111-${String(index + 101).padStart(12, "0")}`,
-          // The directory decorates duplicate names before returning them to the composer.
           displayName:
             index < 2 ? `Robin (${String(index + 1).padStart(8, "0")})` : `Viewer ${index + 1}`,
           online: index === 0,
@@ -143,7 +145,6 @@ suite.define(() => {
         }
         for (const viewport of viewports) {
           await page.setViewportSize(viewport);
-          // Re-enter the last option so its owner scrolls after the viewport changes.
           await input.press("ArrowDown");
           await input.press("ArrowUp");
           await expect

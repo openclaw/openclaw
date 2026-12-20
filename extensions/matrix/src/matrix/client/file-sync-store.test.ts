@@ -90,7 +90,6 @@ describe("SqliteBackedMatrixSyncStore", () => {
     try {
       await setImmediate();
       const interleaved = writeStarted.mock.calls.length > 0;
-      // Let an incorrectly admitted writer retire the old chunks before the read resumes.
       if (interleaved) {
         await writing;
       }
@@ -180,7 +179,6 @@ describe("SqliteBackedMatrixSyncStore", () => {
   it("validates selected chunk JSON after earlier gaps with bulk stores", async () => {
     const options = cacheOptions();
     const { db } = openOpenClawStateDatabase({ env: options.env });
-    // Seed corrupt bytes before the runtime publishes any cached chunk facts.
     const insert = db.prepare(
       "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES ('matrix', 'sync-cache', ?, ?, 1, NULL)",
     );
@@ -352,7 +350,6 @@ describe("Matrix SDK sync-cache verification routing", () => {
       failed.reject(error);
       throw error;
     };
-    // AutoDiscovery uses global fetch independently of the client fetch option.
     vi.stubGlobal("fetch", fetchFixture);
     const client = createClient({
       baseUrl: "https://example.org",
@@ -362,8 +359,6 @@ describe("Matrix SDK sync-cache verification routing", () => {
       fetchFn: fetchFixture,
       store,
     });
-    // Keep real client, Rust initialization and sync wiring; observe only the
-    // verification boundary so the test does not invent peer crypto responses.
     const cryptoInput = vi
       .spyOn(RustCrypto.prototype, "onLiveEventFromSync")
       .mockResolvedValue(undefined);
@@ -425,7 +420,6 @@ describe("Matrix sync ingress admission", () => {
     });
     let pending: Promise<void> | undefined;
     try {
-      // Classic sync assigns its speculative token before invoking setSyncData.
       store.setSyncToken("accepted-cursor");
       pending = store.setSyncData(verificationSync("accepted-cursor", liveEventId));
       await entered.promise;

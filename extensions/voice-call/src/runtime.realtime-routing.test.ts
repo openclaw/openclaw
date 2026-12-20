@@ -46,7 +46,6 @@ function createOwner(agentId: string, id: string, model: string) {
   };
 }
 
-// A timed-out callback can still be closing its runtime when Vitest enters afterEach.
 let fixtureCleanup: Promise<void> | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -116,6 +115,7 @@ describe("voice-call realtime route ownership", () => {
       for (const { to, ...start } of routes) {
         const { streamUrl } = handler.issueStreamSession({
           providerName: "twilio",
+          callId: start.callSid,
           direction: "inbound",
           from: "+15550009999",
           to,

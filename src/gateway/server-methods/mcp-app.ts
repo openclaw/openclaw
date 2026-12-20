@@ -28,6 +28,8 @@ import {
 } from "../mcp-app-operations.js";
 import { createMcpAppStandaloneTicket } from "../mcp-app-standalone.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxView } from "../sandbox-view.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
@@ -165,13 +167,15 @@ function mcpAppHandler(
         undefined,
         error instanceof McpAppRequestError
           ? error.shape
-          : errorShape(
-              ErrorCodes.UNAVAILABLE,
-              formatErrorMessage(error),
-              error instanceof McpAppViewExpiredError
-                ? { details: { code: GatewayErrorDetailCodes.MCP_APP_VIEW_EXPIRED } }
-                : undefined,
-            ),
+          : error instanceof SessionMutationAuthorizationChangedError
+            ? error.error
+            : errorShape(
+                ErrorCodes.UNAVAILABLE,
+                formatErrorMessage(error),
+                error instanceof McpAppViewExpiredError
+                  ? { details: { code: GatewayErrorDetailCodes.MCP_APP_VIEW_EXPIRED } }
+                  : undefined,
+              ),
       );
     }
   };
@@ -260,7 +264,6 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
             stop();
           }
         }
-        // Stale board leases remain renderable but lose every interactive capability.
         const interactive = await supportsMcpAppInteraction(view);
         const openFilesSupported =
           interactive && Boolean(active.runtime.sessionKey) && (await canOpenMcpAppFiles(view));
@@ -273,9 +276,6 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
         if (sandboxPort === undefined) {
           throw new Error("MCP App sandbox listener is unavailable; restart the Gateway");
         }
-        const ingress = client?.remoteControlUiIngress;
-        const configuredOrigin =
-          ingress?.sandboxOrigin ?? context.getRuntimeConfig().mcp?.apps?.sandboxOrigin;
         let standalone: ReturnType<typeof createMcpAppStandaloneTicket> = undefined;
         try {
           standalone = createMcpAppStandaloneTicket({
@@ -287,11 +287,17 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
             ).allowed,
           });
         } catch (error) {
-          // Standalone links are additive; issuance must never break the
-          // existing authenticated Control UI view payload.
           logWarn(`mcp-app: standalone ticket unavailable: ${formatErrorMessage(error)}`);
         }
         assertRequestCurrent();
+        const sandbox = resolveSandboxView(
+          buildMcpAppSandboxPath(view.csp),
+          client,
+          context.getRuntimeConfig().mcp?.apps?.sandboxOrigin,
+        );
+        if (!sandbox) {
+          throw new Error(MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+        }
         const catalog = active.runtime.peekCatalog();
         const server = catalog?.servers[view.serverName];
         const plugin = server?.pluginId
@@ -306,11 +312,8 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
             icons: [...(tool?.appExtensions?.icons ?? []), ...(server?.icons ?? [])],
             ...(plugin?.iconPath ? { pluginId: plugin.id } : {}),
           },
-          sandboxUrl: ingress
-            ? new URL(buildMcpAppSandboxPath(view.csp), ingress.sandboxOrigin).href
-            : buildMcpAppSandboxPath(view.csp),
+          ...sandbox,
           sandboxPort,
-          ...(configuredOrigin ? { sandboxOrigin: new URL(configuredOrigin).origin } : {}),
           html: view.html,
           ...(view.csp ? { csp: view.csp } : {}),
           toolInput: view.toolInput,
@@ -331,7 +334,6 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
                 standaloneExpiresAtMs: standalone.expiresAtMs,
               }
             : {}),
-          // Reconstruction marks views read-only; fresh runs may legitimately grant zero App tools.
           messageSupported: interactive,
           updateModelContextSupported,
         };

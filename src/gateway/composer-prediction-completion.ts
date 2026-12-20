@@ -14,7 +14,6 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Loaded only after the Labs gate, session authority and completed-turn anchor pass. */
 export async function completeComposerPrediction(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -58,6 +57,7 @@ export async function completeComposerPrediction(params: {
     {
       ...prepared,
       purpose: "composer-prediction",
+      thinkLevel: "low",
       workspaceDir,
       agentHarnessRuntimeOverride: requestedRuntime,
       systemPrompt: [
@@ -94,9 +94,8 @@ export async function completeComposerPrediction(params: {
         runtimeOverride,
         explicitRuntimeOverride: candidate.agentHarnessRuntimeOverride,
       });
-      params.assertCurrent();
+      candidate.assertCurrent?.();
       const runtime = route.cliOwner ?? route.selection.selectedHarnessId;
-      // This runtime retains service helpers; predictions require a literal zero-tool surface.
       if (runtime === "agentsapi") {
         throw new Error("The selected runtime cannot provide tool-free composer predictions.");
       }

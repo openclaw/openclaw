@@ -106,7 +106,7 @@ async function withAdmission(
 
 async function prepareAdmission(
   storePath: string,
-  options: Parameters<typeof withAdmission>[1] = {},
+  options: NonNullable<Parameters<typeof withAdmission>[1]>,
 ) {
   const runId = randomUUID();
   const target = {
@@ -246,7 +246,6 @@ describe("host-owned current admission annotation", () => {
         const unsubscribe = onInternalSessionTranscriptUpdate(updates);
         const pending = f.annotate();
         try {
-          // Publish only after the real selector captured authority, before the real SQLite rewrite.
           await Promise.race([entered.promise, pending]);
           expect(rewriteCall).toHaveBeenCalledOnce();
           await upsertSessionEntryCore(base, {
@@ -375,7 +374,7 @@ describe("host-owned current admission annotation", () => {
         } finally {
           host?.close();
           for (const source of sources) {
-            source.finishPendingInput?.("interrupted");
+            source.finishPendingInput?.("interrupted", "failed");
           }
         }
       },
@@ -673,7 +672,10 @@ describe("host-owned current admission annotation", () => {
         sessionId: f.target.sessionId,
         ownerEpoch: 7,
       });
-      let placement = await placements.startDispatch(f.target);
+      let placement = await placements.startDispatch({
+        ...f.target,
+        executionMode: "worker-turn",
+      });
       for (const [from, to, patch] of [
         ["requested", "provisioning", { environmentId: "annotation-worker" }],
         ["provisioning", "syncing", { workerBundleHash: "a".repeat(64) }],
@@ -707,7 +709,11 @@ describe("host-owned current admission annotation", () => {
           sessionKey: f.target.sessionKey,
           operationalRunInstance: f.admittedRunContext.operationalRunInstance,
           workerTurnClaim: claim,
-          receiptAuthority: () => placements.validateTurnClaim(claim),
+          receiptAuthority: () => {
+            if (!placements.validateTurnClaim(claim)) {
+              throw new Error("worker turn claim is no longer current");
+            }
+          },
         },
         () => f.createHost(),
       );

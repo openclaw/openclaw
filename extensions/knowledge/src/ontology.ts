@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
 import { parseYaml, readText } from "./files.js";
@@ -114,20 +115,21 @@ export function parseOntology(path: string, raw: string, issues: Issue[]): Ontol
 export async function bundledOntology(issues: Issue[]) {
   const source = "bundled:knowledge-default.yaml";
   try {
-    return parseOntology(source, await readText(ontologyRoot(), "knowledge-default.yaml"), issues);
-  } catch {
+    const raw = await readText(ontologyRoot(), "knowledge-default.yaml", { hardlinks: "allow" });
+    return parseOntology(source, raw, issues);
+  } catch (error) {
     issues.push({
       path: source,
       code: "invalid-ontology",
-      message: "Bundled default ontology is unavailable.",
+      message:
+        error instanceof FsSafeError
+          ? `Bundled default ontology is unavailable (${error.code}).`
+          : "Bundled default ontology is unavailable.",
     });
     return { path: source, raw: "", valid: false, manifest: null };
   }
 }
 
-// Adapted from gbrain mergePageTypes/mergeByKey (MIT, Garry Tan, 2026).
-// See THIRD_PARTY_NOTICES.md. Overrides replace whole definitions; root slots
-// stay fixed, genuinely new types precede them in nearest-first order.
 function merge(layersHighToLow: EffectiveDefinition[][]): EffectiveDefinition[] {
   const root = layersHighToLow.at(-1) ?? [];
   const base = new Map(root.map((d) => [d.definition.name, d]));
@@ -215,8 +217,6 @@ export function resolveOntology(
       }
       chain.push(parent);
     }
-    // Match upstream: selective borrowing is leaf-local, from donor's own
-    // declarations only; a donor's ancestry and processing are not imported.
     const borrowed: EffectiveDefinition[] = [];
     for (const borrow of root.manifest.borrow_from ?? []) {
       const donor = get(borrow.ontology);
@@ -237,7 +237,6 @@ export function resolveOntology(
         }
       }
     }
-    // Reject cross-kind overrides rather than silently reinterpret records.
     const layers = [own(root), borrowed, ...chain.slice(1).map(own)];
     const kinds = new Map<string, string>();
     for (const layer of layers) {
@@ -249,7 +248,6 @@ export function resolveOntology(
         kinds.set(d.definition.name, d.definition.kind);
       }
     }
-    // With no ancestors the leaf itself is the root ordered foundation.
     const pages = merge(chain.length === 1 ? [own(root), borrowed, own(root)] : layers).filter(
       (d) => d.definition.kind === "page",
     );
@@ -297,7 +295,6 @@ export function resolveOntology(
   }
 }
 
-/** Symmetric transitive aliases are query equivalence, not validation subtyping. */
 export function expandTypes(ontology: ResolvedOntology | null, type: string): Set<string> {
   const names = new Set([type]);
   let changed = true;

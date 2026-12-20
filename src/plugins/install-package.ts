@@ -18,7 +18,6 @@ import {
   resolvePreparedDirectoryInstallTarget,
   runInstallSourceScan,
   sourceFamilyForInstallPolicyKind,
-  validateOpenClawPackageInstallCompatibility,
   type PreparedInstallTarget,
 } from "./install-shared.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
@@ -30,6 +29,8 @@ import {
   type PackageManifest,
   type PluginInstallPolicyRequest,
 } from "./install-types.js";
+import { validateOpenClawPackageInstallCompatibility } from "./package-compat.js";
+import { buildManagedPluginDependencyStatus } from "./status-dependencies-core.js";
 
 const PLUGIN_ARCHIVE_ROOT_MARKERS = [
   "package.json",
@@ -112,7 +113,7 @@ async function installBundleFromSourceDir(
     ? runtime.getPackageManifestMetadata(packageManifestResult.manifest)
     : undefined;
   const compatibilityError = validateOpenClawPackageInstallCompatibility({
-    runtime,
+    currentHostVersion: runtime.resolveCompatibilityHostVersion(),
     pluginId,
     packageMetadata,
   });
@@ -157,6 +158,7 @@ async function installBundleFromSourceDir(
   const installed = await installPluginDirectoryIntoExtensions(
     copyPluginInstallTransactionRequest(params, {
       sourceDir: params.sourceDir,
+      sourceArchivePath: params.sourceArchivePath,
       pluginId,
       manifestName: manifestRes.manifest.name,
       version: manifestRes.manifest.version,
@@ -188,13 +190,13 @@ async function installBundleFromSourceDir(
     : installed;
 }
 
-async function installPluginFromSourceDir(
+export async function installPluginFromSourceDir(
   params: {
     sourceDir: string;
   } & InternalPackageInstallCommonParams,
 ): Promise<InstallPluginResult> {
   const nativePackageManifest = await detectNativePackageInstallSource(params.sourceDir);
-  if (!nativePackageManifest) {
+  if (!nativePackageManifest && !params.repairDependencies) {
     const bundleResult = await installBundleFromSourceDir(params);
     if (bundleResult) {
       return bundleResult;
@@ -276,6 +278,7 @@ async function installPluginFromPackageDir(
   return await installPluginDirectoryIntoExtensions(
     copyPluginInstallTransactionRequest(params, {
       sourceDir: params.packageDir,
+      sourceArchivePath: params.sourceArchivePath,
       pluginId: plugin.pluginId,
       manifestName: plugin.manifestName,
       version: plugin.version,
@@ -291,14 +294,16 @@ async function installPluginFromPackageDir(
       prepareOnly: params.prepareOnly,
       copyErrorPrefix: "failed to copy plugin",
       hasDeps: shouldInstallRuntimeDeps,
+      publishDependenciesOnly: params.repairDependencies !== undefined,
       sourceHardlinks: shouldInstallRuntimeDeps ? "package-manager" : "reject",
       depsLogMessage: "Installing plugin dependencies…",
       nameEncoder: encodePluginInstallDirName,
       onPluginArtifactInspect: params.onPluginArtifactInspect,
+      onPluginArtifactAccept: params.onPluginArtifactAccept,
       onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
       beforePersistentApply: params.beforePersistentApply,
       afterInstall: async (installedDir) => {
-        return await scanAndLinkInstalledPackage({
+        const scanError = await scanAndLinkInstalledPackage({
           runtime,
           installedDir,
           pluginId: plugin.pluginId,
@@ -314,6 +319,20 @@ async function installPluginFromPackageDir(
           source: params.installPolicyRequest?.source,
           logger,
         });
+        if (scanError || !params.repairDependencies) {
+          return scanError;
+        }
+        const { missing } = buildManagedPluginDependencyStatus({
+          rootDir: installedDir,
+          dependencyRootDir: installedDir,
+          dependencies: params.repairDependencies,
+        });
+        return missing.length
+          ? {
+              ok: false,
+              error: `Missing required plugin dependencies after npm install: ${missing.join(", ")}`,
+            }
+          : null;
       },
     }),
   );
@@ -356,6 +375,7 @@ async function processPluginArchive<
       await installPluginFromSourceDir(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
+          sourceArchivePath: archivePath,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           extensionsDir: params.extensionsDir,
           timeoutMs,
@@ -364,12 +384,14 @@ async function processPluginArchive<
           mode,
           dryRun: params.dryRun,
           prepareOnly: params.prepareOnly,
+          repairDependencies: params.repairDependencies,
           config: params.config,
           expectedPluginId: params.expectedPluginId,
           trustedSourceLinkedOfficialInstall: params.trustedSourceLinkedOfficialInstall,
           requirePluginManifest: true,
           installPolicyRequest,
           onPluginArtifactInspect: params.onPluginArtifactInspect,
+          onPluginArtifactAccept: params.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
           beforePersistentApply: params.beforePersistentApply,
           onEffectiveMode: (resolvedMode) => {
@@ -443,7 +465,8 @@ export async function installPluginFromArchive<
   params: {
     archivePath: string;
     verification?: ExtractedArchiveVerification<TFailure>;
-  } & PackageInstallCommonParams,
+  } & PackageInstallCommonParams &
+    Pick<InternalPackageInstallCommonParams, "repairDependencies">,
 ): Promise<InstallPluginResult | NoInfer<TFailure>> {
   return await processPluginArchive(params);
 }
@@ -454,7 +477,6 @@ export async function installPluginFromPath(
   return await processPluginPath(params);
 }
 
-/** Run the native dependency and policy phases in isolation, without publishing an install. */
 export async function preparePluginFromPath(
   params: { path: string; extensionsDir: string } & Omit<
     PackageInstallCommonParams,

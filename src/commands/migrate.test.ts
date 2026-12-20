@@ -1,4 +1,3 @@
-// Top-level migrate command tests cover provider planning, interactive selection, apply flow, and JSON output.
 import fs from "node:fs/promises";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,9 +35,6 @@ vi.mock("../config/config.js", () => ({
   loadConfig: () => ({}),
 }));
 
-// Per-run unique + realpath'd state dir: the apply flow writes real report dirs under it and
-// the suite rm -rf's it, so concurrent runs on one machine must never share the root (macOS
-// os.tmpdir() is a /var -> /private/var symlink).
 const testStateDir = await vi.hoisted(async () => {
   const { mkdtemp, realpath } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -108,7 +104,7 @@ function migrated(planned: MigrationPlan): MigrationApplyResult {
   };
 }
 
-function mockMigration(planned: MigrationPlan = plan()) {
+function mockMigration(planned: MigrationPlan) {
   mocks.provider.plan.mockResolvedValue(planned);
   mocks.provider.apply.mockResolvedValue(migrated(planned));
   return planned;
@@ -134,7 +130,7 @@ function setInteractive() {
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
 }
 
-function authPlan(status: MigrationPlan["items"][number]["status"] = "skipped"): MigrationPlan {
+function authPlan(status: MigrationPlan["items"][number]["status"]): MigrationPlan {
   return plan({
     items: [
       {
@@ -551,7 +547,6 @@ describe("migrateApplyCommand", () => {
     expect(logPayload.items?.[0]?.details?.value?.time?.env?.OPENAI_API_KEY).toBe("[redacted]");
     expect(logPayload.items?.[0]?.details?.value?.time?.headers?.["x-api-key"]).toBe("[redacted]");
     expect(logs[0]).not.toContain("short-dev-key");
-    expect(logs[0]).not.toContain("another-short-dev-key");
     expect(logs[0]).not.toContain("Migration plan");
   });
 

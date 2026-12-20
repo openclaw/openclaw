@@ -1,7 +1,3 @@
-// Anthropic's /v1/models rows advertise each model's thinking and effort contract.
-// Request shaping reads those facts from the catalog row (`params.claudeCapabilities`
-// and `thinkingLevelMap`), so a newly listed model is selectable and shaped
-// correctly before OpenClaw learns its id. Rows without them keep the id rules.
 import {
   buildOpenAICompatibleLiveModels,
   type LiveModelRowProjection,
@@ -10,13 +6,13 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 type ClaudeListedCapabilities = {
   adaptiveThinking: boolean;
   xhighEffort: boolean;
   maxEffort: boolean;
   disabledThinking?: boolean;
-  serverCompaction?: boolean;
 };
 
 function readSupported(capabilities: unknown, path: readonly string[]): boolean | undefined {
@@ -24,7 +20,6 @@ function readSupported(capabilities: unknown, path: readonly string[]): boolean 
   for (const key of path) {
     current = asOptionalRecord(current)?.[key];
   }
-  // Anthropic reports a level the model does not offer at all (for example xhigh) as null.
   if (current === null) {
     return false;
   }
@@ -40,38 +35,35 @@ function readClaudeListedCapabilities(capabilities: unknown): ClaudeListedCapabi
     return undefined;
   }
   const disabledThinking = readSupported(capabilities, ["thinking", "types", "disabled"]);
-  const serverCompaction = readSupported(capabilities, ["context_management", "compact_20260112"]);
   return {
     adaptiveThinking,
     xhighEffort,
     maxEffort,
     ...(disabledThinking === undefined ? {} : { disabledThinking }),
-    ...(serverCompaction === undefined ? {} : { serverCompaction }),
   };
 }
 
 export const projectAnthropicLiveModels: LiveModelRowProjection = (rows, fallback) => {
   const listedCapabilities = new Map<string, ClaudeListedCapabilities>();
-  for (const row of rows) {
+  const projectedRows = rows.map((row) => {
     const record = asOptionalRecord(row);
     const id = normalizeOptionalString(record?.id);
     const capabilities = readClaudeListedCapabilities(record?.capabilities);
     if (id && capabilities) {
       listedCapabilities.set(id, capabilities);
+      return { ...record, capabilities: { chat: true, ...asOptionalRecord(record?.capabilities) } };
     }
-  }
-  // The shared projection owns row filtering and what an unknown id inherits from
-  // its closest shipped model (compat, thinking map, limits). Without advertised
-  // capabilities only a shipped id has a known request contract.
-  const models = buildOpenAICompatibleLiveModels(rows, fallback, ({ id }) =>
+    return row;
+  });
+  const models = buildOpenAICompatibleLiveModels(projectedRows, fallback, ({ id }) =>
     listedCapabilities.has(id),
   );
   for (const [index, model] of models.entries()) {
     const claudeCapabilities = listedCapabilities.get(model.id);
     if (claudeCapabilities) {
-      // Shipped rows are shared catalog objects; replace rather than mutate them.
       models[index] = {
         ...model,
+        family: manifest.modelCatalog.providers.anthropic.family,
         thinkingLevelMap: {
           ...model.thinkingLevelMap,
           xhigh: claudeCapabilities.xhighEffort ? "xhigh" : null,

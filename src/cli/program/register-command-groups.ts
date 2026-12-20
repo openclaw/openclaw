@@ -15,7 +15,6 @@ function findOption(command: Command, token: string): Option | undefined {
   if (exactOption || !token.startsWith("-") || token.startsWith("--") || token.length <= 2) {
     return exactOption;
   }
-  // Once a child claims a short group, preserve its unknown suffix for Commander.
   let claimedOption: Option | undefined;
   for (let index = 1; index < token.length; index += 1) {
     const option = command.options.find((candidate) => candidate.short === `-${token[index]}`);
@@ -45,7 +44,6 @@ function matchesCommandName(command: Command, token: string): boolean {
   return command.name() === token || command.aliases().includes(token);
 }
 
-// Returns 0 for a missing required value, otherwise the number of consumed tokens.
 function optionTokenCount(option: Option, argv: readonly string[], index: number): number {
   const token = argv[index] ?? "";
   const shortFlagIndex =
@@ -165,10 +163,8 @@ export function registerLazyCommandGroup(
     await entry.register(program);
     // SAFETY: Commander 15 snapshots rawArgs on the root before invoking actions.
     const rootProgram = getRootCommand(command) as Command & { rawArgs: string[] };
-    // Commander 15 snapshots the full parse input on the root before actions run.
     const parseArgv = buildParseArgv(rootProgram.rawArgs, rootProgram.name());
     const lazyCommandName = command.name();
-    /** Restore parent-option placement without stealing options owned by the loaded child command. */
     function hoistLazyParentOptions(): string[] {
       let lazyCommandIndex = findCommandPathEnd(parseArgv, program);
       if (lazyCommandIndex === -1) {

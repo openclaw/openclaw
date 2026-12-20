@@ -13,6 +13,7 @@ import {
   resolveMaxActiveTranscriptBytes,
 } from "../../context-engine/transcript-byte-limit.js";
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { requireCompactionWriterEntry } from "../embedded-agent-runner/compaction-successor.js";
@@ -33,7 +34,6 @@ function combineSignals(first?: AbortSignal, second?: AbortSignal) {
   return first && second ? AbortSignal.any([first, second]) : (first ?? second);
 }
 
-/** The admitted host owns summary persistence; native threads only consume the bounded view. */
 export function bindBoundedSeed(
   input: Partial<EmbeddedRunAttemptInternalParams>,
   assertActive: () => void,
@@ -85,12 +85,15 @@ export function bindBoundedSeed(
     };
     const emitCompactionProgress = async (data: {
       phase: "start" | "end" | "context_bounded";
+      message?: string;
       completed?: boolean;
       qualityDegraded?: true;
       summaryRefused?: true;
     }) => {
       assert();
-      // The host observer is advisory. Its failure must not abort the turn.
+      if (attempt.runId) {
+        emitAgentEvent({ runId: attempt.runId, sessionKey, stream: "compaction", data });
+      }
       try {
         await attempt.onAgentEvent?.({ stream: "compaction", data });
       } catch (error) {
@@ -159,7 +162,6 @@ export function bindBoundedSeed(
       cut = seedFacts.omittedCount;
       const history = activeCount ? messages.slice(0, -activeCount) : messages;
       const active = activeCount ? messages.slice(-activeCount) : [];
-      // The snapshot reader already applied the initial byte/token cut before hydration.
       const bounded = { messages: history, estimatedTokens: 0 };
       if (!cut && !prepareMedia && !activeCount) {
         return history;
@@ -177,11 +179,18 @@ export function bindBoundedSeed(
             message,
             Buffer.byteLength(prepared.text ?? "", "utf8") +
               (prepared.text ? 2 : 0) +
-              prepared.images.length * IMAGE_BLOCK_TOKENS * 4,
+              prepared.images.reduce(
+                (bytes, image) =>
+                  bytes +
+                  Math.max(
+                    IMAGE_BLOCK_TOKENS * 4,
+                    Buffer.byteLength(JSON.stringify(image), "utf8"),
+                  ),
+                0,
+              ),
           );
         }
       }
-      // The active exchange is not discardable history, but still consumes delivery capacity.
       const activeTokens = active.reduce(
         (sum, message) =>
           sum + estimateTokens(message) + Math.ceil((additionalBytes.get(message) ?? 0) / 4),
@@ -211,7 +220,6 @@ export function bindBoundedSeed(
           throw new Error("Native history allowance cannot fit its omission notice");
         }
         retainedHistoryTokens = Math.floor(bytes / 4);
-        // A retained oversized turn must not crowd out the summary that covers its older history.
         const summary =
           seedFacts.summary ?? history.findLast((message) => message.role === "compactionSummary");
         const summaryBytes = summary ? Buffer.byteLength(JSON.stringify(summary)) + 1 : 0;
@@ -261,13 +269,11 @@ export function bindBoundedSeed(
       attachCompactionAccountingRecorder(runtimeContext, {
         pendingRequestState: "unresolved",
         pendingUserEntryId: admission?.entryId,
-        // Select the verbatim tail against the seed's allowance, not the model's larger window.
         requestBudget: createCompactionRequestBudget({
           contextWindow: retainedInputTokens + retainedHistoryTokens,
           reserveTokens: 0,
         }),
       });
-      // The compactor imports harness preparation; loading it eagerly creates a runtime cycle.
       const { compactEmbeddedAgentSessionDirect } =
         await import("../embedded-agent-runner/compact.js");
       assert();
@@ -327,7 +333,7 @@ export function bindBoundedSeed(
     }
     assert();
     if (cut) {
-      await emitCompactionProgress({ phase: "context_bounded" });
+      await emitCompactionProgress({ phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE });
     }
     return bounded;
   };

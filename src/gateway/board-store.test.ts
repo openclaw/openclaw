@@ -293,7 +293,6 @@ it("reopens separate boards and progress cards in a shared database owned by ano
   };
   setRuntimeConfigSnapshot(cfg, cfg);
   openOpenClawAgentDatabase({ agentId: "alpha", path: storePath });
-  // An older canonical registration must not replace the configured store's physical owner.
   openOpenClawAgentDatabase({ agentId: "beta" });
 
   for (const agentId of ["alpha", "beta"]) {
@@ -402,7 +401,11 @@ it("reopens separate boards and progress cards in a shared database owned by ano
       expect(response).toHaveBeenCalledWith(
         false,
         undefined,
-        expect.objectContaining({ message: expect.stringContaining("board session changed") }),
+        expect.objectContaining({
+          code: "UNAVAILABLE",
+          retryable: true,
+          message: expect.stringContaining("board session changed"),
+        }),
       );
       expect(fs.existsSync(replacement.session.store)).toBe(false);
     } finally {

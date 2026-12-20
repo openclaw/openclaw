@@ -27,7 +27,6 @@ import {
 } from "./node-workspace-transfer.test-support.js";
 import { memoryWorkspaceJournal } from "./tunnel.test-support.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
-import { ConcurrentWorkspacePathError } from "./workspace-reconcile.js";
 import {
   deleteStagedWorkerWorkspaceResult,
   workerWorkspaceResultRef,
@@ -218,8 +217,6 @@ it.each([
       expect(owner.signal.aborted).toBe(false);
       const remote = synced.remoteWorkspaceDir;
       const remoteFiles = workspaceFiles(remote);
-      // Initial inventory selection is covered by workspace-sync-tunnel.test.ts.
-      // Keep unowned targets here for the node reconciliation collision boundary.
       await createStagedInputOwnershipFixture(remote);
       let baseManifestRef = synced.manifestRef;
       const journal = memoryWorkspaceJournal((ref) => {
@@ -295,7 +292,6 @@ it.each([
 
       const assertRetained = async () => {
         for (const [relative, bytes] of expected) {
-          // Assert Gateway bytes first: a successful upload alone did not prove retention.
           await localFiles.expect(relative, bytes);
           await remoteFiles.expect(relative, bytes);
         }
@@ -330,7 +326,6 @@ it.each([
         `${nextDirectory}/.gitignore`,
         await fs.readFile(path.join(attachmentsRoot, nextDirectory, ".gitignore")),
       );
-      // The source still contains originalNotes; repeated staging must preserve the worker edit.
       await stage();
       await remoteFiles.expect(notesPath, editedNotes);
       const editedCache = Buffer.from("edited input cache\n");
@@ -348,7 +343,6 @@ it.each([
           markerBefore: expected.get(`${directory}/.gitignore`)!,
         },
       ]) {
-        // Each marker addition/replacement starts from its own authoritative dispatch.
         const collisionDispatch = await actions.syncWorkspace({
           source: { kind: "local", path: localPath },
           sessionId,
@@ -380,8 +374,10 @@ it.each([
           () => undefined,
           (error: unknown) => error,
         );
-        expect.soft(collisionError).toBeInstanceOf(ConcurrentWorkspacePathError);
-        expect.soft(collisionError).toMatchObject({ message: expect.stringContaining("unowned") });
+        expect.soft(collisionError).toBeInstanceOf(Error);
+        expect.soft(collisionError).toMatchObject({
+          message: `Cloud input conflicts with an unowned Gateway directory: ${collision}. Keep the project directory unchanged and reattach the input.`,
+        });
         if (markerBefore) {
           await expect.soft(fs.readFile(markerPath)).resolves.toEqual(markerBefore);
           expect.soft((await fs.lstat(markerPath)).nlink).toBe(markerLinksBefore);

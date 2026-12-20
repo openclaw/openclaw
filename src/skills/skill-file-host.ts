@@ -17,5 +17,6 @@ export function resolveSkillFileHost(skill: SkillFileHostCarrier): SkillFileHost
 
 export function clearSkillFileHost<T extends SkillFileHostCarrier>(skill: T): T {
   Reflect.deleteProperty(skill, "fileHost");
+  Reflect.deleteProperty(skill, "resourceRootIdentity");
   return skill;
 }

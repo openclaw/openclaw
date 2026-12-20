@@ -136,7 +136,6 @@ function fixture() {
     ...options,
     existingIdentity: captureManagedUpdateLeaseDatabaseIdentity(options.databasePath),
   };
-  // Exercise the transaction's observation window using real owner operations.
   const racing = (beforeBegin: () => void) => {
     let pending: (() => void) | undefined = beforeBegin;
     observeDatabase((db) => {
@@ -156,8 +155,6 @@ function fixture() {
     lifetime?: Extract<ManagedHandoffLease["action"], { kind: "triage" }>["lifetime"],
     uncertain = false,
   ) => {
-    // Both independent processes finish through bind/activate/complete, then exit
-    // without deleting the closed row. No fabricated lease grants reclamation.
     const common = `const fs=require('node:fs'),path=require('node:path'),{spawn,spawnSync}=require('node:child_process');
 const {createManagedHandoffLeaseStore}=require(${JSON.stringify(runtimeEntry)});
 const store=createManagedHandoffLeaseStore(${JSON.stringify(stagedOptions)});`;
@@ -400,7 +397,6 @@ unix("preserves both roots when destination inspection fails", () => {
   expect(store.read(to)).toEqual(before);
 });
 
-// Released v1 claims are cleanup inputs only, never current runtime authority.
 unix.each(["update", "foreground", "retarget"] as const)(
   "retires a dead legacy process only at %s admission",
   (admission) => {
@@ -416,7 +412,6 @@ unix.each(["update", "foreground", "retarget"] as const)(
         : store.acquire(to, "legacy-owner", admission === "update" ? update : foreground(store));
     expect(result?.kind).toBe("acquired");
     expect(store.read(to)).toMatchObject({ kind: "current", lease: { version: 2 } });
-    // A late stable updater/helper binding must lose its expected-payload CAS.
     expect(
       db
         .prepare(
@@ -542,7 +537,6 @@ unix("reclaims a dead legacy process at managed admission and cleans up on cance
     await import("./update-managed-service-handoff-lease.js");
   const { to } = fixture();
   const tmpDirOwner = await import("./tmp-openclaw-dir.js");
-  // Keep the legacy fixture row away from concurrent config writers.
   vi.spyOn(tmpDirOwner, "resolvePreferredOpenClawTmpDir").mockReturnValue(
     path.join(path.dirname(to), "coordinator"),
   );
@@ -581,7 +575,6 @@ unix("reclaims a dead legacy process at managed admission and cleans up on cance
       await expect(cancelManagedServiceUpdateHandoff(identity)).resolves.toBe(
         "restored-in-process",
       );
-      // Observe product terminal cleanup before fixture rescue removes the directories.
       expect(params.sensitivePaths.filter((file) => fs.existsSync(file))).toEqual([]);
       expect(
         db.prepare("SELECT * FROM managed_update_handoffs WHERE install_root = ?").get(to),
@@ -594,3 +587,10 @@ unix("reclaims a dead legacy process at managed admission and cleans up on cance
     db.close();
   }
 });
+
+vi.mock("./update-managed-service-handoff-worker.js", async (original) => ({
+  ...(await original<typeof import("./update-managed-service-handoff-worker.js")>()),
+  prepareManagedHandoffParentStore: (
+    await import("./update-managed-service-handoff-worker.test-support.js")
+  ).prepareManagedHandoffParentStoreForTest,
+}));

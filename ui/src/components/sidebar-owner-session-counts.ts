@@ -19,7 +19,6 @@ const QUERY = {
   excludeDock: true,
 } as const satisfies SessionListScope;
 
-/** Presentation adapter for one complete, access-scoped managed-list facet. */
 export class SidebarOwnerSessionCounts {
   counts: ReadonlyMap<string, { open: number; running: number }> | null = null;
   error: string | null = null;
@@ -82,14 +81,10 @@ export class SidebarOwnerSessionCounts {
       latest = snapshot;
       publish();
     });
-    // An observation can initially replay a retained snapshot. Adopt no counts
-    // until its explicit refresh settles for this viewer and connection.
     this.accept = () => {
       ready = true;
       publish();
     };
-    // Like other automatic sidebar hydration, counts wait for selected-chat startup.
-    // Capture the observation so a retired viewer cannot refresh its replacement.
     const observation = this.observation;
     void bootstrap.run(
       observation,
@@ -109,8 +104,6 @@ export class SidebarOwnerSessionCounts {
         this.accept?.();
       }
     };
-    // Failure is published by the observation. Once the initial attempt settles,
-    // a later event-driven successful refresh may also recover the display.
     return observation?.refresh().then(settled, settled) ?? Promise.resolve();
   }
 

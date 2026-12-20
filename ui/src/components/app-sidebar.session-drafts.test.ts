@@ -67,7 +67,7 @@ it.each(["rename", "new group", "rename group"] as const)(
         .closest("form")!
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       expect(sessions.patch).not.toHaveBeenCalled();
-      expect(sessions.groupsPut).not.toHaveBeenCalled();
+      expect(sessions.groupsCreate).not.toHaveBeenCalled();
       expect(sessions.groupsRename).not.toHaveBeenCalled();
 
       gateway.publish({ phase: "connected", hello });
@@ -79,7 +79,7 @@ it.each(["rename", "new group", "rename group"] as const)(
         kind === "rename"
           ? sessions.patch
           : kind === "new group"
-            ? sessions.groupsPut
+            ? sessions.groupsCreate
             : sessions.groupsRename,
       ).toHaveBeenCalledOnce();
 

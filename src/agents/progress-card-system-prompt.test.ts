@@ -22,6 +22,7 @@ async function append(params: {
   return (
     await prepareAttemptSystemPromptAdditions({
       agentId: "main",
+      workspaceDir: "/workspace",
       sessionId: "synthetic-session",
       config: params.config,
       extraSystemPrompt: params.extraSystemPrompt,
@@ -41,7 +42,7 @@ describe("progress card system prompt", () => {
 
   it("preserves existing context bytes when every adoption gate passes", async () => {
     const prompt = await append({ extraSystemPrompt: "Existing context.\n" });
-    expect(prompt).toMatch(/^Existing context\.\n\n\nCreate a card with progress_card/);
+    expect(prompt).toMatch(/^Existing context\.\n\n\n[^\n]*\bprogress_card\b/);
   });
 
   it.each([
@@ -88,13 +89,14 @@ describe("progress card system prompt", () => {
   });
 
   it("preserves incognito-first composition order", async () => {
-    expect(
-      await append({
-        extraSystemPrompt: "Existing context.",
-        storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" }),
-      }),
-    ).toBe(
-      "Existing context.\n\nThis chat is incognito; do not store its conversation content in memory files or long-term notes.\n\nCreate a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. For measurable work with a known total, prefer a leading progress bar labeled with what is measured and observed completed/total counts; never invent percentages. Update or clear existing cards as needed.",
-    );
+    const prompt = await append({
+      extraSystemPrompt: "Existing context.",
+      storePath: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" }),
+    });
+    expect(prompt?.split("\n\n")).toEqual([
+      "Existing context.",
+      expect.stringMatching(/\bincognito\b/i),
+      expect.stringContaining("progress_card"),
+    ]);
   });
 });

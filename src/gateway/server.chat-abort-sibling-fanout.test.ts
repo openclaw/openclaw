@@ -96,7 +96,6 @@ for (const [suffix, name] of [
         sessionKey: key,
         defaultSessionId: id,
       });
-    // Prior cases still have Gateway-owned monitors; preserve their rows.
     await seedSession(parentKey, parentSessionId);
 
     const socket = await gateway.openWs();
@@ -125,8 +124,6 @@ for (const [suffix, name] of [
     const runtimeKey = (runId: string) => getSubagentRunRuntimeKey(subagentRuns.get(runId)!);
 
     const cancellationInspected = createDeferred();
-    // Hold the child's kill owner: an aborted parent no longer delays confirmation,
-    // which can legitimately retire a non-collecting child before this inspection.
     const cancellationOwner = replaceParent
       ? withSubagentKillOwner(firstRunId, () => cancellationInspected.promise)
       : undefined;
@@ -163,7 +160,6 @@ for (const [suffix, name] of [
         for (const runId of selected) {
           const childStorePath = await seedSession(sessionKey(runId), `${runId}-session`);
           if (running.includes(runId)) {
-            // Recovery must observe the live owner when the run is registered.
             leases.push(
               await beginSessionEffect({
                 scope: storePath,
@@ -276,7 +272,6 @@ for (const [suffix, name] of [
           abortOutcome,
           "chat.abort completed before interrupting its children",
         );
-        // No child may make sibling interruption wait for this fixture-owned cleanup.
         await expect.poll(() => interrupted.toSorted(), { timeout: 2_000 }).toEqual(running);
         expect(parent.abortSignal!.aborted).toBe(true);
         expect(slotReleaseResults).toEqual(running.map(() => true));
@@ -319,7 +314,7 @@ for (const [suffix, name] of [
             ok: false,
             error: {
               code: "INVALID_REQUEST",
-              details: { reason: "active-leaf-changed" },
+              details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" },
             },
           });
           expect(fixture.embeddedRunMock.abortCalls).not.toContain(`${firstRunId}-session`);
@@ -345,7 +340,6 @@ for (const [suffix, name] of [
         for (const run of persistedRuns) {
           const { runId } = run;
           if (replaceParent && run.killIntent) {
-            // Bookkeeping may fail after interruption; the exact durable claim remains recoverable.
             expect(run.killIntent).toEqual(acceptedKillIntent);
           } else if (runId === failedRunId) {
             expect(run.execution.status).toBe("running");
@@ -370,7 +364,6 @@ for (const [suffix, name] of [
         expect(start).not.toHaveBeenCalled();
       },
       async () => {
-        // Cleanup is unconditional, including the expected pre-fix fanout assertion failure.
         cancellationInspected.resolve();
         await cancellationOwner;
         for (const lease of leases) {

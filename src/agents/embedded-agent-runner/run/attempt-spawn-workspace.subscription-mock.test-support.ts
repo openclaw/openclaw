@@ -12,8 +12,6 @@ type SubscriptionMock = ReturnType<
 >;
 
 export function createSubscriptionMock(): SubscriptionMock {
-  // Minimal subscription surface for runEmbeddedAttempt tests; individual tests
-  // override only the lifecycle method they need.
   return {
     assistantTexts: [] as string[],
     answerSegments: [] as SubscriptionMock["answerSegments"],
@@ -63,7 +61,6 @@ export function createSubscriptionMock(): SubscriptionMock {
     getMessagingToolSourceReplyPayloads: () => [] as MessagingToolSourceReplyPayload[],
     getSourceReplyDelivered: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
-    endsWithSourceProgress: () => false,
     getPendingToolMediaReply: () => null,
     getToolAutoDeliveryMediaUrls: () => [] as string[],
     hasToolMediaBlockReply: () => false,

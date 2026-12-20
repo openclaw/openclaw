@@ -1,7 +1,3 @@
-/**
- * Validates page navigation URLs and redirect chains before or after browser
- * navigation while accounting for browser proxy routing.
- */
 import { isIP } from "node:net";
 import {
   isPrivateNetworkAllowedByPolicy,
@@ -19,7 +15,6 @@ const BROWSER_NAVIGATION_CREDENTIALS_BLOCKED_MESSAGE =
   "Navigation blocked: URL-embedded credentials are not supported for page navigation. Set HTTP Basic auth with `openclaw browser set credentials <username> <password>` or use an authenticated browser profile.";
 
 function isAllowedNonNetworkNavigationUrl(parsed: URL): boolean {
-  // Keep non-network navigation explicit; about:blank is the only allowed bootstrap URL.
   return SAFE_NON_NETWORK_URLS.has(parsed.href);
 }
 
@@ -30,7 +25,6 @@ export class InvalidBrowserNavigationUrlError extends Error {
   }
 }
 
-/** Parse a page-navigation URL and reject credentials before any transport dispatch. */
 export function parseBrowserNavigationUrl(url: string): URL {
   const rawUrl = url.trim();
   if (!rawUrl) {
@@ -52,32 +46,29 @@ export function parseBrowserNavigationUrl(url: string): URL {
 export type BrowserNavigationPolicyOptions = {
   ssrfPolicy?: SsrFPolicy;
   browserProxyMode?: BrowserNavigationProxyMode;
-  /** Live authority for an invocation-scoped navigation exception. */
   assertNavigationCurrent?: () => void;
-  /** Operator's Control UI request opening a new tab; never set for agent or CLI callers. */
   allowOperatorPages?: true;
+  standingSsrfPolicy?: SsrFPolicy;
 };
 
-/** Describes whether the browser itself is routing page traffic through a proxy. */
 export type BrowserNavigationProxyMode = "direct" | "explicit-browser-proxy";
 
-/** Minimal request shape used to walk browser redirect chains. */
 type BrowserNavigationRequestLike = {
   url(): string;
   redirectedFrom(): BrowserNavigationRequestLike | null;
 };
 
-/** Build a navigation-policy object while omitting default direct proxy mode. */
 export function withBrowserNavigationPolicy(
   ssrfPolicy?: SsrFPolicy,
   opts?: Pick<
     BrowserNavigationPolicyOptions,
-    "browserProxyMode" | "assertNavigationCurrent" | "allowOperatorPages"
+    "browserProxyMode" | "assertNavigationCurrent" | "allowOperatorPages" | "standingSsrfPolicy"
   >,
 ): BrowserNavigationPolicyOptions {
   return {
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
     ...(opts?.allowOperatorPages ? { allowOperatorPages: true } : {}),
+    ...(opts?.standingSsrfPolicy ? { standingSsrfPolicy: opts.standingSsrfPolicy } : {}),
     ...(opts?.assertNavigationCurrent
       ? { assertNavigationCurrent: opts.assertNavigationCurrent }
       : {}),
@@ -87,7 +78,6 @@ export function withBrowserNavigationPolicy(
   };
 }
 
-/** Return true when a URL needs redirect inspection under strict policy. */
 export function requiresInspectableBrowserNavigationRedirectsForUrl(
   url: string,
   ssrfPolicy?: SsrFPolicy,
@@ -108,7 +98,6 @@ function isExplicitlyAllowedBrowserHostname(hostname: string, ssrfPolicy?: SsrFP
     : false;
 }
 
-/** Assert that a requested browser navigation URL is policy-allowed. */
 export async function assertBrowserNavigationAllowed(
   opts: {
     url: string;
@@ -132,9 +121,6 @@ export async function assertBrowserNavigationAllowed(
     );
   }
 
-  // Browser proxy routing hides the final connect target from this process.
-  // Only block when the browser profile is known to be proxy-routed; Gateway
-  // provider proxy env alone is not proof of browser page proxy behavior.
   if (
     opts.browserProxyMode === "explicit-browser-proxy" &&
     !isPrivateNetworkAllowedByPolicy(opts.ssrfPolicy)
@@ -144,10 +130,6 @@ export async function assertBrowserNavigationAllowed(
     );
   }
 
-  // Browser navigations happen in Chromium's network stack, not Node's. In
-  // strict mode, a hostname-based URL would be resolved twice by different
-  // resolvers, so Node-side pinning cannot guarantee the browser connects to
-  // the same address that passed policy checks.
   if (
     opts.ssrfPolicy &&
     opts.ssrfPolicy.dangerouslyAllowPrivateNetwork === false &&
@@ -168,11 +150,6 @@ export async function assertBrowserNavigationAllowed(
   opts.assertNavigationCurrent?.();
 }
 
-/**
- * Preflight a Chrome MCP navigation. Chrome MCP dispatches through opaque
- * `navigate_page`/`new_page` tool calls, so strict policy cannot fence redirect
- * hops before Chrome sends them and refuses network navigation instead.
- */
 export async function assertChromeMcpNavigationAllowed(
   opts: { url: string } & BrowserNavigationPolicyOptions,
 ): Promise<void> {
@@ -184,12 +161,6 @@ export async function assertChromeMcpNavigationAllowed(
   }
 }
 
-/**
- * Best-effort post-navigation guard for final page URLs.
- * Only validates network URLs (http/https) and about:blank to avoid false
- * positives on browser-internal error pages (e.g. chrome-error://). In strict
- * mode this intentionally re-applies the hostname gate after redirects.
- */
 export async function assertBrowserNavigationResultAllowed(
   opts: {
     url: string;
@@ -214,7 +185,27 @@ export async function assertBrowserNavigationResultAllowed(
   }
 }
 
-/** Assert that every URL in a browser redirect chain is policy-allowed. */
+export async function assertBrowserFramesAllowed(
+  opts: {
+    urls: Iterable<string>;
+    lookupFn?: LookupFn;
+    signal?: AbortSignal;
+  } & BrowserNavigationPolicyOptions,
+): Promise<void> {
+  const { urls, ...policy } = opts;
+  const byHost = new Map<string, string>();
+  for (const url of urls) {
+    const parsed = URL.parse(url.trim());
+    byHost.set(
+      parsed && NETWORK_NAVIGATION_PROTOCOLS.has(parsed.protocol) ? parsed.host : url,
+      url,
+    );
+  }
+  await Promise.all(
+    [...byHost.values()].map((url) => assertBrowserNavigationResultAllowed({ url, ...policy })),
+  );
+}
+
 export async function assertBrowserNavigationRedirectChainAllowed(
   opts: {
     request?: BrowserNavigationRequestLike | null;

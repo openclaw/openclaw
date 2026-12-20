@@ -1,6 +1,7 @@
-// Public device-code pairing for browsers that hold no Gateway credential yet.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatCliCommand } from "../cli/command-format.js";
+import { normalizeProfileName } from "../cli/profile-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   deriveDeviceIdFromPublicKey,
@@ -15,6 +16,7 @@ import {
 import {
   BROWSER_PAIR_IDENTITY_REQUIRED_MESSAGE,
   buildBrowserPairPayload,
+  formatBrowserPairCode,
   type BrowserPairAction,
 } from "../shared/browser-pair.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -33,8 +35,6 @@ const BROWSER_PAIR_MAX_METADATA_CHARS = 256;
 const BROWSER_PAIR_COLLECT_MIN_INTERVAL_MS = 1_000;
 const BROWSER_PAIR_COLLECT_THROTTLE_MAX_ENTRIES = 1_024;
 
-// A valid waiting browser never spends the failure budget, so its polls are paced
-// here instead: repeats inside the interval answer without queueing on the pairing lock.
 const lastCollectAtMs = new Map<string, number>();
 
 type BrowserPairBody = {
@@ -60,7 +60,6 @@ function parseBody(value: unknown): BrowserPairBody | null {
   return { deviceId, publicKey, signature, requestId };
 }
 
-/** Prove the caller holds the device key it names; returns the canonical public key. */
 function verifyBrowserPairProof(action: BrowserPairAction, body: BrowserPairBody): string | null {
   const publicKey = normalizeDevicePublicKeyBase64Url(body.publicKey);
   if (!publicKey || deriveDeviceIdFromPublicKey(publicKey) !== body.deviceId) {
@@ -74,11 +73,18 @@ function verifyBrowserPairProof(action: BrowserPairAction, body: BrowserPairBody
   return verifyDeviceSignature(publicKey, payload, body.signature) ? publicKey : null;
 }
 
+export function buildBrowserPairCommand(
+  code: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const displayCode = formatBrowserPairCode(code, normalizeProfileName(env.OPENCLAW_PROFILE));
+  return formatCliCommand(`openclaw pair ${displayCode}`, { ...env, OPENCLAW_PROFILE: undefined });
+}
+
 function boundedMetadata(value: string | undefined): string | undefined {
   return value?.trim().slice(0, BROWSER_PAIR_MAX_METADATA_CHARS) || undefined;
 }
 
-/** Handle the core-owned browser pairing namespace before hooks, plugins, and the SPA. */
 export async function handleBrowserPairHttpRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -94,8 +100,6 @@ export async function handleBrowserPairHttpRequest(params: {
     sendJson(res, 405, { error: "method_not_allowed" });
     return true;
   }
-  // Keeps other sites from filing requests from a browser that can reach this Gateway.
-  // A CSRF gate, not a network boundary: host approval and the key proof own authority.
   const origin = resolveAcceptedBrowserOrigin({ req, cfg: params.config });
   if (!origin) {
     sendJson(res, 403, { error: "origin_not_allowed" });
@@ -131,14 +135,13 @@ export async function handleBrowserPairHttpRequest(params: {
       }
       const context = captureOpenClawStateWorkerContext();
       if (action === "start") {
-        if (params.config.gateway?.roles) {
+        if (params.config.gateway?.roles?.default) {
           sendJson(res, 409, {
             error: "identity_required",
             message: BROWSER_PAIR_IDENTITY_REQUIRED_MESSAGE,
           });
           return;
         }
-        // Every filed request spends budget: rows are bounded per Gateway, not per source.
         rateLimiter?.recordFailure(clientIp, scope);
         const started = await startBrowserPairRequest({
           context,
@@ -153,16 +156,19 @@ export async function handleBrowserPairHttpRequest(params: {
           return;
         }
         const { requestId, code, expiresAtMs } = started;
-        sendJson(res, 200, { requestId, code, expiresAtMs });
+        sendJson(res, 200, {
+          requestId,
+          code,
+          expiresAtMs,
+          command: buildBrowserPairCommand(code),
+        });
         return;
       }
 
       const requestId = body.requestId ?? "";
       const now = Date.now();
-      // Keyed by caller too: only the proven holder of this request may read its answer.
       const throttleKey = `${body.deviceId}:${requestId}`;
       if (action === "cancel") {
-        // Missing requests are idempotent, so every cancellation spends public-route budget.
         rateLimiter?.recordFailure(clientIp, scope);
         const cancelled = await cancelBrowserPairRequest({
           context,

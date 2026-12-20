@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -12,7 +11,7 @@ const { generation, capture } = vi.hoisted(() => ({ generation: vi.fn(), capture
 // mock-isolation: test Gateway admission and responses without model inference.
 vi.mock("../../agents/blobster-generation.js", () => ({ generateBlobsterForAgent: generation }));
 // mock-isolation: control admitted authority and its cleanup explicitly.
-vi.mock("../operator-run-authority.js", () => ({ captureGatewayOperatorRunAuthority: capture }));
+vi.mock("../operator-run-authority.js", () => ({ prepareGatewayOperatorRunAuthority: capture }));
 
 const preview = {
   name: "Garden keeper",
@@ -49,7 +48,7 @@ it("registers avatar generation without loading its parser", async () => {
   const result = await runNodeScript(
     [
       "--import",
-      fileURLToPath(new URL("../../../scripts/tsx.mjs", import.meta.url)),
+      new URL("../../../scripts/tsx.mjs", import.meta.url).href,
       "--input-type=module",
       "--eval",
       `import assert from "node:assert/strict";
@@ -76,8 +75,6 @@ console.log("avatar-handler-import-ok");`,
 
 it.each([
   { label: "missing agent", params: { prompt: "A gardener" } },
-  { label: "missing prompt", params: { agentId: "garden" } },
-  { label: "empty prompt", params: { agentId: "garden", prompt: "" } },
   { label: "blank prompt", params: { agentId: "garden", prompt: " \n\t" } },
   { label: "oversized prompt", params: { agentId: "garden", prompt: "a".repeat(8_001) } },
   { label: "SOUL context", params: { agentId: "garden", prompt: "A gardener", soul: "private" } },

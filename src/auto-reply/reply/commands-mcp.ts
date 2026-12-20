@@ -19,14 +19,15 @@ import { parseSlashCommandWithSetUnset } from "./commands-setunset.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 
 const MCP_SHOW_PRIVATE_ROUTE_UNAVAILABLE =
-  "I couldn't find a private owner route for MCP configuration. Run /mcp show from an owner DM so sensitive server details are not posted in this chat.";
+  "OpenClaw couldn’t find a private chat with an owner for the MCP configuration. If you’re an owner, run /mcp show in a direct chat with OpenClaw.";
 const MCP_SHOW_PRIVATE_ROUTE_REPLIES = {
   delivered: "MCP server configuration is sensitive. I sent the details to the owner privately.",
   pending:
-    "MCP server configuration is sensitive. Private delivery is pending; I can't confirm receipt yet.",
+    "MCP server configuration is sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
   suppressed:
     "MCP server configuration is sensitive. Private delivery was suppressed; no details were sent.",
-  failed: MCP_SHOW_PRIVATE_ROUTE_UNAVAILABLE,
+  failed:
+    "OpenClaw couldn’t send the MCP configuration to an owner privately. If you’re an owner, run /mcp show in a direct chat with OpenClaw.",
 };
 
 async function buildMcpShowReply(name?: string): Promise<ReplyPayload> {
@@ -75,7 +76,6 @@ async function deliverGroupMcpShowReplyPrivately(params: HandleCommandsParams, n
   return commandReply(MCP_SHOW_PRIVATE_ROUTE_REPLIES[outcome]);
 }
 
-/** Command handler for /mcp show/set/unset operations. */
 export const handleMcpCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: "/mcp",
@@ -123,7 +123,6 @@ export const handleMcpCommand: CommandHandler = defineAuthorizedTextCommand(
 
     const mutation = {
       name: mcpCommand.path,
-      assertCurrent: params.command.assertOwnerCurrent,
     };
     const result =
       mcpCommand.action === "set"

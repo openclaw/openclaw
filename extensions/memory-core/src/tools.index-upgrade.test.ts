@@ -32,7 +32,6 @@ describe("memory_search index versions", () => {
   }
 
   const indexHit = expect.objectContaining({ path: "memory/2026-01-12.md" });
-  // Rebuilds reuse published vectors for unchanged chunks; embedding-failure paths need new input.
   const reviseMemory = () =>
     fs.writeFile(
       path.join(fixture.paths.memory, "2026-01-12.md"),

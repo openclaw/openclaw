@@ -109,6 +109,28 @@ describe("host database engine selection", () => {
     },
   );
 
+  it.each([undefined, "state-directory", "installation"] as const)(
+    "keeps server captures independent of ownership: %s",
+    async (ownership) => {
+      const database = {
+        engine: "postgres" as const,
+        postgres: {
+          connection,
+          recoveryCaptures: "server" as const,
+          ...(ownership ? { ownership } : {}),
+        },
+      };
+      const expected = {
+        connection,
+        schemaPrefix: "openclaw",
+        serverRecoveryCaptures: true,
+        ...(ownership === "installation" ? { ownership } : {}),
+      };
+      expect((await select(database)).postgres).toEqual(expected);
+      await expect(input(database)).resolves.toEqual(expected);
+    },
+  );
+
   it.each([
     undefined,
     unavailable,
@@ -119,7 +141,9 @@ describe("host database engine selection", () => {
       const error =
         postgres?.connection.source === "store"
           ? /store-backed SecretRef/
-          : /database.postgres.connection.*(?:Configure|configured)/;
+          : postgres === undefined
+            ? /missing.*database\.postgres\.connection/i
+            : /database.postgres.connection.*(?:Configure|configured)/;
       await expect(
         select({ engine: "sqlite", families: { workboard: { engine: "postgres" } }, postgres }),
       ).rejects.toThrow(error);

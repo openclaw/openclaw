@@ -2,7 +2,6 @@ import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveAssistantEventPhase } from "../shared/chat-message-content.js";
 
-/** Select progress for an already-authorized hidden session subscription. */
 export function shouldMirrorAgentEventToHiddenSessionMessages(
   { stream, data }: Pick<AgentEventPayload, "stream" | "data">,
   isAborted: boolean,
@@ -12,7 +11,8 @@ export function shouldMirrorAgentEventToHiddenSessionMessages(
     stream === "thinking" ||
     stream === "approval" ||
     stream === "lifecycle" ||
-    (stream === "compaction" && (data.phase === "start" || data.phase === "end")) ||
+    (stream === "compaction" &&
+      (data.phase === "start" || data.phase === "end" || data.phase === "context_bounded")) ||
     (!isAborted &&
       stream === "assistant" &&
       ((typeof data.text === "string" && data.text.length > 0) ||
@@ -21,7 +21,6 @@ export function shouldMirrorAgentEventToHiddenSessionMessages(
   );
 }
 
-/** Deliver events only while their live producer belongs to this Gateway. */
 export function createAgentEventAdmission({
   handleEvent,
   isCurrent,
@@ -35,9 +34,10 @@ export function createAgentEventAdmission({
   return Object.assign(
     (event: AgentEventRuntimePayload) =>
       runOutsideAsyncWorkScope(() => {
-        if (!closed && isCurrent(event)) {
-          handleEvent(event);
+        if (closed || !isCurrent(event)) {
+          return;
         }
+        handleEvent(event);
       }),
     {
       dispose: async () => {

@@ -13,7 +13,6 @@ import type {
 } from "./approval-view-model.types.js";
 export type { ApprovalResolved, ChannelApprovalKind } from "./approval-types.js";
 
-/** Backward-compatible approval request accepted by public plugin callbacks. */
 export type ApprovalRequest = ApprovalRequestInput;
 
 export type ChannelApprovalCapabilityHandlerContext = {
@@ -25,7 +24,6 @@ export type ChannelApprovalCapabilityHandlerContext = {
 
 type ApprovalRequestContext = ChannelApprovalCapabilityHandlerContext & {
   request: ApprovalRequest;
-  /** Payload-derived owner; channel adapters must not infer ownership from the id. */
   approvalKind: ChannelApprovalKind;
 };
 
@@ -45,13 +43,11 @@ export type ChannelApprovalNativeFinalAction<TPayload> =
   | { kind: "clear-actions" }
   | { kind: "leave" };
 
-/** Synchronous eligibility for adapters whose availability is already in memory. */
 export type ChannelApprovalNativeAvailabilityAdapter = {
   isConfigured: (params: ChannelApprovalCapabilityHandlerContext) => boolean;
   shouldHandle: (params: ApprovalRequestContext) => boolean;
 };
 
-/** Eligibility may prepare account state through its owning worker. */
 export type ChannelApprovalNativeAvailabilityAdapterAsync = {
   isConfigured: (params: ChannelApprovalCapabilityHandlerContext) => boolean | Promise<boolean>;
   shouldHandle: (params: ApprovalRequestContext) => boolean | Promise<boolean>;
@@ -116,12 +112,14 @@ type ChannelApprovalNativeTransportAdapterForView<
     params: PendingApprovalContext<TPendingView, TPendingPayload> & {
       plannedTarget: ChannelApprovalNativePlannedTarget;
       preparedTarget: TPreparedTarget;
+      onDeliveryUncertain?: () => void;
     },
   ) => TPendingEntry | null | Promise<TPendingEntry | null>;
   updateEntry?: (
     params: ApprovalRequestContext &
       FinalApprovalEntryContext<TPendingEntry> & {
         payload: TFinalPayload;
+        remainingEntries?: readonly TPendingEntry[];
       },
   ) => Promise<void>;
   deleteEntry?: (params: FinalApprovalEntryContext<TPendingEntry>) => Promise<void>;
@@ -194,7 +192,6 @@ type ChannelApprovalNativeObserveAdapterForView<
       entry: TPendingEntry;
     },
   ) => void;
-  /** Runs after every terminal entry for one approval has been finalized. */
   onFinalized?: (
     params: ApprovalRequestContext & {
       phase: "resolved" | "expired";
@@ -218,9 +215,6 @@ type ChannelApprovalNativeRuntimeOptions = {
   availability: ChannelApprovalNativeAvailabilityAdapter;
 };
 
-/**
- * Runtime adapter consumed by core after a plugin's strongly typed spec has been erased.
- */
 export type ChannelApprovalNativeRuntimeAdapter<
   TPendingPayload = unknown,
   TPreparedTarget = unknown,
@@ -239,9 +233,6 @@ export type ChannelApprovalNativeRuntimeAdapter<
   observe?: ChannelApprovalNativeObserveAdapter;
 };
 
-/**
- * Strongly typed plugin spec used to build a channel-native approval runtime adapter.
- */
 export type ChannelApprovalNativeRuntimeSpec<
   TPendingPayload,
   TPreparedTarget,

@@ -5,6 +5,7 @@ import type {
   ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   decodeOpenRouterDecisionResult,
   encodeOpenRouterDecisionRequest,
@@ -39,8 +40,6 @@ function buildRequest(batch: DecisionBatchV2, context: DecisionProviderContextV2
       model: context.model,
       extraParams,
     })?.patch ?? extraParams;
-  // This route only documents provider preferences. Do not silently drop configured
-  // parameter limits, privacy settings or unsupported chat controls.
   if (routed && Object.keys(routed).some((key) => key !== "provider")) {
     return undefined;
   }
@@ -67,7 +66,8 @@ export function buildOpenRouterDecisionProvider(): DecisionProviderV2 {
       let baseUrl: string;
       try {
         baseUrl = resolveOpenRouterApiBaseUrl(
-          context.model.baseUrl ?? context.config.models?.providers?.openrouter?.baseUrl,
+          context.model.baseUrl ??
+            resolveMergedModelProviderConfig(context.config, "openrouter")?.baseUrl,
         );
       } catch {
         return { status: "unavailable", reason: "transport" };
@@ -79,7 +79,6 @@ export function buildOpenRouterDecisionProvider(): DecisionProviderV2 {
         baseUrl,
         endpointPath: "systemone",
         body: JSON.stringify(body),
-        // OpenRouter reports an overloaded upstream as 529.
         statusReason: (status) => (status === 529 ? "rate-limited" : undefined),
         decode: (payload) =>
           decodeOpenRouterDecisionResult(batch, payload, context.model.inference?.decision),

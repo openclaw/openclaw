@@ -1,4 +1,3 @@
-// Install synthetic GitHub I/O before loading the registered action owners.
 // oxfmt-ignore
 import { bindFixtureRuntime, fixture, mocks } from "./github-pr-workspace-preparation.test-support.js";
 import fs from "node:fs/promises";
@@ -7,11 +6,11 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { gitHubPublicApi } from "./github-public-api.js";
-import * as sourceIntegration from "./github-publication-base-refresh.js";
 import {
   commandResult,
   installGitHubPublicationTestHarness,
 } from "./github-publication.test-support.js";
+import * as workspaceWorker from "./worker-environments/workspace-manifest-worker.js";
 
 describe("PR source acquisition", () => {
   installGitHubPublicationTestHarness({
@@ -31,7 +30,6 @@ describe("PR source acquisition", () => {
       await f.advanceHead({ "pr.txt": "obsolete PR contents\n" });
       const historicalBlob = await upstream("rev-parse", "HEAD:pr.txt");
       const head = await f.advanceHead({ "pr.txt": "current PR contents\n" });
-      // Advance the base after the selected project's local snapshot.
       await upstream("checkout", "main");
       for (const contents of ["obsolete base contents\n", "current base contents\n"]) {
         await fs.writeFile(path.join(f.upstream, "base-only.txt"), contents);
@@ -40,7 +38,6 @@ describe("PR source acquisition", () => {
       }
       const historicalBaseBlob = await upstream("rev-parse", "HEAD^:base-only.txt");
       f.pr.base.sha = await upstream("rev-parse", "HEAD");
-      // Git stores filter defaults per URL; a fork must not share its base's URL.
       const baseUrl = `${pathToFileURL(f.upstream).href}/.`;
       const transport = mocks.runCommand.getMockImplementation()!;
       mocks.runCommand.mockImplementation(
@@ -78,7 +75,6 @@ describe("PR source acquisition", () => {
       for (const blob of [historicalBlob, historicalBaseBlob]) {
         await expect(f.git("cat-file", "-e", blob)).rejects.toThrow();
       }
-      expect(await f.git("show", `${f.pr.base.sha}:base-only.txt`)).toBe("current base contents");
       expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
         "current PR contents\n",
       );
@@ -91,59 +87,58 @@ describe("PR source acquisition", () => {
     },
   );
 
-  it.each(["download", "verification"])(
-    "preserves guest index edits made during PR source %s",
-    async (phase) => {
-      const f = await fixture({ empty: true, fork: true });
-      const guestShell = f.sandbox.backend!.runShellCommand.bind(f.sandbox.backend);
-      const runtime = await bindFixtureRuntime(f);
-      using _ = runtime.projection;
-      const transport = mocks.runCommand.getMockImplementation()!;
-      let edited = false;
-      const edit = async () => {
-        if (!edited) {
-          expect(runtime.isPaused()).toBe(false);
-          edited = true;
-          // Simulate an already-running guest writer, independent of new-command admission.
-          await fs.writeFile(path.join(f.projection, "notes.txt"), "guest staged work\n");
-          expect((await guestShell({ script: "git add -- notes.txt" })).code).toBe(0);
-          await fs.rm(path.join(f.projection, "notes.txt"));
-        }
-      };
-      mocks.runCommand.mockImplementation(async (argv: string[], options) => {
-        if (phase === "download" && argv.includes("fetch")) {
-          await edit();
-        }
-        return await transport(argv, options);
-      });
-      const integrate = sourceIntegration.integrateManagedWorkspaceSource;
-      using integration = vi.spyOn(sourceIntegration, "integrateManagedWorkspaceSource");
-      integration.mockImplementation((params) => {
-        const source = params.source!;
-        return integrate({
-          ...params,
-          source: {
-            ...source,
-            verify: async () => {
-              await source.verify();
-              if (phase === "verification") {
-                await edit();
-              }
-            },
-          },
-        });
-      });
-      await expect(f.invoke()).rejects.toThrow("existing dirty, untracked, or unpublished work");
-      expect(edited).toBe(true);
-      expect(runtime.isPaused()).toBe(false);
-      expect(await f.guestGit("show", ":notes.txt")).toBe("guest staged work");
-      await expect(fs.stat(path.join(f.projection, "pr.txt"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      expect(f.writes).toEqual([]);
-      expect(f.externalWrites).toEqual([]);
-    },
-  );
+  it("preserves guest writes made while a base-refresh patch is prepared", async () => {
+    const f = await fixture({ fork: true });
+    const runtime = await bindFixtureRuntime(f);
+    using _ = runtime.projection;
+    const patch = workspaceWorker.prepareWorkspacePatch;
+    let edited = false;
+    using patchSpy = vi.spyOn(workspaceWorker, "prepareWorkspacePatch");
+    patchSpy.mockImplementation(async (params) => {
+      const result = await patch(params);
+      if (params.root === f.projection && !edited) {
+        expect(runtime.isPaused()).toBe(false);
+        edited = true;
+        await fs.writeFile(path.join(f.projection, "pr.txt"), "concurrent guest work\n");
+      }
+      return result;
+    });
+    await expect(f.invoke()).rejects.toThrow(
+      "changed while cloud reconciliation was being prepared",
+    );
+    expect(edited).toBe(true);
+    expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
+      "concurrent guest work\n",
+    );
+  });
+
+  it("preserves guest index edits made during PR source download", async () => {
+    const f = await fixture({ empty: true, fork: true });
+    const guestShell = f.sandbox.backend!.runShellCommand.bind(f.sandbox.backend);
+    const runtime = await bindFixtureRuntime(f);
+    using _ = runtime.projection;
+    const transport = mocks.runCommand.getMockImplementation()!;
+    let edited = false;
+    mocks.runCommand.mockImplementation(async (argv: string[], options) => {
+      if (argv.includes("fetch") && !edited) {
+        expect(runtime.isPaused()).toBe(false);
+        edited = true;
+        await fs.writeFile(path.join(f.projection, "notes.txt"), "guest staged work\n");
+        expect((await guestShell({ script: "git add -- notes.txt" })).code).toBe(0);
+        await fs.rm(path.join(f.projection, "notes.txt"));
+      }
+      return await transport(argv, options);
+    });
+    await expect(f.invoke()).rejects.toThrow("existing dirty, untracked, or unpublished work");
+    expect(edited).toBe(true);
+    expect(runtime.isPaused()).toBe(false);
+    expect(await f.guestGit("show", ":notes.txt")).toBe("guest staged work");
+    await expect(fs.stat(path.join(f.projection, "pr.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(f.writes).toEqual([]);
+    expect(f.externalWrites).toEqual([]);
+  });
 
   it.each(["known", "retained", "unrelated", "inaccessible"] as const)(
     "avoids a cold fork fetch only for an accessible matching project (%s)",

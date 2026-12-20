@@ -36,7 +36,7 @@ const recordMac = (
   nodeId: string,
   info: Omit<Parameters<typeof recordRemoteNodeInfo>[0], "nodeId" | "platform" | "commands"> & {
     commands?: string[];
-  } = {},
+  },
 ) => recordRemoteNodeInfo({ nodeId, platform: "darwin", commands: ["system.run"], ...info });
 const cleanups: (() => void)[] = [];
 function newNode() {
@@ -173,6 +173,20 @@ describe("skills-remote", () => {
     }
     recordRemoteNodeBins(nodeId, [bin], TEST_PAIRING_GENERATION);
     expect(getRemoteSkillEligibility()).toBeUndefined();
+  });
+
+  it("keeps the prompt note unchanged when the same nodes reconnect in another order", () => {
+    const alpha = newNode();
+    const beta = newNode();
+    recordMac(alpha, { displayName: "Alpha Mac" });
+    recordMac(beta, { displayName: "Beta Mac" });
+    const before = getRemoteSkillEligibility()?.note;
+    expect(before).toContain("Alpha Mac, Beta Mac");
+
+    removeRemoteNodeInfo(alpha);
+    recordMac(alpha, { displayName: "Alpha Mac" });
+
+    expect(getRemoteSkillEligibility()?.note).toBe(before);
   });
 
   it("aggregates bins and note labels across eligible mac nodes", () => {

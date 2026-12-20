@@ -28,25 +28,25 @@ metadata:
 
 Get per-model usage cost from CodexBar's local cost logs. Supports "current model" (most recent daily entry) or "all models" summaries for Codex or Claude.
 
-CodexBar ships CLI builds for macOS and Linux. When `codexbar` is on `PATH`, the skill reads local usage directly; the bundled Python summarizer also accepts exported CodexBar JSON through `--input` anywhere Python is available.
+CodexBar ships CLI builds for macOS and Linux. When `codexbar` is on `PATH`, the skill reads local usage directly; the bundled Python summarizer also accepts exported CodexBar JSON through `--input` anywhere Python 3 is available.
 
 ## Quick start
 
 1. Fetch cost JSON via CodexBar CLI or pass a JSON file.
-2. Use the bundled script to summarize by model.
+2. Run the bundled script with Python 3. Substitute `py -3` on Windows or `python` if it runs Python 3.
 
 ```bash
-python {baseDir}/scripts/model_usage.py --provider codex --mode current
-python {baseDir}/scripts/model_usage.py --provider codex --mode all
-python {baseDir}/scripts/model_usage.py --provider claude --mode all --format json --pretty
+python3 "{baseDir}/scripts/model_usage.py" --provider codex --mode current
+python3 "{baseDir}/scripts/model_usage.py" --provider codex --mode all
+python3 "{baseDir}/scripts/model_usage.py" --provider claude --mode all --format json --pretty
 ```
 
 ## Current model logic
 
-- Uses the most recent daily row with `modelBreakdowns`.
+- Reads daily rows newest first until one identifies a model.
 - Picks the model with the highest cost in that row.
 - Falls back to the last entry in `modelsUsed` when breakdowns are missing.
-- Override with `--model <name>` when you need a specific model.
+- Override with `--mode current --model <name>` for a specific model; `--mode all` reports all models.
 
 ## Inputs
 
@@ -57,8 +57,8 @@ python {baseDir}/scripts/model_usage.py --provider claude --mode all --format js
 
 ```bash
 codexbar cost --provider codex --format json > /tmp/cost.json
-python {baseDir}/scripts/model_usage.py --input /tmp/cost.json --mode all
-cat /tmp/cost.json | python {baseDir}/scripts/model_usage.py --input - --mode current
+python3 "{baseDir}/scripts/model_usage.py" --input /tmp/cost.json --mode all
+cat /tmp/cost.json | python3 "{baseDir}/scripts/model_usage.py" --input - --mode current
 ```
 
 ## Output

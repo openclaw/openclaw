@@ -7,7 +7,7 @@ import { scheduleFollowupDrain } from "./queue.js";
 import type { InternalFollowupRun } from "./queue/types.js";
 
 export function createQueueTestRun(
-  params: Pick<FollowupRun, "prompt"> & Partial<Omit<FollowupRun, "run">>,
+  params: Pick<FollowupRun, "prompt"> & Partial<Omit<InternalFollowupRun, "run">>,
   execution: Partial<FollowupRun["run"]> = {},
 ): FollowupRun {
   return {
@@ -16,7 +16,6 @@ export function createQueueTestRun(
     run: {
       agentId: "agent",
       agentDir: "/tmp",
-      // Logical test keys must not alias the physical incarnation of an earlier case.
       sessionId: `queue-test:${expect.getState().currentTestName}`,
       sessionFile: "/tmp/session.json",
       workspaceDir: "/tmp",
@@ -89,7 +88,6 @@ export async function drainRecordedQueue(
   await done.promise;
 }
 
-/** Synthetic preparation owner: the callback has not entered a model/tool effect. */
 export function rejectQueuePreparation(run: FollowupRun, error: Error): never {
   const claim = run.controllerClaim ?? run.controllerInput?.claim;
   if (!claim || !deferSessionControllerClaimBeforeExecution(claim)) {

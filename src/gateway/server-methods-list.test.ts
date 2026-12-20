@@ -12,7 +12,20 @@ const descriptors = createCoreGatewayMethodDescriptors(coreGatewayHandlers);
 const descriptor = (name: string) => descriptors.find((entry) => entry.name === name);
 
 it.each([
+  [
+    "chat.toolTitles",
+    "operator.write",
+    {
+      since: "<=2026.7",
+      description: expect.stringContaining("empty titles map with disabled=true"),
+    },
+  ],
+  ["skills.categories mcp.authStatus", "operator.read", { since: "2026.11" }],
+  ["projects.rename", "operator.admin", { since: "2026.11" }],
+  ["session.members.setAccess", "operator.write", { since: "2026.11" }],
   ["toolUsage.status", "operator.admin", { since: "2026.11" }],
+  ["openclaw.setup.options", "operator.admin", { since: "2026.11" }],
+  ["models.authProfileRename", "operator.admin", { since: "2026.11", controlPlaneWrite: true }],
   [
     "toolUsage.import toolUsage.reset",
     "operator.admin",
@@ -29,7 +42,15 @@ it.each([
   ["node.runnerInventory.update", "node", { advertise: false }],
   ["mcp.events.list", "operator.read", { since: "2026.10" }],
   ["sessions.groups.create", "operator.write", { since: "2026.10" }],
-  ["gateway.restart.preflight", "operator.read", { since: "<=2026.7" }],
+  [
+    "gateway.restart.preflight",
+    "operator.read",
+    {
+      since: "<=2026.7",
+      description: expect.stringMatching(/read-only preview.*gateway\.restart\.request/),
+    },
+  ],
+  ["gateway.restart.request", "operator.admin", { since: "<=2026.7", controlPlaneWrite: true }],
   [
     "environments.create environments.destroy environments.prepare",
     "operator.admin",
@@ -71,14 +92,16 @@ it("keeps read-only methods outside the control-plane write budget", () => {
   }
 });
 
-it("preserves the legacy advertised prefix and appends the MCP catalog", () => {
+it("preserves the legacy advertised prefix and appends new methods", () => {
   const methods = listGatewayMethods();
   expect(methods.slice(0, LEGACY_ADVERTISED_GATEWAY_METHODS.length)).toEqual(
     LEGACY_ADVERTISED_GATEWAY_METHODS,
   );
-  expect(methods.indexOf("mcp.events.list")).toBeGreaterThanOrEqual(
-    LEGACY_ADVERTISED_GATEWAY_METHODS.length,
-  );
+  for (const method of ["mcp.events.list", "session.members.setAccess"]) {
+    expect(methods.indexOf(method)).toBeGreaterThanOrEqual(
+      LEGACY_ADVERTISED_GATEWAY_METHODS.length,
+    );
+  }
 });
 
 it.each([

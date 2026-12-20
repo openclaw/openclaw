@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 // @vitest-environment node
-// Control UI tests cover localized update and recovery status copy.
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { UpdateScheduleState } from "../api/types.ts";
 import { i18n } from "../i18n/index.ts";
+import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { client } from "./overlays-access.test-support.ts";
 import {
   createUpdateStatusRefresher,
@@ -139,6 +139,7 @@ describe("update schedule hydration", () => {
     const schedule = {
       channel: "stable",
       autoEnabled: true,
+      target: { kind: "package", version: "2.0.0" },
       campaign: {
         id: "campaign-1",
         state: "waiting-for-idle",
@@ -161,6 +162,22 @@ describe("update schedule hydration", () => {
     expect(label({}, 56_000)).toBe("Waiting for active work · forced update in 0:00");
     expect(label({ holdUntilMs: 762_000 })).toBe("Update held · resumes in 12:41");
     expect(label({ state: "applying", holdUntilMs: 762_000 })).toBe("Applying update…");
+
+    registerUpdateActionsEnglish();
+    const { target: _target, ...untargeted } = schedule;
+    const finishing = (campaign: Partial<NonNullable<UpdateScheduleState["campaign"]>> = {}) =>
+      formatUpdateCampaignLabel(
+        { ...untargeted, campaign: { ...schedule.campaign, ...campaign } },
+        1_000,
+      );
+    expect(finishing()).toBe(
+      "Waiting for active work · restarting in 0:54 to finish plugin updates",
+    );
+    expect(finishing({ state: "countdown", applyAtMs: 762_000 })).toBe(
+      "Restarting in 12:41 to finish plugin updates",
+    );
+    expect(finishing({ holdUntilMs: 762_000 })).toBe("Restart held · resumes in 12:41");
+    expect(finishing({ state: "applying" })).toBe("Finishing plugin updates…");
   });
 });
 
@@ -174,8 +191,12 @@ describe("update status localization", () => {
     });
 
     expect(projected?.banner?.tone).toBe("warn");
-    expect(projected?.banner?.text).toContain("managed by an external supervisor");
-    expect(projected?.banner?.text).toContain("Use your server or deployment's update workflow");
+    expect(projected?.banner?.text).toContain(
+      "skipped this attempt because it was externally managed",
+    );
+    expect(projected?.banner?.text).toContain(
+      "Ask whoever manages this deployment to update OpenClaw",
+    );
     expect(projected?.banner?.text).not.toContain("openclaw triage");
     expect(projected?.attempt?.reason).toBe("external-supervisor-update-required");
     expect(projected?.failure).toBeNull();
@@ -189,7 +210,28 @@ describe("update status localization", () => {
     });
     expect(resolveUpdateStatusBanner({ status: "error", reason: "build-failed" })).toMatchObject({
       tone: "danger",
-      text: expect.stringContaining("Couldn’t update OpenClaw. build-failed"),
+      text: expect.stringContaining("Couldn’t update OpenClaw. Couldn’t build the update"),
+    });
+  });
+
+  it.each([
+    [
+      "doctor-failed",
+      "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
+    ],
+    [
+      "restart-revision-mismatch",
+      "The Gateway is running a different Git commit. Check the service install root and retry.",
+    ],
+    [
+      "restart-revision-unavailable",
+      "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
+    ],
+  ])("gives recovery guidance for a recorded %s without a detailed cause", (reason, guidance) => {
+    expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
+      tone: "danger",
+      details: reason,
+      text: `Couldn’t update OpenClaw. ${guidance}`,
     });
   });
 
@@ -235,29 +277,95 @@ describe("update status localization", () => {
   });
 
   it.each([
-    { reason: "dirty", key: "dirty", guidance: "Commit or stash changes, then retry." },
+    { reason: "dirty", key: "dirty", guidance: "Git couldn’t confirm a clean checkout." },
+    {
+      reason: "no-upstream",
+      key: "noUpstream",
+      guidance:
+        "Check this branch’s update source. OpenClaw skipped the update because it couldn’t use a Git source.",
+    },
+    {
+      reason: "global-install-failed",
+      key: "globalInstallFailed",
+      guidance:
+        "Check the update details. OpenClaw couldn’t complete the package update. If no failed step is shown, ask whoever maintains this installation to investigate.",
+    },
+    {
+      reason: "managed-service-handoff-parent-timeout",
+      key: "managedServiceHandoffParentTimeout",
+      guidance:
+        "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
+    },
+    {
+      reason: "restart-unavailable",
+      key: "restartUnavailable",
+      guidance:
+        "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
+    },
+    {
+      reason: "not-git-install",
+      key: "notGitInstall",
+      guidance: "Use the original install method to update OpenClaw.",
+    },
     {
       reason: "managed-service-handoff-unavailable",
       key: "managedServiceHandoffUnavailable",
       guidance:
-        "Stop the foreground Gateway, run `openclaw update`, then launch it again. For automatic updates, install a managed Gateway service.",
+        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
     },
   ])("localizes known update failure guidance for $reason", ({ reason, key, guidance }) => {
     const translate = vi.spyOn(i18n, "t");
 
     expect(resolveUpdateStatusBanner({ status: "skipped", reason })).toEqual({
       tone: "warn",
-      text: `Update skipped: ${reason}. ${guidance}`,
+      details: reason,
+      text: `Update skipped. ${guidance}`,
     });
     expect(translate).toHaveBeenCalledWith(`updates.failureReasons.${key}`, undefined);
-    expect(translate).toHaveBeenCalledWith("updates.status", {
-      status: "skipped",
-      reason,
+    expect(translate).toHaveBeenCalledWith("updates.skippedGuidance", {
       guidance,
     });
   });
 
-  it("names the recorded cause instead of the reason slug when a retained step failed", () => {
+  it("describes the retained post-build Git check without claiming the cause", () => {
+    expect(
+      projectUpdateSentinel({
+        kind: "update",
+        status: "error",
+        ts: 123,
+        stats: { mode: "git", reason: "build-dirty", steps: [] },
+      })?.banner,
+    ).toMatchObject({
+      tone: "danger",
+      text: expect.stringContaining(
+        "Couldn’t update OpenClaw. Git reported changes after the build.",
+      ),
+    });
+  });
+
+  it("names the Control UI build in the reason-only update fallback", () => {
+    expect(resolveUpdateStatusBanner({ status: "error", reason: "ui-build-failed" })).toEqual({
+      tone: "danger",
+      details: "ui-build-failed",
+      text: "Couldn’t update OpenClaw. OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
+    });
+  });
+
+  it("directs retained root failures to the Gateway host maintainer", () => {
+    const projected = projectUpdateSentinel({
+      kind: "update",
+      status: "error",
+      ts: 123,
+      stats: { mode: "unknown", reason: "not-openclaw-root", steps: [] },
+    });
+
+    expect(projected?.banner?.tone).toBe("danger");
+    expect(projected?.banner?.text).toContain(
+      "Couldn’t update OpenClaw. Ask the maintainer to locate OpenClaw on the Gateway host.",
+    );
+  });
+
+  it("keeps retained command output in details and gives known guidance in the banner", () => {
     expect(
       projectUpdateSentinel({
         kind: "update",
@@ -279,7 +387,8 @@ describe("update status localization", () => {
       })?.banner,
     ).toEqual({
       tone: "danger",
-      text: `Couldn’t complete install: ENOSPC: no space left on device, write ${"x".repeat(140)}. Couldn’t install dependencies. Fix the install error and retry. If Ask OpenClaw is unavailable, run \`openclaw triage\` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.`,
+      details: `deps-install-failed\n[install]\nENOSPC: no space left on device, write ${"x".repeat(140)}`,
+      text: `Couldn’t update OpenClaw. Couldn’t install dependencies. Fix the install error and retry. If Ask OpenClaw is unavailable, run \`openclaw triage\` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.`,
     });
   });
 
@@ -314,13 +423,14 @@ describe("update status localization", () => {
   );
 
   it.each(["disk-read-only", "constructor", "__proto__", "toString"])(
-    "preserves unknown status %s inside localized fallback guidance",
+    "retains unknown status %s separately from fallback guidance",
     (reason) => {
       const translate = vi.spyOn(i18n, "t");
 
       expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
         tone: "danger",
-        text: `Couldn’t update OpenClaw. ${reason}. See the Gateway logs for the exact failure and retry once the cause is fixed.`,
+        details: reason,
+        text: `Couldn’t update OpenClaw. Open Step details to review the recorded update output.`,
       });
       expect(translate).toHaveBeenCalledWith("updates.failureReasons.default", undefined);
     },

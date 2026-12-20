@@ -3,8 +3,10 @@ import {
   readSessionRuntimeOwnershipAsync,
   SessionRuntimeOwnershipChanged,
 } from "../agents/harness/session-runtime-ownership.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readSessionActorRowFacts } from "../config/sessions/session-actor-replica.js";
-import { projectionLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -23,18 +25,19 @@ import {
   type SessionRowStore,
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
 
-/** Worker read owners retain each physical source through current row-facts installation. */
 export async function withSessionRowDatabaseFacts(
   owner: {
     rows: ReadonlyMap<string, Row>;
     stores: ReadonlyMap<string, SessionRowStore>;
-    dirty: ReadonlySet<string>;
+    dirty: Set<string>;
     isActive: () => boolean;
     prepareRegistryFacts: () => Promise<void> | undefined;
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     selected?: ReadonlySet<string>;
+    transcript?: boolean;
   },
   consume: {
     refreshPending: (ids: readonly string[]) => boolean;
@@ -51,7 +54,6 @@ export async function withSessionRowDatabaseFacts(
       break;
     }
   }
-  // New dirty keys append after this batch; finish its accepted rows before another read.
   if (consume.refreshPending(ids)) {
     return;
   }
@@ -61,18 +63,19 @@ export async function withSessionRowDatabaseFacts(
     if (
       facts &&
       isPreparedSessionRowDatabaseFacts(facts) &&
-      canRetainSessionRowRuntimeOwnership(facts)
+      canRetainSessionRowRuntimeOwnership(facts) &&
+      !(owner.transcript && owesSessionRowTranscriptFacts(facts))
     ) {
       retained.set(id, facts);
     }
   }
   if (retained.size > 0) {
-    // Related-row changes retain stored facts but still need current lineage.
     consume.accept([...retained.keys()], retained);
     return;
   }
   const rows = ids.flatMap((id) => owner.rows.get(id) ?? []);
   const rowRevisions = new Map(rows.map((row) => [identity(row), row.databaseFactsRevision]));
+  const rowEntries = new Map(rows.map((row) => [identity(row), row.storedEntry]));
   const env = owner.env;
   const shared = captureOpenClawStateReadWorkerContext({
     env,
@@ -103,12 +106,18 @@ export async function withSessionRowDatabaseFacts(
       };
       groups.set(key, group);
     }
-    if (!row.retainedDatabaseFacts) {
+    const previous = row.retainedDatabaseFacts;
+    if (!previous || (owner.transcript && owesSessionRowTranscriptFacts(previous))) {
       const facts = readSessionActorRowFacts({
         path: group.database.path,
         sessionKey: row.key,
       });
-      if (facts) {
+      if (
+        facts &&
+        (owner.transcript
+          ? !owesSessionRowTranscriptFacts(facts)
+          : facts.transcriptHasMessages !== undefined)
+      ) {
         actorFacts.set(identity(row), facts);
       } else {
         group.rows.push(row);
@@ -144,12 +153,12 @@ export async function withSessionRowDatabaseFacts(
         for (const [id, row] of actorFacts) {
           facts.set(id, row);
         }
-        // Finish each accepted read before releasing any captured database owner on failure.
         for (const [index, group] of readGroups.entries()) {
           const databaseOwner = expectDefined(owners[index], "captured session row database");
           const reply = await databaseOwner.readRowFacts({
             env,
             sessionKeys: [...new Set(group.rows.map((row) => row.key))],
+            ...(owner.transcript ? { transcript: true as const } : {}),
           });
           const byKey = new Map(reply.rows.map((row) => [row.sessionKey, row]));
           for (const row of group.rows) {
@@ -161,7 +170,7 @@ export async function withSessionRowDatabaseFacts(
         }
         const sharedRead = prepareSessionRowSharedFacts({ rows, facts, env, shared });
         if (sharedRead) {
-          sharedRead.accept(await sharedRead.reply);
+          await sharedRead.accept(await sharedRead.reply);
         }
         for (const row of rows) {
           const prepared = facts.get(identity(row));
@@ -184,7 +193,6 @@ export async function withSessionRowDatabaseFacts(
               if (!(error instanceof SessionRuntimeOwnershipChanged)) {
                 throw error;
               }
-              // Descriptive ownership may be absent until this row's next invalidation.
               prepared.runtimeOwnership = null;
               prepared.runtimeOwnershipDependencies = [];
             }
@@ -196,30 +204,56 @@ export async function withSessionRowDatabaseFacts(
             preparedFacts.set(id, row);
           }
         }
-        // Registry renewal changes presentation, not the captured SQLite facts.
-        // Prepare the current lineage before accepting those facts instead of reading them again.
         await owner.prepareRegistryFacts();
         for (const databaseOwner of owners) {
           databaseOwner.assertCurrent();
         }
         sharedRead?.assertCurrent();
         if (owner.isActive()) {
-          const currentIds = rows
-            .filter(
-              (row) =>
-                (owner.dirty.has(identity(row)) ||
-                  (owner.selected?.has(identity(row)) &&
-                    isColdArchivedSessionRow(owner.rows.get(identity(row)) ?? row))) &&
-                isCurrentGeneration(row, owner.rows.get(identity(row))) &&
-                owner.rows.get(identity(row))?.databaseFactsRevision ===
-                  rowRevisions.get(identity(row)) &&
-                (ownershipReads.get(identity(row))?.isCurrent() ?? true),
-            )
-            .map(identity);
+          const currentIds: string[] = [];
+          const republished: string[] = [];
+          for (const row of rows) {
+            const id = identity(row);
+            const live = owner.rows.get(id);
+            if (
+              !live ||
+              !(
+                owner.dirty.has(id) ||
+                (owner.selected?.has(id) && isColdArchivedSessionRow(live))
+              ) ||
+              !isCurrentGeneration(row, live) ||
+              !(ownershipReads.get(id)?.isCurrent() ?? true)
+            ) {
+              continue;
+            }
+            if (live.databaseFactsRevision !== rowRevisions.get(id)) {
+              const read = preparedFacts.get(id);
+              const entry = live.storedEntry;
+              if (
+                !read ||
+                !entry ||
+                entry === rowEntries.get(id) ||
+                !hasSameSessionRowFactsOwner(read.entry, entry) ||
+                (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
+              ) {
+                continue;
+              }
+              preparedFacts.set(id, { ...read, entry });
+              republished.push(id);
+            }
+            currentIds.push(id);
+          }
           consume.accept(currentIds, preparedFacts);
+          for (const id of republished) {
+            const live = owner.rows.get(id);
+            if (live && !live.pendingDatabaseFacts) {
+              live.retainedDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
         }
       },
-      projectionLane,
+      sessionStoreLane,
     );
   } finally {
     for (const ownership of ownershipReads.values()) {

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-record.js";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-contract.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawStateDatabaseAsyncResource } from "./openclaw-state-db-async-lifecycle.js";
 import {
@@ -186,6 +187,18 @@ describe("async state lease timer", () => {
       expect(f.release).toHaveBeenCalledOnce();
     },
   );
+
+  it("retries a rolled-back host admission before the next heartbeat", async () => {
+    await using f = fixture();
+    f.onRenew.mockRejectedValueOnce(new SqliteWorkerAdmissionTimeoutError());
+    const result = f.run();
+    const { lease, within } = await f.enter(result);
+    await within(() => vi.advanceTimersByTimeAsync(1_025));
+    expect(f.renew).toHaveBeenCalledTimes(2);
+    await within(() => lease.assertOwned());
+    f.finishCallback.resolve();
+    expect(await result.outcome).toEqual({ ok: true, value: "completed" });
+  });
 
   it("retries contended cleanup through the committed automatic renewal expiry", async () => {
     await using f = fixture();

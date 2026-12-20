@@ -1,40 +1,61 @@
 import type {
+  MediaAttachmentDisposition,
+  MediaUnderstandingCapability,
   MediaUnderstandingDecision,
   MediaUnderstandingModelDecision,
   MediaUnderstandingOutput,
 } from "./types.js";
 
-/** Formats a compact operator-facing summary of a media-understanding decision. */
+export function formatModelDecisionLabel(
+  decision: Pick<MediaUnderstandingModelDecision, "provider" | "model">,
+): string | undefined {
+  const provider = decision.provider?.trim();
+  if (!provider) {
+    return undefined;
+  }
+  const model = decision.model?.trim();
+  if (!model || model === provider) {
+    return provider;
+  }
+  return provider.endsWith("/") || model.startsWith("/")
+    ? `${provider} ${model}`
+    : `${provider}/${model}`;
+}
+
 export function formatDecisionSummary(decision: MediaUnderstandingDecision): string {
   const { attachments } = decision;
   const total = attachments.length;
   const success = attachments.filter((entry) => entry.chosen?.outcome === "success").length;
   const chosen = attachments.find((entry) => entry.chosen)?.chosen;
-  const provider = chosen?.provider?.trim();
-  const model = chosen?.model?.trim();
-  const modelLabel = provider
-    ? model && model !== provider
-      ? `${provider}/${model}`
-      : provider
-    : undefined;
+  const modelLabel = chosen ? formatModelDecisionLabel(chosen) : undefined;
   const backendLabel = chosen?.observedBackend
     ? ` observed=${chosen.observedBackend}`
     : chosen?.requestedBackend
       ? ` requested=${chosen.requestedBackend}`
       : "";
-  const reason = findDecisionReason(decision, decision.outcome === "failed" ? "failed" : undefined);
-  const shortReason = summarizeDecisionReason(reason);
+  const failed = decision.outcome === "failed";
+  const match = findDecisionReasonMatch(decision, failed ? "failed" : undefined);
+  const shortReason = summarizeDecisionReason(match?.reason);
+  const disposition =
+    failed && match ? decision.attachmentDispositions?.[match.attachmentIndex] : undefined;
+  const code = disposition?.kind === "failed" ? disposition.code : undefined;
   const countLabel = total > 0 ? ` (${success}/${total})` : "";
   const viaLabel = modelLabel ? ` via ${modelLabel}${backendLabel}` : "";
-  const reasonLabel = shortReason ? ` reason=${shortReason}` : "";
+  const reasonLabel = shortReason ? ` reason=${shortReason}${code ? ` code=${code}` : ""}` : "";
   return `${decision.capability}: ${decision.outcome}${countLabel}${viaLabel}${reasonLabel}`;
 }
 
-/** Returns the first non-empty attempt reason, optionally filtered by outcome. */
 export function findDecisionReason(
   decision: MediaUnderstandingDecision,
   outcome?: MediaUnderstandingModelDecision["outcome"],
 ): string | undefined {
+  return findDecisionReasonMatch(decision, outcome)?.reason;
+}
+
+function findDecisionReasonMatch(
+  decision: MediaUnderstandingDecision,
+  outcome?: MediaUnderstandingModelDecision["outcome"],
+): { reason: string; attachmentIndex: number } | undefined {
   for (const attachment of decision.attachments) {
     for (const attempt of attachment.attempts) {
       if (outcome && attempt.outcome !== outcome) {
@@ -43,13 +64,12 @@ export function findDecisionReason(
       if (!attempt.reason?.trim()) {
         continue;
       }
-      return attempt.reason;
+      return { reason: attempt.reason, attachmentIndex: attachment.attachmentIndex };
     }
   }
   return undefined;
 }
 
-/** Trims provider/runtime error prefixes into a stable human-readable reason. */
 export function normalizeDecisionReason(reason?: string): string | undefined {
   const trimmed = reason?.trim();
   if (!trimmed) {
@@ -59,7 +79,6 @@ export function normalizeDecisionReason(reason?: string): string | undefined {
   return normalized || undefined;
 }
 
-/** Produces the short reason token used in status and decision summary output. */
 export function summarizeDecisionReason(reason?: string): string | undefined {
   const normalized = normalizeDecisionReason(reason);
   if (!normalized) {
@@ -77,7 +96,6 @@ const sectionByKind = {
   { title: string; label: "Transcript" | "Description" }
 >;
 
-/** Formats media-understanding outputs into the chat body sent back to the model. */
 export function formatMediaUnderstandingBody(params: {
   body?: string;
   outputs: MediaUnderstandingOutput[];
@@ -112,11 +130,59 @@ export function formatMediaUnderstandingBody(params: {
   return sections.join("\n\n").trim();
 }
 
-/** Formats one or more audio transcript outputs for legacy transcript-only callers. */
 export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): string {
   return outputs
     .map((output, index) =>
       outputs.length === 1 ? output.text : `Audio ${index + 1}:\n${output.text}`,
     )
     .join("\n\n");
+}
+
+const MAX_SKIPPED_FILE_MARKERS = 5;
+
+function renderSkippedFileOverflowSummary(count: number): string {
+  return `[${count} more attachment${count === 1 ? "" : "s"} skipped]`;
+}
+
+export function renderMediaAttachmentDisposition(
+  capability: MediaUnderstandingCapability,
+  disposition: MediaAttachmentDisposition,
+): string | null {
+  const label = `${capability[0]?.toUpperCase()}${capability.slice(1)}`;
+  switch (disposition.kind) {
+    case "handled":
+    case "handed-to-native-vision":
+      return null;
+    case "not-selected":
+      return `[${label} attachment not processed: attachment limit reached]`;
+    case "capability-disabled":
+      return `[${label} attachment not analyzed: ${capability} understanding is disabled]`;
+    case "no-model":
+      return `[${label} attachment not analyzed: no ${capability}-understanding model is configured]`;
+    case "scope-denied":
+      return `[${label} attachment not analyzed in this chat]`;
+    case "failed":
+      return disposition.status === undefined
+        ? `[${label} attachment could not be analyzed]`
+        : `[${label} attachment could not be analyzed (HTTP ${disposition.status}${disposition.code ? ` code=${disposition.code}` : ""})]`;
+    default:
+      return disposition satisfies never;
+  }
+}
+
+export type AttachmentContextBlock = { text: string; consumesMarkerBudget: boolean };
+
+export function applyAttachmentMarkerBudget(blocks: AttachmentContextBlock[]): string[] {
+  const rendered: string[] = [];
+  let markers = 0;
+  let overflow = 0;
+  for (const block of blocks) {
+    if (block.consumesMarkerBudget && markers >= MAX_SKIPPED_FILE_MARKERS) {
+      overflow += 1;
+      continue;
+    }
+    markers += Number(block.consumesMarkerBudget);
+    rendered.push(block.text);
+  }
+  return overflow > 0 ? [...rendered, renderSkippedFileOverflowSummary(overflow)] : rendered;
 }

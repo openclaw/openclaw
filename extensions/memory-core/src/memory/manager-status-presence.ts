@@ -9,7 +9,6 @@ import { admitSqliteSchema, tableExists } from "openclaw/plugin-sdk/sqlite-worke
 
 const MEMORY_INDEX_META_KEY = "memory_index_meta_v1";
 
-/** Inspect existing memory tables without constructing or migrating a manager. */
 export function inspectMemoryIndexPresenceInWorker(databasePath: string): boolean {
   let db: DatabaseSync | undefined;
   try {

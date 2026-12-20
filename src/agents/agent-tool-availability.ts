@@ -1,4 +1,4 @@
-import { markToolExecutionRefused } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { textResult } from "./tools/tool-results.js";
@@ -6,10 +6,6 @@ import { textResult } from "./tools/tool-results.js";
 type ToolDefinition = Pick<AnyAgentTool, "name" | "parameters" | "description">;
 
 export type AgentToolAvailabilityBinding = {
-  /**
-   * `offeredTools` shape the definition, so it stays stable across turns;
-   * `callableTools` decide what this turn may execute.
-   */
   prepare: (
     tool: ToolDefinition,
     callableTools: ReadonlyMap<string, ToolDefinition>,
@@ -24,6 +20,7 @@ const availabilityBindings = new WeakMap<
   {
     binding?: AgentToolAvailabilityBinding;
     executionDenied?: true;
+    runPolicyDenied?: true;
   }
 >();
 
@@ -41,7 +38,6 @@ export function getAgentToolAvailabilityBinding(
   return availabilityBindings.get(tool)?.binding;
 }
 
-/** Offered definitions can remain present even when this turn cannot execute them. */
 export function isAgentToolExecutionAvailable(tool: object): boolean {
   return availabilityBindings.get(tool)?.executionDenied !== true;
 }
@@ -58,37 +54,77 @@ export function copyAgentToolAvailability<T extends object>(source: object, targ
   return target;
 }
 
-/** Record an executor denial so later schema-only catalog projections cannot undo it. */
-export function markAgentToolExecutionUnavailable<T extends object>(tool: T): T {
+export function markAgentToolExecutionUnavailable<T extends object>(tool: T, runPolicy = false): T {
   const metadata = availabilityBindings.get(tool);
-  availabilityBindings.set(tool, { ...metadata, executionDenied: true });
+  availabilityBindings.set(tool, {
+    ...metadata,
+    executionDenied: true,
+    ...(runPolicy ? { runPolicyDenied: true as const } : {}),
+  });
   return tool;
 }
 
-/**
- * Keeps a tool's definition, so every turn of a session shares one prompt prefix,
- * while this turn may not run it.
- */
-export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message: string): T {
+export function isAgentToolRunPolicyDenied(tool: object): boolean {
+  return availabilityBindings.get(tool)?.runPolicyDenied === true;
+}
+
+export type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
+
+export type HeldAgentToolCall = {
+  toolCallId: string;
+  params: unknown;
+  signal?: AbortSignal;
+  onUpdate?: Parameters<AnyAgentTool["execute"]>[3];
+  refuse: (message?: string, details?: Record<string, unknown>) => GatedToolResult;
+};
+
+export function gateAgentToolExecution<T extends AnyAgentTool>(
+  tool: T,
+  message: string,
+  details?: Record<string, unknown>,
+  cause?: "participation",
+  hold?: (call: HeldAgentToolCall) => Promise<GatedToolResult>,
+): T {
+  const refuse = (reason = message, extra?: Record<string, unknown>) =>
+    markToolExecutionRefused(textResult(reason, { ...details, ...extra, gated: true }), {
+      kind: "gated",
+      reason,
+    });
+  const execute: T["execute"] = hold
+    ? async (toolCallId, params, signal, onUpdate) =>
+        await hold({ toolCallId, params, signal, onUpdate, refuse })
+    : async () => refuse();
+  markToolExecutionRefused(execute, {
+    kind: "gated",
+    reason: message,
+    pureGate: true,
+    ...(cause ? { cause } : {}),
+    ...(hold ? { held: () => refuse() } : {}),
+  });
   return markAgentToolExecutionUnavailable(
     copyAgentToolAvailability(tool, {
       ...tool,
-      // Preparation can perform work too; a denied call must not enter the source path.
       prepareArguments: undefined,
       prepareBeforeToolCallParams: undefined,
       finalizeBeforeToolCallParams: undefined,
-      // A denial is guidance for the model, not a tool failure that fails the run;
-      // a failure-like `status` detail would reclassify it as an error.
-      execute: async () =>
-        markToolExecutionRefused(textResult(message, { gated: true }), {
-          kind: "gated",
-          reason: message,
-        }),
+      execute,
     }),
   );
 }
 
-/** Finalize owner-controlled affordances after filtering; never rebind or grant tools. */
+export function isInertAgentToolGate(tool: Pick<AnyAgentTool, "execute">): boolean {
+  const refusal = readToolExecutionRefusal(tool.execute);
+  return refusal?.pureGate === true && refusal.held === undefined;
+}
+
+export async function executeAgentToolGate(
+  tool: Pick<AnyAgentTool, "execute">,
+  ...args: Parameters<AnyAgentTool["execute"]>
+): Promise<GatedToolResult> {
+  const held = readToolExecutionRefusal(tool.execute)?.held;
+  return held ? held() : await tool.execute(...args);
+}
+
 export function finalizeAgentToolAvailability<T extends ToolDefinition>(
   tools: readonly T[],
   options?: {
@@ -97,8 +133,6 @@ export function finalizeAgentToolAvailability<T extends ToolDefinition>(
     beforeNormalization?: true;
   },
 ): T[] {
-  // The caller supplies its winning definitions, including non-native shadows.
-  // A missing, quarantined, or execution-denied dependency cannot enable a mode.
   const winners = new Map(tools.map((tool) => [tool.name, tool]));
   const executionAllowed = options?.toolExecutionAllow
     ? createToolExecutionMatcher(options.toolExecutionAllow)
@@ -120,14 +154,8 @@ export function finalizeAgentToolAvailability<T extends ToolDefinition>(
   return [...tools];
 }
 
-/** Provider-neutral input contract behind a projected model-facing schema. */
 const executionSchemas = new WeakMap<object, unknown>();
 
-/**
- * Bind the canonical input contract for a tool whose advertised schema is a
- * provider projection. Tool owners keep using `executionSchema` on their
- * availability binding; this covers projections the framework applies itself.
- */
 export function bindAgentToolExecutionSchema<T extends object>(tool: T, schema: unknown): T {
   executionSchemas.set(tool, schema);
   return tool;

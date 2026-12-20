@@ -12,8 +12,6 @@ import type { CoreConfig } from "./types.js";
 
 export const QA_CHANNEL_ID = "qa-channel" as const;
 
-// qa-channel is synthetic and never in the bundled chat-meta catalog; it owns
-// its metadata instead of spreading a lookup that could only ever be undefined.
 export const qaChannelRuntimeMeta = {
   id: QA_CHANNEL_ID,
   label: "QA Channel",

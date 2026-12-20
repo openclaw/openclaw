@@ -52,7 +52,6 @@ export type MeetingChromeTransportOptions<
   > &
     MeetingPlatformRuntimeMetadata;
   preserveTrackedBrowserOnEngineFailure: boolean;
-  // Limit rollback to resources acquired by this attempt; existing platform policy is the default.
   startupFailurePolicy?: "rollback" | "owned";
   runtime: {
     createBindings: typeof createMeetingRealtimeEngineBindings;

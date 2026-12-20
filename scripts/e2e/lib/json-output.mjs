@@ -1,4 +1,3 @@
-// JSON values from CLI output, with complete line-start objects retained amid diagnostics.
 function parseJson(text) {
   try {
     return JSON.parse(text);

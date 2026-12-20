@@ -237,8 +237,6 @@ export async function observeReleaseNpmState(input: {
                 published,
               }));
         }
-        // Existing plugin versions take the readback path; this workflow does
-        // not repair selectors with its OIDC identity. Surface that owner action.
         const pluginSelectorRepair = !core && route && route !== "npm-readback";
         const gate: ReleasePublishGate = {
           id,
@@ -249,7 +247,7 @@ export async function observeReleaseNpmState(input: {
             : supersededBy
               ? "No publication or dist-tag move; the newer release keeps the selector. Retain the exact selection."
               : bootstrap
-                ? "If a recent run may have published this package, reconcile its registry readback first. Otherwise verify bootstrap approval eligibility and run the documented read-only whoami probe against the workflow's NPM_TOKEN before dispatch."
+                ? "Reconcile any recent publication first. Otherwise verify bootstrap approval eligibility and ask the release credential owner to confirm NPM_TOKEN readiness and scope/package-creation access."
                 : published && pkg.packageName === "openclaw"
                   ? "Supply openclaw_npm_resume_run_id for the verified original successful publisher; resume rechecks immutable tarball identity."
                   : published
@@ -325,7 +323,6 @@ export function observeReleaseGitHubState(input: {
   const execute = input.runGh ?? createPublishPreflightGh();
   let readCommand = "";
   const runGh: PublishPreflightGh = (args) => {
-    // Replay the exact read, including any --jq filter, so remediation stays cheap.
     readCommand = ["gh", ...args]
       .map((arg) => (/^[-\w]+$/u.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`))
       .join(" ");
@@ -432,7 +429,6 @@ export function observeReleaseGitHubState(input: {
         continue;
       }
       const parent = workflow === "openclaw-release-publish.yml";
-      // Detached ClawHub parents share this workflow, not its core/npm queue.
       if (
         parent &&
         typeof run.head_branch === "string" &&
