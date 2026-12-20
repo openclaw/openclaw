@@ -75,7 +75,7 @@ it("qualifies a duplicate name even if only one person can move to the copy", ()
   const view = mountDialog({ kind: "duplicate", role: "writer" });
   view.setPeople(linkedPeople("writer"));
   flush();
-  expect(view.getByRole("checkbox").closest("label")?.textContent).toContain("@jordan-design");
+  expect(view.getByRole("checkbox").closest("label")?.textContent).toContain("jordan-design");
 });
 
 it("keeps same-name accounts identifiable through role selection and search", () => {
@@ -88,12 +88,13 @@ it("keeps same-name accounts identifiable through role selection and search", ()
     search.dispatchEvent(new Event("input", { bubbles: true }));
     flush();
   };
-  filter("jordan-infra");
-  view.getByRole("checkbox", { name: /Jordan Lee.*@jordan-infra/ }).click();
+  const shownLogin = view.getByText(/jordan-infra/).textContent?.split(" · ")[0];
+  filter(shownLogin ?? "");
+  view.getByRole("checkbox").click();
   flush();
   filter("");
-  expect(view.getByRole("checkbox", { name: /@jordan-infra/, checked: true })).toBeDefined();
-  expect(view.getByRole("checkbox", { name: /@jordan-design/, checked: false })).toBeDefined();
+  expect(view.getByRole("checkbox", { name: /jordan-infra/, checked: true })).toBeDefined();
+  expect(view.getByRole("checkbox", { name: /jordan-design/, checked: false })).toBeDefined();
   expect(view.getByRole("checkbox", { name: /^Maya Chen\s*reader → writer$/ })).toBeDefined();
 });
 

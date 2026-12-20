@@ -172,7 +172,7 @@ function usePickerDetail(people: () => readonly RoleProfile[]) {
     const login = profile.githubIdentity?.login;
     const label = profileLabel(profile);
     return login && login !== label && (byName().get(label)?.length ?? 0) > 1
-      ? "@" + login + " · " + detail
+      ? login + " · " + detail
       : detail;
   };
 }
