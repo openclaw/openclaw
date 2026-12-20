@@ -120,7 +120,6 @@ it("does not let a signed plugin cookie replace tunnel membership authentication
         authGeneration: "generation",
       }),
     ).toBeNull();
-    // A tunnel request is never issued a cookie it could replay on ordinary ingress.
     const tunnelReq = cookieRequest("");
     markGatewayIngressTransport(tunnelReq, {
       kind: "openclaw-id-tunnel",
@@ -298,7 +297,6 @@ it.each(["revoked", "unavailable"] as const)(
           res.destroy();
         }
         if (failure === "unavailable") {
-          // Direct cookie authorization has no response argument; its HTTP owner translates the error.
           expect(() =>
             authorizeCookie(cookie, resolveSharedGatewaySessionGeneration(auth)),
           ).toThrow(GatewayOperatorAccessUnavailableError);

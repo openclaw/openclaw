@@ -116,6 +116,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Tools added when the automations tool creates or explicitly revises a nonempty toolsAllow list, before creator-policy checks and approval. Unset adds nothing. Use toolsAllowMode: "exact" on that request to opt out; [] remains tool-less. Existing jobs and unrelated edits are unchanged.',
   "cron.skipMissedJobs":
     "Skips missed recurring cron/every slots at Gateway startup and schedules their next future occurrence instead of catching up. Default: false. Enable to avoid stale reminders after downtime; one-shot at jobs still catch up.",
+  "cron.labelResults":
+    "Opens each announced automation result with a `[job name]` line (the job id when unnamed) so the chat shows which automation produced it. Default: false.",
   "cron.webhookToken":
     "Bearer token attached to automation webhook POST deliveries when webhook mode is used. Prefer secret/env substitution and rotate this token regularly if shared webhook endpoints are internet-reachable.",
   "cron.webhookSsrfPolicy":
@@ -316,6 +318,20 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Controls how unmentioned always-on group chatter is submitted. "user_request" treats it as a user request; "room_event" submits it as quiet context where visible output requires the message tool.',
   "messages.groupChat.visibleReplies":
     'Overrides model-authored source replies for group/channel conversations. Defaults to "automatic" when no global visible reply policy is set. "message_tool" requires message(action=send) for normal assistant output and generic tool media; explicitly host-owned runtime output remains deliverable except for ambient room events. "automatic" posts normal replies as before.',
+  "messages.modelFallbackNotices":
+    'Controls fallback and Ultrafast status notices: "direct" (default) keeps the existing owner-only direct-chat audience, "all" includes groups, channels, and non-owner members, and "off" hides them.',
+  "messages.providerErrorDetails":
+    "Controls which audiences receive the provider error details line. Credentials and recognizable account identifiers are stripped; free-form provider text may still contain sensitive information.",
+  "messages.providerErrorDetails.direct":
+    "Show provider error details in direct replies and live Control UI failure notices (default: true).",
+  "messages.providerErrorDetails.group":
+    "Show a short provider error detail in group and channel replies (default: false). Overrides messages.groupChat.providerErrorDetails when set.",
+  "messages.providerErrorDetails.history":
+    "Keep provider error details in newly saved failure notices and session snapshots (default: true). Independent of the direct and group settings: true saves details even when live replies hide them, and false saves generic notices without the details line. Existing saved notices are unchanged.",
+  "messages.providerErrorDetails.cronWebhooks":
+    "Include provider error details in cron completion and failure webhooks (default: true). Does not change local cron run history.",
+  "messages.groupChat.providerErrorDetails":
+    "Compatibility alias for messages.providerErrorDetails.group. The new setting takes precedence. Default false keeps group and channel failure replies generic; true adds the first sentence of the provider message, up to 200 characters, with credentials and recognizable identifiers stripped.",
   "messages.queue":
     "Queue strategy for inbound messages that arrive while a session run is active. Use this to tune steering, deferred followups, batching, or interruption.",
   "messages.queue.mode":

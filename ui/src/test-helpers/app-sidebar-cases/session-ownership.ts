@@ -98,7 +98,6 @@ describe("AppSidebar session ownership", () => {
       expect(soloRow().querySelector("openclaw-session-owner-chip")).toBeNull();
       expect(sharedRow().querySelector(".session-owner-stack")).not.toBeNull();
 
-      // The complete count, not just the bounded sample, preserves collaboration.
       harness.publishList({
         result: {
           ...result,
@@ -235,7 +234,6 @@ describe("AppSidebar session ownership", () => {
         sidebar.querySelector(".sidebar-recent-session openclaw-session-owner-chip"),
       ).toBeNull();
 
-      // A second human participant enables attribution even without another owner.
       harness.publishList({
         result: {
           ...result,
@@ -274,8 +272,6 @@ describe("AppSidebar session ownership", () => {
     }
     result.owners = [{ type: "human", id: "profile-bob", label: "Bob" }];
     const createdOrder = keys.slice(1);
-    // b1 and a1 tie at updatedAt 40; the ascending-key tie-break (mirroring
-    // the gateway list order) puts a1 first.
     const updatedOrder = [keys[2]!, keys[1]!, keys[3]!, keys[4]!];
     const peopleOrder = [keys[2]!, keys[4]!, keys[1]!, keys[3]!];
 
@@ -409,7 +405,6 @@ describe("AppSidebar session ownership", () => {
         ?.querySelector(".sidebar-recent-sessions__head")
         ?.getAttribute("draggable"),
     ).toBe("false");
-    // Derived person sections keep filtering in the shared Sessions toolbar.
     expect(ownerSections()[0]?.querySelector(".sidebar-session-group-actions")).toBeNull();
 
     result.owners = undefined;
@@ -485,8 +480,6 @@ describe("AppSidebar session ownership", () => {
       sidebar.querySelector('openclaw-session-owner-chip span[title="Archived by Bob"]'),
     ).not.toBeNull();
     expect(sidebar.querySelector('span[title="Created by Ada"]')).toBeNull();
-    // Facepile dedup follows the rendered lead: the archivist chip is shown,
-    // so Bob is excluded while owner Ada must stay visible as a viewer.
     const archivedFacepile = sidebar.querySelector(
       '[data-session-key="agent:main:archived"] openclaw-viewer-facepile',
     ) as HTMLElementTagNameMap["openclaw-viewer-facepile"] | null;

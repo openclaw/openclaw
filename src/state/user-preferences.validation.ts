@@ -35,7 +35,6 @@ function prepareEntries(
     if (prefKey === GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY && !trustedProxyGitCoauthor) {
       return err({ code: "invalid-key", key: prefKey });
     }
-    // JSON null is the additive removal form for this record-shaped RPC.
     if (value === null) {
       deletionKeys.push(prefKey);
       continue;

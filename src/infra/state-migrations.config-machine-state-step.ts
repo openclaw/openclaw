@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { migrateLegacyConfigMachineState } from "./state-migrations.config-machine-state.js";
 import { migrateDaemonRuntimePins } from "./state-migrations.daemon-runtime-pins.js";

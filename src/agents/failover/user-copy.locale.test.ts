@@ -55,6 +55,19 @@ describe("localized provider failures", () => {
     );
   });
 
+  it("preserves the configured time format independently of the notice language", () => {
+    const text = renderRateLimitResetCopy({
+      locale: "de",
+      formatLocale: "fr",
+      timeZone: "Asia/Tokyo",
+      nowMs: Date.UTC(2026, 10, 26),
+      rateLimitResetAt: Date.UTC(2026, 10, 26, 2),
+    });
+    expect(text).toContain("Laut Anbieter");
+    expect(text).toContain("dans 2 heures");
+    expect(text).toContain("11:00 UTC+9");
+  });
+
   it("uses the same language for reset guidance and the provider deadline", () => {
     const text = renderRateLimitResetCopy({
       locale: "de",

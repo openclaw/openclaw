@@ -127,10 +127,13 @@ async function runMatrixToolProgressScenario(
     event.kind === params.expectedPreviewKind &&
     event.replacesEventId === previewRootEventId &&
     matchesExpectedProgress(event.body);
+  // A quiet draft can already contain the exact final token as m.notice. Do not
+  // start the next shared-room turn until the m.text replacement commits it.
   const isFinalReplacement = (event: MatrixQaObservedEvent, previewRootEventId: string) =>
     event.roomId === context.roomId &&
     event.sender === context.sutUserId &&
     isMatrixQaMessageLikeKind(event.kind) &&
+    (params.expectedPreviewKind !== "notice" || event.msgtype === "m.text") &&
     event.replacesEventId === previewRootEventId &&
     doesMatrixQaReplyBodyMatchToken(event, params.finalText);
   const waitForProgress = (
@@ -255,14 +258,8 @@ async function runMatrixToolProgressScenario(
       .waitForRoomEvent({
         observedEvents: context.observedEvents,
         predicate: (event) =>
-          event.roomId === context.roomId &&
-          event.sender === context.sutUserId &&
-          isMatrixQaMessageLikeKind(event.kind) &&
-          doesMatrixQaReplyBodyMatchToken(event, params.finalText) &&
-          (event.replacesEventId === previewRootEventId ||
-            (allowTopLevelFinalWithProgress &&
-              event.replacesEventId === undefined &&
-              event.relatesTo === undefined)),
+          isFinalReplacement(event, previewRootEventId) ||
+          (allowTopLevelFinalWithProgress && isFinalReply(event)),
         roomId: context.roomId,
         since: progress.since,
         timeoutMs: context.timeoutMs,

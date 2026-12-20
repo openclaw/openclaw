@@ -1,5 +1,3 @@
-// Document-owned selection toolbar and annotation editor. The transcript owner
-// tears both down together when its session or presentation changes.
 import { lazyModule } from "solid-js";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
@@ -27,7 +25,6 @@ let pendingEditor: { paneId: string; listeners: AbortController } | null = null;
 const annotationEditor = lazyModule(() => import("./chat-annotation-editor.tsx"));
 const selectionToolbar = lazyModule(() => import("./chat-selection-popup-view.tsx"));
 
-/** A dismissed or replaced selection must not reopen when its editor import settles. */
 export async function showChatAnnotationEditor(
   options: Parameters<
     (typeof import("./chat-annotation-editor.tsx"))["showChatAnnotationEditor"]

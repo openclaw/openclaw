@@ -19,7 +19,6 @@ import {
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
-  freshForkImageContext?: string;
   timeoutMs?: number;
   forkCliSessionOnResume?: boolean;
   resumeAt?: string;
@@ -48,8 +47,6 @@ function shouldRetryFreshCliSessionAfterFailover(params: {
   if (!params.hasHistoryPrompt) {
     return false;
   }
-  // Some CLIs can safely replace a resumable conversation after transport or
-  // format failures. Backends that cannot must positively prove invalidation.
   if (
     params.recoveryPolicy === "invalidated-only" &&
     !isCliSessionInvalidatingFailoverReason(params.error.reason)
@@ -62,12 +59,6 @@ function shouldRetryFreshCliSessionAfterFailover(params: {
   );
 }
 
-/**
- * Remaining retry budget measured against the run's monotonic anchor. Elapsed
- * monotonic time is fractional, so the result is floored to a whole millisecond:
- * this keeps the retry within the operator-configured budget and satisfies the
- * paired-node remote decoder's `Number.isInteger` timeout contract.
- */
 function remainingCliRecoveryBudgetMs(timeoutMs: number, startedMonotonicMs: number): number {
   return Math.floor(timeoutMs - (performance.now() - startedMonotonicMs));
 }
@@ -98,13 +89,10 @@ export async function runCliRecovery<TAttempt>(params: {
       `cli ${kind} failure: provider=${runParams.provider} model=${context.modelId} durationMs=${Date.now() - context.started} runId=${runParams.runId} error=${formatErrorMessageForDisplay(error)}`,
     );
   const failTerminal = async (error: unknown): Promise<never> => {
-    // Record only after every eligible recovery path is exhausted.
     logFailure("terminal", error);
     await params.onTerminalFailure?.(error);
     throw error;
   };
-  // A failure after a message-tool send ends the run here instead of in failTerminal,
-  // so it needs its own record of the cause.
   const finishDeliveredFailure = async (error: unknown) => {
     const result = await params.finishDeliveredFailure?.(
       error,
@@ -167,8 +155,6 @@ export async function runCliRecovery<TAttempt>(params: {
       if (!isFailoverError(recoveryError) || !retryableSessionId || !runParams.sessionKey) {
         break;
       }
-      // A refused warm process that could not fork reruns in its own session, as a resend
-      // would; the refused prompt then stays in the native transcript.
       const resumeRefused =
         !forkResume && !forkAttempted && isCliReusedProcessAuthFailure(recoveryError);
       const prepareRetry = forkResume
@@ -178,8 +164,6 @@ export async function runCliRecovery<TAttempt>(params: {
           : runParams.onBeforeFreshCliSessionRetry;
       const eligible = forkResume
         ? !runParams.forkCliSessionOnResume &&
-          // A stalled turn, or a warm process refused for a credential it no longer holds,
-          // reruns from the last answer in a fresh process without the failed attempt.
           ((recoveryError.reason === "timeout" && recoveryError.code === "cli_no_output_timeout") ||
             isCliReusedProcessAuthFailure(recoveryError)) &&
           resumeCheckpointId &&
@@ -234,7 +218,6 @@ export async function runCliRecovery<TAttempt>(params: {
         ) {
           throw recoveryError;
         }
-        // Only a registered live process can have taken the bearer or claimed native skills.
         if (context.preparedBackend.closeLiveSession && context.prepareRecoveryProcess) {
           const { closeLiveSession } = context.preparedBackend;
           const close = () => closeLiveSession("restart");
@@ -262,11 +245,6 @@ export async function runCliRecovery<TAttempt>(params: {
             {
               timeoutMs: retryTimeoutMs,
               forkCliSessionOnResume: forkResume,
-              ...(!forkResume &&
-              runParams.forkCliSessionOnResume &&
-              recoveryError.reason === "session_expired"
-                ? { freshForkImageContext: context.freshForkImageContext }
-                : {}),
               ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
             },
           ),

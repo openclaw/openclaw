@@ -2,7 +2,6 @@ import { renderSanitizedUserFacingText } from "../failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../harness/errors.js";
 import { sanitizeUserFacingText } from "./sanitize-user-facing-text.js";
 
-/** Compose internal-text stripping with the canonical failover copy renderer. */
 export function renderUserFacingText(
   text: unknown,
   opts?: {
@@ -15,7 +14,6 @@ export function renderUserFacingText(
   return renderSanitizedUserFacingText(sanitizeUserFacingText(text, opts), opts);
 }
 
-/** Only an explicit preflight copy can replace private diagnostic detail. */
 export function renderAgentHarnessPreflightUserMessage(
   error: unknown,
   options?: { audience: "desktop" },

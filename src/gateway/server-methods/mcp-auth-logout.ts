@@ -18,9 +18,6 @@ export const mcpAuthLogoutHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateMcpAuthLogoutParams, "mcp.authLogout", respond)) {
       return;
     }
-    // Resolve exactly the connection mcp.authLogin signs in, including plugin-declared
-    // servers that the offline CLI cannot see. Running MCP clients read tokens from the
-    // store on each request, so their next call needs a new sign-in.
     const connection = resolveOperatorMcpOAuthConnection({
       config: context.getRuntimeConfig(),
       metadata: getGatewayPluginMetadataSnapshot(),
@@ -38,8 +35,6 @@ export const mcpAuthLogoutHandlers: GatewayRequestHandlers = {
       return;
     }
     const request = readGatewayRequestMutationAuthority(options);
-    // The credential lease can wait behind another sign-in; the caller must still be an
-    // administrator when the row is cleared.
     const assertCurrent = () => {
       request.assertCurrent();
       if (!client?.connect.scopes?.includes("operator.admin")) {

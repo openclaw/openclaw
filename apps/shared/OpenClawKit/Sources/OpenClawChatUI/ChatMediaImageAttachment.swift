@@ -36,7 +36,7 @@ enum ChatMediaImageDecoder {
         return self.decode(source, maxPixelSize: maxPixelSize).map(self.platformImage)
     }
 
-    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
+    static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -123,23 +123,30 @@ private struct ChatImageLoadingSurface: View {
 }
 
 struct ChatImageLoadFailure: View {
+    var fullScreen = false
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: "photo.badge.exclamationmark")
+                .font(self.fullScreen ? .system(size: 36) : OpenClawChatTypography.footnote)
+                .padding(.bottom, self.fullScreen ? 6 : 0)
                 .accessibilityHidden(true)
-            // The viewer says the same when a page fails.
             Text(String(localized: "Couldn’t load image."))
+                .padding(.bottom, self.fullScreen ? 6 : 0)
             Button(action: self.retry) {
                 Text(String(localized: "Try again"))
+                    .padding(.horizontal, self.fullScreen ? 16 : 0)
                     .frame(minHeight: 44)
+                    .background {
+                        if self.fullScreen { Capsule().fill(.quaternary) }
+                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
         }
-        .font(OpenClawChatTypography.footnote)
+        .font(self.fullScreen ? OpenClawChatTypography.body : OpenClawChatTypography.footnote)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
         .padding(8)
@@ -163,7 +170,9 @@ struct ChatUserImageSource {
     /// it, else the alias of the bytes the phone holds.
     static func pageID(_ att: OpenClawChatMessageContent) -> String? {
         guard att.mediaKind == .image else { return nil }
-        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) { return source }
+        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) {
+            return att.localImageData == nil ? source : "sent:\(source)"
+        }
         return att.hasInlineImagePayload ? self.alias(att) : nil
     }
 
@@ -173,22 +182,19 @@ struct ChatUserImageSource {
 
     @MainActor
     init?(_ att: OpenClawChatMessageContent) {
-        guard att.mediaKind == .image else { return nil }
-        let alias = Self.alias(att)
-        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) {
-            self.loadID = source
-            self.memoryAlias = alias
-            self.local = nil
-        } else if let data = att.localImageData {
-            self.loadID = alias
+        guard let id = Self.pageID(att) else { return nil }
+        self.loadID = id
+        if let data = att.localImageData {
             self.memoryAlias = nil
             self.local = OpenClawChatMediaData(data: data, mimeType: att.mimeType ?? "image/jpeg")
             // The box takes its size before the first frame, from the header alone.
-            if ChatMediaImageMemory.size(for: alias) == nil, let size = Self.pixelSize(data) {
-                ChatMediaImageMemory.storeSize(size, for: alias)
+            if ChatMediaImageMemory.size(for: id) == nil, let size = Self.pixelSize(data) {
+                ChatMediaImageMemory.storeSize(size, for: id)
             }
         } else {
-            return nil
+            guard OpenClawChatInboundMedia.canonicalSource(att.url) != nil else { return nil }
+            self.memoryAlias = Self.alias(att)
+            self.local = nil
         }
     }
 

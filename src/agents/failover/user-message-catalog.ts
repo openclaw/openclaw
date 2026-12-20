@@ -1,4 +1,6 @@
 import { resolveMessageLocale } from "../../shared/message-locale.js";
+import { SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT } from "./selected-auth-profile-copy.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "./temporary-authorization-copy.js";
 
 const english = {
   SIGN_IN_TRY_AGAIN: "Please try again in a few minutes.",
@@ -12,10 +14,8 @@ const english = {
     "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
   TLS_CERTIFICATE_ERROR_USER_TEXT:
     "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-  OAUTH_REFRESH_CONTENTION_USER_TEXT:
-    "Another sign-in is still in progress. Wait a moment, then try again.",
-  SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT:
-    "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
+  OAUTH_REFRESH_CONTENTION_USER_TEXT: TEMPORARY_AUTHORIZATION_COPY.refresh_contention,
+  SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT,
   MODEL_CAPACITY_ERROR_USER_MESSAGE:
     "⚠️ Selected model is at capacity. Try a different model, or wait and retry.",
   OVERLOADED_ERROR_USER_MESSAGE:

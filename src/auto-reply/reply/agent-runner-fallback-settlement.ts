@@ -23,7 +23,6 @@ import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
-/** Settles abort, lifecycle, and terminal failure state after fallback execution. */
 export async function settleAgentFallbackCycle(params: {
   cycle: AgentFallbackCycleParams;
   fallbackResult: AgentFallbackCandidatesResult;
@@ -34,10 +33,13 @@ export async function settleAgentFallbackCycle(params: {
   const fallbackProvider = fallbackResult.provider;
   const fallbackModel = fallbackResult.model;
   const fallbackExhausted = fallbackResult.outcome === "exhausted";
-  // run-entry owns the canonical reply/receipt facts. Carry them through the
-  // fallback backstop so downstream waiters never have to rederive them.
   const terminalMetadata = fallbackResult.terminal.metadata;
   const terminalOutcome = fallbackResult.terminal.outcome;
+  const { goalTokens, goalUsageUnavailable } = fallbackResult;
+  const goalUsage = {
+    ...(goalTokens !== undefined ? { goalTokens } : {}),
+    ...(goalUsageUnavailable ? { goalUsageUnavailable } : {}),
+  };
   const settledLifecycleTerminal =
     cycle.state.pendingLifecycleTerminal?.provider === fallbackProvider &&
     cycle.state.pendingLifecycleTerminal.model === fallbackModel
@@ -55,7 +57,9 @@ export async function settleAgentFallbackCycle(params: {
     provider: attempt.provider,
     model: attempt.model,
     error: attempt.error,
+    errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
     reason: attempt.reason ?? "unknown",
+    authProfileReason: attempt.authProfileReason,
     status: attempt.status,
     code: attempt.code || undefined,
   }));
@@ -73,12 +77,11 @@ export async function settleAgentFallbackCycle(params: {
   const deferredTerminal = resolveDeferredLifecycleTerminal(
     runResult,
     deferredLifecycleError,
+    terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
     terminalMetadata,
   );
-  // The timeout owner distinguishes its diagnostic from earlier tool failures.
   const terminalErrorMessage =
     deferredTerminal.error ??
-    (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
@@ -113,6 +116,7 @@ export async function settleAgentFallbackCycle(params: {
     turn.replyOperation?.fail("run_failed", embeddedError);
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -139,6 +143,7 @@ export async function settleAgentFallbackCycle(params: {
           );
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -214,6 +219,7 @@ export async function settleAgentFallbackCycle(params: {
   }
   return {
     kind: "completed",
+    ...goalUsage,
     runResult,
     fallbackProvider,
     fallbackModel,

@@ -131,7 +131,6 @@ describe("buildReplyPayloads media filter integration", () => {
       createTestRegistry([
         channelPlugin("slack", ({ threadId, replyToId, replyToIsExplicit, replyDelivery }) => {
           const allowedReply = replyDelivery?.replyToMode === "off" ? undefined : replyToId;
-          // Slack uses the known root for inherited replies, but explicit targets win.
           const resolved =
             replyToIsExplicit === false ? (threadId ?? allowedReply) : (allowedReply ?? threadId);
           return {
@@ -676,5 +675,8 @@ it("keeps timeout deferral unchanged and localizes only its outgoing notice", as
     payloads: buildPayloads({ messageLocale: "de", lastAssistant: assistant }),
   });
   expect(result.replyPayloads[0]?.text).toContain("Die Anfrage hat zu lange gedauert");
+  expect(result.replyPayloads[0]?.text).toContain(
+    "Fehlerdetails: Phase und Dauer der Zeitüberschreitung wurden nicht angegeben.",
+  );
   expect(result.replyPayloads[0]?.text).not.toContain("LLM request timed out");
 });

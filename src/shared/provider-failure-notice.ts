@@ -1,12 +1,13 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   FAILURE_CAUSES,
+  isProviderFailureReason,
   type ProviderFailureReason,
   type ProviderFailureRecovery,
 } from "./failure-causes.js";
+import type { MessageLocale } from "./message-locale.js";
 export type { ProviderFailureRecovery } from "./failure-causes.js";
 
-/** Facts from the failure classifier, not a second classifier of the displayed text. */
 export type ProviderFailure = {
   provider: string;
   model?: string;
@@ -14,44 +15,58 @@ export type ProviderFailure = {
   rateLimitResetAt?: number;
 };
 
-/** Presentation returned by the settings owner, not a second registry of destinations. */
+export function resolveProviderFailure(facts: {
+  provider?: string;
+  model?: string;
+  failoverReason?: string | null;
+  rateLimitResetAt?: number;
+}): ProviderFailure | undefined {
+  const { provider, model, failoverReason, rateLimitResetAt } = facts;
+  return provider && isProviderFailureReason(failoverReason)
+    ? {
+        provider,
+        failoverReason,
+        ...(model && { model }),
+        ...(rateLimitResetAt !== undefined && { rateLimitResetAt }),
+      }
+    : undefined;
+}
+
 export type ProviderFailureSetting = {
-  /** Verb phrase used as the link label, e.g. "set up a fallback model". */
   label: string;
-  /** Human location used when there is no externally reachable Gateway address. */
   place: string;
   url?: string;
 };
 
 export type ProviderFailureNotice = {
   sentence: string;
-  /** An action opens a control or offers a chat command; it never sends the failed message. */
   recovery?: ProviderFailureRecovery;
   setting?: ProviderFailureSetting;
 };
 
-/** Shared by channel notices and the Control UI; clients draw controls, not command prose. */
+const GERMAN_FAILURE_SENTENCES = {
+  rate_limit: "{provider} begrenzt die Anfragen an {model}{deadline}.",
+  billing: "{provider} meldet ein Abrechnungsproblem mit dem Konto, das OpenClaw verwendet.",
+  auth: "OpenClaw konnte sich bei {provider} nicht anmelden.",
+  auth_permanent: "{provider} akzeptiert das Konto, das OpenClaw verwendet, nicht.",
+} satisfies Record<ProviderFailureReason, string>;
+
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
-    /** Authored names from the provider/model owners; never pass raw ids as a fallback. */
     names?: { provider?: string; model?: string };
+    surface?: "control-ui";
     allowedRecovery?: readonly ProviderFailureRecovery[];
     setting?: ProviderFailureSetting;
     nowMs?: number;
     locale?: string;
+    messageLocale?: MessageLocale;
     timeZone?: string;
   } = {},
 ): ProviderFailureNotice {
+  const german = options.messageLocale === "de";
   const cause = FAILURE_CAUSES[failure.failoverReason];
-  const names = {
-    provider: options.names?.provider || "the model provider",
-    model: options.names?.model || "the selected model",
-  };
-  let sentence = cause.sentence.replace(
-    /\{(provider|model)\}/gu,
-    (_, key: keyof typeof names) => names[key],
-  );
+  let deadline = "";
   const resetAt = asDateTimestampMs(failure.rateLimitResetAt);
   if (
     failure.failoverReason === "rate_limit" &&
@@ -59,17 +74,35 @@ export function resolveProviderFailureNotice(
     resetAt > (options.nowMs ?? Date.now()) + 60_000
   ) {
     try {
-      const reset = new Intl.DateTimeFormat(options.locale ?? "en", {
+      const reset = new Intl.DateTimeFormat(options.locale ?? options.messageLocale ?? "en", {
         hour: "numeric",
         minute: "2-digit",
         timeZoneName: "short",
         timeZone: options.timeZone ?? "UTC",
       }).format(resetAt);
-      sentence = sentence.slice(0, -1) + " until " + reset + ".";
-    } catch {
-      // An invalid display preference must not suppress the cause sentence.
-    }
+      deadline = (german ? " bis " : " until ") + reset;
+    } catch {}
   }
+  const values = {
+    provider:
+      options.names?.provider ||
+      (german
+        ? failure.failoverReason === "auth"
+          ? "dem Modellanbieter"
+          : "Der Modellanbieter"
+        : "the model provider"),
+    model: options.names?.model || (german ? "das ausgewählte Modell" : "the selected model"),
+    deadline,
+  };
+  const template = german
+    ? GERMAN_FAILURE_SENTENCES[failure.failoverReason]
+    : options.surface === "control-ui" && "controlUiSentence" in cause
+      ? cause.controlUiSentence
+      : cause.sentence;
+  const sentence = template.replace(
+    /\{(provider|model|deadline)\}/gu,
+    (_, key: keyof typeof values) => values[key],
+  );
   return {
     sentence: sentence.replace(/^the (model provider|selected model)\b/u, "The $1"),
     ...(options.allowedRecovery?.includes(cause.recovery) ? { recovery: cause.recovery } : {}),
@@ -82,12 +115,19 @@ const CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
   sign_in: "send /login to sign in again",
 };
 
-/** One grammar for rich links, plain addresses, and words-only notices. */
+const GERMAN_CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
+  switch_model: "sende /model, um ein anderes Modell auszuwählen",
+  sign_in: "sende /login, um dich erneut anzumelden",
+};
+
 export function renderProviderFailureChannelText(
   notice: ProviderFailureNotice,
   linkStyle: "anchor" | "address" = "address",
+  messageLocale?: MessageLocale,
 ): string {
-  const step = notice.recovery && CHANNEL_RECOVERY[notice.recovery];
+  const german = messageLocale === "de";
+  const steps = german ? GERMAN_CHANNEL_RECOVERY : CHANNEL_RECOVERY;
+  const step = notice.recovery && steps[notice.recovery];
   const setting = notice.setting;
   const label =
     setting &&
@@ -98,8 +138,10 @@ export function renderProviderFailureChannelText(
       ? linkStyle === "anchor"
         ? "[" + label + "](<" + setting.url + ">)"
         : label + ": " + setting.url
-      : label + " in " + setting.place);
-  const recovery = [step, link].filter(Boolean).join(", or ");
+      : german
+        ? label + " (" + setting.place + ")"
+        : label + " in " + setting.place);
+  const recovery = [step, link].filter(Boolean).join(german ? ", oder " : ", or ");
   const text =
     notice.sentence + (recovery ? " " + recovery[0]!.toUpperCase() + recovery.slice(1) + "." : "");
   return linkStyle === "anchor" ? "> " + text : text;

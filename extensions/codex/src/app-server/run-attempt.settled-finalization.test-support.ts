@@ -56,7 +56,6 @@ function commandEvents(cwd: string, output: string) {
   ];
 }
 
-/** Keep finalization evidence cases under the parent suite's original hooks and ordering. */
 export function registerSettledFinalizationTests(_fixtures: SettledFinalizationFixtures) {
   it("preserves idle Incognito history after a settled sibling transport failure", async () => {
     const workspaceDir = path.join(tempDir, "incognito-transport");
@@ -103,7 +102,6 @@ export function registerSettledFinalizationTests(_fixtures: SettledFinalizationF
       },
     });
     expect(readAttemptTerminal(await failed).promptError).toBeTruthy();
-    // All active leases have drained; only the retained native history pins this process.
     expect(harness.client.getCloseError()).toBeUndefined();
     expect(getCurrentSharedClientEntry(harness.client)?.activeLeases).toBe(0);
     const before = harness.requests.length;
@@ -149,7 +147,6 @@ export function registerSettledFinalizationTests(_fixtures: SettledFinalizationF
           method: "error",
           params: { threadId: "thread-1", turnId: "turn-1", error: failure, willRetry: false },
         });
-        // Error notification alone cannot retire a writer before its terminal outcome.
         expect(getCurrentSharedClientEntry(harness.client)).toBeDefined();
         await Promise.all([
           ...commandEvents(workspaceDir, "work-completed-once").map((event) =>
@@ -174,7 +171,6 @@ export function registerSettledFinalizationTests(_fixtures: SettledFinalizationF
           return;
         }
         expect(getCurrentSharedClientEntry(harness.client)).toBeUndefined();
-        // Existing siblings drain voluntarily before the saved native thread migrates.
         releaseSibling?.();
         const next = createStartedThreadHarness(
           async (method) =>
@@ -240,7 +236,6 @@ export function registerSettledFinalizationTests(_fixtures: SettledFinalizationF
     const run = runCodexAppServerAttempt(params);
     await harness.waitForMethod("turn/start");
     const emptyAssistant = { type: "agentMessage", id: "empty-assistant", text: "" };
-    // Native events arrive in wire order; local projection must not delay terminal receipt.
     await Promise.all([
       harness.notify(itemNotification("item/started", emptyAssistant)),
       harness.notify(itemNotification("item/completed", emptyAssistant)),
@@ -296,7 +291,6 @@ export function registerSettledFinalizationTests(_fixtures: SettledFinalizationF
       codexErrorInfo: "other",
       additionalDetails: null,
     };
-    // Native events arrive in wire order; local projection must not delay terminal receipt.
     await Promise.all([
       ...commandEvents(workspaceDir, "completed-work").map((event) => harness.notify(event)),
       harness.notify(

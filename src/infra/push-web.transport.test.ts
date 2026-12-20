@@ -193,7 +193,6 @@ async function prepareRealSender() {
 
 it.each([
   ["https://127.0.0.1/push", "private/internal/special-use"],
-  // The legacy url.parse() in web-push ends this host at "{" and would dial 127.0.0.1.
   ["https://127.0.0.1{.example.com/push", "Invalid push endpoint host"],
 ])("refuses the stored endpoint %s before connecting", async (endpoint, reason) => {
   const send = await prepareRealSender();

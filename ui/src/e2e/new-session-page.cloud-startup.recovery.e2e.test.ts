@@ -185,9 +185,7 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const composer = page.locator(".agent-chat__composer-combobox textarea");
       await pollDisabled(composer).toBe(false);
-      // Pending history permits editing before the authenticated recovery scope is ready.
       await waitForGatewayRecoveryScope(page);
-      // The unit regression covers timeout expiry; this GUI starts from its persisted result.
       const { storageKey } = await saveRecovery(page, {
         sessionKey,
         messageId,
@@ -606,8 +604,8 @@ suite.define(() => {
     await replaceGatewayClient(page);
     const replay = await gateway.waitForRequest("chat.send", { after: 1 });
     expect(replay.params).toEqual(firstSend.params);
-    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Sending…");
-    await pollCount(retainedTurn.locator("time, .chat-send-status button")).toBe(0);
+    await pollCount(retainedTurn.locator(".chat-send-status")).toBe(0);
+    await pollCount(retainedTurn.locator("time")).toBe(1);
     await expectPastedPngImage(retainedTurn.locator("img.chat-message-image"));
     const followUp = page.locator(".agent-chat__composer-combobox textarea");
     await pollDisabled(followUp).toBe(false);

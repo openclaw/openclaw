@@ -104,8 +104,6 @@ test("sessions.create preserves creation and notices after an unknown signal out
     ],
     [delegatedActor, "required", causalCreator, delegatedActor],
   ] as const) {
-    // Trusted creation hints retain causal attribution separately from required isolation.
-    // A selected human isolation identity alone does not prove a human initiated the work.
     const hinted = await create(
       { agentId: "main" },
       syntheticClient({ via: "spawn", actor, sandbox, requesterSessionKey: "agent:main:main" }),

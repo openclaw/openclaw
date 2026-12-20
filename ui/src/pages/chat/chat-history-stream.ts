@@ -1,11 +1,14 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
@@ -59,17 +62,17 @@ function runProjectionsUnchanged(
 }
 
 function hasExactHistoryTerminal(state: ChatState, runId: string): boolean {
-  return state.chatMessages.some((message) => {
-    const identity = readSessionMessageIdentity(message);
-    const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-    return (
-      identity?.role === "assistant" &&
-      !identity.isImported &&
-      (identity.id !== null || identity.sequence !== null) &&
-      identity.runId === runId &&
-      metadata?.runTerminal === true
-    );
-  });
+  const { identity, message } =
+    getChatSessionProjection(state).entries.findLast(
+      (entry) => !entry.pending && !isContextCompactionMessage(entry.message),
+    ) ?? {};
+  return (
+    identity?.role === "assistant" &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    identity.runId === runId &&
+    hasTerminalRunOutcome(message, runId)
+  );
 }
 
 export function readRunProjections(state: ChatState, sessionKey: string, agentId?: string) {
@@ -118,7 +121,6 @@ export function applyHistoryRun(
         historyRun,
       })
     ) {
-      // Idle history retires the observed run without borrowing a later run's outcome.
       return;
     }
     const terminalRunId =
@@ -139,9 +141,13 @@ export function applyHistoryRun(
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
-      // A copied row cannot reclaim retired display ownership. The pane retains
-      // its accepted owner past active cleanup; unseen runs recover through the
-      // reducer, whose full diagnostic wins over the bounded history summary.
+      retainReconnectReply(
+        state,
+        terminalRunId,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+        state.sessionKey,
+        sessionInfo.sessionId,
+      );
       const failureNotice = getChatSessionProjection(state).entries.findLast(
         (entry) =>
           entry.identity?.runId === terminalRunId &&
@@ -206,9 +212,6 @@ export function applyHistoryRun(
   ) {
     return;
   }
-  // Only a read issued while this pane still owned the old run can replace it.
-  // The exact active set proves that custody ended, not how the old run finished.
-  // A copied row, a late shared-read consumer, or a different session is not proof.
   const replacesOwnedRun = Boolean(
     state.chatRunId &&
     state.chatRunId !== inFlightRunId &&
@@ -227,9 +230,6 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    // Canonical run projections change on every live delta or terminal.
-    // Their identity fences ABA races where a run starts and finishes while
-    // history is pending; the same live run retains its ordered text baseline.
     adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
   if (state.chatRunId !== inFlightRunId) {

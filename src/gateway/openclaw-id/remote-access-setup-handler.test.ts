@@ -1,6 +1,5 @@
-// Turn on remote access over a verified personal sign-in (OCF-511): which connections may run
-// the root ceremony, what the service sees, the profile link at commit and the audit record.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 
 const ISSUER = "https://issuer.example.test/api/auth";
@@ -14,7 +13,7 @@ const OPENCLAW_ID = {
 };
 
 // mock-isolation: profile storage has its own tests; this file proves which binding the
-// ceremony checks and that it cannot create a new one.
+
 const store = vi.hoisted(() => ({
   link: vi.fn(async (_input: unknown, _options: { assertCurrent: () => void }) => ({
     ok: true as const,
@@ -27,8 +26,6 @@ const store = vi.hoisted(() => ({
   ),
   linksOf: vi.fn(async (_profileId: string) => [] as Array<{ accountId: string; email: null }>),
 }));
-// The personal-profile authority owner has its own tests; here it grants what the socket
-// holds unless the person's current role was lowered (`roleLowered`).
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
   preparePersonalProfileAction: vi.fn(
@@ -104,7 +101,6 @@ const loopback = (): Client => ({
 });
 
 let handlers: typeof import("../server-methods/openclaw-id.js").openclawIdHandlers;
-// Extra ID token claims for the next device sign-in (email, email_verified).
 let tokenClaims: Record<string, unknown> = {};
 
 beforeAll(async () => {
@@ -191,6 +187,7 @@ const service = {
   connectionIdentity: vi.fn(async () => ({ kind: "none" })),
   ownerDeviceCount: vi.fn(async () => 1),
   status: vi.fn(() => ({ state: "on" })),
+  unavailableV2Status: async () => undefined,
 };
 const logGateway = { info: vi.fn(), warn: vi.fn() };
 
@@ -225,7 +222,6 @@ const commitParams = {
   enrollmentCode: "synthetic-link-code",
 };
 
-// Signs this client in with a device code; returns the ID token the Gateway redeemed.
 async function deviceSignIn(client: Client): Promise<string> {
   const started = await call("openclawId.account", client, { action: "device_begin" });
   await new Promise((resolve) => {
@@ -255,11 +251,11 @@ describe("Turn on remote access over a personal sign-in", () => {
       await authority(josh, { action: "prepare", enrollmentCode: "c", name: "lab" }),
     ).toMatchObject({ ok: true });
     const committed = await authority(josh, { ...commitParams, idToken: token });
-    expect(committed).toMatchObject({
-      ok: true,
-      payload: { linked: true, profileLink: "linked", publication: { state: "published" } },
+    expectRpcSuccess(committed, {
+      linked: true,
+      profileLink: "linked",
+      publication: { state: "published" },
     });
-    // The protocol's ceremony channel, for these actions only.
     expect(service.checkClawName).toHaveBeenCalledWith("local_operator", expect.anything());
     expect(service.prepareLink).toHaveBeenCalledWith("local_operator", expect.anything());
     expect(service.commitLink).toHaveBeenCalledWith(
@@ -273,7 +269,6 @@ describe("Turn on remote access over a personal sign-in", () => {
     );
     expect(store.linkedProfile).toHaveBeenCalledExactlyOnceWith("acct-josh");
     expect(store.link).not.toHaveBeenCalled();
-    // Who ran it and over which identity.
     expect(logGateway.info).toHaveBeenCalledWith(
       "openclaw-id: remote access commit success route=personal_admin via=tailscale profile=profile-josh user=josh@tailnet.example",
     );
@@ -319,14 +314,12 @@ describe("Turn on remote access over a personal sign-in", () => {
 
   it("keeps the claw linked but reports why the profile was not linked", async () => {
     const josh = admin();
-    // No token, or a token this Gateway never redeemed for this profile.
     for (const presented of [undefined, idToken({ iss: ISSUER, aud: "control-ui", sub: "x" })]) {
-      expect(await authority(josh, { ...commitParams, idToken: presented })).toMatchObject({
-        ok: true,
-        payload: { linked: true, profileLink: "sign_in_not_held" },
+      expectRpcSuccess(await authority(josh, { ...commitParams, idToken: presented }), {
+        linked: true,
+        profileLink: "sign_in_not_held",
       });
     }
-    // A token another profile signed in with is not this admin's.
     const graham = { ...member(), connect: admin().connect };
     const grahamToken = await deviceSignIn(graham);
     expect(await authority(josh, { ...commitParams, idToken: grahamToken })).toMatchObject({
@@ -364,9 +357,9 @@ describe("Turn on remote access over a personal sign-in", () => {
   });
 
   it("links nothing for the loopback operator", async () => {
-    expect(await authority(loopback(), commitParams)).toMatchObject({
-      ok: true,
-      payload: { linked: true, profileLink: null },
+    expectRpcSuccess(await authority(loopback(), commitParams), {
+      linked: true,
+      profileLink: null,
     });
     expect(store.link).not.toHaveBeenCalled();
     expect(logGateway.info).toHaveBeenCalledWith(
@@ -449,7 +442,6 @@ describe("Turn on remote access over a personal sign-in", () => {
       ok: false,
       code: "not_direct",
     });
-    // Membership writes keep the client channel, which a personal connection does not have.
     expect(service.submitStatement).toHaveBeenCalledWith(undefined, {});
   });
 
@@ -457,9 +449,8 @@ describe("Turn on remote access over a personal sign-in", () => {
     expect(await authority(admin(), { action: "account_link_code", idToken: "t" })).toMatchObject({
       ok: true,
     });
-    expect(await authority(admin(), { action: "publish", enrollmentCode: "c" })).toMatchObject({
-      ok: true,
-      payload: { publication: { state: "published" } },
+    expectRpcSuccess(await authority(admin(), { action: "publish", enrollmentCode: "c" }), {
+      publication: { state: "published" },
     });
     expect(service.publish).toHaveBeenCalledWith("c");
     expect(logGateway.info).toHaveBeenCalledWith(
@@ -471,12 +462,9 @@ describe("Turn on remote access over a personal sign-in", () => {
   });
 
   it("reports who may turn on remote access, and the publication to a personal admin", async () => {
-    expect(await call("openclawId.status", admin(), {})).toMatchObject({
-      ok: true,
-      payload: {
-        remoteAccessSetup: "personal_admin",
-        publication: { state: "failed", code: "needs_link_code" },
-      },
+    expectRpcSuccess(await call("openclawId.status", admin(), {}), {
+      remoteAccessSetup: "personal_admin",
+      publication: { state: "failed", code: "needs_link_code" },
     });
     const graham = await call("openclawId.status", member(), {});
     expect(graham).toMatchObject({ ok: true, payload: { remoteAccessSetup: null } });

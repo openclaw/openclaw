@@ -15,7 +15,6 @@ type Sample = {
   clonedBytes: number;
 };
 
-/** Observe the real mutation window without inspecting or decoding its payload. */
 export function observeLocalWorkspaceMutations() {
   const samples: Sample[] = [];
   let current: Sample | undefined;
@@ -87,8 +86,6 @@ export function observeLocalWorkspaceMutations() {
         sample.mainCpuMs = (used.user + used.system) / 1000;
         sample.elapsedMs = performance.now() - started;
         sample.allocatedBytes = getHeapStatistics().total_allocated_bytes - allocated;
-        // Let the timer observe the final callback and its entire microtask drain.
-        // Active time includes synchronous waits but excludes time idle in the event provider.
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 2);
         });

@@ -1,8 +1,3 @@
-// Synthetic, isolated Gateways only: records source filenames and stacks.
-// OPENCLAW_BENCH_PLUGIN_TRANSFORM_TRACE=/absolute/trace.jsonl node --expose-gc \
-//   --import ./scripts/perf/plugin-transform-preload.mjs dist/entry.js gateway run --port 41680
-// Each 15-second main-isolate sample forces GC. This is retention/attribution proof,
-// not an untraced CPU, GC or latency benchmark. Worker rows identify relocated work.
 import { appendFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import path from "node:path";

@@ -35,13 +35,11 @@ export function formatProviderLoginCompletion(
   return sessionSwitchFailed ? `${message} ${sessionFailure}` : message;
 }
 
-/** Chat cannot collect typed input; the chat sign-in prompter throws this for any prompt. */
 export const PROVIDER_LOGIN_NEEDS_APP =
   "This provider needs input that chat cannot collect. Open Models in the OpenClaw app and choose Sign in.";
 
 const OPEN_APP = "Open Models in the OpenClaw app and choose Sign in.";
 
-/** The chat renderer for a failed `/login`: never a terminal command. */
 export function formatProviderLoginFailure(
   choice: ProviderChannelLoginChoice,
   error: unknown,
@@ -91,7 +89,6 @@ const AUTH_PROFILE_LOGIN_REASONS = new Set<FailoverReason>([
   "session_expired",
 ]);
 
-/** Builds login recovery only from OAuth evidence, never from a provider name alone. */
 export function buildProviderLoginRecovery(
   evidence: ProviderLoginRecoveryEvidence,
 ): ProviderLoginRecovery | undefined {

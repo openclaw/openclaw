@@ -35,6 +35,7 @@ import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
+import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gatewayExecApprovalTextForDisplay
 import ai.openclaw.app.gatewayTalkSetupDescription
 import ai.openclaw.app.gatewayTalkSetupStatusText
@@ -47,6 +48,7 @@ import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.isReady
 import ai.openclaw.app.loadAndroidLicenseNotices
 import ai.openclaw.app.locationModeAfterBackgroundSettings
+import ai.openclaw.app.manualGatewayEndpoint
 import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.photoReadPermissionsForRequest
 import ai.openclaw.app.reconcileRestoredAction
@@ -207,7 +209,6 @@ internal fun SettingsDetailScreen(
     SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Channels -> ChannelsSettingsScreen(state = viewModel.channelsState.collectAsState().value, isConnected = viewModel.isConnected.collectAsState().value, onRefresh = viewModel::refreshChannels, onBack = onBack)
-    SettingsRoute.Dreaming -> DreamingSettingsScreen(state = viewModel.dreamingState.collectAsState().value, isConnected = viewModel.isConnected.collectAsState().value, onRefresh = viewModel::refreshDreaming, onBack = onBack)
     SettingsRoute.Terminal -> TerminalSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Desktop -> DesktopScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Notifications -> NotificationSettingsScreen(viewModel = viewModel, onBack = onBack)
@@ -785,7 +786,7 @@ private fun VoiceSettingsScreen(
             val checked by viewModel.talkChimeEnabled(cue).collectAsState()
             val (title, subtitle) =
               when (cue) {
-                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk first opens the microphone.")
+                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk starts listening or you say a wake word and a command.")
                 TalkChime.CallEnd -> nativeString("Call end") to nativeString("When a call ends normally.")
                 TalkChime.ReadyForReply -> nativeString("Ready for reply") to nativeString("After a spoken reply in turn-based Talk. Realtime Talk is always listening.")
               }
@@ -1623,16 +1624,23 @@ private fun GatewaySettingsScreen(
   val manualHost by viewModel.manualHost.collectAsState()
   val manualPort by viewModel.manualPort.collectAsState()
   val manualTls by viewModel.manualTls.collectAsState()
-  val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val savedGateways by viewModel.pairedGateways.collectAsState()
+  val signedInBrowserOrigins by viewModel.signedInBrowserOrigins.collectAsState()
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val connectedGatewayStableIds by viewModel.connectedGatewayStableIds.collectAsState()
   val discoveredGateways by viewModel.gateways.collectAsState()
+  val pairedGateways = remember(savedGateways, discoveredGateways) { savedGateways.map { viewModel.gatewaySettingsEntry(it, discoveredGateways) } }
   val gatewayAgents by viewModel.gatewayAgents.collectAsState()
   val gatewayDefaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val instanceId by viewModel.instanceId.collectAsState()
   var setupCode by remember { mutableStateOf("") }
-  var hostInput by remember(manualHost) { mutableStateOf(manualHost.ifBlank { "127.0.0.1" }) }
-  var portInput by remember(manualPort) { mutableStateOf(manualPort.toString()) }
+  val savedAddress =
+    pairedGateways
+      .firstOrNull { it.stableId == activeGatewayStableId }
+      ?.let(::manualGatewayEndpoint)
+      ?.let { gatewayManualAddressForEditing(it.host, it.port.toString(), it.tlsEnabled) + it.contextPath }
+      ?: gatewayManualAddressForEditing(manualHost.ifBlank { "127.0.0.1" }, manualPort.toString(), manualTls)
+  var hostInput by remember(savedAddress) { mutableStateOf(savedAddress) }
   var tlsInput by remember(manualTls) { mutableStateOf(manualTls) }
   var tokenInput by remember { mutableStateOf("") }
   var bootstrapTokenInput by remember { mutableStateOf("") }
@@ -1687,6 +1695,7 @@ private fun GatewaySettingsScreen(
       onCancel = { pendingProxyStableId = null },
       onSave = ::saveProxyLogin,
       onRemove = { saveProxyLogin(null) },
+      leavingBrowser = viewModel.usesBrowserLogin(entry.stableId, entry.browserOrigin()),
       saveLabel = nativeString("Save"),
       saving = proxySaving,
       error =
@@ -1710,9 +1719,9 @@ private fun GatewaySettingsScreen(
       viewModel = viewModel,
       plan = plan,
       onCancel = { pendingGatewayReview = null },
-      onConnect = { confirmed ->
+      onConnect = { confirmed, browser ->
         pendingGatewayReview = null
-        viewModel.saveGatewayConfigAndConnect(confirmed)
+        viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser)
       },
     )
   }
@@ -1831,11 +1840,11 @@ private fun GatewaySettingsScreen(
       resolveGatewayConnectPlan(
         useSetupCode = useSetupCode,
         setupCode = if (useSetupCode) setupCode else "",
-        savedManualHost = manualHost,
+        savedManualHost = savedAddress,
         savedManualPort = manualPort.toString(),
         savedManualTls = manualTls,
         manualHostInput = hostInput,
-        manualPortInput = portInput,
+        manualPortInput = manualPort.toString(),
         manualTlsInput = transport.effectiveTls,
         tokenInput = if (useSetupCode) "" else tokenInput,
         bootstrapTokenInput = if (useSetupCode) "" else bootstrapTokenInput,
@@ -1940,8 +1949,17 @@ private fun GatewaySettingsScreen(
                 { viewModel.switchToGateway(entry.stableId) }
               },
           )
+          val browserAvailable = entry.tls && viewModel.gatewayProxyPrincipal(entry.stableId) == null
+          val origin = entry.browserOrigin()
+          val browserConfigured = viewModel.usesBrowserLogin(entry.stableId, origin)
+          val browserSignedIn = browserConfigured && origin in signedInBrowserOrigins
           Text(
-            if (viewModel.hasGatewayProxyCredentials(entry.stableId)) nativeString("Proxy authentication: HTTP Basic") else nativeString("Proxy authentication: None"),
+            when {
+              browserSignedIn -> nativeString("Proxy authentication: Browser sign-in")
+              browserConfigured -> nativeString("Proxy authentication: Browser sign-in (signed out)")
+              viewModel.hasGatewayProxyCredentials(entry.stableId) -> nativeString("Proxy authentication: HTTP Basic")
+              else -> nativeString("Proxy authentication: None")
+            },
             style = ClawTheme.type.caption,
             color = ClawTheme.colors.textMuted,
           )
@@ -1949,9 +1967,13 @@ private fun GatewaySettingsScreen(
             TextButton(onClick = {
               proxySaveFailure = null
               pendingProxyStableId = entry.stableId
-            }) { Text(nativeString("Edit")) }
+            }) { Text(if (browserSignedIn) nativeString("Change login") else nativeString("Edit")) }
             TextButton(onClick = { pendingRenameStableId = entry.stableId }) { Text(nativeString("Rename")) }
             TextButton(onClick = { pendingForgetStableId = entry.stableId }) { Text(nativeString("Forget")) }
+          }
+          if (browserAvailable && entry.host != null && entry.port != null) {
+            val endpoint = GatewayEndpoint(entry.stableId, entry.name, entry.host, entry.port, tlsEnabled = true, contextPath = entry.contextPath)
+            BrowserSignInButton(viewModel, endpoint, signedIn = browserSignedIn) { viewModel.signInToGateway(endpoint, it) }
           }
         }
       }
@@ -2066,42 +2088,32 @@ private fun GatewaySettingsScreen(
         }
       }
       ClawPanel(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          ClawTextField(
-            value = hostInput,
-            onValueChange = {
-              hostInput = it
-              manualValidationText = null
-            },
-            placeholder = "",
-            label = nativeString("Host"),
-            modifier = Modifier.weight(1f),
-          )
-          ClawTextField(
-            value = portInput,
-            onValueChange = {
-              portInput = it
-              manualValidationText = null
-            },
-            placeholder = "",
-            label = nativeString("Port"),
-            modifier = Modifier.weight(0.62f),
-          )
-        }
-        Text(text = nativeString("Connection security"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        ClawSegmentedControl(
-          options = listOf(false, true),
-          selected = transport.effectiveTls,
-          onSelect = { tlsInput = it },
-          enabledOptions = if (transport.requiresTls) setOf(true) else setOf(false, true),
-          optionLabel = { if (it) nativeString("Secure (TLS)") else nativeString("Unencrypted") },
+        ClawTextField(
+          value = hostInput,
+          onValueChange = {
+            hostInput = it
+            manualValidationText = null
+          },
+          placeholder = "",
+          label = nativeString("Gateway URL"),
+          modifier = Modifier.fillMaxWidth(),
         )
-        transport.helperText?.let { helperText ->
-          Text(
-            text = helperText,
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.textMuted,
+        if (!hostInput.contains("://")) {
+          Text(text = nativeString("Connection security"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          ClawSegmentedControl(
+            options = listOf(false, true),
+            selected = transport.effectiveTls,
+            onSelect = { tlsInput = it },
+            enabledOptions = if (transport.requiresTls) setOf(true) else setOf(false, true),
+            optionLabel = { if (it) nativeString("Secure (TLS)") else nativeString("Unencrypted") },
           )
+          transport.helperText?.let { helperText ->
+            Text(
+              text = helperText,
+              style = ClawTheme.type.caption,
+              color = ClawTheme.colors.textMuted,
+            )
+          }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           ClawTextField(
@@ -2801,7 +2813,11 @@ private fun ExecApprovalCard(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
           Text(text = approval.title ?: nativeString("Command approval"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
           approval.commandPreview?.let { preview ->
-            Text(text = preview, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (approval.kind == GatewayApprovalKind.Plugin) {
+              Text(text = preview, style = ClawTheme.type.caption, fontFamily = FontFamily.Monospace, color = ClawTheme.colors.textMuted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+            } else {
+              Text(text = preview, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
           }
         }
         ClawStatusPill(text = if (resolving) nativeString("Sending") else nativeString("Review"), status = if (resolving) ClawStatus.Warning else ClawStatus.Success)
@@ -2810,6 +2826,12 @@ private fun ExecApprovalCard(
         ExecApprovalCommandReview(approval.commandText.resolveNativeTextResource())
       } else {
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      }
+      approval.scope?.let { scope ->
+        Text(text = scope.summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+        scope.command?.takeIf { approval.kind == GatewayApprovalKind.Plugin }?.let { command ->
+          ExecApprovalCommandReview(command)
+        }
       }
       approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
       approval.warningText?.let { warningText ->

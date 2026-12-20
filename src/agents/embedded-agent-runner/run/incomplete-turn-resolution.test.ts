@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { isProviderRefusalNoticeText } from "../../../shared/assistant-error-format.js";
 import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+} from "../../reply-completion.js";
+import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -225,6 +229,55 @@ describe("incomplete-turn terminal metadata", () => {
         attempt,
       }),
     ).toBe("paused");
+  });
+});
+
+describe("unanswered tool failure without a warning publisher", () => {
+  function failedToolAttempt(params: { sideEffects: boolean; text?: string }) {
+    const assistant = buildEmbeddedRunnerAssistant({
+      content: params.text ? [{ type: "text", text: params.text }] : [],
+    });
+    return makeEmbeddedRunnerAttempt({
+      currentAttemptAssistant: assistant,
+      lastAssistant: assistant,
+      toolMetas: [{ toolName: "exec", isError: true }],
+      lastToolError: { toolName: "exec", executionStarted: false },
+      replayMetadata: {
+        hadPotentialSideEffects: params.sideEffects,
+        replaySafe: !params.sideEffects,
+      },
+    });
+  }
+  const resolve = (attempt: EmbeddedRunAttemptResult, payloadCount = 0, withoutWarning = true) =>
+    resolveIncompleteTurnPayloadText({
+      payloadCount,
+      aborted: false,
+      externalAbort: false,
+      timedOut: false,
+      ...(withoutWarning ? { withoutToolFailureWarning: true as const } : {}),
+      attempt,
+    });
+
+  it("defers to the host tool warning when one is published", () => {
+    expect(resolve(failedToolAttempt({ sideEffects: false }), 0, false)).toBeNull();
+  });
+
+  it.each([
+    [false, MISSING_REPLY_NOTICE_TEXT],
+    [true, MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT],
+  ] as const)(
+    "reports the missing answer by replay evidence (side effects: %s)",
+    (sideEffects, text) => {
+      expect(resolve(failedToolAttempt({ sideEffects }))).toBe(text);
+    },
+  );
+
+  it.each([
+    ["silence", "NO_REPLY", 0],
+    ["an answer", "The command could not run, so I checked the file instead.", 1],
+    ["media", "MEDIA:./reply.txt", 1],
+  ] as const)("keeps %s after the tool failure", (_kind, text, payloadCount) => {
+    expect(resolve(failedToolAttempt({ sideEffects: true, text }), payloadCount)).toBeNull();
   });
 });
 

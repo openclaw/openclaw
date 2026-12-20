@@ -296,8 +296,6 @@ async function runBoundedRetry(label, operation, retryOptions = {}) {
     try {
       return await operation({ fetchImpl, signal });
     } catch (error) {
-      // Native fetch wraps socket and permanent TLS failures alike. Only typed
-      // transport failures retry; completed content and identity failures do not.
       const transportError = error?.cause ?? error;
       const networkFailure =
         transportError?.name === "TimeoutError" ||
@@ -435,8 +433,6 @@ export async function verifyPublishedClawHubPackage(options) {
   );
   return {
     schemaVersion: 1,
-    // Registry bytes and current publisher configuration do not attest the
-    // actor or credential that originally published this version.
     verificationMode: "artifact-postpublish",
     publicationAuthentication: "not-verified",
     expectedArtifact: {

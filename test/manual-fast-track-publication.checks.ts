@@ -342,7 +342,6 @@ it("does not allow a valid packet to bypass a different actual publisher tag or 
 });
 
 it("digests full-size validation manifests beyond the source-admission byte cap", () => {
-  // Real stable FRV manifests exceed 128 KiB (v2026.11.8: 337 KB).
   const childEvidence = { log: "x".repeat(300 * 1024) };
   const digest = releaseFastTrackDigest({ version: 4, childEvidence, runId: "1" });
   expect(digest).toMatch(/^sha256:[a-f0-9]{64}$/u);
@@ -487,7 +486,6 @@ it("admits a beta-prerelease fast-track without a baseline release or delta ceil
   const readPublishedRelease = vi.fn(() => {
     throw new Error("Beta fast-track must not require a baseline release");
   });
-  // No Git history: the publisher must not measure a delta for beta prereleases.
   await expect(
     authenticateFastTrackPolicy({
       packet: { request, digest: fastTrackRequestDigest(request) },

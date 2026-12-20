@@ -1,13 +1,8 @@
-// Historical release-priority recovery records identify workflows deferred by
-// the former repository-variable gate. Current release validation shares runner
-// capacity with PR CI and does not pause or cancel unrelated workflows.
 import { readFileSync } from "node:fs";
 
 export const RELEASE_PRIORITY_VARIABLE = "OPENCLAW_RELEASE_PRIORITY_RUN";
 const RELEASE_PRIORITY_RECORD_KIND = "openclaw.frv-release-priority";
 const CI_GATE_JOB = "openclaw/ci-gate";
-// Workflows retained for restoring runs deferred by the former variable gate.
-// Security Review stays live: it owns approval revocation for openclaw/ci-gate.
 const RELEASE_PRIORITY_WORKFLOWS = Object.freeze([
   "CI",
   "Auto response",
@@ -27,7 +22,6 @@ function isReleaseBranch(name) {
   return /^release(?:-ci|-publish)?\//u.test(String(name ?? ""));
 }
 
-// Release children are dispatched; operator dispatches keep their intent.
 export function isDeferrableRun(run, parentRunId) {
   return (
     RELEASE_PRIORITY_WORKFLOWS.includes(run?.name) &&
@@ -41,7 +35,6 @@ export function describeRun(run) {
   const pullRequests = run.pull_requests ?? [];
   const pullRequest = pullRequests.length === 1 ? pullRequests[0].number : undefined;
   const repository = run.head_repository?.id;
-  // Forks often reuse branch names. Prefer the PR concurrency owner when GitHub supplies it.
   const lane =
     Number.isSafeInteger(pullRequest) && pullRequest > 0
       ? `pr:${pullRequest}`
@@ -58,8 +51,6 @@ export function describeRun(run) {
   };
 }
 
-// Gated workflows end skipped; a deferred CI run skips every lane and its gate
-// fails naming the release, which keeps the PR unmergeable until the rerun.
 export function selectDeferredRunCandidates(runs, record) {
   return runs.filter(
     (run) =>
@@ -70,8 +61,6 @@ export function selectDeferredRunCandidates(runs, record) {
   );
 }
 
-// A deferred CI run skips preflight and every lane behind it; the gate fails
-// naming the release and security-fast (`!cancelled()`) still executes.
 export function isDeferredCiJobSet(jobs) {
   return (
     jobs.some((job) => job.name === "preflight" && job.conclusion === "skipped") &&
@@ -83,8 +72,6 @@ export function isDeferredCiJobSet(jobs) {
   );
 }
 
-// A PR's CI groups by PR number with cancel-in-progress. Unknown identities stay
-// separate rather than suppressing an independent run with the same branch name.
 export function selectLatestRunsPerLane(runs) {
   const latest = new Map();
   for (const run of runs) {
@@ -116,7 +103,6 @@ export function readReleasePriorityRecord(path) {
 const ACTIONS_RUN_SEARCH_LIMIT = 1_000;
 const ACTIONS_RUN_PAGE_SIZE = 100;
 
-/** GitHub caps a filtered run search at 1,000 results, even with pagination. */
 async function listReleasePriorityRunWindow(since, readPage, until = Date.now()) {
   const start = Date.parse(since);
   if (!Number.isFinite(start) || !Number.isFinite(until) || start > until) {
@@ -139,8 +125,6 @@ async function listReleasePriorityRunWindow(since, readPage, until = Date.now())
     };
     const first = await page(1);
     if (first.total_count > ACTIONS_RUN_SEARCH_LIMIT) {
-      // Overlap the boundary second and deduplicate IDs: no timestamp precision
-      // assumption may discard a run at the split. A dense second fails closed.
       const middle = Math.floor((from + (to - from) / 2) / 1_000) * 1_000;
       if (middle <= from || middle >= to) {
         throw new Error("GitHub run search exceeds its cap within one timestamp window");
@@ -170,7 +154,6 @@ async function listReleasePriorityRunWindow(since, readPage, until = Date.now())
   return [...runs.values()];
 }
 
-/** Queue snapshots remain best-effort; restoration must cover its whole pause window. */
 export async function listReleasePriorityRuns(query, apiJson, apiText) {
   const parameters = new URLSearchParams(query);
   const created = parameters.get("created");

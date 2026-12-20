@@ -8,7 +8,6 @@ import {
 } from "./subagents/spawn/subagent-session-store.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Read the same session-owned fact for coding and standalone tool assembly. */
 export function resolveSessionToolListingClientCaps(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -28,7 +27,6 @@ export function resolveSessionToolListingClientCaps(params: {
           store: params.preparedSessionCapabilityStore,
         })
     : undefined;
-  // A recorded empty catalog is text-only. An empty turn supplies no listing evidence.
   return entry?.clientCapabilities ?? (params.clientCaps?.length ? params.clientCaps : undefined);
 }
 
@@ -43,17 +41,10 @@ export async function prepareSessionToolListingClientCaps(
   );
 }
 
-/** The refusal of a client-capability tool on a turn without a capable requesting client. */
 export function formatClientCapabilityRefusal(toolName: string, caps: readonly string[]): string {
   return `${toolName} requires a connected requesting client with ${caps.join(", ")}; ask again from the open Control UI.`;
 }
 
-/**
- * A session that lists one tool set lists client-capability tools on every turn.
- * A run without one (an isolated cron run or a sessionless call) narrows them to
- * `narrowListingClientCaps`. Current-turn capabilities gate execution; attached-client
- * tools also check their live recipient at the point of effect.
- */
 export function gateToolsByClientCaps(
   tools: AnyAgentTool[],
   executionClientCaps: string[] | undefined,

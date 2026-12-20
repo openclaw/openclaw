@@ -1,12 +1,11 @@
 import { resolveMessageLocale } from "../../shared/message-locale.js";
 
-/** Builds recovery instructions while preserving the existing session mapping. */
 export function buildContextOverflowRecoveryText(locale?: string): string {
   if (resolveMessageLocale(locale) === "de") {
-    return "⚠️ Die automatische Komprimierung konnte diese Anfrage nicht wiederherstellen. Das Gespräch bleibt der aktuellen Sitzung zugeordnet. Versuche es erneut, verwende /compact oder starte mit /new ein neues Gespräch.\n\nDu kannst auch ein Modell mit einem größeren Kontextfenster wählen.";
+    return "⚠️ OpenClaw konnte dieses Gespräch nicht ausreichend kürzen. Es bleibt in derselben Sitzung.\n\nWechsle vor deiner nächsten Nachricht zu einem Modell, das mehr Gesprächsverlauf verarbeiten kann.";
   }
   return (
-    "⚠️ Auto-compaction could not recover this turn. I kept this conversation mapped to the current session. Please try again, use /compact, or use /new to start a fresh session." +
-    "\n\nTry starting a fresh session or using a model with a larger context window."
+    "⚠️ OpenClaw couldn’t shorten this chat enough to continue. The chat is still in the same session." +
+    "\n\nSwitch to a model that can handle more chat history before sending another message."
   );
 }

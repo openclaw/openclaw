@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
@@ -35,7 +35,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import type {
   CliBackendConfig,
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendLiveSessionHandle,
 } from "../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -65,6 +65,7 @@ import {
   createSuccessfulProcessExit,
   wrapPreparedCliRunWithTestAdmission,
 } from "./cli-runner/execute.test-support.js";
+import { admitCliHistoryAccount } from "./cli-runner/history-boundary.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { prepareCliRunContext } from "./cli-runner/prepare.js";
 import {
@@ -72,12 +73,15 @@ import {
   type PreparedContextOverrides,
 } from "./cli-runner/prepared-context.test-support.js";
 import { hashCliReseedPrompt } from "./cli-runner/reseed-envelope.js";
+import { loadCliSessionPromptContext } from "./cli-runner/session-history.js";
 import { captureCliRunStartTime, type PreparedCliRunContext } from "./cli-runner/types.js";
 import { persistCliSessionBindingResult } from "./cli-session-store.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "./harness/hook-history.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "./reply-completion.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { buildAssistantMessage, buildUsageWithNoCost } from "./stream-message-shared.js";
 
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentCore);
@@ -184,7 +188,7 @@ async function admitPreparedContext(
   return admission;
 }
 
-async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecute) {
+async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecuteV2) {
   const backend: CliBackendConfig = {
     command: "/bin/sh",
     args: [],
@@ -206,9 +210,9 @@ async function usePluginLiveBackend(context: PreparedCliRunContext, execute: Cli
 async function warmedPluginContext(
   overrides: PreparedContextOverrides,
   execute: (
-    execution: Parameters<CliBackendExecute>[0],
+    execution: Parameters<CliBackendExecuteV2>[0],
     attempt: number,
-  ) => ReturnType<CliBackendExecute>,
+  ) => ReturnType<CliBackendExecuteV2>,
 ) {
   let attempts = 0;
   let liveHandle: CliBackendLiveSessionHandle | undefined;
@@ -244,7 +248,6 @@ async function warmedPluginContext(
   try {
     await executePreparedCliRun({ ...context, openClawHistoryPrompt: undefined }, undefined);
     context.requiredClaudeLiveSessionGeneration = liveHandle?.generation;
-    // The warmup is a separate turn and must not consume this run's recovery budget.
     return {
       context: { ...context, ...captureCliRunStartTime() },
       close,
@@ -287,13 +290,13 @@ const syntheticNoResponse = [
   .map((frame) => JSON.stringify(frame))
   .join("\n");
 
-function blockBeforeAgentRun(message = "The agent cannot read this message.") {
+function blockBeforeAgentRun() {
   return vi.fn(async () => ({
     pluginId: "policy-plugin",
     decision: {
       outcome: "block" as const,
       reason: "matched secret prompt: secret prompt",
-      message,
+      message: "The agent cannot read this message.",
     },
   }));
 }
@@ -420,10 +423,7 @@ const CLI_RESEED_PROMPT =
 
 describe("runCliAgent reliability", () => {
   beforeEach(() => {
-    // Failed attempts must not leave queued spawn results for the next case.
     supervisorSpawnMock.mockReset();
-    // Binding-flush retry timing has dedicated coverage. Reliability cases only
-    // need its stable not-yet-flushed outcome, without filesystem polling/sleeps.
     vi.spyOn(cliTranscript, "claudeCliSessionTranscriptHasContent").mockResolvedValue(false);
     vi.spyOn(sleepModule, "sleep").mockResolvedValue(undefined);
   });
@@ -504,6 +504,106 @@ describe("runCliAgent reliability", () => {
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(3);
   });
 
+  it("withholds prepared context when resuming a different CLI session", async () => {
+    const context = checkpointContext({ cliSessionId: "prepared-session" });
+    context.resumeContext = "Notice for the prepared session";
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "done" }));
+
+    await executePreparedCliRun(context, "other-session");
+
+    const request = supervisorSpawnMock.mock.calls[0]?.[0];
+    assert(request?.mode === "child");
+    expect(request.argv).toContain("other-session");
+    expect(request.argv.join("\n")).not.toContain(context.resumeContext);
+  });
+
+  it("keeps the scheduler notice when a no-output timeout retries from the saved checkpoint", async ({
+    onTestFinished,
+  }) => {
+    const { dir, sessionTarget } = createSessionFixture();
+    const manager = await SessionManager.openAsync(sessionTarget, dir);
+    const assistant = (provider: string, model: string, text: string) =>
+      buildAssistantMessage({
+        model: { api: "cli", provider, id: model },
+        content: [{ type: "text", text }],
+        stopReason: "stop",
+        usage: buildUsageWithNoCost({}),
+      });
+    await manager.appendMessageAsync({ role: "user", content: "Watch the fleet", timestamp: 1 });
+    const checkpoint = {
+      ...assistant("claude-cli", "test-model", "Watching"),
+      __openclaw: {
+        runId: "watch-fleet",
+        importedFrom: "claude-cli",
+        cliSessionId: "native-session",
+        externalId: "assistant-before-stall",
+      },
+    };
+    await manager.appendMessageAsync(checkpoint);
+    await manager.appendMessageAsync({ role: "user", content: "OTHER_MODEL_TASK", timestamp: 2 });
+    await manager.appendMessageAsync(assistant("other-cli", "test-model", "OTHER_MODEL_ANSWER"));
+    const notice = {
+      ...assistant(
+        "openclaw",
+        "delivery-mirror",
+        "Fleet check could not run: no account is signed in.",
+      ),
+      openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+    };
+    await manager.appendMessageAsync(notice);
+    const context = checkpointContext({
+      sessionKey: sessionTarget.sessionKey,
+      runId: "fix-fleet",
+      cliSessionId: "native-session",
+    });
+    context.workspaceDir = dir;
+    context.preparedBackend.backend.output = "json";
+    Object.assign(context.params, sessionParams(sessionTarget, dir), {
+      prompt: "Fix it",
+      timeoutMs: 60_000,
+      userTurnTranscriptRecorder: createCliUserTurnRecorder({
+        text: "Fix it",
+        sessionTarget,
+        workspaceDir: dir,
+      }),
+      onBeforeForkedCliSessionRetry: async () => true,
+      claimCliSessionFork: async () => true,
+      persistCliSessionForkSuccessor: async () => {},
+    });
+    onTestFinished((await admitPreparedContext(context)).close);
+    context.cliHistoryAdmission = await admitCliHistoryAccount(context.params, {});
+    context.resumeContext = (
+      await loadCliSessionPromptContext({ ...context.params, nativeSessionId: "native-session" })
+    ).resumeContext;
+    supervisorSpawnMock.mockResolvedValueOnce(makeNoOutputTimeoutRun()).mockResolvedValueOnce(
+      makeManagedRun({
+        stdout: JSON.stringify({
+          result: "Checking the fleet account",
+          session_id: "recovered-session",
+        }),
+      }),
+    );
+
+    await runPreparedCliAgent(context);
+
+    expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
+    const [first, retry] = supervisorSpawnMock.mock.calls.map(([request]) => {
+      assert(request.mode === "child");
+      return request.argv.join("\n");
+    });
+    for (const input of [first, retry]) {
+      expect(input).toContain("Fix it");
+      expect(
+        input?.split("Fleet check could not run: no account is signed in."),
+        input,
+      ).toHaveLength(2);
+      expect(input).toContain("it grants no permission");
+    }
+    expect(first).toContain("OTHER_MODEL_ANSWER");
+    expect(retry).toContain("--resume-session-at\nassistant-before-stall");
+    expect(retry).not.toMatch(/OTHER_MODEL_TASK|OTHER_MODEL_ANSWER/);
+  });
+
   const rejectedCheckpoint = "No message found with message.uuid of: assistant-before-stall";
   it.each([
     [rejectedCheckpoint, false],
@@ -581,7 +681,6 @@ describe("runCliAgent reliability", () => {
   });
 
   it("preserves fresh retry for direct CLI callers without a pre-clear hook", async () => {
-    // Image preparation must not consume this retry-policy fixture's budget.
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     queueRuns(
       { exitCode: 1, durationMs: 150, stderr: "session expired" },
@@ -624,8 +723,6 @@ describe("runCliAgent reliability", () => {
         },
       ],
       imageOrder: ["offloaded", "inline"],
-      // Offloaded attachments are carried as structured facts; the trailing
-      // marker text is presentation only and is never parsed for hydration.
       media: [{ url: `media://inbound/${mediaId}`, contentType: "image/png" }],
     };
 
@@ -1109,7 +1206,6 @@ describe("runCliAgent reliability", () => {
         return true;
       });
 
-      // This scenario proves recovery ordering; the recovery owner tests budget expiry.
       const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
       try {
         const context = makeClaudePreparedContext({
@@ -1752,12 +1848,22 @@ describe("runCliAgent reliability", () => {
   it.each([
     { text: "   ", expectation: "optional", disposition: "empty" },
     { text: SILENT_REPLY_TOKEN, expectation: "optional", disposition: "silent" },
-    { text: "   ", expectation: "required", disposition: undefined },
-    { text: "   ", expectation: "result-required", disposition: undefined },
-    { text: SILENT_REPLY_TOKEN, expectation: "result-required", disposition: undefined },
+    { text: "   ", expectation: "required", disposition: undefined, emptyResponse: true },
+    {
+      text: "   ",
+      expectation: "result-required",
+      disposition: undefined,
+      emptyResponse: true,
+    },
+    {
+      text: SILENT_REPLY_TOKEN,
+      expectation: "result-required",
+      disposition: undefined,
+      incompleteTurn: true,
+    },
   ] as const)(
     "settles $expectation CLI output $text according to its reply obligation",
-    async ({ text, expectation, disposition }) => {
+    async ({ text, expectation, disposition, emptyResponse, incompleteTurn }) => {
       const hookRunner = createLifecycleHooks(["llm_output"]);
       supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: text }));
 
@@ -1773,7 +1879,17 @@ describe("runCliAgent reliability", () => {
         expect(result.meta.terminalReply).toEqual({ disposition });
         expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
         expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
-      } else {
+      } else if (incompleteTurn) {
+        const result = await operation;
+        expect(result.meta.error).toEqual({
+          kind: "incomplete_turn",
+          message: MISSING_REPLY_NOTICE_TEXT,
+          fallbackSafe: false,
+        });
+        expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+        expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
+        expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
+      } else if (emptyResponse) {
         await expect(operation).rejects.toMatchObject({ reason: "empty_response" });
         expect(hookRunner.runLlmOutput).not.toHaveBeenCalled();
       }
@@ -1981,13 +2097,12 @@ describe("runCliAgent reliability", () => {
       },
     ];
 
-    async function* warmRefusal(execution: Parameters<CliBackendExecute>[0], before?: unknown) {
+    async function* warmRefusal(execution: Parameters<CliBackendExecuteV2>[0], before?: unknown) {
       const capability = execution.liveSession;
       const warm = capability?.current();
       if (!capability || !warm) {
         throw new Error("Expected the warm live process.");
       }
-      // As the Claude runtime does: adopt the warm process, then retire it after a failed result.
       capability.activate(warm);
       if (before) {
         yield before;
@@ -1997,7 +2112,7 @@ describe("runCliAgent reliability", () => {
     }
 
     async function* freshProcess(
-      execution: Parameters<CliBackendExecute>[0],
+      execution: Parameters<CliBackendExecuteV2>[0],
       fail: boolean,
       fork = true,
     ) {
@@ -2018,7 +2133,6 @@ describe("runCliAgent reliability", () => {
       expect(execution.useResume).toBe(true);
       expect(execution.args).toEqual(expect.arrayContaining(["--resume", "warm-session"]));
       if (fork) {
-        // Reruns from the last answer, so the refused prompt is not replayed after itself.
         expect(execution.args).toEqual(
           expect.arrayContaining([
             "--fork-session",
@@ -2046,7 +2160,7 @@ describe("runCliAgent reliability", () => {
     async function warmAuthFixture(
       name: string,
       attempt: (
-        execution: Parameters<CliBackendExecute>[0],
+        execution: Parameters<CliBackendExecuteV2>[0],
         attempt: number,
       ) => AsyncIterable<unknown>,
     ) {
@@ -2060,7 +2174,6 @@ describe("runCliAgent reliability", () => {
           yield* attempt(execution, attemptNumber) as AsyncIterable<Record<string, unknown>>;
         },
       );
-      // The native transcript exists, so the conversation is not pinned to the warm generation.
       fixture.context.requiredClaudeLiveSessionGeneration = undefined;
       Object.assign(fixture.context.preparedBackend.backend, {
         forkArg: "--fork-session",

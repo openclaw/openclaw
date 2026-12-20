@@ -24,7 +24,6 @@ async function callThroughToolSearch(target: AnyAgentTool) {
     createToolSearchTools({ catalogRef }).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
     "tool_call control",
   );
-  // The embedded runner registers controls as definitions, then wraps them back for the loop.
   const tools = toToolDefinitions([control]).map((definition) => wrapToolDefinition(definition));
   const agent = new Agent({
     initialState: { model: toolSearchTestModel, tools },
@@ -67,7 +66,7 @@ it.each([
   expect(target.execute).toHaveBeenCalledOnce();
   expect(toolResult).toMatchObject({ toolName: TOOL_CALL_RAW_TOOL_NAME });
   expect(metadata(toolResult)).toEqual(
-    source === "network" ? { resultContentSource: source } : undefined,
+    source === "network" ? { resultContentSource: source } : { turnTainted: tainted },
   );
   expect(assistant).toMatchObject({ role: "assistant" });
   expect(metadata(assistant)).toEqual(tainted ? { turnTainted: true } : undefined);

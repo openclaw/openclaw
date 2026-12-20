@@ -15,6 +15,9 @@
     "@codemirror/language-data": "6.5.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
+    "@google/genai": "3.9.0",
+    "@grafana/faro-web-sdk": "2.16.0",
+    "@grafana/faro-web-tracing": "2.16.0",
     "@lezer/highlight": "1.2.5",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
@@ -68,9 +71,9 @@
     "libdeflate": "0.1.0",
     "openclaw": "workspace:*",
     "pako": "3.0.3",
-    "playwright": "1.64.1",
+    "playwright": "1.66.0",
     "postcss": "8.5.33",
-    "vite": "8.3.5",
+    "vite": "8.3.7",
     "vitest": "5.0.5"
   }
 }

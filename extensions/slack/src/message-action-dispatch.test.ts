@@ -162,7 +162,6 @@ describe("Slack action adapter", () => {
     async ({ atom, rendered, bytes, size }) => {
       const count = Math.floor((size - 2) / bytes);
       const padding = "x".repeat(size - 2 - count * bytes);
-      // Sentinels keep the repeated symbols out of Markdown block syntax.
       const message = `A${atom.repeat(count)}${padding}Z`;
       const expected = `A${rendered.repeat(count)}${padding}Z`;
       if (size > 4_000) {

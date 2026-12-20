@@ -1,4 +1,3 @@
-// Control UI tests cover guided model setup against a mocked Gateway.
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";

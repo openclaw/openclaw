@@ -92,7 +92,6 @@ def main():
             return
         if not data["completed"]:
             raise ValueError("Recovery checkpoint is incomplete; resume notarization before packaging again")
-        # Delete only the validated inventory; unexpected additions make rmdir fail closed.
         for name in [*files, "workflow-release.json", "manifest.json"]:
             (root / name).unlink(missing_ok=True)
         root.rmdir()

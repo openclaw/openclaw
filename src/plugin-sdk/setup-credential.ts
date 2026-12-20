@@ -42,7 +42,6 @@ type TokenCredentialParams<TAccount extends ResolvedCredentialAccount> = Omit<
   };
 };
 
-/** Build a declarative token/secret setup step while preserving channel-owned patch semantics. */
 export function defineTokenCredential<TAccount extends ResolvedCredentialAccount>(
   params: TokenCredentialParams<TAccount>,
 ): ChannelSetupWizardCredential {
@@ -129,7 +128,6 @@ type BaseUrlTextInputParams<TAccount> = Omit<
   }) => OpenClawConfig | Promise<OpenClawConfig>;
 };
 
-/** Build a base-URL setup input with shared read, validation, normalization, and patch wiring. */
 export function baseUrlTextInput<TAccount>(
   params: BaseUrlTextInputParams<TAccount>,
 ): ChannelSetupWizardTextInput {

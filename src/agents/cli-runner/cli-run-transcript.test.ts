@@ -1,8 +1,10 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
@@ -17,11 +19,15 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import {
   buildCliAssistantTranscriptUsage,
+  collectCliNativeReplies,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
 import { loadCliSessionContextEngineMessages } from "./session-history.js";
@@ -169,13 +175,121 @@ it.each([
   },
 );
 
+it.each([
+  { name: "unmeasured", fields: {}, rate: null },
+  { name: "measured miss", fields: { cacheRead: 0 }, rate: 0 },
+  {
+    name: "unavailable placeholder",
+    fields: { cacheRead: 0, cacheTelemetry: { state: "unavailable" as const } },
+    rate: null,
+  },
+  { name: "hit", fields: { cacheRead: 30 }, rate: 0.75 },
+  { name: "terminal only", fields: { cacheRead: 30 }, rate: 0.75 },
+])("keeps $name cache usage on persisted CLI rows", async ({ name, fields, rate }) => {
+  const { target, runParams, persist } = await transcriptFixture("cache");
+  const priced = await buildCliAssistantTranscriptUsage({
+    runParams,
+    modelId: "unpriced-cli-test-model",
+    ...(name === "terminal only"
+      ? { turnUsage: { input: 10, output: 2, ...fields } }
+      : { usage: { input: 10, output: 2, ...fields } }),
+  });
+  await persist({ usage: priced.usage });
+  const rows = await transcriptMessages(target);
+  expect(rows).toMatchObject([{ usage: { input: 10, output: 2 } }]);
+  expect(latestRunCacheHitRate(rows)).toBe(rate);
+});
+
+it.each([
+  { missingParent: true, cacheRead: 90 },
+  { missingParent: false, cacheRead: 90 },
+  { missingParent: true, cacheRead: 0 },
+  { missingParent: false, cacheRead: 0 },
+])(
+  "persists partial cache coverage (missing parent=$missingParent, reads=$cacheRead)",
+  async ({ missingParent, cacheRead }) => {
+    const { target, runParams, persist } = await transcriptFixture("mixed-cache");
+    const gap = { input: 40, cacheWrite: 60, output: 2 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    const priced = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "unpriced-cli-test-model",
+      usage: missingParent ? gap : measured,
+      childUsage: {
+        calls: [{ model: "unpriced-child", usage: missingParent ? measured : gap }],
+        incomplete: false,
+      },
+    });
+    await persist({ usage: priced.usage });
+    const stored = await transcriptMessages(target);
+    for (const rows of [stored, sanitizeChatHistoryMessages(stored)]) {
+      expect(rows).toMatchObject([
+        {
+          usage: { input: 50, output: 4, cacheRead, cacheWrite: 60, totalTokens: 114 + cacheRead },
+        },
+      ]);
+      expect(latestRunCacheHitRate(rows)).toBe(cacheRead / (10 + cacheRead));
+    }
+  },
+);
+
+it.each([0, 25])(
+  "keeps a child's measured cache reads (%i) when the parent has no prompt",
+  async (cacheRead) => {
+    const { target, runParams, persist } = await transcriptFixture("zero-prompt");
+    const priced = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "unpriced-cli-test-model",
+      usage: {
+        input: 0,
+        output: 3,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cacheTelemetry: { state: "unavailable" },
+      },
+      childUsage: {
+        calls: [
+          {
+            model: "unpriced-child",
+            usage: { input: 90 - cacheRead, output: 20, cacheRead, cacheWrite: 10 },
+          },
+        ],
+        incomplete: false,
+      },
+    });
+    await persist({ usage: priced.usage });
+    const stored = await transcriptMessages(target);
+    for (const rows of [stored, sanitizeChatHistoryMessages(stored)]) {
+      expect(rows).toMatchObject([
+        {
+          usage: { input: 90 - cacheRead, output: 23, cacheRead, cacheWrite: 10, totalTokens: 123 },
+        },
+      ]);
+      expect(latestRunCacheHitRate(rows)).toBe(cacheRead / 100);
+    }
+  },
+);
+
+it.each([-1, 0, 1.5, 111, Infinity])(
+  "rejects invalid partial coverage of %i tokens",
+  (cacheUnmeasuredInput) => {
+    const usage = {
+      input: 50,
+      cacheWrite: 60,
+      cacheRead: 90,
+      cacheUnmeasuredInput,
+      cacheTelemetry: { state: "unavailable" },
+    };
+    expect(latestRunCacheHitRate([{ role: "assistant", usage }])).toBeNull();
+  },
+);
+
 it.each([false, true])("persists CLI usage with separate turn total=%s", async (turnTotal) => {
   const { target, runParams, persist } = await transcriptFixture("usage");
   const rates = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
   const pricedRunParams = {
     ...runParams,
     provider: turnTotal ? "claude-cli" : "codex-cli",
-    // The synthetic model has no vendor catalog price: the other turn stays unpriced, never $0.
     config: sourcePricing("claude-cli", "claude-opus-4-8", rates),
   };
   const modelId = turnTotal ? "claude-opus-4-8" : "unpriced-cli-test-model";
@@ -189,7 +303,6 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
   await persist({ runParams: pricedRunParams, modelId, usage: priced.usage });
   const messages = await transcriptMessages(target);
   expect(messages).toHaveLength(1);
-  // One-hour cache writes bill at twice the input rate.
   const turnCost = (4418 * rates.input + 534 * rates.output + 36955 * rates.input * 2) / 1e6;
   expect((messages[0] as AssistantMessage).usage).toEqual(
     turnTotal
@@ -202,7 +315,6 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
       : expect.objectContaining({ input: 10, output: 5, cacheRead: 100, cacheWrite: 0 }),
   );
   expect(priced.costUsd).toEqual(turnTotal ? expect.closeTo(turnCost, 12) : undefined);
-  // Known rates cannot make an unmeasured turn free; a measured zero turn still prices at $0.
   if (turnTotal) {
     for (const reported of [undefined, { input: 0 }]) {
       const empty = await buildCliAssistantTranscriptUsage({
@@ -265,3 +377,138 @@ it.each([
     ]);
   },
 );
+
+it("hides Claude CLI notes until commentary is shown", async () => {
+  const { runParams, target, persist } = await transcriptFixture("native-commentary");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: "native",
+    uuid,
+    message: { id, content, stop_reason: null },
+  });
+  parser.push(
+    joinJsonlFrames(
+      snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
+      snapshot("tool", "response-tool", [
+        { type: "tool_use", id: "read-file", name: "Read", input: {} },
+      ]),
+      {
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
+        },
+      },
+      snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+      { type: "result", subtype: "success", result: "Alpha." },
+    ),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected native output");
+  }
+  const rows = resolveCliAssistantRows({
+    output,
+    finalMessageText: output.text,
+    cliSessionId: "native",
+    nativeReplies: collector.replies.values(),
+    sourceReplyWasDelivered: false,
+  });
+  await persist(rows);
+  await persist(rows);
+  const messages = await transcriptMessages(target);
+  const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
+    projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
+      (message) => extractAssistantTranscriptSourceText(message),
+    );
+  expect(texts({})).toEqual(["Alpha."]);
+  expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", "Alpha."]);
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
+});
+
+it("retains a held response across a warning, trailing thinking and later silent work", async () => {
+  const { runParams, target, persist } = await transcriptFixture("derived-held");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser(collector.callbacks);
+  const sessionId = "native-derived";
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: sessionId,
+    uuid,
+    parent_tool_use_id: null,
+    message: { id, content, stop_reason: null },
+  });
+  const stop = (reason: string) => ({
+    type: "stream_event",
+    parent_tool_use_id: null,
+    event: { type: "message_delta", delta: { stop_reason: reason } },
+  });
+  const finish = (result: string, interim = false) => ({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    session_id: sessionId,
+    result,
+    stop_reason: "end_turn",
+    terminal_reason: "completed",
+    ...(interim ? { openclaw_interim_result: true } : {}),
+  });
+  const push = (...records: unknown[]) =>
+    parser.push(records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  push(
+    { type: "system", subtype: "init", session_id: sessionId },
+    snapshot("held-a", "response-held", [{ type: "text", text: "Alpha." }]),
+    snapshot("held-b", "response-held", [{ type: "text", text: "Beta." }]),
+    snapshot("held-thinking", "response-held", [
+      { type: "thinking", thinking: "Internal.", signature: "fixture" },
+    ]),
+    stop("end_turn"),
+    { type: "system", subtype: "notification", key: "stop-hook-error" },
+    finish("Alpha.Beta.", true),
+  );
+  expect(parser.getOutput()?.resumeCheckpointId).toBe("held-thinking");
+  push(finish("", true), finish("Alpha.Beta.", true));
+  push(
+    snapshot("later-text", "response-work", [{ type: "text", text: "Beta." }]),
+    snapshot("later-tool", "response-work", [
+      {
+        type: "tool_use",
+        id: "tool-derived",
+        name: "Read",
+        input: { file_path: "/fixture/data.txt" },
+      },
+    ]),
+    stop("tool_use"),
+    snapshot("silent", "response-silent", [{ type: "text", text: "NO_REPLY" }]),
+    stop("end_turn"),
+    finish("NO_REPLY"),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected native output");
+  }
+  await persist(
+    resolveCliAssistantRows({
+      output,
+      cliSessionId: sessionId,
+      nativeReplies: collector.replies.values(),
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  const projected = projectChatDisplayMessagesWithState(messages, {
+    includeCommentaryFallbacks: true,
+    activity: false,
+  }).messages;
+  expect(projected.filter((message) => !isRecord(message.openclawStreamFallback))).toMatchObject([
+    { content: [{ type: "text", text: "Alpha." }], __openclaw: { externalId: "held-a" } },
+    { content: [{ type: "text", text: "Beta." }], __openclaw: { externalId: "held-b" } },
+  ]);
+  expect(projected.filter((message) => isRecord(message.openclawStreamFallback))).toMatchObject([
+    { content: [{ type: "text", text: "Beta." }] },
+  ]);
+});

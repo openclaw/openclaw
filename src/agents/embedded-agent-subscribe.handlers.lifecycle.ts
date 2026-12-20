@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { recordSessionCompacted } from "../sessions/session-state-events.js";
 import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
@@ -15,10 +16,7 @@ import {
   buildTextObservationFields,
   projectAgentErrorKind,
 } from "./embedded-agent-error-observation.js";
-import {
-  buildAssistantFailoverSignal,
-  classifyAssistantFailoverReason,
-} from "./embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAssistantFailoverFacts } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
@@ -40,6 +38,7 @@ import {
 import { finalizeToolActivity } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { isAssistantMessage } from "./embedded-agent-utils.js";
+import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import { summarizeToolValidationError } from "./tool-error-summary.js";
 
@@ -61,6 +60,7 @@ function emitCompactionAgentEvent(
         reason?: string;
         qualityDegraded?: true;
         summaryRefused?: true;
+        historyDropped?: true;
       },
 ): void {
   const event = { stream: "compaction" as const, data };
@@ -76,7 +76,6 @@ function runBestEffortCompactionHook(
   ctx: EmbeddedAgentSubscribeContext,
   phase: "before" | "after",
 ): void {
-  // Queued events still settle committed facts and waiters after close, not new plugin work.
   if (ctx.state.unsubscribed || ctx.params.isTerminalAborted?.()) {
     return;
   }
@@ -109,11 +108,12 @@ export function handleCompactionStart(
   ctx: EmbeddedAgentSubscribeContext,
   evt: CompactionStartEvent,
 ) {
-  // Unknown reasons come from external runtimes or older sessions. Treat them as
-  // threshold compaction so logs and event payloads stay on the closed reason set.
   const rawReason = evt.reason;
   const reason =
-    rawReason === "manual" || rawReason === "threshold" || rawReason === "overflow"
+    rawReason === "manual" ||
+    rawReason === "threshold" ||
+    rawReason === "overflow" ||
+    rawReason === "history_guard"
       ? rawReason
       : "threshold";
   const kind = reason === "manual" ? "manual compaction" : "auto-compaction";
@@ -128,8 +128,6 @@ export function handleCompactionStart(
   });
   emitCompactionAgentEvent(ctx, { phase: "start", ...(evt.itemId ? { itemId: evt.itemId } : {}) });
 
-  // Hooks are fire-and-forget so compaction state updates and liveness pauses
-  // cannot be delayed by plugin work.
   if (!evt.hooksHandled) {
     runBestEffortCompactionHook(ctx, "before");
   }
@@ -167,8 +165,6 @@ export function handleCompactionEnd(
       compactionCount: observedCompactionCount,
       consoleMessage: `embedded run ${kind} complete: runId=${ctx.params.runId} reason=${reason} compactionCount=${observedCompactionCount} willRetry=${willRetry}`,
     });
-    // Caller-owned turns persist once after settlement; detached runs never write metadata.
-    // Keep the legacy floor for direct durable subscriptions without that handoff.
     if (
       ctx.params.compactionCountOwner !== "caller" &&
       ctx.params.sessionPersistence !== "detached"
@@ -196,13 +192,7 @@ export function handleCompactionEnd(
     }
     ctx.maybeResolveCompactionWait();
     const messages = ctx.params.session.messages;
-    // Only a compaction that actually rewrote history invalidates prior usage.
-    // A failed/aborted/skipped end must keep live assistant usage intact —
-    // zeroing it disables the persistent-error compaction trigger exactly in
-    // the degraded sessions that need it.
     if (completed) {
-      // Marker-free final compaction has no fresh boundary, so stale totals
-      // must be cleared before later context counters inspect assistant usage.
       stripStaleAssistantUsageBeforeLatestCompaction(messages, {
         mutate: true,
         whenMissingCompactionSummary: "zeroAssistantUsage",
@@ -239,11 +229,10 @@ export function handleCompactionEnd(
     outcome: outcome.status,
     ...(completed && outcome.qualityDegraded ? { qualityDegraded: true } : {}),
     ...(completed && outcome.summaryRefused ? { summaryRefused: true } : {}),
+    ...(completed && outcome.historyDropped ? { historyDropped: true } : {}),
     ...(outcomeReason ? { reason: outcomeReason } : {}),
   });
 
-  // after_compaction runs only once the run will not retry, matching the visible
-  // post-compaction session state plugin authors observe.
   if (completed && !willRetry && !evt.hooksHandled) {
     runBestEffortCompactionHook(ctx, "after");
   }
@@ -293,7 +282,6 @@ function emitLifecycleAgentEvent(
 }
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
-  // A same-prompt follow-up starts another core loop under the same delivery policy.
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
     ctx.params.deferTerminalDelivery !== false;
@@ -313,16 +301,7 @@ export function handleAgentEnd(
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
   let errorKind: ReturnType<typeof projectAgentErrorKind>;
-  let errorObservation:
-    | (ReturnType<typeof projectChatErrorDetail> & { rateLimitResetAt?: number })
-    | undefined;
-  // Terminal delivery does not depend on streamed text alone: when the streamed
-  // assistant texts are empty, payload building falls back to the completed
-  // assistant message's visible text, so such a turn still reaches the user.
-  // Classification must key on the same fact, otherwise a delivered reply is
-  // recorded here as an abandoned, replay-invalid turn. Error and abort stop
-  // reasons keep the streamed-only view because their raw text can describe an
-  // interrupted generation rather than a reply (mirrors attempt finalization).
+  let errorObservation: ReturnType<typeof projectChatErrorDetail>;
   const hasStreamedAssistantVisibleText = ctx.state.assistantTexts.some((text) =>
     hasAssistantVisibleReply({ text }),
   );
@@ -371,10 +350,6 @@ export function handleAgentEnd(
   });
   const replayInvalid =
     ctx.state.replayState.replayInvalid || incompleteTerminalAssistant ? true : undefined;
-  // Tool-use terminal guard: when the last assistant message ended with a
-  // tool-call stop reason, the turn is incomplete even when pre-tool text
-  // exists — mark as abandoned so lifecycle consumers do not see a working
-  // end state for an interrupted tool chain.
   const derivedWorkingTerminalState = isError
     ? "blocked"
     : replayInvalid &&
@@ -385,12 +360,13 @@ export function handleAgentEnd(
   const livenessState =
     ctx.state.livenessState === "working" ? derivedWorkingTerminalState : ctx.state.livenessState;
 
-  // A request-boundary compaction ends the attempt locally; it is not a model failure.
   if (isError && lastAssistant && !isRequestBoundaryCompactedMessage(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
-    const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
+    const failure = resolveAssistantFailoverFacts(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,
     });
+    const failoverReason = failure?.reason;
+    const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
     errorKind = projectAgentErrorKind(rawError, failoverReason);
     const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
       cfg: ctx.params.config,
@@ -411,21 +387,31 @@ export function handleAgentEnd(
         provider: lastAssistant.provider,
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
-    // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
-    const retryAfterMs =
-      failoverReason === "rate_limit"
-        ? buildAssistantFailoverSignal(lastAssistant).retryAfterMs
-        : undefined;
-    errorObservation = {
-      ...projectChatErrorDetail({
-        provider: lastAssistant.provider,
-        model: lastAssistant.model,
-        failoverReason,
-        ...observedError,
-        httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
-      }),
-      ...(retryAfterMs !== undefined ? { rateLimitResetAt: Date.now() + retryAfterMs } : {}),
-    };
+    const observedCode = observedError.providerErrorCode;
+    errorObservation = projectChatErrorDetail({
+      provider: lastAssistant.provider,
+      model: lastAssistant.model,
+      failoverReason,
+      ...observedError,
+      // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
+      providerErrorCode:
+        observedCode === "cyber_policy" ||
+        observedCode === "MCP_AUTHORIZATION_UNAVAILABLE" ||
+        observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
+        observedCode === "item_conflict" ||
+        observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
+        observedCode === "subscription_sharing_usage_limit_exceeded"
+          ? observedCode
+          : classifySpecificProviderAccessFailure({
+              message: rawError,
+              body: lastAssistant.errorBody,
+              code: lastAssistant.errorCode,
+              errorType: lastAssistant.errorType,
+              status: httpStatus,
+            }),
+      httpStatus,
+      rateLimitResetAt: failure?.rateLimitResetAt,
+    });
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";
     const safeProvider = sanitizeForConsole(lastAssistant.provider) ?? "unknown";
@@ -454,8 +440,6 @@ export function handleAgentEnd(
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    // Aborted validation loops lose their final tool result. Preserve only the
-    // argument-free validator summary; arbitrary tool errors can contain secrets.
     const toolErrorSummary =
       terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
@@ -540,8 +524,6 @@ export function handleAgentEnd(
       return undefined;
     }
     if (decision?.continueCurrentTurn === true) {
-      // Publish this checkpoint normally, but keep the run and its delivery owner
-      // alive until the already-queued same-prompt follow-up settles.
       ctx.releaseDeferredReplies();
       finalizeAgentEnd();
       return ctx.flushBlockReplyBuffer();
@@ -568,7 +550,6 @@ export function handleAgentEnd(
 
   const beforeTerminalDelivery = runTerminalHook(
     () => {
-      // The acceptance hook inspects the answer this turn delivers, including a kept answer.
       const answerAssistant = ctx.state.keptAnswer?.assistant ?? lastAssistant;
       return ctx.params.onBeforeTerminalDelivery?.({
         messages: evt?.messages ?? [],

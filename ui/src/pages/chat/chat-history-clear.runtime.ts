@@ -10,6 +10,7 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -47,8 +48,6 @@ function clearPostResetBranchPrecondition(
   ) {
     return;
   }
-  // Reset can leave old branch metadata visible after the transcript becomes
-  // empty. The first post-reset send must establish the new branch itself.
   state.chatDisplayedLeafEntryId = undefined;
 }
 
@@ -74,11 +73,11 @@ export async function clearChatHistory(
       scheduleChatScroll(state);
       return "failed";
     }
-    // Reset is destructive once issued. Drop the captured session's cached
-    // transcript before classifying the result so an ambiguous response cannot
-    // expose stale pre-reset history after a route switch.
     if (initialSubmission) {
       retireInitialChatSubmission(initialSubmission);
+    }
+    if (visibleSessionMatches(state, sessionKey, agentParams.agentId)) {
+      clearRetainedReconnectReply(state);
     }
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId);
     if (
@@ -94,9 +93,6 @@ export async function clearChatHistory(
         state.connected &&
         visibleSessionMatches(state, sessionKey, agentParams.agentId)
       ) {
-        // Do not let a failed refresh keep rendering the transcript that the
-        // ambiguous reset may already have destroyed. Clearing first also
-        // prevents history loading from preserving a pre-reset optimistic tail.
         resetChatHistoryProjection(state, agentParams.agentId);
         const history = await loadChatHistory(state);
         historyRefreshed = Boolean(history);
@@ -111,8 +107,6 @@ export async function clearChatHistory(
         );
         scheduleChatScroll(state);
       }
-      // sessions.reset is not idempotent. Treat an uncertain completion as
-      // consumed so a durable /clear row cannot erase newer history on retry.
       return "uncertain";
     }
   } catch (err) {

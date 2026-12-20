@@ -61,12 +61,7 @@ struct ChatSidebarArchiveReceipt {
 
 extension OpenClawSessionMenuConnection {
     func requestsArchiveUndo(for row: OpenClawChatSessionEntry) -> Bool {
-        guard self.supportsArchiveUndo, row.incognito != true else { return false }
-        // packages/session-url-contract/src/session-key.ts: partial rows can omit the incognito flag.
-        let space = #"\p{Z}\t-\r\uFEFF"# // ECMAScript whitespace
-        let surface = "(?:dashboard|subagent|internal-session-effects)"
-        let pattern = #"^[\#(space)]*agent:[^:]+:\#(surface):incognito-[\#(space)]*[^:\#(space)][^:]*\z"#
-        return row.key.lowercased().range(of: pattern, options: .regularExpression) == nil
+        self.supportsArchiveUndo && !row.isIncognitoSession
     }
 }
 

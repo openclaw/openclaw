@@ -112,7 +112,6 @@ suite.define(() => {
     await expect.poll(async () => (await linkMessages(page))?.length ?? 0).toBe(messageCount);
 
     const bubble = page.locator(".chat-bubble");
-    // Keep the menu clear of the report link as the Browser panel resizes the bubble.
     await bubble.click({
       button: "right",
       position: { x: 128, y: 2 },

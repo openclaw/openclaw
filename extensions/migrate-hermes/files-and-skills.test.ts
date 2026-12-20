@@ -44,7 +44,6 @@ async function withoutFifoRead(file: string, action: () => Promise<void>) {
   });
   try {
     await action();
-    // A blocking read cannot finish before the writer records its open and closes.
     await expect(fs.access(opened)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     writer.kill("SIGKILL");

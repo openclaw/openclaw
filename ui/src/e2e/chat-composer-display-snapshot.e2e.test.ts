@@ -47,7 +47,6 @@ suite.define(() => {
           authMethod: "trusted-proxy",
           authMode: "trusted-proxy",
           deferredMethods: ["connect", "sessions.describe", "sessions.list", "agents.list"],
-          // Keep Talk discovery from changing this session-settings geometry fixture.
           methodResponses: {
             "talk.catalog": {
               modes: [],
@@ -241,7 +240,6 @@ suite.define(() => {
           await control.press("Enter");
           await control.press("Space");
         }
-        // The Environment disclosure is open; only the composer pickers must stay closed.
         expect(await pane.locator(".agent-chat__input details[open], :popover-open").count()).toBe(
           0,
         );

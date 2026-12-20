@@ -14,8 +14,6 @@ export function toolWorkspacePath(card: ToolCard, view: ToolCallView): string | 
     return null;
   }
   const singleOperation = view.fileOperations?.length === 1 ? view.fileOperations[0] : undefined;
-  // A delete removes its own target, so the workspace loader would always
-  // report "Failed to load"; the row keeps its disclosure but no file action.
   if (singleOperation?.operation === "delete") {
     return null;
   }
@@ -30,8 +28,6 @@ export function toolWorkspacePath(card: ToolCard, view: ToolCallView): string | 
   }
   const fallback = `${view.targetDetail ? `${view.targetDetail}/` : ""}${view.target ?? ""}`;
   const fallbackPath = fallback.trim();
-  // Aggregate patch labels ("2 files", "a.ts → b.ts") name no single file, so
-  // only a recorded operation matching the rendered path stays navigable.
   if (view.fileOperations) {
     return singleOperation?.path === fallbackPath ? singleOperation.path : null;
   }
@@ -53,7 +49,6 @@ export type ToolRenderOptions = {
   onOpenSidebar?: (content: SidebarContent) => void;
   onOpenWorkspaceFile?: (target: { path: string; line?: number | null }) => void;
   onPermissionRetry?: (message: string) => void;
-  /** Lets a subagent's launch row show its session's state and open it. */
   subagents?: SubagentRowContext;
   contextGrowth?: ReadonlyMap<string, { tokens: number; shared: boolean }>;
 };

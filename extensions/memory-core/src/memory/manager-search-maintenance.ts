@@ -1,4 +1,3 @@
-// Memory Core owns detached search-time index maintenance lifecycle.
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { readMemorySearchManagerStatus } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
@@ -82,8 +81,6 @@ export async function runMemorySearchMaintenance<
   let incompleteReason: MemorySyncOutcome;
   const untrack = trackActiveMaintenance(params.owner, () => params.abortManager(manager));
   try {
-    // The transient manager owns exactly this handed-off generation, merged with
-    // its initial repair state. Full-retry flags still select rebuilds in runSync.
     manager.adoptReindexRetryState(dirtyGeneration);
     const runSync = (syncParams: { reason: string; force?: boolean }) =>
       params.syncManager(manager, syncParams);
@@ -93,13 +90,10 @@ export async function runMemorySearchMaintenance<
       if (!(err instanceof MemoryIndexRevisionConflictError)) {
         throw err;
       }
-      // Retry only this automatic generation. The failed sync released its reindex
-      // lease, and the next shadow build starts from the newest live revision.
       await runSync({ reason: params.reason, force: true });
     }
     const status = await readMemorySearchManagerStatus(manager);
     if (status.dirty === true) {
-      // Return remaining work, including edits skipped by a completed full rebuild.
       const remaining = manager.takeReindexRetryStateForMaintenance();
       params.restoreDirtyGeneration(remaining);
       incompleteReason =

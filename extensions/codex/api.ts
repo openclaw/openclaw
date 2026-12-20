@@ -34,7 +34,6 @@ export async function probeCodexWorkspaceWriteSandbox(params: {
   }
 }
 
-// Older installed plugins expose only the container check, which ignores local agent policy.
 export { probeCodexWorkspaceWriteSandbox as probeLocalCodexWorkspaceWriteSandbox };
 
 export function registerCodexManagedAppServerDoctorChecks(host: {

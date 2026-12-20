@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   createGroupReplyFixture,
   decision,
@@ -19,24 +20,16 @@ afterEach(async () => {
 it.each(["reply", "silent"] as const)(
   "assesses queued %s and settles its source",
   async (choice) => {
-    const firstStarted = createDeferred();
-    const releaseFirst = createDeferred();
-    const queuedStarted = createDeferred();
-    const releaseQueued = createDeferred();
+    const firstStartedGate = createEnteredGate();
+    const queuedStartedGate = createEnteredGate();
     fixture.respond(
       {
         delta: { role: "assistant", content: "First reply." },
-        beforeOutput: async () => {
-          firstStarted.resolve();
-          await releaseFirst.promise;
-        },
+        beforeOutput: firstStartedGate.wait,
       },
       {
         delta: { role: "assistant", content: "Queued reply." },
-        beforeOutput: async () => {
-          queuedStarted.resolve();
-          await releaseQueued.promise;
-        },
+        beforeOutput: queuedStartedGate.wait,
       },
     );
     const settlement = createDeferred();
@@ -47,7 +40,7 @@ it.each(["reply", "silent"] as const)(
       WasMentioned: true,
     });
     try {
-      await awaitGateBeforeSettlement(firstStarted.promise, first, "First model did not start");
+      await firstStartedGate.waitForEntry(first, "First model did not start");
       decision.mockResolvedValue(judgment(choice));
       const queued = await fixture.dispatch("Which port?", `queued-${choice}`, "-10004", {
         turnAdoptionLifecycle: { onAdopted, onAbandoned },
@@ -60,16 +53,12 @@ it.each(["reply", "silent"] as const)(
       });
       expect(queued.deferredToActiveRun).toBe("followup");
       expect(decision).not.toHaveBeenCalled();
-      releaseFirst.resolve();
+      firstStartedGate.release();
       await first;
       if (choice === "reply") {
-        await awaitGateBeforeSettlement(
-          queuedStarted.promise,
-          settlement.promise,
-          "Queued model did not start",
-        );
+        await queuedStartedGate.waitForEntry(settlement.promise, "Queued model did not start");
       }
-      releaseQueued.resolve();
+      queuedStartedGate.release();
       await settlement.promise;
       expect(decision).toHaveBeenCalledOnce();
       expect(onAdopted).toHaveBeenCalledOnce();
@@ -82,8 +71,8 @@ it.each(["reply", "silent"] as const)(
         },
       ]);
     } finally {
-      releaseFirst.resolve();
-      releaseQueued.resolve();
+      firstStartedGate.release();
+      queuedStartedGate.release();
       await first;
       await settlement.promise;
     }

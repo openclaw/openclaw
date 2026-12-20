@@ -90,7 +90,6 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   const rows = () => sidebar.querySelectorAll(".sidebar-automations a[href*='?job=']");
   await waitForSolid(() => expect(rows()).toHaveLength(250));
 
-  // A read in flight when the tab hides is abandoned by the inventory, as it does in production.
   const abandoned = Promise.withResolvers<never>();
   inventory.read.mockImplementationOnce(() => abandoned.promise);
   const reads = inventory.read.mock.calls.length;
@@ -98,7 +97,6 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   await waitForSolid(() => expect(inventory.read).toHaveBeenCalledTimes(reads + 1));
   setVisibility("hidden");
   abandoned.reject(new DOMException("Cron inventory is no longer presented", "AbortError"));
-  // Events while hidden do not read; the shown rows stay without an error.
   gateway.publishEvent("cron", {});
   await waitForSolid(() => expect(rows()).toHaveLength(250));
   expect(inventory.read).toHaveBeenCalledTimes(reads + 1);

@@ -41,6 +41,49 @@ it("publishes the sender notice instead of a private account diagnostic", async 
   );
 });
 
+it.each([
+  undefined,
+  "Selected skill resources exceed the 8 MiB delivery limit. Select fewer skills, then try again.",
+])(
+  "hides raw errors but preserves authored recovery notices with direct details off: %s",
+  async (errorNotice) => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: false } } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+    onTestFinished(() => h.handler.dispose());
+    const runId = "raw-provider-opt-out";
+    h.register(runId, "agent:main:main", runId);
+    const data = {
+      phase: "error",
+      executionSettled: true,
+      error: "Provider refused synthetic-private-reason",
+      errorNotice,
+      errorObservation: {
+        provider: "fixture",
+        httpStatus: 502,
+        providerErrorMessagePreview: "synthetic-private-reason",
+      },
+    };
+    await h.emit(runId, "lifecycle", data);
+    expect(h.chat().at(-1)?.[1]).toMatchObject({
+      state: "error",
+      errorMessage: errorNotice ?? "Your request couldn't be completed.",
+      errorDetail: { provider: "fixture", httpStatus: 502 },
+    });
+    expect(h.agent().at(-1)?.[1]).toMatchObject({
+      data: {
+        error: errorNotice ?? "Your request couldn't be completed.",
+        errorObservation: { httpStatus: 502 },
+      },
+    });
+    expect(JSON.stringify([h.chat(), h.agent()])).not.toContain("synthetic-private-reason");
+    expect(data.error).toContain("synthetic-private-reason");
+    expect(data.errorObservation.providerErrorMessagePreview).toBe("synthetic-private-reason");
+  },
+);
+
 it("keeps sanitized provider details alongside a provider-authored error notice", async () => {
   const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
   onTestFinished(() => h.handler.dispose());
@@ -70,13 +113,16 @@ it("keeps sanitized provider details alongside a provider-authored error notice"
 });
 
 it.each(["en", "de"] as const)(
-  "preserves opaque provider codes through deferred %s terminal publication",
+  "preserves the recognized usage-limit code and deadline through deferred %s chat publication",
   async (locale) => {
     const code = "subscription_sharing_workplace_individual_usage_limit_exceeded";
     vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
     const assistant = makeAssistantMessageFixture({
       ...projectProviderError({ status: 429, code, message: "Usage limit reached" }),
       content: [],
+      model: "test-model",
+      retryAfterMs: 37_000,
     });
     const ctx = createContext(assistant);
     ctx.params.messageLocale = locale;
@@ -111,9 +157,11 @@ it.each(["en", "de"] as const)(
       errorKind: "rate_limit",
       errorDetail: {
         provider: "openai",
+        model: "test-model",
         providerErrorCode: code,
         httpStatus: 429,
         failoverReason: "rate_limit",
+        rateLimitResetAt: 1_800_000_037_000,
       },
     });
     expect(payload?.errorMessage).not.toContain(code);
@@ -287,7 +335,6 @@ it.each(["pre-start", "immediate", "deferred"] as const)(
     if (mode !== "pre-start") {
       expect(payload?.errorDetail).toMatchObject({ provider: "openai", model: "fixture-model" });
     }
-    // Only an accepted turn can have the partial assistant output projected below.
     if (mode !== "immediate") {
       return;
     }

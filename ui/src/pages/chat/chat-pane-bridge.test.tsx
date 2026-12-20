@@ -344,7 +344,6 @@ it.each([
       expect(view.pane.querySelector(".agent-chat__input")).toBeNull();
       expect(view.pane.querySelector('[data-cached-session="true"]')).not.toBeNull();
       if (outcome === "holding") {
-        // The existing held-warm split is inside the mounted pane, not before it.
         expect(yieldTask).toHaveBeenCalledOnce();
         expect(view.pane.textContent).not.toContain("Stored conversation");
         expect(view.pane.querySelector(".chat-conversation-loading")).toBeNull();

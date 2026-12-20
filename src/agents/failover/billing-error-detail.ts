@@ -15,10 +15,8 @@ const PREPARED_BILLING_REMEDIES = new Set([
   ...Object.values(KEY_SPENDING_LIMIT_USER_MESSAGE),
 ]);
 
-/** Select safe billing remedies without changing classification or exposing provider diagnostics. */
 export function renderBillingErrorDetail(raw?: string, locale?: string): string | undefined {
   const message = parseApiErrorInfo(raw)?.message ?? raw ?? "";
-  // Prepared remedies re-enter reply normalization; keep their distinction.
   if (PREPARED_BILLING_REMEDIES.has(message)) {
     return message;
   }
@@ -35,7 +33,6 @@ export function renderBillingErrorDetail(raw?: string, locale?: string): string 
   return undefined;
 }
 
-/** Format billing copy with optional provider/model and credential context. */
 export function formatBillingErrorMessage(
   provider?: string,
   model?: string,

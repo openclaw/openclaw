@@ -15,7 +15,6 @@ import type { SidebarRegionViewProps } from "./components/chat-sidebar-region-ty
 
 type MobileHostViewProps = { view: SidebarRegionViewProps };
 
-/** The expand control's height: min(85%, 100% − max(24px, safe top)) in mobile-host.css. */
 function expandedDetent(bounds: number, safeTop: number, maximum: number): number {
   return Math.min(maximum, bounds * 0.85, bounds - Math.max(24, safeTop));
 }
@@ -30,7 +29,7 @@ export function MobileHostBackdrop(props: MobileHostViewProps) {
     Boolean(props.view.mobileHost?.open && !props.view.mobileHost.suspended);
   return (
     <Show when={props.view.mobileHost}>
-      {/* Stays mounted while hidden so dimming fades out with the sheet. */}
+      {}
       <div
         class="chat-mobile-host__backdrop"
         aria-hidden="true"
@@ -86,7 +85,6 @@ export function MobileHostChrome(
         pointer: number;
         y: number;
         height: number;
-        /** Finger-following height before clamping; below minimum the sheet slides down. */
         current: number;
         minimum: number;
         maximum: number;
@@ -102,8 +100,6 @@ export function MobileHostChrome(
   let dragFrame = 0;
   let releaseTimer = 0;
   let suppressGrabberClick = false;
-  // Layout height never drops below the minimum: the sheet translates instead, so its
-  // content does not reflow. Past the maximum the drag rubber-bands like a scroll view.
   const dragGeometry = (state: NonNullable<typeof drag>) => {
     const height =
       state.current > state.maximum
@@ -121,7 +117,6 @@ export function MobileHostChrome(
       return;
     }
     const { height, offset } = dragGeometry(drag);
-    // Sheet geometry stays on the sheet so the conversation does not restyle per frame.
     props.readShell().style.setProperty("--mobile-live-height", `${height}px`);
     props
       .readShell()
@@ -149,19 +144,16 @@ export function MobileHostChrome(
     props.readRegion().style.removeProperty("--motion-sheet");
     props.readRegion().style.removeProperty("--motion-sheet-duration");
   };
-  /** Plays the next geometry change as a spring that starts at the finger's speed. */
   const playRelease = (velocity: number) => {
     settleRelease();
     const { easing, durationMs } = springEasing(
       SHEET_SPRING,
       Math.max(-20, Math.min(20, velocity)),
     );
-    // Every sheet transition in the region reads these tokens, so one override retimes them.
     props.readRegion().style.setProperty("--motion-sheet", `${durationMs}ms ${easing}`);
     props.readRegion().style.setProperty("--motion-sheet-duration", `${durationMs}ms`);
     releaseTimer = window.setTimeout(() => {
       settleRelease();
-      // A dismissed sheet keeps its released height until it has left the screen.
       if (!drag) {
         props.readShell().style.removeProperty("--mobile-live-height");
       }
@@ -234,8 +226,6 @@ export function MobileHostChrome(
     }
     cancelAnimationFrame(dragFrame);
     dragFrame = 0;
-    // Re-enable transitions now; the live geometry still pins the sheet in place, so the
-    // owner's commit below is the change that animates.
     delete props.readRegion().dataset.mobileDragging;
     const velocity = completed.velocity.velocity(event.timeStamp);
     const release = resolveMobileSheetRelease(
@@ -264,7 +254,6 @@ export function MobileHostChrome(
       release.mode,
       release.mode === "expanded" ? completed.dock : 0,
     );
-    // Keep the live geometry through the owner's commit; then only the final snap animates.
     onSettled(() => clearResize());
   };
   const cancelResize = () => {
@@ -303,7 +292,6 @@ export function MobileHostChrome(
     };
   });
   onSettled(() => {
-    // One capture pair covers native nested scrollers without reactive work per frame.
     const scrolling = new Set<HTMLElement>();
     const start = (event: Event) => {
       if (
@@ -380,7 +368,6 @@ export function MobileHostChrome(
       <header
         class="chat-mobile-host__header"
         onPointerDown={(event) => {
-          // Like a sheet's navigation bar, empty header space drags; controls keep their taps.
           if (event.target instanceof Element && !event.target.closest(MOBILE_HEADER_CONTROLS)) {
             startResize(event);
           }

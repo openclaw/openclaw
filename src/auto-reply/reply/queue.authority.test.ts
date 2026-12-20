@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import {
   readAdmittedRunOperatorAuthority,
   readPreparedRunOperatorAuthority,
@@ -8,6 +8,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import { DEFAULT_TOOL_DENY } from "../../agents/sandbox/constants.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
@@ -86,9 +87,7 @@ async function prepareCollectPolicyRuns(
       },
     );
   }
-  // Settle setup owners before observing reads, including their WAL maintenance.
   await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
-  // Both runs use main's physical store. A template resolves independently for the policy agent.
   const sources = [firstStore, ownSandbox ? firstStore : storeTemplate].map((store, index) =>
     webchatRun(`policy selection ${index}`, {
       agentId: "main",
@@ -117,7 +116,6 @@ async function collectPolicyDeliveries(sources: FollowupRun[], signal: AbortSign
   const sql = observeMainThreadSql();
   try {
     q.start();
-    // Wait for both source settlements, even if a regression combined them into one call.
     await withinTest(
       Promise.all(sources.map((source) => source.controllerInput!.settlement.promise)),
       signal,
@@ -258,9 +256,10 @@ describe("followup queue authority", () => {
         conversationPolicy: params.conversationToolPolicy,
       });
       expect(queued.run.senderId).toBe("sender-1");
+      // Reply admission grants the queued run's root.
+      expect(queued.run.sessionRoot).toBe("/tmp/requester-task");
       expect(params).toMatchObject({
         senderIsOwner: false,
-        sessionRoot: "/tmp/requester-task",
         workspaceDir: "/tmp/requester-task",
       });
       expect([
@@ -612,7 +611,7 @@ describe("followup queue authority", () => {
       const { sources, firstStore, secondStore, policySessionKey } =
         await prepareCollectPolicyRuns(state);
       const q = createQueueCase({ debounceMs: 0 }, 2);
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const resume = createDeferredCore();
       const firstDelivery = createDeferredCore();
       const failed = createDeferredCore<never>();
@@ -645,11 +644,7 @@ describe("followup queue authority", () => {
           firstDelivery.resolve();
         });
         await awaitProgress(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            firstDelivery.promise,
-            "Second policy store was not admitted",
-          ),
+          entered.waitBefore(firstDelivery.promise, "Second policy store was not admitted"),
         );
         calls.expectIdle();
         const foreign = new DatabaseSync(firstStore);
@@ -699,7 +694,6 @@ describe("followup queue authority", () => {
         const update = foreign.prepare(
           "UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.sandboxMode') WHERE session_key = ? AND json_extract(entry_json, '$.sandboxMode') = 'off'",
         );
-        // Bind only the external writer before observing Gateway-thread SQLite work.
         const write = update.run.bind(update);
         let changed: number | undefined;
         const tightenPolicy = () => {

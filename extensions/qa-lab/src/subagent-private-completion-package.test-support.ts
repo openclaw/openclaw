@@ -14,7 +14,6 @@ export function readPrivateCompletionRows(
   }
 }
 
-/** Inspect fixture persistence; visibility proof still uses sessions.list and chat.history. */
 export function readPrivateCompletionNativeRuns(databasePath: string, sessionKey: string) {
   return readPrivateCompletionRows(
     databasePath,

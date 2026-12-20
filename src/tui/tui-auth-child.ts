@@ -19,8 +19,6 @@ function isChildRunning(child: ChildProcess): boolean {
 
 function signalAuthChild(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
   if (child.pid) {
-    // Auth shares the TUI foreground process group. POSIX must target only this PID;
-    // Windows uses taskkill /T here so a cmd.exe launcher cannot strand its CLI child.
     signalProcessTree(child.pid, signal, { detached: false });
     return;
   }

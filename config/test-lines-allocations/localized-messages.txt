@@ -1,3 +1,0 @@
-# Request locale ownership, transport/queue boundaries, and real Gateway restart/upgrade proof.
-# 865 net test lines minus the standard 400-line allowance.
-465

@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import {
   buildOAuthRefreshFailureLoginCommand,
   classifyOAuthRefreshFailure,
@@ -25,6 +26,8 @@ import {
   renderAssistantRequestFailureCopy,
   renderControlUiAgentFailureCopy,
   renderRuntimeCoordinationFailureCopy,
+  renderSandboxMountTimeoutCopy,
+  renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { renderAuthProfileFailoverCopy } from "../../agents/failover/auth-user-copy.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -35,7 +38,6 @@ import {
 import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/message-patterns.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
-  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
   renderCodexAppServerFailureCopy,
@@ -48,8 +50,11 @@ import {
 import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
+  isRequiredReplyExpectation,
+  isSyntheticSourceReplyTurn,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -61,8 +66,13 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
-import { isProviderRefusalNoticeText } from "../../shared/assistant-error-format.js";
+import {
+  isProviderRefusalNoticeText,
+  resolveSettledProviderRefusalNotice,
+} from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { resolveMessageLocale } from "../../shared/message-locale.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
@@ -70,6 +80,7 @@ import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
@@ -77,6 +88,7 @@ import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
@@ -98,7 +110,6 @@ export function resolveReplyFailureSummary(params: {
 }): { kind: "billing" | "rate_limit" | "overloaded"; text: string } | undefined {
   const attempts = params.attempts;
   let kind = params.facts.reason;
-  // The top-level reason describes the last attempt; aggregate copy must account for the entire chain.
   if (attempts?.length) {
     if (attempts.some((attempt) => attempt.reason === "billing")) {
       kind = "billing";
@@ -131,8 +142,7 @@ export function resolveReplyFailureSummary(params: {
             rawError: failoverError?.rawError ?? params.message,
           })
         : kind === "overloaded"
-          ? // A host-authored refusal names its own cause; overload copy would blame the AI service.
-            (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+          ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
               renderFailoverCodeUserCopy(code, facts.reason, params.locale)) ||
             facts.requestFailureText ||
             renderRateLimitOrOverloadedCopy({
@@ -151,6 +161,7 @@ export function resolveReplyFailureSummary(params: {
               rateLimitResetAt: facts.rateLimitResetAt,
               model: facts.model,
               locale: params.locale ?? params.config?.messages?.locale,
+              formatLocale: params.config?.ui?.prefs?.locale,
               timeZone: params.config?.agents?.defaults?.userTimezone,
               sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
             });
@@ -221,7 +232,6 @@ export function buildAuthProfileFailoverFailureText(
     reason: error.reason,
     provider: error.provider,
     allInCooldown: error.authProfileFailure.allInCooldown,
-    // Chat reply: the app or `/login` recovers it, never a terminal command.
     recoveryHint:
       resolveMessageLocale(locale) === "de"
         ? "Öffne in der OpenClaw-App „Modelle“, um dich erneut anzumelden oder eine andere Anmeldung auszuwählen."
@@ -229,7 +239,7 @@ export function buildAuthProfileFailoverFailureText(
   });
 }
 
-function formatForwardedExternalRunFailureText(message: string): string {
+function formatVerboseExternalRunFailureText(message: string, locale?: string): string {
   const sanitized = message
     .trim()
     .replace(/^⚠️\s*/u, "")
@@ -238,9 +248,14 @@ function formatForwardedExternalRunFailureText(message: string): string {
     sanitized.length > EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS
       ? `${truncateUtf16Safe(sanitized, EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS - 1).trimEnd()}…`
       : sanitized || undefined;
-  return detail
-    ? `⚠️ Agent failed before reply: ${detail}${/[.!?]$/u.test(detail) ? "" : "."} Please try again, or use /new to start a fresh session.`
-    : GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+  if (resolveMessageLocale(locale) === "de") {
+    const summary =
+      "⚠️ OpenClaw konnte diese Antwort nicht abschließen. Prüfe den Gesprächsverlauf, bevor du es erneut versuchst.";
+    return detail ? `${summary}\n\nFehlerdetails: ${detail}` : summary;
+  }
+  const summary =
+    "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.";
+  return detail ? `${summary}\n\nError details: ${detail}` : summary;
 }
 
 export function buildExternalRunFailureReply(
@@ -257,6 +272,19 @@ export function buildExternalRunFailureReply(
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
   const error = typeof input === "string" ? undefined : input.error;
+  if (error instanceof TranscriptContinuationUnsupportedError) {
+    const cause = renderSharedProviderFailureCopy({
+      reason: describeFailoverError(error.cause).reason,
+      owner: false,
+      checkWork: true,
+      locale: options?.locale,
+    });
+    const explanation =
+      resolveMessageLocale(options?.locale) === "de"
+        ? "Das Ersatzmodell konnte das gespeicherte Gespräch nicht fortsetzen. Beim Neustart könnten bereits erledigte Aktionen erneut ausgeführt werden."
+        : "The backup couldn't continue from the saved conversation. Restarting could repeat completed actions.";
+    return { text: cause ? `${cause} ${explanation}` : explanation, isGenericRunnerFailure: false };
+  }
   const normalizedMessage = collapseRepeatedFailureDetail(message);
   const removedCredential = collectErrorGraphCandidates(error, readErrorCauses).find(
     (candidate) => candidate instanceof CliCredentialRemovedError,
@@ -267,11 +295,15 @@ export function buildExternalRunFailureReply(
       isGenericRunnerFailure: false,
     };
   }
-  // A typed sign-in failure names its own recovery; chat never shows a terminal command.
+  const terminalNotice = collectErrorGraphCandidates(error, readErrorCauses).find(
+    (candidate) => candidate instanceof AgentRunTerminalNoticeError,
+  );
+  if (terminalNotice) {
+    return { text: terminalNotice.notice, isGenericRunnerFailure: false };
+  }
   const providerAuthFailure = readProviderAuthFailure(error);
   if (providerAuthFailure) {
     const recovery = buildProviderLoginRecovery({
-      // The typed failure belongs to the summary's own (last) leg, so its provider does too.
       provider: isProviderAuthError(error) ? error.provider : describeFailoverError(error).provider,
       providerAuthFailure,
       locale: options?.locale,
@@ -298,7 +330,7 @@ export function buildExternalRunFailureReply(
       text: options?.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy(options?.locale)
         : options?.includeDetails
-          ? formatForwardedExternalRunFailureText(sanitizedMessage)
+          ? formatVerboseExternalRunFailureText(sanitizedMessage, options?.locale)
           : messageCopy(options?.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
       isGenericRunnerFailure: true,
     };
@@ -317,14 +349,13 @@ export function buildExternalRunFailureReply(
       isGenericRunnerFailure: false,
     };
   }
-  // A preflight refusal is host-authored and names the next step;
-  // raw thrown detail further below stays verbose-gated.
   if (isAgentHarnessPreflightError(error)) {
     const userMessage = renderAgentHarnessPreflightUserMessage(error);
     if (userMessage !== undefined) {
       return {
         text: userMessage,
         isGenericRunnerFailure: false,
+        ...(error.summaryAsTitle ? { summaryAsTitle: true } : {}),
       };
     }
     return buildUnclassifiedReply();
@@ -340,6 +371,10 @@ export function buildExternalRunFailureReply(
             : "A local worker task timed out. Please try again.",
       isGenericRunnerFailure: false,
     };
+  }
+  const sandboxMountTimeoutCopy = renderSandboxMountTimeoutCopy(normalizedMessage);
+  if (sandboxMountTimeoutCopy) {
+    return { text: sandboxMountTimeoutCopy, isGenericRunnerFailure: false };
   }
   const failoverFacts =
     options?.failoverFacts ??
@@ -375,7 +410,6 @@ export function buildExternalRunFailureReply(
     authMode: failoverFacts.authMode,
   });
   if (oauthRefreshFailure) {
-    // A reason means the sign-in was refused; without one the refresh may succeed on retry.
     if (oauthRefreshFailure.reason && providerLoginRecovery) {
       return {
         text: `⚠️ ${providerLoginRecovery.hint}`,
@@ -462,9 +496,6 @@ export function buildExternalRunFailureReply(
     return { text: options.failureSummary.text, isGenericRunnerFailure: false };
   }
   if (providerRequestError) {
-    // Curated facet copy carries recovery guidance (quota/billing ambiguity,
-    // /new for conversation-state, config fix for model_not_found); the
-    // classified summary below is the fallback for facts without a facet.
     return { text: providerRequestError.userMessage, isGenericRunnerFailure: false };
   }
   const authError = isProviderAuthError(error) ? error : undefined;
@@ -490,17 +521,16 @@ export function buildExternalRunFailureReply(
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
   }
-  // Only unclassified thrown text reaches this branch. Verbose mode is the
-  // explicit opt-in because sanitization does not make raw provider bodies safe.
   return {
     text: options?.shouldSurfaceToControlUi
       ? renderControlUiAgentFailureCopy(options?.locale)
       : options?.includeDetails
-        ? formatForwardedExternalRunFailureText(
+        ? formatVerboseExternalRunFailureText(
             renderUserFacingText(normalizedMessage, {
               errorContext: true,
               locale: options?.locale,
             }),
+            options?.locale,
           )
         : messageCopy(options?.locale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
     isGenericRunnerFailure: true,
@@ -540,7 +570,6 @@ export function renderPostCompactionModelFailurePayload(
     : payload;
 }
 
-/** Optional silence hides generic boilerplate, not guidance or the outcome of visible work. */
 export function resolveAgentRunFailureText(params: {
   text: string;
   replyExpectation: ReplyExpectation;
@@ -568,7 +597,25 @@ export function buildTerminalAgentRunFailureReplyPayload(params: {
   });
 }
 
-/** Lifts the owned failure notice without inventing chat output for a background empty turn. */
+export function shouldAppendRefusalToMediaOnlyReply(
+  failure: ReplyPayload | undefined,
+  payloads: readonly ReplyPayload[],
+): boolean {
+  if (!failure || !isProviderRefusalNoticeText(failure.text ?? "")) {
+    return false;
+  }
+  const terminalPayloads = payloads.filter(isReplyPayloadTerminalContent);
+  return (
+    terminalPayloads.length > 0 &&
+    terminalPayloads.every(
+      (payload) =>
+        resolveSendableOutboundReplyParts(payload).hasMedia &&
+        !hasReplyPayloadContent({ ...payload, mediaUrl: undefined, mediaUrls: undefined }) &&
+        !hasReplyPayloadSpeechContent(payload),
+    )
+  );
+}
+
 export async function resolveTerminalAgentRunFailurePayload(params: {
   result: EmbeddedAgentRunResult;
   run: Parameters<typeof shouldDeliverMissingReplyNotice>[0] & { messageLocale?: string };
@@ -580,7 +627,6 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     terminalError.message.startsWith(MISSING_REPLY_NOTICE_TEXT);
   const suppressMissingReplyNotice =
     missingReplyNotice && !shouldDeliverMissingReplyNotice(params.run);
-  // A canonical provider refusal is the run's own failure notice, not generic copy.
   const ownedFailureNotice = params.result.payloads?.find(
     (payload) =>
       payload.isError === true &&
@@ -592,6 +638,11 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     params.result.payloads = params.result.payloads?.filter(
       (payload) => payload !== ownedFailureNotice,
     );
+    if (ownedFailureNotice.text) {
+      ownedFailureNotice.text =
+        resolveSettledProviderRefusalNotice(terminalError?.message, ownedFailureNotice.text) ??
+        ownedFailureNotice.text;
+    }
     return suppressMissingReplyNotice
       ? undefined
       : markAgentRunFailureReplyPayload(ownedFailureNotice);
@@ -603,6 +654,13 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     return markAgentRunFailureReplyPayload(createMissingReplyNotice(terminalError.message));
   }
   const replyExpectation = resolveReplyExpectation(params.run);
+  if (
+    terminalError?.kind === "incomplete_turn" &&
+    isProviderRefusalNoticeText(terminalError.message) &&
+    (isRequiredReplyExpectation(replyExpectation) || !isSyntheticSourceReplyTurn(params.run))
+  ) {
+    return markAgentRunFailureReplyPayload({ text: terminalError.message });
+  }
   return buildTerminalAgentRunFailureReplyPayload({
     locale: params.run.messageLocale,
     replyExpectation,
@@ -618,10 +676,12 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   config?: OpenClawConfig;
   audience?: ReplyFailureAudience;
 }): ReplyPayload | undefined {
-  // Preflight diagnostics are not provider failures. Only explicit public copy
-  // can bypass the caller's diagnostic disclosure policy.
   const message = formatErrorMessage(params.err);
-  if (isAgentHarnessPreflightError(params.err) || findLocalWorkerTaskFailure(params.err)) {
+  if (
+    params.err instanceof TranscriptContinuationUnsupportedError ||
+    isAgentHarnessPreflightError(params.err) ||
+    findLocalWorkerTaskFailure(params.err)
+  ) {
     const reply = buildExternalRunFailureReply(
       {
         message,
@@ -640,6 +700,14 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     params.sessionCtx.MessageLocale,
   );
   const attempts = readFallbackAttempts(params.err);
+  const withDetail = (text: string) =>
+    appendAudienceFailureDetail(
+      text,
+      params.err,
+      params.sessionCtx,
+      params.config,
+      params.sessionCtx.MessageLocale,
+    );
   const sharedText = resolveSharedProviderFailureText({
     ...params,
     locale: params.sessionCtx.MessageLocale,
@@ -648,7 +716,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     facts: failoverFacts,
   });
   if (sharedText) {
-    return markAgentRunFailureReplyPayload({ text: sharedText });
+    return markAgentRunFailureReplyPayload({
+      text: withDetail(sharedText),
+    });
   }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
@@ -679,7 +749,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     return undefined;
   }
   return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.text,
+    text: externalRunFailureReply.summaryAsTitle
+      ? externalRunFailureReply.text
+      : withDetail(externalRunFailureReply.text),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),

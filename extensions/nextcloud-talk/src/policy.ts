@@ -20,7 +20,6 @@ export function normalizeNextcloudTalkAllowEntry(raw: string): string {
     .replace(/^(nextcloud-talk|nc-talk|nc):/i, "")
     .trim()
     .toLowerCase();
-  // Keep typed actors (including users/*) intact; only bare IDs acquire the user kind.
   return normalized && normalized !== "*" && !normalized.includes("/")
     ? `users/${normalized}`
     : normalized;
@@ -28,7 +27,6 @@ export function normalizeNextcloudTalkAllowEntry(raw: string): string {
 
 export const nextcloudTalkIngressIdentity = {
   key: "nextcloud-talk-user-id",
-  // Bot webhooks are HMAC-checked with the bot secret before the actor id is read.
   authentication: "verified",
   normalize: (value: string) => normalizeNextcloudTalkAllowEntry(value) || null,
   sensitivity: "pii",
@@ -98,8 +96,6 @@ function buildNextcloudTalkRoomScope(
 ) {
   const { "*": defaults, ...scopes } = rooms ?? {};
   const tree: ScopeTree = { defaults, scopes };
-  // Mentions use exact room tokens; tools retain legacy slug matching.
-  // Separate paths prevent one question from widening the other.
   const exactPath = Object.hasOwn(scopes, roomToken) ? [roomToken] : [];
   const toolsMatch = resolveChannelEntryMatchWithFallback({
     entries: scopes,

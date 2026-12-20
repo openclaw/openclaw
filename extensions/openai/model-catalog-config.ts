@@ -90,8 +90,6 @@ export async function buildOpenAILiveProviderConfig(
     } satisfies ModelDefinitionConfig,
   ];
   try {
-    // A successful account catalog is authoritative even when it has no
-    // visible supported models; catalog rows only describe listed ids.
     const provider = await buildLiveModelProviderConfig({
       discoveryMode: "strict",
       providerId: PROVIDER_ID,

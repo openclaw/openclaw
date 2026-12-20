@@ -1,4 +1,3 @@
-// Coverage for embedded attempt tool construction and runtime allowlists.
 import { describe, expect, it } from "vitest";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import {
@@ -8,6 +7,11 @@ import {
   shouldCreateBundleLspRuntimeForAttempt,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
+import {
+  resolveHostToolConstructionPlan,
+  shouldCreateBundleLspRuntimeForGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "./attempt-tool-grant.js";
 
 type EmbeddedAttemptToolConstructionPlan = ReturnType<
   typeof resolveEmbeddedAttemptToolConstructionPlan
@@ -110,8 +114,6 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
   });
 
   it("filters bundled runtime tools by explicit tool name and bundled plugin id", () => {
-    // Bundled MCP/LSP tools are plugin-owned tools, so allowlists can target
-    // either exact tool names or bundled plugin ids.
     const tools = namedTools(
       "strict__strict_probe",
       "loose__extra_probe",
@@ -152,6 +154,17 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
 });
 
 describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
+  it("limits a normalized exact read grant to core tools", () => {
+    const plan = resolveHostToolConstructionPlan({
+      toolsAllow: { mode: "exact", allow: [" READ "] },
+    });
+    expect(plan.codingToolConstructionPlan).toMatchObject({
+      includeBaseCodingTools: true,
+      includePluginTools: false,
+      includeChannelTools: false,
+    });
+  });
+
   it("builds all tool families when no runtime allowlist is present", () => {
     expectConstructionPlan(resolveEmbeddedAttemptToolConstructionPlan({}), {
       constructTools: true,
@@ -187,6 +200,15 @@ describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
       },
     );
   });
+
+  it.each(["skills_read", "skills_search"])(
+    "constructs the installed skill tool for %s",
+    (name) => {
+      expectConstructionPlan(resolveEmbeddedAttemptToolConstructionPlan({ toolsAllow: [name] }), {
+        coding: { includeOpenClawTools: true, includeBaseCodingTools: false },
+      });
+    },
+  );
 
   it("materializes OpenClaw tools when a plugin-only allowlist forces message", () => {
     expectConstructionPlan(
@@ -273,6 +295,15 @@ describe("shouldCreateBundleMcpRuntimeForAttempt", () => {
     expect(mcp(["group:plugins"])).toBe(true);
     expect(mcp(["bundle-mcp"])).toBe(true);
     expect(mcp(["strict__strict_probe"])).toBe(true);
+    const check = (allow: string[]) =>
+      shouldCreateBundleMcpRuntimeForGrant({
+        toolsEnabled: true,
+        toolsAllow: { mode: "exact", allow },
+        resolveConfiguredMcpNamespaces: () => ["strict__"],
+      });
+    expect(check(["group:plugins", "bundle-mcp", "strict__*"])).toBe(false);
+    expect(check(["plugin__lookup"])).toBe(false);
+    expect(check([" STRICT__strict_probe "])).toBe(true);
   });
 });
 
@@ -283,5 +314,12 @@ describe("shouldCreateBundleLspRuntimeForAttempt", () => {
     expect(lsp([])).toBe(false);
     expect(lsp(["memory_search"])).toBe(false);
     expect(lsp(["lsp_hover_typescript"])).toBe(true);
+    const check = (allow: string[]) =>
+      shouldCreateBundleLspRuntimeForGrant({
+        toolsEnabled: true,
+        toolsAllow: { mode: "exact", allow },
+      });
+    expect(check([" LSP_HOVER_TYPESCRIPT "])).toBe(true);
+    expect(check(["group:plugins", "bundle-lsp", "lsp_*"])).toBe(false);
   });
 });

@@ -11,17 +11,14 @@ import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 
-/** Persisted identity excludes display-only actor projections. */
 export type SessionActor = SchemaContract<
   Pick<ProjectedSessionCreatedActor, "type" | "id" | "label">
 >;
 
-/** Causal creator attribution; the enclosing actor stays the legacy isolation identity. */
 type DelegatedSessionCreator =
   | { type: "human"; source: "profile"; id: string }
   | { type: "agent"; id?: string };
 
-/** Only trusted creation owners may stamp Gateway profile namespaces. */
 export type SessionCreatedActor = SessionActor &
   ({ type: "human"; source: "profile" | "channel" | "unknown" } | { type: "agent" | "system" }) & {
     delegatedBy?: DelegatedSessionCreator;
@@ -29,7 +26,6 @@ export type SessionCreatedActor = SessionActor &
 
 type CreatorInput = SessionActor & { source?: unknown; delegatedBy?: unknown };
 
-/** Creator-facing policy and display use attribution, never the execution/isolation identity. */
 export function resolveSessionCreatorActor(
   actor: SessionCreatedActor | undefined,
 ): SessionCreatedActor | undefined;
@@ -56,12 +52,32 @@ export function sessionCreatorProfileId(actor: CreatorInput | undefined): string
   return sessionIsolationProfileId(resolveSessionCreatorActor(actor));
 }
 
-/** Deliberately ignores attribution: old and new readers must choose the same sandbox. */
 export function sessionIsolationProfileId(actor: CreatorInput | undefined): string | undefined {
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
 }
 
-/** Call only at creation with a host-captured causal requester, never a selected tool user. */
+export function isOwnerOrchestratorSession(
+  source: {
+    createdVia?: SessionCreatedVia;
+    createdActor?: SessionCreatedActor;
+    spawnedBy?: string;
+    parentSessionKey?: string;
+    sandbox?: "required";
+    incognito?: boolean;
+  },
+  profileId: string,
+): boolean {
+  return (
+    source.createdVia === "operator" &&
+    !source.createdActor?.delegatedBy &&
+    sessionIsolationProfileId(source.createdActor) === profileId &&
+    !source.spawnedBy &&
+    !source.parentSessionKey &&
+    !source.sandbox &&
+    !source.incognito
+  );
+}
+
 export function attributeDelegatedSessionCreator(
   actor: SessionCreatedActor | undefined,
   requesterProfileId?: string,
@@ -76,8 +92,6 @@ export function attributeDelegatedSessionCreator(
   if (!id && legacyActor.type !== "human" && (!agentId || legacyActor.id === agentId)) {
     return legacyActor;
   }
-  // Keep the legacy actor and hot columns unchanged. Older readers safely ignore this
-  // nested attribution and their full-object creation-stamp preservation retains it.
   return {
     ...legacyActor,
     delegatedBy: id
@@ -93,7 +107,6 @@ type ContributorSource = {
   agentId: string;
   config: OpenClawConfig;
   sessionKey: string;
-  /** Host-verified requester for the admitted request, not model-supplied profile IDs. */
   requesterProfileId?: string;
 };
 
@@ -108,7 +121,6 @@ export function isMainGitContributorScope(source: ContributorSource): boolean {
   );
 }
 
-/** Delegation retains contributor identities without inventing child participation. */
 export function inheritSessionGitContributorProfileIds(
   parent:
     | {
@@ -122,7 +134,6 @@ export function inheritSessionGitContributorProfileIds(
   if (!parent || parent.incognito) {
     return undefined;
   }
-  // Main is a routing hub, not a task's contributor roster.
   if (source && isMainGitContributorScope(source)) {
     return source.requesterProfileId ? [source.requesterProfileId] : undefined;
   }
@@ -140,7 +151,6 @@ export type SessionOwnerAssignment = {
   assignedBy?: SessionActor;
   assignedAt?: number;
 };
-/** Personal preferences follow the assigned human, otherwise the authenticated human creator. */
 export function sessionPersonalProfileId(
   entry: { owner?: SessionOwnerAssignment; createdActor?: SessionCreatedActor } | undefined,
 ): string | undefined {
@@ -148,7 +158,6 @@ export function sessionPersonalProfileId(
   return assigned?.type === "human" ? assigned.id : sessionCreatorProfileId(entry?.createdActor);
 }
 
-/** A new child belongs to its verified requester; the parent's assignment stays untouched. */
 export function inheritSpawnSessionOwner(
   source: { owner?: SessionOwnerAssignment; createdActor?: SessionCreatedActor } | undefined,
   assignedBy: SessionActor | undefined,
@@ -202,8 +211,6 @@ export function inheritSpawnSessionOwner(
 
 export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 
-// Return shape mirrors the SessionEntry creation fields as a leaf contract;
-// types.ts imports from here, never the reverse (madge cycle guard).
 export function buildSessionCreationStamp(params: {
   via: SessionCreatedVia;
   surface?: SessionRow["createdSurface"];
@@ -271,7 +278,6 @@ export function buildInboundSessionCreationStamp(
   );
 }
 
-/** Logical nodes retain creation attribution and isolation across writes and rollovers. */
 export function preserveCreationStamp<
   T extends Partial<ReturnType<typeof buildSessionCreationStamp>>,
 >(entry: T, authoritative: Partial<ReturnType<typeof buildSessionCreationStamp>> | undefined): T {
@@ -289,7 +295,6 @@ export function preserveCreationStamp<
     : entry;
 }
 
-/** Delegation keeps a required parent's human isolation identity, regardless of current roles. */
 export function inheritSessionCreationPolicy(
   source:
     | {
@@ -319,10 +324,7 @@ export function inheritSessionCreationPolicy(
 }
 
 export type SessionEntryProvenance = {
-  /** Human contributor candidates captured once by trusted delegation; not participant activity. */
   inheritedGitContributorProfileIds?: string[];
-  /** Plugin id that owns this session through a trusted runtime creation seam. */
   pluginOwnerId?: string;
-  /** External hook source that has contributed content to this transcript. */
   hookExternalContentSource?: HookExternalContentSource;
 };

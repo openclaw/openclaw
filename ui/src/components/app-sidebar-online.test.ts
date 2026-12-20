@@ -101,7 +101,6 @@ function createWorkloadGateway(readSummary: () => Promise<SessionsListResult>, i
       if (params.includeOwnerSessionCounts && params.excludeSubagents) {
         return summaryRequest();
       }
-      // Navigation scope equivalence is a separate full-population query.
       return params.includeOwnerSessionCounts ? summary() : PAGE;
     }
     throw new Error("Unexpected Gateway request: " + method);

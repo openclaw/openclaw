@@ -25,7 +25,6 @@ export function createUpdateServiceStateReader(mocks: {
       ...(process.platform === "win32" ? { PATH: path.dirname(process.execPath) } : {}),
       ...command?.environment,
     };
-    // An absent fixture service must probe its own port, not the operator's listener.
     if (command === null) {
       env.OPENCLAW_GATEWAY_PORT ??= String(mocks.absentPort());
     }
@@ -56,7 +55,6 @@ export function createUpdateServiceStateReader(mocks: {
   };
 }
 
-/** Pins the serialized launcher retained by shipped update handoffs. */
 export function createShippedUnresolvedServiceStop(
   env: NodeJS.ProcessEnv,
   root: string,
