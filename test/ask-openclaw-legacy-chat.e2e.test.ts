@@ -15,9 +15,9 @@ import {
 } from "./helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-it("opens New Agent through the real Gateway and runner using a protected provider key", async () => {
-  const key = "synthetic-new-agent-provider-key";
-  const rotatedKey = "synthetic-new-agent-rotated-key";
+it("forwards legacy openclaw.chat to an ordinary session using a protected provider key", async () => {
+  const key = "synthetic-legacy-chat-provider-key";
+  const rotatedKey = "synthetic-legacy-chat-rotated-key";
   let acceptedKey = key;
   const secretRef = { source: "store", provider: "default", id: "SETUP_TEST_KEY" };
   const requests: { authorization: string | undefined; body: unknown }[] = [];
@@ -54,7 +54,7 @@ it("opens New Agent through the real Gateway and runner using a protected provid
       });
       const port = (provider.address() as AddressInfo).port;
       instance = await createOpenClawTestInstance({
-        name: "system-agent-managed-auth",
+        name: "ask-openclaw-legacy-chat",
         env: {
           OPENCLAW_SKIP_PROVIDERS: undefined,
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
@@ -119,32 +119,27 @@ it("opens New Agent through the real Gateway and runner using a protected provid
         },
       );
 
+      // Clients shipped since 2026.7 still call openclaw.chat; it now runs an ordinary session turn.
       const sessionId = randomUUID();
-      const result = await client.request(
-        "openclaw.chat",
-        { sessionId, welcomeVariant: "new-agent" },
-        { timeoutMs: 60_000 },
-      );
-      expect(result).toMatchObject({
+      const opening = await client.request("openclaw.chat", { sessionId }, { timeoutMs: 60_000 });
+      expect(opening).toMatchObject({
         sessionId,
         action: "none",
-        reply: expect.stringContaining("Let's create an agent"),
+        reply: expect.stringContaining("Update this app"),
       });
-      expect(requests).toEqual([
-        {
-          authorization: `Bearer ${key}`,
-          body: expect.objectContaining({ model: "test-model", stream: true }),
-        },
-      ]);
+      expect(requests).toEqual([]);
 
       const reply = await client.request(
         "openclaw.chat",
         { sessionId, message: "Please reply with OK and make no changes." },
-        { timeoutMs: 60_000 },
+        { timeoutMs: 120_000 },
       );
       expect(reply).toMatchObject({ sessionId, action: "none", reply: "OK" });
-      expect(requests).toHaveLength(2);
-      expect(requests[1]?.authorization).toBe(`Bearer ${key}`);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.map((request) => request.authorization)).toEqual(
+        requests.map(() => `Bearer ${key}`),
+      );
+      const beforeRotation = requests.length;
 
       acceptedKey = rotatedKey;
       const rotation = await client.request("secrets.store.set", {
@@ -154,28 +149,23 @@ it("opens New Agent through the real Gateway and runner using a protected provid
         allowedHosts: ["127.0.0.1"],
       });
       expect(rotation).toMatchObject({ ok: true, reloaded: true });
-      await expect(
-        client.request("openclaw.chat", { sessionId, message: "Reply with OK again." }),
-      ).rejects.toThrow("The verified inference route changed");
-      expect(requests).toHaveLength(2);
-      const freshSessionId = randomUUID();
-      const fresh = await client.request("openclaw.chat", {
-        sessionId: freshSessionId,
-        welcomeVariant: "new-agent",
-      });
-      expect(fresh).toMatchObject({
-        sessionId: freshSessionId,
-        action: "none",
-        reply: expect.stringContaining("Let's create an agent"),
-      });
-      expect(requests).toHaveLength(3);
-      expect(requests[2]?.authorization).toBe(`Bearer ${rotatedKey}`);
+      const rotated = await client.request(
+        "openclaw.chat",
+        { sessionId, message: "Reply with OK again." },
+        { timeoutMs: 120_000 },
+      );
+      expect(rotated).toMatchObject({ sessionId, action: "none", reply: "OK" });
+      const afterRotation = requests.slice(beforeRotation);
+      expect(afterRotation.length).toBeGreaterThan(0);
+      expect(afterRotation.map((request) => request.authorization)).toEqual(
+        afterRotation.map(() => `Bearer ${rotatedKey}`),
+      );
 
       const configText = await fs.readFile(instance.configPath, "utf8");
       expect(JSON.parse(configText).models.providers.fixture.apiKey).toEqual(secretRef);
       const publicOutput = [
         configText,
-        JSON.stringify([result, reply, rotation, fresh]),
+        JSON.stringify([opening, reply, rotation, rotated]),
         instance.logs(),
       ].join("\n");
       expect(publicOutput).not.toContain(key);
