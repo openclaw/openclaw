@@ -174,7 +174,9 @@ If the outbound adapter rewrites a directory ID for delivery, implement
 `messaging.normalizeTarget` so both forms return the same nonempty address.
 A different recipient or thread stops the send before dispatch.
 For a check that requires a live lookup, return local guidance from
-`threading.getThreadPreviewWarning({ to, threadId })`. Send and poll previews
+`threading.getThreadPreviewWarning({ to, threadId })`. The hook receives the
+resolved recipient and the selected ID. It also works with opaque IDs that
+need no parser. Send and poll previews
 include this text in `payload.warning` and the CLI output. Telegram warns when
 a username still needs to match a chat-qualified topic. Use the numeric
 chat ID to verify it offline.

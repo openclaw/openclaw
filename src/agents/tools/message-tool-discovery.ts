@@ -458,14 +458,8 @@ function* hasConfiguredDeliverySteps(
   params: MessageToolDiscoveryParams,
   threadActions?: readonly string[],
 ): MessageActionDiscoverySteps<boolean> {
-  const checkSender =
-    !threadActions ||
-    threadActions.some(
-      (action) => resolveChannelMessageActionFacts(action)?.threadTarget === "delivery",
-    );
-  const pluginActions = threadActions
-    ?.filter(isChannelMessageActionName)
-    .filter((action) => !resolveChannelMessageActionFacts(action)?.threadTarget);
+  const checkSender = !threadActions || threadActions.includes("send");
+  const permitted = threadActions?.filter(isChannelMessageActionName);
   for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
     if (
       !isAccountEnabled(params.cfg.channels?.[channel.id]) ||
@@ -473,39 +467,37 @@ function* hasConfiguredDeliverySteps(
     ) {
       continue;
     }
-    const selected =
-      channel.threading && channel.actions
-        ? pluginActions?.filter(
-            (action) => resolveActionThreadTarget(action, channel.threading).delivery,
-          )
-        : undefined;
-    if (selected?.length) {
-      const supported = yield* listCrossChannelSchemaSupportedMessageActionsSteps(
-        buildMessageActionDiscoveryInput({ ...params, currentAccountId: undefined }, channel.id),
-      );
-      if (supported.some((action) => selected.includes(action))) {
+    // A configured text sender proves send only. Other deliveries need
+    // the permitted native action, even when the plugin uses opaque IDs.
+    const outbound = checkSender
+      ? resolveConfiguredOutboundMessageToolDiscoveryAdapter(
+          channel.id,
+          params.preparedMessageToolCatalog,
+        )
+      : undefined;
+    if (outbound) {
+      const configured = yield {
+        pluginId: channel.id,
+        actions: outbound,
+        context: createMessageActionDiscoveryContext(
+          buildMessageActionDiscoveryInput(params, channel.id),
+        ),
+        includeActions: true,
+      };
+      if (configured.actions.includes("send")) {
         return true;
       }
     }
-    if (!checkSender) {
+    const selected = channel.actions
+      ? permitted?.filter((action) => resolveActionThreadTarget(action, channel.threading).delivery)
+      : undefined;
+    if (!selected?.length) {
       continue;
     }
-    const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
-      channel.id,
-      params.preparedMessageToolCatalog,
+    const supported = yield* listCrossChannelSchemaSupportedMessageActionsSteps(
+      buildMessageActionDiscoveryInput({ ...params, currentAccountId: undefined }, channel.id),
     );
-    if (!outbound) {
-      continue;
-    }
-    const configured = yield {
-      pluginId: channel.id,
-      actions: outbound,
-      context: createMessageActionDiscoveryContext(
-        buildMessageActionDiscoveryInput(params, channel.id),
-      ),
-      includeActions: true,
-    };
-    if (configured.actions.includes("send")) {
+    if (supported.some((action) => selected.includes(action))) {
       return true;
     }
   }

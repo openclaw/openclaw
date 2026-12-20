@@ -357,19 +357,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ? { blockedHostnames: resolvedMediaAccess.blockedHostnames }
                   : {}),
               };
-              if (request.action === "send") {
-                await hydrateAttachmentParamsForAction({
-                  cfg,
-                  channel,
-                  accountId,
-                  args: actionParams,
-                  action: "send",
-                  assertClientUploadAllowed,
-                  mediaPolicy: resolveAttachmentMediaPolicy({
-                    mediaAccess: resolvedMediaAccess,
-                  }),
-                });
-              }
               const sourceReplyMirror = {
                 action: request.action,
                 channel,

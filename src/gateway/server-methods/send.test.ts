@@ -17,6 +17,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { SessionTranscriptAppendResult } from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { resolveOutboundTargetWithPlugin } from "../../infra/outbound/targets-resolve-shared.js";
 import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
@@ -231,6 +232,12 @@ async function withTempOpenClawStateDir<T>(test: (stateDir: string) => Promise<T
     envSnapshot.restore();
     await fs.rm(stateDir, { recursive: true, force: true });
   }
+}
+
+async function stagedOutboundFiles(stateDir: string) {
+  return (
+    (await fs.readdir(path.join(stateDir, "media", "outbound")).catch(ignoreMissingPath)) ?? []
+  );
 }
 
 function mockArgument(calls: unknown[][], index = 0): Record<string, any> | undefined {
@@ -594,6 +601,64 @@ describe("gateway send conversation ownership", () => {
       params: { to: "-1001", threadId: "77" },
     });
   });
+
+  it.each(["malformed", "wrong recipient", "revoked upload", "default limit"] as const)(
+    "validates an unbound delivery before staging the buffer for %s",
+    async (reason) => {
+      const plugin = registerTopicSendPlugin();
+      let enabled = true;
+      const selected = vi.fn(({ threadId }: Readonly<Record<string, unknown>>) => {
+        if (reason === "malformed") {
+          throw new Error("Expected a root event");
+        }
+        if (reason === "revoked upload") {
+          enabled = false;
+        }
+        if (reason === "wrong recipient") {
+          return (to: string) => {
+            if (threadId !== to + ":topic:77") {
+              throw new Error("Wrong thread recipient");
+            }
+            return "77";
+          };
+        }
+        return "77";
+      });
+      plugin.threading!.deliveryThreadIds!.send = selected;
+      const cfg = topicRoutingContext(reason === "default limit").getRuntimeConfig();
+      await withTempOpenClawStateDir(async (stateDir) => {
+        const request = await runMessageActionRequest(
+          {
+            channel: "telegram",
+            params: {
+              target: "-1001",
+              threadId: reason === "wrong recipient" ? "-1002:topic:77" : "77",
+              message: "hi",
+              buffer: Buffer.from("abcdef").toString("base64"),
+              filename: "note.txt",
+            },
+          },
+          directCliClient(),
+          makeContext(() => ({ ...cfg, gateway: { uploads: { enabled } } })),
+        );
+        const [ok, , error] = firstRespondCall(request.respond);
+        expect(ok).toBe(false);
+        expect(error?.message).toContain(
+          {
+            malformed: "Expected a root event",
+            "wrong recipient": "Wrong thread recipient",
+            "revoked upload": "uploads are disabled",
+            "default limit": "Media too large: 6 bytes (limit: 5 bytes)",
+          }[reason],
+        );
+        expect(selected).toHaveBeenCalledOnce();
+        expect(await stagedOutboundFiles(stateDir)).toEqual([]);
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+        expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
+      });
+    },
+  );
 
   it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
     registerTopicSendPlugin();
@@ -1534,6 +1599,44 @@ describe("gateway send conversation ownership", () => {
     runMessageActionRequest,
   });
 
+  it("mirrors the single file staged for a buffer-only Gateway source reply", async () => {
+    registerMessageActionPlugin();
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+      jsonResult({ ok: true, messageId: "tg-buffer" }),
+    );
+    const request = createTelegramSourceSendRequest("chat-123", "", "source-buffer-only");
+    await withTempOpenClawStateDir(async (stateDir) => {
+      const { respond } = await runMessageActionRequest(
+        {
+          ...request,
+          params: {
+            to: "chat-123",
+            buffer: Buffer.from("hello").toString("base64"),
+            filename: "note.txt",
+            contentType: "text/plain",
+          },
+        },
+        agentRuntimeClient(request.sessionKey),
+      );
+      expect(firstRespondCall(respond)[0]).toBe(true);
+      const files = await stagedOutboundFiles(stateDir);
+      expect(files).toHaveLength(1);
+      const file = path.join(
+        stateDir,
+        "media",
+        "outbound",
+        expectDefined(files[0], "source reply attachment"),
+      );
+      expect(await fs.readFile(file, "utf8")).toBe("hello");
+      const params = lastDispatchChannelMessageActionCall()?.params;
+      expect(params).not.toHaveProperty("buffer");
+      expect(params).toMatchObject({ media: file, mediaUrls: [file] });
+      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionKey: request.sessionKey, mediaUrls: [file] }),
+      );
+    });
+  });
+
   it("uses the signed run session for gateway-owned source reply transcript mirrors", async () => {
     registerMessageActionPlugin();
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
@@ -1889,6 +1992,36 @@ describe("gateway send conversation ownership", () => {
         );
       },
     );
+
+    it("rejects a malformed standalone thread before staging or deriving a session", async () => {
+      plugin.capabilities.threads = true;
+      plugin.threading = {
+        deliveryThreadIds: {
+          send: () => {
+            throw new Error("Expected a root event");
+          },
+        },
+      };
+      await withTempOpenClawStateDir(async (stateDir) => {
+        const { respond } = await runSend(
+          {
+            channel: "twitch",
+            to: "room",
+            threadId: "!room:example.org",
+            buffer: Buffer.from("note").toString("base64"),
+            filename: "note.txt",
+          },
+          directCliClient(),
+        );
+        expect(firstRespondCall(respond)[2]).toMatchObject({
+          code: ErrorCodes.INVALID_REQUEST,
+          message: expect.stringContaining("Expected a root event"),
+        });
+        expect(await stagedOutboundFiles(stateDir)).toEqual([]);
+        expect(mocks.resolveOutboundSessionRoute).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      });
+    });
 
     it.each([
       ["send", "room:77", "77"],

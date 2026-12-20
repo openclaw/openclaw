@@ -374,6 +374,108 @@ describe("message tool discovery cache stability", () => {
     expect(discoverFields({ ...denied, bindings })).not.toHaveProperty("threadId");
   });
 
+  it.each([
+    "poll",
+    "thread-reply",
+    "upload-file",
+    "sendAttachment",
+    "sendWithEffect",
+    "send",
+  ] as const)(
+    "allows an unbound native %s destination without requiring a text sender",
+    async (action) => {
+      const flat = { ...channel("signal", ["send"]), acceptsThreadId: false };
+      const native = {
+        ...channel("workchat", [action], { foreignField: Type.Optional(Type.String()) }),
+        acceptsThreadId: true,
+      };
+      const params = {
+        currentChannelProvider: flat.id,
+        currentAccountId: "personal",
+        preparedMessageToolCatalog: catalog([flat, native]),
+        cfg: { tools: { message: { actions: { allow: [action] } } } },
+      };
+      const result = discover(params);
+      expect(result.actions).toEqual([action]);
+      expect(result.properties).toHaveProperty("threadId");
+      expect(result.properties).not.toHaveProperty("foreignField");
+      expect((await resolveMessageToolDiscoveryAsync(params)).schema.properties).toHaveProperty(
+        "threadId",
+      );
+      for (const cfg of [
+        { ...params.cfg, channels: { workchat: { enabled: false } } },
+        {
+          tools: {
+            message: { ...params.cfg.tools.message, crossContext: { allowAcrossProviders: false } },
+          },
+        },
+      ]) {
+        expect(discover({ ...params, cfg }).properties).not.toHaveProperty("threadId");
+      }
+    },
+  );
+
+  it.each([
+    "poll",
+    "thread-reply",
+    "upload-file",
+    "sendAttachment",
+    "sendWithEffect",
+    "sticker",
+  ] as const)(
+    "does not infer threaded %s from an unbound sender that only supports text",
+    (action) => {
+      const current = { ...channel("signal", ["send"]), acceptsThreadId: false };
+      const sender = {
+        ...channel("workchat", ["send"]),
+        acceptsThreadId: true,
+        outboundDiscovery: channel("workchat", ["send"]).actions,
+      };
+      const result = discover({
+        currentChannelProvider: current.id,
+        preparedMessageToolCatalog: catalog([current, sender]),
+        cfg: { tools: { message: { actions: { allow: [action] } } } },
+      });
+      expect(result.actions).toEqual([action]);
+      expect(result.properties).not.toHaveProperty("threadId");
+    },
+  );
+
+  it("discovers an unbound poll through the active plugin registry", () => {
+    const current = {
+      ...createChannelTestPluginBase({
+        id: "signal",
+        capabilities: { chatTypes: ["direct"], threads: false },
+      }),
+      actions: channel("signal", ["send"]).actions,
+    };
+    const native = {
+      ...createChannelTestPluginBase({
+        id: "workchat",
+        capabilities: { chatTypes: ["group"], threads: true },
+      }),
+      actions: channel("workchat", ["poll"]).actions,
+    };
+    const registry = createTestRegistry(
+      [current, native].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
+    );
+    setActivePluginRegistry(registry);
+    const unprepared = vi
+      .spyOn(preparedCatalogModule, "getPreparedMessageToolCatalog")
+      .mockReturnValue(undefined);
+    try {
+      expect(
+        discover({
+          currentChannelProvider: current.id,
+          cfg: { tools: { message: { actions: { allow: ["poll"] } } } },
+        }).properties,
+      ).toHaveProperty("threadId");
+    } finally {
+      unprepared.mockRestore();
+      resetPluginRuntimeStateForTest();
+    }
+  });
+
   it("keeps threadId only for permitted cross-channel sticker destinations", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",

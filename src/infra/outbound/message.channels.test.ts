@@ -297,6 +297,61 @@ describe("sendMessage replyToId threading", () => {
   });
 
   it.each(["send", "poll"] as const)(
+    "previews an opaque %s destination without a parser",
+    async (action) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const warn = vi.fn(() => "Check the topic");
+      const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
+      const deliverPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "threadchat",
+          capabilities: { chatTypes: ["channel"], threads: true },
+        }),
+        threading: { getThreadPreviewWarning: warn },
+        outbound: {
+          deliveryMode: "direct",
+          resolveTarget: () => ({ ok: true, to: "room" }),
+          sendText,
+          sendPoll: deliverPoll,
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      const preview = (threadId: string) => {
+        const params = { channel: plugin.id, to: "alias", threadId, dryRun: true };
+        return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
+      };
+      await expect(preview("  ")).resolves.not.toHaveProperty("warning");
+      expect(warn).not.toHaveBeenCalled();
+      const pending = { dryRun: true, warning: "Check the topic" };
+      await expect(preview("topic-77")).resolves.toMatchObject(pending);
+      const expected = { to: "room", threadId: "topic-77" };
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expected);
+      const result = await runMessageAction({
+        cfg: {},
+        action,
+        params: {
+          channel: plugin.id,
+          target: "room",
+          threadId: "topic-77",
+          dryRun: true,
+          ...(action === "send"
+            ? { message: "hi" }
+            : { pollQuestion: "Ship?", pollOption: ["Yes", "No"] }),
+        },
+      });
+      expect(result).toMatchObject({ kind: action, handledBy: "core", payload: pending });
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenLastCalledWith(expected);
+      expect(sendText).not.toHaveBeenCalled();
+      expect(deliverPoll).not.toHaveBeenCalled();
+      expect(callGatewayMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["send", "poll"] as const)(
     "marks the unresolved Telegram username on a scoped %s preview",
     async (action) => {
       const { runMessageAction } = await import("./message-action-runner.js");

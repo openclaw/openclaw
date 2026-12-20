@@ -322,7 +322,8 @@ async function resolveSendChannel(
   if (
     params.dryRun &&
     params.threadId != null &&
-    selected.plugin.threading?.deliveryThreadIds?.[action]
+    (selected.plugin.threading?.deliveryThreadIds?.[action] ||
+      selected.plugin.threading?.getThreadPreviewWarning)
   ) {
     const target = await resolveDirectMessageTarget(params, cfg, selected.channel, selected.plugin);
     const threadId = resolveTransportThreadId(

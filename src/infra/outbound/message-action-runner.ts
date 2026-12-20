@@ -662,6 +662,8 @@ export async function runMessageAction(
                   ? "defer-account"
                   : "check-account"
                 : undefined,
+              assertClientUploadAllowed:
+                route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
               mediaPolicy,
               extraParamKeys: extraActionMediaSourceParamKeys,
             });
