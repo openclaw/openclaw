@@ -6,6 +6,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/setup";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
+import { resolveMergedWhatsAppAccountConfig } from "./account-config.js";
 import type { WhatsAppAccountConfig } from "./account-types.js";
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { hasWebCredsSync } from "./creds-files.js";
@@ -191,5 +192,14 @@ export async function finalizeWhatsAppSetup(params: {
     forceAllowFrom,
     prompter,
   });
+  if (accountKey !== undefined && "allowFrom" in access && access.allowFrom === undefined) {
+    const inherited =
+      accountId === DEFAULT_ACCOUNT_ID
+        ? cfg.channels?.whatsapp
+        : resolveMergedWhatsAppAccountConfig({ cfg, accountId: DEFAULT_ACCOUNT_ID });
+    if (inherited?.allowFrom?.length) {
+      access.allowFrom = [];
+    }
+  }
   return { cfg: saveAccess(access) };
 }

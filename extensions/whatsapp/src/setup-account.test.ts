@@ -15,6 +15,44 @@ import type { WhatsAppAccountConfig } from "./account-types.js";
 import { whatsappSetupPlugin } from "./channel.setup.js";
 import { addWhatsAppLinkedOwner } from "./setup-finalize.js";
 
+it.each(["Default", "Work"])(
+  "unsets inherited senders on %s without clearing their source",
+  async (key) => {
+    const senders = ["+15550101002"];
+    const channel: NonNullable<OpenClawConfig["channels"]>["whatsapp"] =
+      key === "Default"
+        ? { allowFrom: senders, accounts: { Default: {} } }
+        : { accounts: { Default: { allowFrom: senders }, Work: {} } };
+    const cfg = { channels: { whatsapp: structuredClone(channel) } };
+    const accountId = key.toLowerCase();
+    const { resolveAccount } = whatsappSetupPlugin.config;
+    expect(resolveAccount(cfg, accountId).allowFrom).toEqual(senders);
+
+    const result = await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(whatsappSetupPlugin),
+      cfg,
+      accountOverrides: { whatsapp: key },
+      shouldPromptAccountIds: true,
+      prompter: createQueuedWizardPrompter({
+        confirmValues: [false],
+        selectValues: ["separate", "pairing", "unset"],
+      }).prompter,
+    });
+
+    const saved = WhatsAppConfigSchema.parse(result.cfg.channels?.whatsapp);
+    const reloaded = await validateTestChannelConfig("whatsapp", saved);
+    expect(saved.allowFrom).toEqual(channel.allowFrom);
+    expect(saved.accounts).toEqual({
+      ...channel.accounts,
+      [key]: expect.objectContaining({ allowFrom: [] }),
+    });
+    expect(resolveAccount(reloaded, accountId)).toMatchObject({
+      dmPolicy: "pairing",
+      allowFrom: [],
+    });
+  },
+);
+
 it.each([
   { key: "Default" },
   { key: "Work", other: "spare" },
