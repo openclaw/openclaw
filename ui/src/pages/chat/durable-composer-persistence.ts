@@ -87,7 +87,7 @@ export function captureDurableChatAttachments(
 
 export async function hydrateDurableComposerAttachments(
   stored: readonly DurableComposerDraftAttachment[],
-  ids = new Map<Blob, string>(),
+  reads = new Map<Blob, Promise<{ id: string; dataUrl: string }>>(),
 ): Promise<ChatAttachment[]> {
   const restored = await Promise.all(
     stored.map(async ({ blob, selectionAnnotation, ...metadata }) => {
@@ -95,15 +95,16 @@ export async function hydrateDurableComposerAttachments(
         return undefined;
       }
       const annotation = readChatSelectionAnnotation(selectionAnnotation);
-      const id = ids.get(blob) ?? generateAttachmentId();
-      ids.set(blob, id);
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
+      const read =
+        reads.get(blob) ??
+        readBlobAsDataUrl(source).then((dataUrl) => ({ id: generateAttachmentId(), dataUrl }));
+      reads.set(blob, read);
       return {
         ...metadata,
-        id,
         ...(annotation ? { selectionAnnotation: annotation } : {}),
-        dataUrl: await readBlobAsDataUrl(source),
+        ...(await read),
       };
     }),
   );
@@ -266,11 +267,11 @@ export class DurableChatComposerPersistence {
       let goalAttachments: ChatAttachment[] = [];
       if (draft) {
         try {
-          const ids = new Map<Blob, string>();
-          attachments = await hydrateDurableComposerAttachments(draft.attachments, ids);
+          const reads = new Map<Blob, Promise<{ id: string; dataUrl: string }>>();
+          attachments = await hydrateDurableComposerAttachments(draft.attachments, reads);
           goalAttachments = await hydrateDurableComposerAttachments(
             draft.goalAttachments ?? [],
-            ids,
+            reads,
           );
         } catch {
           if (isCurrent()) {
