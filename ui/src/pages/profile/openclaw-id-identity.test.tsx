@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -10,14 +9,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { OpenClawIdIdentity } from "./openclaw-id-identity.tsx";
 import { createConnectedContext } from "./profile-page.test-support.tsx";
 
-let stopFeature: () => void;
-beforeEach(() => {
-  stopFeature = startOpenClawIdFeatureLifetime();
-});
-afterEach(() => {
-  stopFeature();
-  cleanupSolid();
-});
+afterEach(cleanupSolid);
 
 function status(accountSignIn: "popup" | "device" | null, state = "on") {
   return {
@@ -29,8 +21,9 @@ function status(accountSignIn: "popup" | "device" | null, state = "on") {
   };
 }
 
-function mount(request: GatewayBrowserClient["request"]) {
+function mount(request: GatewayBrowserClient["request"], enabled = true) {
   const { context } = createConnectedContext(request);
+  context.config.current.openclawIdEnabled = enabled;
   return mountSolid(() => <OpenClawIdIdentity />, {
     wrapper: createSolidApplicationContextProvider(context).wrapper,
   });
@@ -114,12 +107,23 @@ it("is absent while the Labs switch is off", async () => {
   await waitForSolid(() => expect(view.container.textContent).not.toContain("OpenClaw ID"));
   expect(request).not.toHaveBeenCalledWith("openclawId.account", expect.anything());
 
-  stopFeature();
-  const offline = vi.fn() as unknown as GatewayBrowserClient["request"];
-  const hidden = mount(offline);
+  const offline = vi.fn<GatewayBrowserClient["request"]>();
+  const hidden = mount(offline, false);
   await Promise.resolve();
   expect(hidden.container.textContent).not.toContain("OpenClaw ID");
   expect(offline).not.toHaveBeenCalled();
+});
+
+it("does not request account details after leaving Profile during a status read", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof status>>();
+  const request = vi.fn<GatewayBrowserClient["request"]>().mockReturnValue(pending.promise);
+  const view = mount(request);
+  await waitForSolid(() => expect(request).toHaveBeenCalledWith("openclawId.status", {}));
+  view.unmount();
+  pending.resolve(status(null));
+  await pending.promise;
+  await Promise.resolve();
+  expect(request).not.toHaveBeenCalledWith("openclawId.account", expect.anything());
 });
 
 it("holds the row's place while loading and retries a failed load", async () => {

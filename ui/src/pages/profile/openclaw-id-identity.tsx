@@ -7,9 +7,9 @@ import { clawNameFromHostname } from "../../components/openclaw-id/claw-name.ts"
 import { RetryAction, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { linkOpenClawIdToProfile } from "../../lib/openclaw-id/link-profile.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
+import { projectApplicationConfig } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
@@ -24,20 +24,34 @@ type RowState =
   | { kind: "ready"; links: Link[]; claw: string | null; canLink: boolean };
 
 export function OpenClawIdIdentity() {
-  const context = useApplication();
-  const [state, setState] = createSignal<RowState>(
-    openClawIdFeatureSignal().aborted ? { kind: "off" } : { kind: "loading" },
+  const config = projectApplicationConfig(useApplication().config);
+  return (
+    <Show when={config.read().openclawIdEnabled}>
+      <OpenClawIdIdentityRow />
+    </Show>
   );
+}
+
+function OpenClawIdIdentityRow() {
+  const context = useApplication();
+  const [state, setState] = createSignal<RowState>({ kind: "loading" });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const client = () => context.gateway.snapshot.client;
+  let active = true;
   const load = async () => {
+    if (!active) {
+      return;
+    }
     const current = client();
-    if (!current || openClawIdFeatureSignal().aborted) {
+    if (!current) {
       setState({ kind: "off" });
       return;
     }
     const status = await current.request<OpenClawIdStatusResult>("openclawId.status", {});
+    if (!active || current !== client()) {
+      return;
+    }
     if (status.status.state === "off") {
       setState({ kind: "off" });
       return;
@@ -46,6 +60,9 @@ export function OpenClawIdIdentity() {
     const { linked } = await current.request<{ linked: Link[] }>("openclawId.account", {
       action: "link_status",
     });
+    if (!active || current !== client()) {
+      return;
+    }
     if (!canLink && linked.length === 0) {
       setState({ kind: "unavailable" });
       return;
@@ -112,7 +129,12 @@ export function OpenClawIdIdentity() {
     const current = state();
     return current.kind === "ready" ? current : undefined;
   };
-  onSettled(reload);
+  onSettled(() => {
+    reload();
+    return () => {
+      active = false;
+    };
+  });
   const linkButton = (disabled: boolean) => (
     <button
       class="btn btn--sm"
