@@ -742,6 +742,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     { scenario: "Docker restart", backendId: "docker", replace: true },
     { scenario: "Docker docs only", backendId: "docker", replace: false },
     { scenario: "Podman docs only", backendId: "podman", replace: false },
+    { scenario: "persistent docs only", backendId: "docker", replace: false },
+    { scenario: "restricted docs only", backendId: "docker", replace: false },
     { scenario: "docs and skills", backendId: "docker", replace: true },
     { scenario: "Podman restart", backendId: "podman", replace: true },
     { scenario: "current Gateway use", backendId: "docker", replace: false },
@@ -756,7 +758,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     "handles protected skill mount upgrades with $scenario",
     async ({ scenario, backendId, replace }) => {
       fs.writeFileSync(path.join(workspaceDir, "work.txt"), "saved work");
-      const docsOnly = scenario === "Docker docs only" || scenario === "Podman docs only";
+      const docsOnly = scenario.endsWith("docs only");
       const readOnlyResourceMounts: Array<{ hostPath: string; containerPath: string }> = [];
       const beforeCreate = vi.fn(async () => {});
       cfg = createSandboxConfig([], [], "none");
@@ -766,13 +768,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       }
       const params = {
         ...containerParams(),
-        requireCurrentConfig: scenario === "restricted dispatch",
+        requireCurrentConfig:
+          scenario === "restricted dispatch" || scenario === "restricted docs only",
         readOnlyResourceMounts,
         beforeCreate,
         ...(backendId === "podman" ? { engine: harness.PODMAN_SANDBOX_ENGINE } : {}),
       };
       prepareCreation(true);
-      await ensure(params);
+      const initial = await ensure(params);
       spawnState.mounts = JSON.stringify([
         mount(
           scenario === "user source change" ? `${workspaceDir}/previous` : workspaceDir,
@@ -790,7 +793,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       recordContainer(cfg, {
         backendId,
         ...(backendId === "podman" ? { backendTarget: { key: "local", globalArgs: [] } } : {}),
-        lastUsedAtMs: Date.now() - 2_000,
+        lastUsedAtMs: Date.now() - (scenario === "persistent docs only" ? 60 * 60_000 : 2_000),
         configHash: spawnState.labelHash,
       });
       if (!docsOnly) {
@@ -812,22 +815,31 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       using startedAt = vi.spyOn(performance, "timeOrigin", "get");
       startedAt.mockReturnValue(Date.now() - (scenario === "current Gateway use" ? 60_000 : 100));
       using persistent =
-        scenario === "persistent custody"
+        scenario === "persistent custody" || scenario === "persistent docs only"
           ? vi.spyOn(await import("./persistent-exec.js"), "hasSandboxPersistentExecCustody")
           : undefined;
       persistent?.mockResolvedValue(true);
       spawnState.calls.length = 0;
       registryMocks.updateRegistry.mockClear();
-      if (!replace) {
-        await expect(ensure(params)).rejects.toThrow(
-          scenario === "restricted dispatch"
-            ? "restricted dispatch requires the current container config"
-            : "Sandbox mounts changed",
-        );
+      if (docsOnly && scenario !== "restricted docs only") {
+        const previousMounts = spawnState.mounts;
+        await expect(ensure(params)).resolves.toMatchObject({
+          containerName: initial.containerName,
+          containerId: initial.containerId,
+          configHash: initial.configHash,
+          currentConfig: false,
+          mounts: [
+            { type: "bind", source: workspaceDir, destination: "/workspace", writable: true },
+          ],
+        });
         expectNoMutation();
-        expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+        expect(spawnState.mounts).toBe(previousMounts);
         expect(beforeCreate).not.toHaveBeenCalled();
-        if (docsOnly) {
+        expect(registryMocks.updateRegistry.mock.calls.at(-1)?.[0]).toMatchObject({
+          containerName: initial.containerName,
+          configHash: initial.configHash,
+        });
+        if (scenario !== "persistent docs only") {
           spawnState.inspectRunning = false;
           await expect(ensure(params)).resolves.toMatchObject({ currentConfig: true });
           expect(calls("rm")).toHaveLength(1);
@@ -837,6 +849,17 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
           );
           expect(fs.readFileSync(path.join(workspaceDir, "work.txt"), "utf8")).toBe("saved work");
         }
+        return;
+      }
+      if (!replace) {
+        await expect(ensure(params)).rejects.toThrow(
+          scenario === "restricted dispatch" || scenario === "restricted docs only"
+            ? "restricted dispatch requires the current container config"
+            : "Sandbox mounts changed",
+        );
+        expectNoMutation();
+        expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+        expect(beforeCreate).not.toHaveBeenCalled();
         return;
       }
       await expect(ensure(params)).resolves.toMatchObject({

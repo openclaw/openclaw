@@ -1,6 +1,8 @@
+import { closeSync, fchmodSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Minimatch } from "minimatch";
+import { openRootFile } from "../../infra/boundary-file-read.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import { removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { root, type Root } from "../../infra/fs-safe.js";
@@ -16,6 +18,7 @@ import {
   VERSION,
 } from "../../version.js";
 import { hashTextSha256 } from "./hash.js";
+import type { SandboxWorkspaceAccess } from "./types.js";
 
 const documentationQueue = new KeyedAsyncQueue();
 
@@ -104,6 +107,37 @@ async function collectPackageDocumentation(
   return files.has("docs.json") ? files : new Map();
 }
 
+async function ensureDocumentationDirectoryMode(
+  target: Root,
+  directory: string,
+  assertCurrent?: () => void,
+): Promise<void> {
+  if (process.platform === "win32") {
+    return;
+  }
+  const opened = await openRootFile({
+    absolutePath: path.join(target.rootReal, directory),
+    rootPath: target.rootReal,
+    rootRealPath: target.rootReal,
+    boundaryLabel: "public sandbox documentation",
+    allowedType: "directory",
+    symlinks: "reject",
+  });
+  if (!opened.ok) {
+    throw new Error("Could not open sandbox documentation directory safely", {
+      cause: opened.error,
+    });
+  }
+  try {
+    if ((opened.stat.mode & 0o7777) !== 0o755) {
+      assertCurrent?.();
+      fchmodSync(opened.fd, 0o755);
+    }
+  } finally {
+    closeSync(opened.fd);
+  }
+}
+
 async function reconcileDocumentation(
   target: Root,
   files: Map<string, Buffer>,
@@ -138,8 +172,10 @@ async function reconcileDocumentation(
     }
   };
   await prune("");
+  await ensureDocumentationDirectoryMode(target, ".", assertCurrent);
   for (const directory of directories) {
     await target.mkdir(directory);
+    await ensureDocumentationDirectoryMode(target, directory, assertCurrent);
   }
   for (const [name, content] of files) {
     const previous = await target.read(name, { symlinks: "reject" }).catch((error: unknown) => {
@@ -156,6 +192,7 @@ async function reconcileDocumentation(
 
 export async function declareSandboxDocumentation(params: {
   workspaceDir: string;
+  workspaceAccess: SandboxWorkspaceAccess;
   skillsWorkspaceDir: string;
   workdir: string;
   assertCurrent?: () => void;
@@ -189,7 +226,7 @@ export async function declareSandboxDocumentation(params: {
   };
   const workspace = await root(params.skillsWorkspaceDir, defaults);
   await workspace.mkdir(path.posix.join(MATERIALIZED_SANDBOX_DOCS, generation));
-  if (params.workspaceDir !== params.skillsWorkspaceDir) {
+  if (params.workspaceAccess === "ro" && params.workspaceDir !== params.skillsWorkspaceDir) {
     const mountWorkspace = await root(params.workspaceDir, defaults);
     await mountWorkspace.mkdir(MATERIALIZED_SANDBOX_DOCS);
   }

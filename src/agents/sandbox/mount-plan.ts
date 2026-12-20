@@ -241,12 +241,14 @@ export async function compareSandboxMountPlan(params: {
               ),
           ))),
   );
-  return upgradesProtection &&
-    actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") &&
-    managed.length + added.length === expected.size + expectedTmpfs.size &&
-    managed.every(mountMatches)
-    ? "protected-mounts-added"
-    : "changed";
+  if (
+    !actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") ||
+    managed.length + added.length !== expected.size + expectedTmpfs.size ||
+    !managed.every(mountMatches)
+  ) {
+    return "changed";
+  }
+  return upgradesProtection ? "protected-mounts-added" : "match";
 }
 
 export async function sandboxContainerShowsWorkspacePaths(params: {

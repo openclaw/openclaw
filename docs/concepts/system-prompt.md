@@ -272,7 +272,7 @@ The **Documentation** section points to readable local docs (`docs/` in a checko
 
 Built-in Docker and Podman sandboxes receive a read-only copy of public docs selected by the installed package manifest, without network or source-checkout access. Private `docs/internal/`, hidden files, authoring instructions and symlinks are excluded; published instruction templates remain. Checkout installations use manifest selection, not nested npm ignore rules; keep private docs in `docs/internal/`.
 
-Copies populate only at container creation/recreation. Same-build source edits require recreation; upgrades preserve existing hot/persistent-container recreation safeguards. Each release's copy remains until normal sandbox workspace cleanup.
+Copies populate only at container creation/recreation. Same-build source edits require recreation; upgrades preserve existing hot/persistent-container recreation safeguards. Each release's copy remains until the sandbox workspace is removed; pruning a container alone does not delete its docs copies.
 
 Paths are sandbox-visible, including docs/source already mounted. SSH, OpenShell and Crabbox do not get automatic copies. Without readable local docs or a web tool, the prompt marks recalled behavior as unverified.
 

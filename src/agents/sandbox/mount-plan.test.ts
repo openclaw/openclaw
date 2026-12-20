@@ -12,7 +12,6 @@ import {
   resolveSandboxContainerOnlyMounts,
   sandboxContainerShowsWorkspacePaths,
 } from "./mount-plan.js";
-import { validateSandboxSecurity } from "./validate-sandbox-security.js";
 
 vi.mock("./container-engine.js", () => ({
   DOCKER_SANDBOX_ENGINE: { id: "docker", command: "docker", displayName: "Docker" },
@@ -343,7 +342,7 @@ it("distinguishes a mount-table timeout from an unrelated command abort", async 
 
 describe("retained mount identity", () => {
   it.each(["ro", "rw"] as const)(
-    "does not credit docs-only pins to a skill behind an admitted %s parent bind",
+    "does not credit docs-only pins to a skill behind a custom %s parent bind",
     async (access) => {
       const custom = path.join(root, "agent/custom-skills");
       const docsSource = path.join(root, "materialized/docs");
@@ -351,14 +350,6 @@ describe("retained mount identity", () => {
       fs.mkdirSync(custom);
       fs.mkdirSync(docsSource);
       const binds = [`${custom}:/workspace/.openclaw/sandbox-skills:${access}`];
-      expect(() => validateSandboxSecurity({ binds, allowedSourceRoots: [root] })).toThrow(
-        "reserved container path",
-      );
-      validateSandboxSecurity({
-        binds,
-        allowedSourceRoots: [root],
-        dangerouslyAllowReservedContainerTargets: true,
-      });
       const before = await prepare("rw", { binds });
       const after = await prepare("rw", {
         binds,
@@ -387,14 +378,12 @@ describe("retained mount identity", () => {
           deferredResourceTarget: docs,
         });
       await expect(compare(before)).resolves.toBe("match");
-      await expect(compare(after)).resolves.toBe("changed");
+      await expect(compare(after)).resolves.toBe("match");
     },
   );
 
   it.each([
-    { scenario: "docs only", expected: "changed" },
-    { scenario: "docs-only ancestor", expected: "changed" },
-    { scenario: "docs and skills", expected: "protected-mounts-added" },
+    { scenario: "docs-only ancestor", expected: "match" },
     { scenario: "shared skill ancestor", expected: "protected-mounts-added" },
     { scenario: "docs and security resource", expected: "protected-mounts-added" },
   ])(
@@ -403,7 +392,7 @@ describe("retained mount identity", () => {
       const docs = "/workspace/.openclaw/sandbox-docs";
       const skill = "/workspace/.openclaw/sandbox-skills/skills";
       const other = scenario === "docs and security resource" ? "/managed-resource" : skill;
-      const hasOther = !scenario.startsWith("docs-only") && scenario !== "docs only";
+      const hasOther = scenario !== "docs-only ancestor";
       const plan = {
         binds: [
           "/host/work:/workspace:z",

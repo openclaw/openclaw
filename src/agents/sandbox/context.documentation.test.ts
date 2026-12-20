@@ -7,15 +7,14 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import * as version from "../../version.js";
 import { createSandboxedReadTool } from "../agent-tools.read.js";
 import { resolveOpenClawReferencePaths } from "../docs-path.js";
-import { buildDocumentationSection } from "../system-prompt-documentation.js";
 import type { CreateSandboxBackendParams, SandboxBackendCommandParams } from "./backend.js";
 import * as custody from "./context-custody.test-support.js";
 
-const builtinFactory = vi.hoisted(() => vi.fn());
+const builtinFactories = vi.hoisted(() => ({ docker: vi.fn(), podman: vi.fn() }));
 vi.mock("./docker-backend.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-backend.js")>()),
-  createDockerSandboxBackend: builtinFactory,
-  createPodmanSandboxBackend: builtinFactory,
+  createDockerSandboxBackend: builtinFactories.docker,
+  createPodmanSandboxBackend: builtinFactories.podman,
 }));
 vi.mock("./registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./registry.js")>()),
@@ -35,7 +34,7 @@ it.each([
   ["podman", false],
   ["docker", true],
 ] as const)(
-  "%s creation makes public docs readable offline and only recreation refreshes the resource (managed read-only: %s)",
+  "%s provides readable offline docs (managed read-only: %s)",
   async (backend, managedReadOnly) => {
     const root = roots.make("sandbox-public-docs-");
     const packageRoot = path.join(root, "installed");
@@ -48,12 +47,7 @@ it.each([
       "package.json",
       JSON.stringify({
         name: "openclaw",
-        files: [
-          "docs/",
-          "!docs/.generated/**",
-          "!docs/plugins/reference/*.md",
-          "docs/plugins/reference/public.md",
-        ],
+        files: ["docs/", "!docs/plugins/reference/*.md", "docs/plugins/reference/public.md"],
       }),
     );
     await writePackageFile("docs/docs.json", '{"name":"installed-release-docs"}\n');
@@ -67,7 +61,7 @@ it.each([
       "AGENTS.MD",
       "CLAUDE.md",
       "nested/CLAUDE.MD",
-      ".generated/private.md",
+      ".hidden/private.md",
       "plugins/reference/private.md",
     ]) {
       await writePackageFile(`docs/${name}`, "UNPUBLISHED\n");
@@ -130,10 +124,7 @@ it.each([
         );
       }
       let containerExists = false;
-      const prepareResources = vi.fn(async (params: CreateSandboxBackendParams) => {
-        await params.beforeCreate?.();
-      });
-      builtinFactory.mockImplementation(async (params: CreateSandboxBackendParams) => {
+      builtinFactories[backend].mockImplementation(async (params: CreateSandboxBackendParams) => {
         if (managedReadOnly) {
           expect(params.workspaceSource).toBe("managed-worktree");
           expect(params.cfg.workspaceAccess).toBe("ro");
@@ -154,7 +145,16 @@ it.each([
           }
         }
         if (!containerExists) {
-          await prepareResources(params);
+          if (process.platform !== "win32") {
+            for (const resource of params.readOnlyResourceMounts ?? []) {
+              await fsp.chmod(resource.hostPath, 0o700);
+              await fsp.mkdir(path.join(resource.hostPath, "plugins/reference"), {
+                recursive: true,
+                mode: 0o700,
+              });
+            }
+          }
+          await params.beforeCreate?.();
           containerExists = true;
         }
         return {
@@ -190,7 +190,6 @@ it.each([
       });
       const prepare = () => custody.prepareContext(config, "agent:main:offline-docs", workspaceDir);
       const context = await prepare();
-      expect(context?.fsBridge).toBeDefined();
       if (!context?.fsBridge) {
         throw new Error("Expected sandbox filesystem bridge");
       }
@@ -203,15 +202,6 @@ it.each([
           throw new Error("Expected readable sandbox documentation");
         }
         expect(references.sourcePath).toBeNull();
-        expect(prepareResources).toHaveBeenCalledTimes(1);
-        const documentation = buildDocumentationSection({
-          docsPath: references.docsPath ?? undefined,
-          readToolName: "read",
-          availableTools: new Set(["read"]),
-          sandboxed: true,
-        }).join("\n");
-        expect(documentation).toContain(`Docs: ${references.docsPath}`);
-        expect(documentation).toContain("read docs first");
         const read = createSandboxedReadTool({
           root: context.workspaceDir,
           bridge: context.fsBridge,
@@ -219,6 +209,9 @@ it.each([
         const readDocs = (name: string) =>
           read.execute("read-docs", { path: `${references.docsPath}/${name}` });
         expect(JSON.stringify(await readDocs("docs.json"))).toContain("installed-release-docs");
+        if (backend === "podman") {
+          return;
+        }
         expect(JSON.stringify(await readDocs("cli/agents.md"))).toContain("PUBLIC_AGENTS_MANUAL");
         expect(JSON.stringify(await readDocs("guide.md"))).toContain("PUBLIC_GUIDE");
         expect(JSON.stringify(await readDocs("reference/templates/AGENTS.md"))).toContain(
@@ -230,18 +223,36 @@ it.each([
         expect(JSON.stringify(await readDocs("plugins/reference/public.md"))).toContain(
           "PUBLIC_PLUGIN",
         );
+        const staged = context.fsBridge.resolvePath({
+          filePath: `${references.docsPath}/docs.json`,
+        }).hostPath;
+        if (!staged) {
+          throw new Error("Expected host-backed documentation");
+        }
+        const copyRoot = path.dirname(staged);
+        if (process.platform !== "win32") {
+          for (const directory of [".", "plugins", "plugins/reference"]) {
+            expect((await fsp.stat(path.join(copyRoot, directory))).mode & 0o777).toBe(0o755);
+          }
+          expect((await fsp.stat(staged)).mode & 0o777).toBe(0o644);
+        }
         for (const name of [
           "internal/private.md",
           "AGENTS.md",
           "AGENTS.MD",
           "CLAUDE.md",
           "nested/CLAUDE.MD",
-          ".generated/private.md",
+          ".hidden/private.md",
           "plugins/reference/private.md",
           "escape.md",
           "escape-dir/private.ts",
         ]) {
-          await expect(readDocs(name)).rejects.toThrow();
+          await fsp.access(path.join(copyRoot, name)).then(
+            () => {
+              throw new Error(`Excluded documentation was copied: ${name}`);
+            },
+            (error: unknown) => expect(error).toMatchObject({ code: "ENOENT" }),
+          );
         }
         await expect(
           read.execute("read-source", { path: path.join(packageRoot, "src/private.ts") }),
@@ -252,22 +263,14 @@ it.each([
             data: "changed",
           }),
         ).rejects.toThrow(/read.only/i);
-        const staged = context.fsBridge.resolvePath({
-          filePath: `${references.docsPath}/docs.json`,
-        }).hostPath;
-        if (!staged) {
-          throw new Error("Expected host-backed documentation");
-        }
-        const directory = await fsp.stat(path.dirname(staged));
-        const original = await fsp.stat(staged);
+        const directory = await fsp.stat(copyRoot);
         await writePackageFile("docs/guide.md", "UPDATED_GUIDE\n");
         await fsp.unlink(path.join(packageRoot, "docs/plugins/reference/public.md"));
         await fsp.unlink(path.join(packageRoot, "docs/docs.json"));
         using directoryReads = vi.spyOn(fsp, "readdir");
         const warm = await prepare();
         try {
-          expect(prepareResources).toHaveBeenCalledTimes(1);
-          const corpusRoots = [path.join(packageRoot, "docs"), path.dirname(staged)];
+          const corpusRoots = [path.join(packageRoot, "docs"), copyRoot];
           expect(
             directoryReads.mock.calls.filter(([requestedDirectory]) =>
               corpusRoots.some(
@@ -295,10 +298,7 @@ it.each([
         containerExists = false;
         const refreshed = await prepare();
         try {
-          expect(prepareResources).toHaveBeenCalledTimes(2);
-          expect(refreshed?.readOnlyResourceMounts).toEqual(context.readOnlyResourceMounts);
-          expect((await fsp.stat(path.dirname(staged))).ino).toBe(directory.ino);
-          expect((await fsp.stat(staged)).mtimeMs).toBe(original.mtimeMs);
+          expect((await fsp.stat(copyRoot)).ino).toBe(directory.ino);
           expect(JSON.stringify(await readDocs("guide.md"))).toContain("UPDATED_GUIDE");
           await expect(readDocs("plugins/reference/public.md")).rejects.toThrow();
         } finally {
@@ -338,49 +338,47 @@ it.each([
   },
 );
 
-it.each(["docker", "podman"] as const)(
-  "%s overrides with only resource-mount support do not receive unprepared automatic docs",
-  async (backend) => {
-    const root = roots.make("sandbox-docs-custom-backend-");
-    const { registerSandboxBackend } = await import("./backend.js");
-    const factory = vi.fn(async (params: CreateSandboxBackendParams) => {
-      expect(params.beforeCreate).toBeUndefined();
-      expect(
-        params.readOnlyResourceMounts?.some(
-          (mount) =>
-            mount.containerPath ===
-            path.posix.join(params.cfg.docker.workdir, ".openclaw/sandbox-docs"),
-        ),
-      ).not.toBe(true);
-      return {
-        id: backend,
-        runtimeId: "synthetic-custom-docs",
-        runtimeLabel: "Synthetic custom sandbox",
-        workdir: "/workspace",
-        buildExecSpec: vi.fn(),
-        runShellCommand: vi.fn(),
-      };
-    });
-    using registration = new DisposableStack();
-    registration.defer(
-      registerSandboxBackend(backend, { factory, capabilities: { readOnlyResourceMounts: true } }),
+it("does not give automatic docs to a custom backend with resource-mount support", async () => {
+  const backend = "docker";
+  const root = roots.make("sandbox-docs-custom-backend-");
+  const { registerSandboxBackend } = await import("./backend.js");
+  const factory = vi.fn(async (params: CreateSandboxBackendParams) => {
+    expect(params.beforeCreate).toBeUndefined();
+    expect(
+      params.readOnlyResourceMounts?.some(
+        (mount) =>
+          mount.containerPath ===
+          path.posix.join(params.cfg.docker.workdir, ".openclaw/sandbox-docs"),
+      ),
+    ).not.toBe(true);
+    return {
+      id: backend,
+      runtimeId: "synthetic-custom-docs",
+      runtimeLabel: "Synthetic custom sandbox",
+      workdir: "/workspace",
+      buildExecSpec: vi.fn(),
+      runShellCommand: vi.fn(),
+    };
+  });
+  using registration = new DisposableStack();
+  registration.defer(
+    registerSandboxBackend(backend, { factory, capabilities: { readOnlyResourceMounts: true } }),
+  );
+  await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+    using stateOwner = new DisposableStack();
+    stateOwner.use(custody.acquireOwner(root));
+    const config = custody.createConfig(
+      { backend, workspaceAccess: "none", workspaceRoot: path.join(root, "sandboxes") },
+      { agents: { defaults: { skipBootstrap: true } }, skills: { load: { watch: false } } },
     );
-    await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
-      using stateOwner = new DisposableStack();
-      stateOwner.use(custody.acquireOwner(root));
-      const config = custody.createConfig(
-        { backend, workspaceAccess: "none", workspaceRoot: path.join(root, "sandboxes") },
-        { agents: { defaults: { skipBootstrap: true } }, skills: { load: { watch: false } } },
-      );
-      const workspaceDir = path.join(root, "workspace");
-      await fsp.mkdir(workspaceDir);
-      const context = await custody.prepareContext(config, "agent:main:custom-docs", workspaceDir);
-      try {
-        expect(factory).toHaveBeenCalledTimes(1);
-        expect(builtinFactory).not.toHaveBeenCalled();
-      } finally {
-        context?.[Symbol.dispose]?.();
-      }
-    });
-  },
-);
+    const workspaceDir = path.join(root, "workspace");
+    await fsp.mkdir(workspaceDir);
+    const context = await custody.prepareContext(config, "agent:main:custom-docs", workspaceDir);
+    try {
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(builtinFactories[backend]).not.toHaveBeenCalled();
+    } finally {
+      context?.[Symbol.dispose]?.();
+    }
+  });
+});

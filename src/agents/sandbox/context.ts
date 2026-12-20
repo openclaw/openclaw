@@ -336,6 +336,7 @@ async function resolveSandboxContextWithAuthority(
               backendFactory === createPodmanSandboxBackend
                 ? await declareSandboxDocumentation({
                     workspaceDir,
+                    workspaceAccess: cfg.workspaceAccess,
                     skillsWorkspaceDir,
                     workdir: cfg.docker.workdir,
                     assertCurrent: assertRuntimeCurrent,

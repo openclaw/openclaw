@@ -84,8 +84,10 @@ options immediately.
 
 After a Gateway restart, Docker and Podman tool containers can be replaced on
 their first use when an upgrade adds Gateway-managed read-only skill or resource
-mounts. Adding only offline documentation does not trigger this replacement; a
-recently used container stays running and requires explicit recreation to add docs.
+mounts. Adding only offline documentation does not trigger this replacement or
+block ordinary turns: a recently used container keeps its existing mounts until
+safe or explicit recreation. New docs are not advertised before they are mounted.
+Restricted dispatch still requires the current configuration.
 Every existing mount must still match; replaced sources do not qualify. The
 old container must have a read-only root, no image volumes, and no retained
 persistent-exec custody; its last successful use must predate this Gateway
