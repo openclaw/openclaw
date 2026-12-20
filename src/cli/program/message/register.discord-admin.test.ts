@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { ChannelPlugin } from "../../../channels/plugins/types.public.js";
+import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../../test-utils/channel-plugins.js";
 import { createMessageCliProgram, messageCliMocks } from "./command.test-support.js";
 
 type Options = Record<string, string>;
@@ -21,7 +25,7 @@ const cases: AdminCase[] = [
   [
     "thread reply",
     "thread-reply",
-    { message: "reply", target: "thread-1" },
+    { message: "reply", target: "channel:1701" },
     { media: "https://example.com/image.png", replyTo: "message-1" },
   ],
   [
@@ -116,6 +120,20 @@ describe("message action registration", () => {
     },
   );
 
+  it("addresses a bare Discord thread ID as a channel", async () => {
+    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+      pluginId: "discord",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const registry = createTestRegistry([
+      { pluginId: "discord", source: "test", plugin: discordPlugin },
+    ]);
+    await withPluginRuntimeRegistryScope(registry, () =>
+      run("thread reply", { channel: "discord", target: "1701", message: "reply" }),
+    );
+    expectAction("thread-reply", { channel: "discord", target: "channel:1701", message: "reply" });
+  });
+
   it("preserves every requested forum tag", async () => {
     messageCliMocks.command.mockClear();
     await createMessageCliProgram().parseAsync(
@@ -123,6 +141,8 @@ describe("message action registration", () => {
         "message",
         "thread",
         "create",
+        "--channel",
+        "discord",
         "--target",
         "channel:123",
         "--thread-name",
@@ -136,7 +156,7 @@ describe("message action registration", () => {
     );
     expectAction(
       "thread-create",
-      { target: "channel:123", threadName: "Updates" },
+      { channel: "discord", target: "channel:123", threadName: "Updates" },
       { appliedTags: ["456", "789"] },
     );
   });

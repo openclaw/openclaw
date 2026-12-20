@@ -117,13 +117,11 @@ export async function sendMessageDiscord(
     );
     const { channelId } = await resolveChannelId(rest, recipient, request);
 
-    const channel = await resolveDiscordChannel(rest, channelId);
+    const channel = await resolveDiscordChannel(rest, channelId, {
+      requireThread: opts.requireThread,
+      request,
+    });
     const thread = isDiscordThreadChannelType(channel?.type);
-    if (opts.requireThread && !thread) {
-      throw new Error(
-        "Discord could not confirm this thread. Check its ID and the bot’s access before replying.",
-      );
-    }
     const deliveredResults: DiscordSendResult[] = [];
     let deliveryThreadId = thread ? channelId : undefined;
     const deliveryReceipt = () =>

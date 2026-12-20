@@ -426,6 +426,41 @@ describe("messageCommand", () => {
     },
   );
 
+  it("leaves a remote operator deletion account for the executing Gateway to validate", async () => {
+    const plugin = createAccountPlugin("telegram", ["main"]);
+    const handleAction = vi.fn();
+    plugin.actions = {
+      describeMessageTool: () => ({ actions: [] }),
+      describeOperatorThreadActions: () => ["thread-delete"],
+      handleAction,
+      resolveExecutionMode: () => "gateway",
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    testConfig = {
+      gateway: { mode: "remote", remote: { url: "wss://gateway.example.org" } },
+      channels: { telegram: { enabled: true } },
+    };
+    const deletion = {
+      action: "thread-delete",
+      accountId: "remote-only",
+      target: "-1001:topic:77",
+    };
+    await expect(runMessageCommand({ ...deletion, dryRun: true })).rejects.toThrow(
+      "Unknown account",
+    );
+    await expect(runMessageCommand({ ...deletion, accountId: "remote only" })).rejects.toThrow(
+      "Unknown account",
+    );
+    expect(resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+    await runMessageCommand(deletion);
+    expect(readOnlyMessageActionCall()).toMatchObject({
+      action: "thread-delete",
+      conversationReadOrigin: "direct-operator",
+      params: { accountId: "remote-only" },
+    });
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
   it("validates the enabled channel's local account before a delegated send", async () => {
     const plugin = createAccountPlugin("telegram", ["main"]);
     plugin.outbound = { deliveryMode: "gateway", sendText: vi.fn() };
@@ -630,6 +665,34 @@ describe("messageCommand", () => {
       sentBeforeError: true,
     });
     expect(json).toHaveProperty("payload", sendResult);
+  });
+
+  it("preserves topic icon identifiers and names in JSON", async () => {
+    const payload = {
+      ok: true,
+      topicIcons: [{ identifier: "5519256872244739201", name: "⭐" }],
+      total: 1,
+    };
+    runMessageActionMock.mockResolvedValueOnce({
+      kind: "action",
+      action: "emoji-list",
+      channel: "telegram",
+      handledBy: "plugin",
+      dryRun: false,
+      payload,
+    });
+    await messageCommand(
+      {
+        action: "emoji-list",
+        channel: "telegram",
+        channelId: "-1001",
+        topicIcons: true,
+        json: true,
+      },
+      makeDeps(),
+      runtime,
+    );
+    expect(jsonOutput()).toHaveProperty("payload", payload);
   });
 
   it("reports rejected polls truthfully in JSON output", async () => {

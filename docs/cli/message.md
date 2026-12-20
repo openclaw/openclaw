@@ -327,11 +327,16 @@ To rename a topic, choose an icon or remove the current icon, use the same topic
 
 ```bash
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --thread-name "Releases"
-openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons --json
+openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --icon-custom-emoji-id ""
 ```
 
-Use a returned icon identifier with `--icon-custom-emoji-id` on create or edit.
+If Telegram accepts a rename but OpenClaw warns that local state may be stale,
+check the name in Telegram. Once storage is available, repeat the same edit only
+if the name still matches. This refreshes the saved title without undoing a later rename.
+
+Copy the ID beside an icon into `--icon-custom-emoji-id` on create or edit.
+For scripts, add `--json` and read `payload.topicIcons[].identifier`.
 Icon lookup requires reactions and either topic creation or editing to be enabled.
 For General, edits can change the name only. Channel inbox topics support replies only.
 
@@ -339,7 +344,7 @@ Use `thread close` and `thread reopen` with a forum topic address. For General,
 `thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
 on the selected account first.
 
-For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. For private topics, use the confirmation shown by the Gateway. It includes the bot ID. Deletion removes every message in the topic.
+For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. Copy the entire confirmation shown by the Gateway after verifying the destination. It includes the bot ID for private topics and an endpoint identifier for a custom Bot API root. Deletion removes every message in the topic.
 
 Discord supports the following commands.
 
@@ -362,9 +367,11 @@ openclaw message thread reopen --channel discord --target channel:123456789
 
 Keep both `actions.threads` and `actions.channels` enabled on the selected
 Discord account. The direct CLI needs Gateway admin access for these two
-controls. Archiving and reopening locked threads require Manage Threads.
-For an unlocked thread, a Discord sender with access and Send Messages in
-Threads can reopen it. Private threads still require access. See
+controls. Generic `channel-edit` uses the channels gate. Both paths check
+the Discord sender's permissions. Archiving and reopening locked threads
+require Manage Threads. A member with access can reopen an unlocked
+thread with Send Messages in Threads. Send Messages on the parent alone
+is insufficient. Private threads still require access. See
 [Discord's permissions](https://docs.discord.com/developers/resources/channel#modify-channel).
 
 Discord `thread list` returns active threads by default. `--include-archived`
@@ -398,7 +405,7 @@ not bypass those checks or guarantee access to all private content.
 
 ### Emojis
 
-- `emoji list`: Discord (`--guild-id`), Slack (no extra flags).
+- `emoji list` supports Discord (`--guild-id`), Slack and Telegram (`--channel-id`). Add `--topic-icons` on Telegram to list topic icons.
 - `emoji upload`: Discord. Required: `--guild-id`, `--emoji-name`, `--media`.
   Optional: `--role-ids` (repeat).
 

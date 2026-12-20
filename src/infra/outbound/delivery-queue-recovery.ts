@@ -49,8 +49,9 @@ import {
 } from "./delivery-commit-hooks.js";
 import {
   completeDurableDelivery,
-  resolveConfirmedDeliveryEvidence,
   markDurableDeliveryQueued,
+  readDurableDeliveryOwner,
+  resolveConfirmedDeliveryEvidence,
   settleDurableDelivery,
 } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
@@ -69,6 +70,7 @@ import { recoveryCoordinator, recoveryLaneKey } from "./delivery-queue-recovery-
 import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js";
 import {
   isAmbiguousFinalTextCandidate,
+  isOrdinaryFinalText,
   isPermanentDeliveryError,
   recoveryPlatformAttemptId,
   resolveMaxRetries,
@@ -440,28 +442,35 @@ async function runReconciledSentCommitHooks(params: {
 async function resolveCompletedOwnerBeforeRecovery(
   opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
-): Promise<"continue" | "recovered" | "failed" | "moved-to-failed"> {
+  phase: "denied" | "inspect" | "replay",
+): Promise<"continue" | "recovered" | "failed" | "moved-to-failed" | { lookupError: string }> {
   const completion = opts.entry.deliveryCompletion;
   if (!completion) {
     return "continue";
   }
   let operation: Awaited<ReturnType<typeof markDurableDeliveryQueued>>;
   try {
-    operation = await markDurableDeliveryQueued(
-      completion,
-      opts.entry.id,
-      undefined,
-      opts.stateDir,
-      stateContext,
-    );
+    operation =
+      phase === "replay"
+        ? await markDurableDeliveryQueued(
+            completion,
+            opts.entry.id,
+            undefined,
+            opts.stateDir,
+            stateContext,
+          )
+        : await readDurableDeliveryOwner(completion, opts.stateDir, stateContext);
   } catch (error) {
-    const errMsg = `delivery owner state unavailable: ${formatErrorMessage(error)}`;
-    await opts.owner.fail(failDelivery, errMsg).catch(() => undefined);
-    opts.onFailed?.(opts.entry, errMsg);
-    opts.log.warn(`Delivery entry ${opts.entry.id} ${errMsg}`);
-    return "failed";
+    return { lookupError: `delivery owner state unavailable: ${formatErrorMessage(error)}` };
   }
-  if (operation.state === "prepared" || operation.state === "queued") {
+  if (
+    operation.state === "prepared" ||
+    operation.state === "queued" ||
+    // An unknown pending final still belongs to reconciliation. Conversation
+    // operations record unknown as their terminal outcome.
+    (operation.state === "unknown" && completion.kind === "pending-final") ||
+    (operation.state === "stale" && phase === "denied")
+  ) {
     return "continue";
   }
   if (operation.state === "unknown") {
@@ -515,28 +524,16 @@ async function resolveCompletedOwnerBeforeRecovery(
 }
 
 async function drainQueuedEntry(
-  opts: EntryRecoveryOptions,
+  opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
 ): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
-  const { entry } = opts;
+  const { entry, owner } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
     : opts.deliver;
-  const owner = createQueuedDeliveryOwner(
-    {
-      queueId: entry.id,
-      stateDir: opts.stateDir,
-      expectedPlatformSendAttemptId: recoveryPlatformAttemptId(entry),
-    },
-    stateContext,
-  );
   const maxRetries = resolveMaxRetries(entry);
   let replay: UnknownSendReplay | undefined;
-  const ownerState = await resolveCompletedOwnerBeforeRecovery({ ...opts, owner }, stateContext);
-  if (ownerState !== "continue") {
-    return ownerState;
-  }
   if (needsUnknownSendReconciliation(entry)) {
     const reconciliation =
       entry.legacyUnknownSendReconciliation ??
@@ -634,6 +631,19 @@ async function drainQueuedEntry(
         ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
         : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
     );
+  }
+  // Recheck after the wait and any reconciliation. Only an actual replay
+  // may move a prepared or ambiguous owner back to queued.
+  const ownerState = await resolveCompletedOwnerBeforeRecovery(opts, stateContext, "replay");
+  if (typeof ownerState === "object") {
+    opts.onFailed?.(entry, ownerState.lookupError);
+    return replay ? "failed" : recordRecoveryFailure(owner, ownerState.lookupError);
+  }
+  if (ownerState !== "continue") {
+    return ownerState;
+  }
+  if (opts.shouldContinue?.() === false) {
+    return "stopped";
   }
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
   const messageSentEvents: IndexedMessageSentEvent[] = [];
@@ -1041,7 +1051,36 @@ async function processQueuedRecovery(
       channel: entry.channel,
       to: entry.to,
       accountId: entry.accountId,
+      threadId: entry.threadId,
       phase: "recovery",
+      queued: {
+        sessionKey: entry.session?.key,
+        conversationType: entry.session?.conversationType,
+        deliveryBindingsApplied: entry.preparedBatch.deliveryBindingsApplied === true,
+        hasRequester: Boolean(
+          entry.session?.requesterSenderId ||
+          (entry.session?.requesterAccountId &&
+            entry.session.requesterAccountId === entry.accountId),
+        ),
+        // Most channels only check the destination. Project the batch only
+        // when the original payload is required for the recovery decision.
+        get plainTextRetry() {
+          // Other payloads can lose this flag during preparation even if the
+          // producer requested it. Only plain text makes absence conclusive.
+          return isOrdinaryFinalText(preparedOutboundPayloads(entry.preparedBatch))
+            ? entry.retryAmbiguousFinalText === true
+            : undefined;
+        },
+        get entries() {
+          return acceptedPreparedOutboundEntries(entry.preparedBatch).map(
+            ({ payload, replyHookChanged, messageHookChanged }) => ({
+              payload,
+              replyHookChanged,
+              messageHookChanged,
+            }),
+          );
+        },
+      },
     },
     {
       agentId: entry.session?.agentId,
@@ -1052,6 +1091,77 @@ async function processQueuedRecovery(
     return "stop";
   }
   const admission = resolveAdmission();
+  const decision =
+    admission.status === "allowed" && context.kind === "drain"
+      ? context.selectEntry(entry, Date.now())
+      : { match: true };
+  if (!decision.match) {
+    log.info(`${label} no longer matches, skipping`);
+    return "continue";
+  }
+  const maxRetries = resolveMaxRetries(entry);
+  const attemptCount = resolveDeliveryQueueAttemptCount(entry);
+  const needsReconciliation = needsUnknownSendReconciliation(entry);
+  const exhausted = attemptCount >= maxRetries && !needsReconciliation;
+  const replayDenied = admission.status !== "allowed" || exhausted;
+  // Admission controls another platform attempt. A completed owner still
+  // needs its original outcome acknowledged, even when replay is forbidden.
+  const owner = createQueuedDeliveryOwner(
+    {
+      queueId: entry.id,
+      stateDir: opts.stateDir,
+      expectedPlatformSendAttemptId: recoveryPlatformAttemptId(entry),
+    },
+    stateContext,
+  );
+  const recovery: EntryRecoveryOptions & { owner: QueuedDeliveryOwner } = {
+    ...opts,
+    owner,
+    onRecovered: (recovered) => {
+      if (context.kind === "startup") {
+        context.summary.recovered += 1;
+        log.info(`Recovered delivery ${recovered.id} on ${recovered.channel}`);
+      } else {
+        log.info(`${context.logLabel}: drained delivery ${recovered.id} on ${recovered.channel}`);
+      }
+    },
+    onFailed: (failed, error) => {
+      if (context.kind === "startup") {
+        context.summary.failed += 1;
+      }
+      if (isPermanentDeliveryError(error)) {
+        log.warn(`${label} hit permanent error — moving to failed/: ${error}`);
+      } else {
+        log.warn(
+          context.kind === "startup"
+            ? `Retry failed for delivery ${failed.id}: ${error}`
+            : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
+        );
+      }
+    },
+  };
+  const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
+  const deferred = !decision.bypassBackoff && !eligibility.eligible;
+  if (replayDenied || deferred || needsReconciliation) {
+    const ownerState = await resolveCompletedOwnerBeforeRecovery(
+      recovery,
+      stateContext,
+      replayDenied ? "denied" : "inspect",
+    );
+    if (opts.shouldContinue?.() === false) {
+      return "stop";
+    }
+    if (typeof ownerState === "object") {
+      // A failed inspection cannot settle a blocked or ambiguous send.
+      // A deferred retry keeps its original deadline and attempt count.
+      if (replayDenied || needsReconciliation) {
+        recovery.onFailed?.(entry, ownerState.lookupError);
+        return "continue";
+      }
+    } else if (ownerState !== "continue") {
+      return "continue";
+    }
+  }
   if (admission.status !== "allowed") {
     const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
@@ -1069,15 +1179,7 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const decision =
-    context.kind === "drain" ? context.selectEntry(entry, Date.now()) : { match: true };
-  if (!decision.match) {
-    log.info(`${label} no longer matches, skipping`);
-    return "continue";
-  }
-  const maxRetries = resolveMaxRetries(entry);
-  const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  if (attemptCount >= maxRetries && !needsUnknownSendReconciliation(entry)) {
+  if (exhausted) {
     if (context.kind === "startup") {
       log.warn(`${label} exceeded max retries (${attemptCount}/${maxRetries}) — moving to failed/`);
       context.summary.skippedMaxRetries += 1;
@@ -1094,8 +1196,7 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
-  if (!decision.bypassBackoff && !eligibility.eligible) {
+  if (deferred) {
     if (context.kind === "startup") {
       context.summary.deferredBackoff += 1;
     }
@@ -1117,35 +1218,7 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const result = await drainQueuedEntry(
-    {
-      ...opts,
-      onRecovered: (recovered) => {
-        if (context.kind === "startup") {
-          context.summary.recovered += 1;
-          log.info(`Recovered delivery ${recovered.id} on ${recovered.channel}`);
-        } else {
-          log.info(`${context.logLabel}: drained delivery ${recovered.id} on ${recovered.channel}`);
-        }
-      },
-      onFailed: (failed, error) => {
-        if (context.kind === "startup") {
-          context.summary.failed += 1;
-        }
-        if (isPermanentDeliveryError(error)) {
-          log.warn(`${label} hit permanent error — moving to failed/: ${error}`);
-        } else {
-          log.warn(
-            context.kind === "startup"
-              ? `Retry failed for delivery ${failed.id}: ${error}`
-              : `${context.logLabel}: retry failed for entry ${failed.id}: ${error}`,
-          );
-        }
-      },
-    },
-    stateContext,
-    internalDeliver,
-  );
+  const result = await drainQueuedEntry(recovery, stateContext, internalDeliver);
   return result === "stopped" ? "stop" : "continue";
 }
 

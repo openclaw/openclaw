@@ -6,6 +6,7 @@ import {
 } from "../../channels/message/receipt.js";
 import {
   ConversationDeliveryMissingError,
+  getConversationDeliveryOperation,
   markConversationDeliveryQueued,
   markConversationDeliveryRejected,
   markConversationDeliverySent,
@@ -17,6 +18,7 @@ import type {
   ConversationRegistryScope,
   PreparedConversationRegistryScope,
 } from "../../config/sessions/conversation-registry.js";
+import { findPendingFinalDelivery } from "../../config/sessions/pending-final-delivery.js";
 import {
   resolveSqliteReadScope,
   toDatabaseOptions,
@@ -117,14 +119,14 @@ export function resolveConversationDeliveryScope(
 
 async function conversationResult(
   completion: Extract<DurableDeliveryCompletion, { kind: "conversation" }>,
-  update: (scope: ConversationRegistryScope) => Promise<ConversationDeliveryRecord>,
+  resolve: (scope: ConversationRegistryScope) => Promise<ConversationDeliveryRecord | undefined>,
   stateDir?: string,
   stateContext?: DeliveryQueueStateContext,
   target?: ConversationDeliveryTarget,
 ): Promise<DurableDeliveryCompletionResult> {
-  let record: ConversationDeliveryRecord;
+  let record: ConversationDeliveryRecord | undefined;
   try {
-    record = await update(
+    record = await resolve(
       resolveConversationDeliveryScope(completion, stateDir, stateContext, target),
     );
   } catch (error) {
@@ -132,6 +134,9 @@ async function conversationResult(
       return { state: "stale" };
     }
     throw error;
+  }
+  if (!record) {
+    return { state: "stale" };
   }
   const delivered = record.status === "sent" || record.status === "replied";
   return {
@@ -151,26 +156,21 @@ async function conversationResult(
   };
 }
 
+type PendingFinalDeliveryOptions = {
+  stateDir?: string;
+  preserveActivity?: boolean;
+  stateContext?: DeliveryQueueStateContext;
+  identifiedResult?: OutboundDeliveryResult;
+  batch?: DeliveryEvidenceBatch;
+  clearAfterSettled?: true;
+};
+
 export async function settlePendingFinalDelivery(
   completion: Extract<DurableDeliveryCompletion, { kind: "pending-final" }>,
   state: Exclude<DurableDeliveryCompletionResult["state"], "rejected" | "stale">,
   expectedStates?: readonly ("prepared" | "queued" | "unknown")[],
-  options: {
-    stateDir?: string;
-    preserveActivity?: boolean;
-    stateContext?: DeliveryQueueStateContext;
-    identifiedResult?: OutboundDeliveryResult;
-    batch?: DeliveryEvidenceBatch;
-    clearAfterSettled?: true;
-  } = {},
+  options: PendingFinalDeliveryOptions = {},
 ): Promise<DurableDeliveryCompletionResult> {
-  let settled: DurableDeliveryCompletionResult["state"] = "stale";
-  const scope = {
-    agentId: completion.agentId,
-    sessionKey: completion.sessionKey,
-    storePath: completion.storePath,
-    env: resolveDeliveryQueueStateEnv(options.stateDir, options.stateContext),
-  };
   const settlement: PendingFinalDeliverySettlementInput = {
     sessionId: completion.sessionId,
     intentId: completion.intentId,
@@ -186,6 +186,21 @@ export async function settlePendingFinalDelivery(
           },
         }
       : {}),
+  };
+  return withPendingFinalDelivery(completion, options, settlement);
+}
+
+async function withPendingFinalDelivery(
+  completion: Extract<DurableDeliveryCompletion, { kind: "pending-final" }>,
+  options: PendingFinalDeliveryOptions,
+  settlement?: PendingFinalDeliverySettlementInput,
+): Promise<DurableDeliveryCompletionResult> {
+  let settled: DurableDeliveryCompletionResult["state"] = "stale";
+  const scope = {
+    agentId: completion.agentId,
+    sessionKey: completion.sessionKey,
+    storePath: completion.storePath,
+    env: resolveDeliveryQueueStateEnv(options.stateDir, options.stateContext),
   };
   const authority = completion.sessionWriterDeliveryAuthority;
   if (
@@ -222,6 +237,12 @@ export async function settlePendingFinalDelivery(
   await withSessionActor(scope, { assertCurrent() {}, assertReadable() {} }, async (actor) => {
     let outcome;
     try {
+      if (!settlement) {
+        const { entry } = await actor.read(live);
+        const match = findPendingFinalDelivery(entry, completion);
+        settled = match ? match.deliveries[match.index]!.state : "stale";
+        return;
+      }
       outcome = await runSessionActorCommand(actor, live, async (snapshot) => {
         const current = snapshot ?? (options.identifiedResult ? await actor.read(live) : undefined);
         return actor.deliverySettled(
@@ -402,6 +423,25 @@ async function pluginNoticeOwnerState(
     log.warn(`Refusing a queued plugin notice: ${rejectionError}`);
     return { state: "rejected", rejectionError };
   }
+}
+
+export async function readDurableDeliveryOwner(
+  completion: DurableDeliveryCompletion,
+  stateDir: string | undefined,
+  stateContext: DeliveryQueueStateContext,
+): Promise<DurableDeliveryCompletionResult> {
+  if (completion.kind === "plugin-notice") {
+    return pluginNoticeOwnerState(completion);
+  }
+  if (completion.kind === "pending-final") {
+    return withPendingFinalDelivery(completion, { stateDir, stateContext });
+  }
+  return conversationResult(
+    completion,
+    (scope) => getConversationDeliveryOperation(scope, completion.operationId),
+    stateDir,
+    stateContext,
+  );
 }
 
 export async function markDurableDeliveryQueued(

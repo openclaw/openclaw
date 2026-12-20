@@ -186,14 +186,7 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     "voice-status",
     "event-list",
   ],
-  writeAuthorityActions: [
-    "channel-edit",
-    ...threadManagementActions,
-    "delete",
-    "edit",
-    "pin",
-    "unpin",
-  ],
+  writeAuthorityActions: ["channel-edit", "delete", "edit", "pin", "unpin"],
   resolveExecutionMode: ({ action }) => (localExecutionActions.has(action) ? "local" : "gateway"),
   describeMessageTool: ({ cfg, accountId }) => {
     const accounts = (accountId ? [accountId] : listDiscordAccountIds(cfg))

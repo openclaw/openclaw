@@ -9,7 +9,6 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
-import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
   apiCalls,
@@ -31,7 +30,7 @@ import { createForumTopicTelegram } from "./send-forum-topics.js";
 import {
   getTopicMetadata,
   readTelegramTopicSnapshot,
-  resolveTelegramAccountTopicCacheScope,
+  resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -92,10 +91,7 @@ async function createTopic(cfg: OpenClawConfig, creatorToken?: string, agentId =
     getTopicMetadata(
       groupChat.id,
       99,
-      resolveTelegramAccountTopicCacheScope(
-        resolveStorePath(cfg.session?.store, { agentId }),
-        "default",
-      ),
+      resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", ownerAgentId: agentId }),
     ),
   ).resolves.toMatchObject({
     creatorUserId: creatorToken ? 123456789 : telegramBotInfoForTest.id,
@@ -135,7 +131,7 @@ describe("Telegram bot-created topic mention policy", () => {
       }
       const scoped = await readTelegramTopicSnapshot(
         String(groupChat.id),
-        resolveTelegramAccountTopicCacheScope(storePath, "default"),
+        resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" }),
       );
       expect(scoped.get(99)?.name).toBeUndefined();
       expect(scoped.get(99)?.closed).toBeUndefined();
@@ -166,14 +162,13 @@ describe("Telegram bot-created topic mention policy", () => {
     const bot = await createBot(false, true, cfg);
     await createTopic(cfg);
     resetTelegramTopicNameCacheForTest();
-    const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
-    const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
     const state = getTelegramRuntime().state;
     const open = state.openKeyedStoreV2.bind(state);
     const failedRead = vi.fn();
     const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
       const store = open(options);
-      if (options.namespace === `telegram.topic-name-cache.${hash}`) {
+      if (options.namespace === `telegram.topic-name-cache.${scope.cacheId}`) {
         vi.spyOn(store, "entries").mockImplementationOnce(async () => {
           failedRead();
           throw new Error("Directory unavailable");
@@ -206,8 +201,7 @@ describe("Telegram bot-created topic mention policy", () => {
       const bot = await createBot(false, true, cfg);
       const creatorUserId = matches ? telegramBotInfoForTest.id : 123456789;
       await updateTopicMetadata(groupChat.id, 99, { creatorUserId }, storePath);
-      const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
-      const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
       const state = getTelegramRuntime().state;
       const open = state.openKeyedStoreV2.bind(state);
       const failed = vi.fn(async () => {
@@ -215,7 +209,7 @@ describe("Telegram bot-created topic mention policy", () => {
       });
       const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
         const store = open(options);
-        if (options.namespace === `telegram.topic-name-cache.${hash}`) {
+        if (options.namespace === `telegram.topic-name-cache.${scope.cacheId}`) {
           if (failure === "entries") {
             vi.spyOn(store, "entries").mockImplementation(failed);
           } else {

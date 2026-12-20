@@ -225,20 +225,7 @@ async function verifySenderGuildAdminPermission(params: GuildActionParams) {
         requiredPermissions,
         actionOptions,
       );
-  const requiresCurrentThreadAccess =
-    params.action === "channelEdit" &&
-    requiredPermissions.includes(PermissionFlagsBits.SendMessagesInThreads);
-  if (
-    !hasPermission ||
-    (requiresCurrentThreadAccess &&
-      (!targetChannelId ||
-        !(await discordGuildActionRuntime.canViewDiscordGuildChannel(
-          guildId,
-          targetChannelId,
-          senderUserId,
-          actionOptions,
-        ))))
-  ) {
+  if (!hasPermission) {
     throw new Error("Sender does not have required permissions for this guild action.");
   }
 

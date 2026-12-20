@@ -28,9 +28,8 @@ import type {
 import type { ChannelProgressDraftCompositorSnapshot } from "../progress-draft-compositor.types.js";
 import type { ChannelId } from "./channel-id.types.js";
 import type { ConversationReadInvocationOrigin } from "./conversation-read-origin.js";
-import type { ChannelMessageActionName } from "./message-action-names.js";
+import type { ChannelMessageActionName, ChannelThreadActions } from "./message-action-names.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
-import type { ChannelThreadOperations } from "./thread-actions.js";
 
 export type { ChannelId } from "./channel-id.types.js";
 export type { ChannelMeta } from "./channel-meta.types.js";
@@ -257,6 +256,21 @@ export type ChannelOutboundSessionRoute = {
   from: string;
   to: string;
   threadId?: string | number;
+  /** Opaque thread namespace. Use null for the default namespace and omit if unknown. */
+  threadOwnerId?: string | null;
+};
+
+export type { ChannelThreadActions };
+
+export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
+  reply?: {
+    action: NonNullable<ChannelThreadActions["reply"]>;
+    resolveTarget: (input: { target: string; threadId?: string; replyTo?: string }) => {
+      target: string;
+      threadId?: string;
+      messageId?: string;
+    };
+  };
 };
 
 export type ChannelThreadingAdapter = {
@@ -287,10 +301,13 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
+  /** Select before binding. Return a resolver only for a thread scoped to a recipient. */
   deliveryThreadIds?: Partial<
     Record<
       ChannelMessageActionName,
-      (args: Readonly<Record<string, unknown>>) => string | number | undefined
+      (
+        args: Readonly<Record<string, unknown>>,
+      ) => string | number | undefined | ((to: string) => string | number)
     >
   >;
   resolveAutoThreadId?: (params: {
@@ -395,6 +412,9 @@ export type ChannelMessagingAdapter = {
       peerId: string;
       target?: string;
       threadId?: string;
+      threadOwnerId?: string;
+      /** A saved record can predate thread ownership. A live route need not be registered. */
+      fromRegistry?: true;
       nativeChannelId?: string;
       context?: {
         parentPeerId?: string;
@@ -576,6 +596,8 @@ export type ChannelDirectoryEntryKind = "user" | "group" | "channel";
 export type ChannelDirectoryEntry = {
   kind: ChannelDirectoryEntryKind;
   id: string;
+  /** Match the listing owner when a general search also returns a scoped thread. */
+  threadOwnerId?: string;
   name?: string;
   handle?: string;
   avatarUrl?: string;
@@ -628,8 +650,6 @@ export type ChannelToolSend = {
   threadSuppressed?: boolean;
 };
 
-export type { ChannelThreadActions } from "./thread-actions.js";
-
 export type ChannelMessageActionAdapter = {
   describeOperatorThreadActions?: (
     context: Pick<ChannelMessageActionDiscoveryContext, "cfg" | "accountId">,
@@ -681,6 +701,7 @@ export type ChannelMessageActionAdapter = {
       }
     >
   >;
+  /** Request owner scope for this action from a direct CLI owner only. Does not authorize scheduled writes. */
   requiresDirectOperatorOwner?: (action: ChannelMessageActionName) => boolean;
   requiresTrustedRequesterSender?: (params: {
     action: ChannelMessageActionName;

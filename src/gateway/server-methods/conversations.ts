@@ -32,6 +32,13 @@ import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
+function conversationError(cause: unknown) {
+  return errorShape(
+    cause instanceof ConversationInputError ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
+    cause instanceof Error ? cause.message : String(cause),
+  );
+}
+
 async function handleConversationWrite(
   {
     context,
@@ -131,20 +138,14 @@ async function handleConversationWrite(
       cacheGatewayDedupeResult({ context, dedupeKey, requestIdentity, result });
       return result;
     } catch (cause) {
-      const isTerminalInputError = cause instanceof ConversationInputError;
-      const isOperationConflict = cause instanceof ConversationOperationConflictError;
-      const error = errorShape(
-        isTerminalInputError ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
-        cause instanceof Error ? cause.message : String(cause),
-      );
       const result: GatewayInflightResult = {
         ok: false,
-        error,
+        error: conversationError(cause),
         meta: { error: formatForLog(cause) },
       };
-      if (isOperationConflict) {
+      if (cause instanceof ConversationOperationConflictError) {
         releaseRequestIdentity = true;
-      } else if (isTerminalInputError) {
+      } else if (cause instanceof ConversationInputError) {
         cacheGatewayDedupeResult({ context, dedupeKey, requestIdentity, result });
       }
       return result;
@@ -190,8 +191,7 @@ export const conversationHandlers: GatewayRequestHandlers = {
         undefined,
       );
     },
-    (cause) =>
-      errorShape(ErrorCodes.UNAVAILABLE, cause instanceof Error ? cause.message : String(cause)),
+    conversationError,
   ),
   "conversations.send": defineValidatedGatewayMethod(
     "conversations.send",

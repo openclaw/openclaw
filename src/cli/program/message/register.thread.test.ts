@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getChannelPlugin } from "../../../channels/plugins/index.js";
+import type { ChannelThreadOperations } from "../../../channels/plugins/types.core.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -58,13 +59,24 @@ describe("registerMessageThreadCommands", () => {
                   action: "send",
                   resolveTarget: ({ target, threadId }) => ({ target, threadId }),
                 },
-              },
+              } satisfies ChannelThreadOperations,
             },
           },
         },
       ]),
     );
     messageCliMocks.command.mockClear();
+  });
+
+  it("explains how to address a Discord thread directly", () => {
+    const message = createMessageCliProgram("root-chat").commands.find(
+      (cmd) => cmd.name() === "message",
+    );
+    const thread = message?.commands.find((cmd) => cmd.name() === "thread");
+    const reply = thread?.commands.find((cmd) => cmd.name() === "reply");
+    expect(reply?.helpInformation().replace(/\s+/g, " ")).toContain(
+      "For Discord, use the thread ID as --target and omit --thread-id.",
+    );
   });
 
   it("hands the selected adapter an opaque thread ID and keeps reply-to separate", async () => {
@@ -136,7 +148,20 @@ describe("registerMessageThreadCommands", () => {
   it("explains how to preview a thread import without invoking a dry run listing", async () => {
     await expect(
       createMessageCliProgram("topic-chat").parseAsync(
-        ["message", "thread", "import", "--channel", "topic-chat", "--account", "work", "--target", "room-1", "--topic", "77", "--dry-run"],
+        [
+          "message",
+          "thread",
+          "import",
+          "--channel",
+          "topic-chat",
+          "--account",
+          "work",
+          "--target",
+          "room-1",
+          "--topic",
+          "77",
+          "--dry-run",
+        ],
         { from: "user" },
       ),
     ).rejects.toThrow(/Omit both --apply and --dry-run to preview/);

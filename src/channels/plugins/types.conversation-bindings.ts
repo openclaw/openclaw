@@ -9,7 +9,6 @@ export type ChannelConversationBindingSupport = {
     accountId: string;
     source: { conversationId: string; parentConversationId?: string; threadId?: string };
     sourceMessageId?: string;
-    /** Inbound facts owned by the source channel, before any transcript is copied. */
     channelContext?: PluginHookChannelContext;
     isGroup: boolean;
     senderId?: string;
@@ -22,6 +21,10 @@ export type ChannelConversationBindingSupport = {
         ok: true;
         assertCurrent?: () => void;
         formatRecap?: (text: string) => Pick<ReplyPayload, "text" | "channelData" | "presentation">;
+        /** Restore immutable routing fields after presentation hooks, before queue acceptance. */
+        bindRecapDelivery?: (
+          payload: Readonly<ReplyPayload>,
+        ) => NonNullable<ReplyPayload["channelData"]>;
         create: (targetSessionKey: string) => Promise<{
           binding: SessionBindingRecord;
           url?: string;
