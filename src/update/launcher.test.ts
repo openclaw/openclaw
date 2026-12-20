@@ -665,10 +665,10 @@ describe("resident update launcher", () => {
         config: path.join(state, ".openclaw", "openclaw.json"),
       };
       await writeTrial(trial, prefix);
-      const home = selector === "home";
-      const args = home ? undefined : ["--profile", "other", "gateway", "run"];
+      const args =
+        selector === "profile" ? ["--profile", "other", "gateway", "run"] : ["gateway", "run"];
       const run = start(launcher, args, undefined, {
-        OPENCLAW_HOME: home ? path.join(state, "other") : state,
+        OPENCLAW_HOME: selector === "home" ? path.join(state, "other") : state,
         OPENCLAW_PROFILE: "default",
         OPENCLAW_STATE_DIR: "",
         OPENCLAW_CONFIG_PATH: "",
@@ -728,7 +728,8 @@ describe("resident update launcher", () => {
         await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
       }
       const run = start(launcher, undefined, undefined, {
-        OPENCLAW_HOME: stateDir || configPath ? state : "",
+        HOME: state,
+        OPENCLAW_HOME: "",
         OPENCLAW_PROFILE: "",
         OPENCLAW_STATE_DIR: stateDir && path.join(state, stateDir),
         OPENCLAW_CONFIG_PATH: configPath,
