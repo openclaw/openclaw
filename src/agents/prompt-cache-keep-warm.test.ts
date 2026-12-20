@@ -13,13 +13,13 @@ import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
+import * as providerRuntime from "../plugins/provider-runtime.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
@@ -1127,26 +1127,23 @@ describe("keep-warm eligibility", () => {
   ] as const)(
     "still pings when %s and the retained slot falls back to legacy",
     async (_label, plugins) => {
-      await withWarmSession(
-        "keep-warm-disabled-context-engine",
-        async ({ seed, workspaceDir }) => {
-          await seed("disabled-engine");
-          await mockWorker(workspaceDir);
-          vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
-            agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
-            plugins,
-          });
-          const forkSpy = mockPing();
+      await withWarmSession("keep-warm-disabled-context-engine", async ({ seed, workspaceDir }) => {
+        await seed("disabled-engine");
+        await mockWorker(workspaceDir);
+        vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+          plugins,
+        });
+        const forkSpy = mockPing();
 
-          await withLosslessClawRegistered(async () => {
-            await runPromptCacheKeepWarm(new AbortController().signal);
-          });
+        await withLosslessClawRegistered(async () => {
+          await runPromptCacheKeepWarm(new AbortController().signal);
+        });
 
-          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
-            "agent:main:dashboard:disabled-engine",
-          ]);
-        },
-      );
+        expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+          "agent:main:dashboard:disabled-engine",
+        ]);
+      });
     },
   );
 

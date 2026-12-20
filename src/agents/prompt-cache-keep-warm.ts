@@ -241,10 +241,6 @@ async function readPlan(
     ? resolveEffectiveContextEngineId(cfg, registry)
     : defaultSlotIdForKey("contextEngine");
   if (contextEngine !== defaultSlotIdForKey("contextEngine")) {
-    // A custom engine may keep summaries keyed by the parent session. The prewarm fork
-    // assembles under a fresh key, so it cannot rebuild that prefix and would pay to
-    // write a cache the next real turn never reads. The effective engine decides, so a
-    // retained slot whose plugin is disabled falls back to legacy and still prewarms.
     return "custom context engine";
   }
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
