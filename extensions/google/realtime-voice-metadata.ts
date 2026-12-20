@@ -75,7 +75,8 @@ export function withGoogleLiveCapabilities(
         transports: ["gateway-relay"],
         supportsBrowserSession: false,
         supportsBargeIn: false,
-        initialGreetingMode: "session-instructions",
+        initialGreetingUnavailableReason:
+          "Gemini Live Duplex 1 requires caller-first audio. Use gemini-live-1 for a configured Voice Call opening.",
         supportsPromptedSpeech: false,
         supportsVideoFrames: false,
         supportsSessionResumption: false,

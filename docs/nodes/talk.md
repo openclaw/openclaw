@@ -225,11 +225,15 @@ realtime provider.
 
 Select Google in Settings → Talk, set
 `talk.realtime.model` to `gemini-live-duplex-1`, and select `gateway-relay`.
-For Voice Call, set `plugins.entries.voice-call.config.realtime.providers.google.model` to the same model. Speak into the microphone. Request a greeting in the session instructions.
-Duplex supports continuous audio and function calls. Typed turns and camera
-frames are unavailable. Voice Call can greet at connection time. Use another
-Live model for an outbound greeting held for answering-machine detection. End
-the call to stop streaming.
+Speak into the microphone to begin. Duplex supports continuous audio and
+function calls. Typed turns and camera frames are unavailable.
+
+For a caller-first outbound Voice Call, set
+`plugins.entries.voice-call.config.realtime.providers.google.model` to
+`gemini-live-duplex-1`. Run `openclaw voicecall start --to <number> --mode conversation`
+without an opening message. The person answering speaks first. Choose
+`gemini-live-1` for inbound calls, which have a built-in greeting, or for
+outbound calls that need a configured opening. End the call to stop streaming.
 [Google's Duplex guide](https://aistudio.google.com/docs/live-api/duplex).
 
 ## Notes

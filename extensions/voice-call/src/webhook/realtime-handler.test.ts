@@ -391,53 +391,41 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
-  it.each([undefined, "human", "unknown"])(
-    "schedules the opening and keeps the microphone live after an eligible %s verdict",
-    async (answeredBy) => {
-      const greeting = "The lab is open.";
-      const call = makeCallRecord("CA-continuous", {
-        direction: "outbound",
-        metadata: {
-          initialMessage: greeting,
-          answeredBy,
-          voicemailManagedByHost: answeredBy !== undefined,
-        },
-      });
-      const sendAudio = vi.fn();
-      const triggerGreeting = vi.fn();
-      const { start } = makeCallHarness(
-        { sendAudio, triggerGreeting, outputAudioMode: "continuous" },
-        {
-          call,
-          deps: {
-            capabilities: {
-              ...PROVIDER_BARGE_IN_CAPABILITIES,
-              supportsPromptedSpeech: false,
-              initialGreetingMode: "session-instructions",
-            },
+  it("forwards caller-first outbound audio while the provider streams continuous silence", async () => {
+    const call = makeCallRecord("CA-continuous", {
+      direction: "outbound",
+      metadata: { mode: "conversation" },
+    });
+    const sendAudio = vi.fn();
+    const { start } = makeCallHarness(
+      { sendAudio, outputAudioMode: "continuous" },
+      {
+        call,
+        deps: {
+          capabilities: {
+            ...PROVIDER_BARGE_IN_CAPABILITIES,
+            supportsPromptedSpeech: false,
+            initialGreetingUnavailableReason: "Caller-first audio required.",
           },
         },
-      );
-      const { ws, callbacks } = await start();
-      expect(callbacks.instructions).toContain(greeting);
-      callbacks.onReady?.();
-      callbacks.onAudio(Buffer.alloc(1600, 0xff));
-      const mic = Buffer.alloc(160, 0x89);
-      sendMedia(ws, mic);
-      await waitFor(() => expect(sendAudio).toHaveBeenCalledWith(mic));
-      expect(triggerGreeting).not.toHaveBeenCalled();
-    },
-  );
+      },
+    );
+    const { ws, callbacks } = await start();
+    callbacks.onReady?.();
+    callbacks.onAudio(Buffer.alloc(1600, 0xff));
+    const mic = Buffer.alloc(160, 0x89);
+    sendMedia(ws, mic);
+    await waitFor(() => expect(sendAudio).toHaveBeenCalledWith(mic));
+  });
 
-  it.each(["unresolved AMD", "forced consult"] as const)(
-    "rejects %s before consuming a create-time greeting",
+  it.each(["inbound greeting", "outbound greeting", "forced consult"] as const)(
+    "rejects %s before consuming the opening or creating a bridge",
     async (mode) => {
+      const initialMessage = "The scheduled opening.";
+      const reason = "Choose a model with a prompted greeting.";
       const call = makeCallRecord("CA-screened", {
-        direction: "outbound",
-        metadata: {
-          initialMessage: "Private opening.",
-          voicemailManagedByHost: mode === "unresolved AMD",
-        },
+        direction: mode === "inbound greeting" ? "inbound" : "outbound",
+        metadata: { initialMessage },
       });
       const { handler, createBridge } = makeCallHarness(
         {},
@@ -448,7 +436,7 @@ describe("RealtimeCallHandler path routing", () => {
             capabilities: {
               ...PROVIDER_BARGE_IN_CAPABILITIES,
               supportsPromptedSpeech: false,
-              initialGreetingMode: "session-instructions",
+              initialGreetingUnavailableReason: reason,
             },
           },
         },
@@ -456,11 +444,13 @@ describe("RealtimeCallHandler path routing", () => {
       const ws = await connectWs((await startRealtimeServer(handler, call.providerCallId)).url);
       const closed = once(ws, "close");
       sendCarrierStart(ws, "MZ-screened", "CA-screened");
-      const [code, reason] = await closed;
+      const [code, closeReason] = await closed;
       expect(code).toBe(1008);
-      expect(String(reason)).toMatch(/prompted speech/);
+      expect(String(closeReason)).toContain(
+        mode === "forced consult" ? "consultPolicy always" : reason,
+      );
       expect(createBridge).not.toHaveBeenCalled();
-      expect(call.metadata?.initialMessage).toBe("Private opening.");
+      expect(call.metadata?.initialMessage).toBe(initialMessage);
     },
   );
 

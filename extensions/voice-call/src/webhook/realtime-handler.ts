@@ -31,6 +31,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
@@ -45,7 +46,6 @@ import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from 
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
 import {
-  amdReleasesOpening,
   buildForcedConsultSpeechPrompt,
   buildGreetingInstructions,
   buildVerbatimGreetingInstructions,
@@ -684,26 +684,19 @@ export class RealtimeCallHandler {
       return null;
     }
 
-    const createTimeGreeting =
-      registration.capabilities?.initialGreetingMode === "session-instructions";
-    const needsDeferredGreeting =
-      callRecord.direction === "outbound" &&
-      (callRecord.metadata?.voicemailManagedByHost || callRecord.metadata?.pendingNotifyAmd) &&
-      !amdReleasesOpening(callRecord.metadata?.answeredBy) &&
-      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage));
     const message =
       registration.capabilities?.supportsPromptedSpeech === false &&
       sessionPolicy.consultPolicy === "always"
         ? "Select a model with prompted speech for consultPolicy always, or choose auto."
-        : createTimeGreeting && needsDeferredGreeting
-          ? "Select a realtime model with prompted speech for an AMD-gated opening."
+        : normalizeOptionalString(callRecord.metadata?.initialMessage)
+          ? registration.capabilities?.initialGreetingUnavailableReason
           : undefined;
     if (message) {
       console.warn(`[voice-call] ${message}`);
       if (!this.activeBridgesByCallId.has(callId)) {
         await emitCallEnd("error");
       }
-      ws.close(1008, message);
+      ws.close(1008, truncateUtf8Prefix(message, 123));
       return null;
     }
 
@@ -752,10 +745,9 @@ export class RealtimeCallHandler {
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
       );
     }
-    const initialGreetingInstructions =
-      handlesAgentConsult || createTimeGreeting
-        ? buildVerbatimGreetingInstructions(instructions, initialGreeting)
-        : buildGreetingInstructions(instructions, initialGreeting);
+    const initialGreetingInstructions = handlesAgentConsult
+      ? buildVerbatimGreetingInstructions(instructions, initialGreeting)
+      : buildGreetingInstructions(instructions, initialGreeting);
     const isDelayedOutboundGreeting =
       handlesAgentConsult &&
       callRecord.direction === "outbound" &&
@@ -766,10 +758,9 @@ export class RealtimeCallHandler {
       (handlesAgentConsult ||
         (Boolean(callRecord.metadata?.voicemailManagedByHost) &&
           callRecord.metadata?.mode !== "notify"));
-    const sessionInstructions =
-      isDelayedOutboundGreeting || (createTimeGreeting && initialGreetingInstructions)
-        ? initialGreetingInstructions
-        : instructions;
+    const sessionInstructions = isDelayedOutboundGreeting
+      ? initialGreetingInstructions
+      : instructions;
     const harness = createRealtimeVoiceSessionHarness({
       forcedConsults: {
         questionsMatch: (left, right) => Boolean(left && right && left.trim() === right.trim()),
@@ -820,7 +811,7 @@ export class RealtimeCallHandler {
         capabilities: capabilities ?? realtimeProvider.capabilities,
         // Continuous providers greet on their own clock. Their silence must never
         // claim the opening playback gate and mute the caller indefinitely.
-        initialGreetingInstructions: createTimeGreeting ? undefined : initialGreetingInstructions,
+        initialGreetingInstructions,
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
         idleHangupMs: this.config.idleHangupMs,

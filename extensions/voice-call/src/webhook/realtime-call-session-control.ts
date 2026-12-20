@@ -49,10 +49,6 @@ export function buildForcedConsultSpeechPrompt(result: string): string {
   ].join("\n");
 }
 
-export function amdReleasesOpening(answeredBy: unknown): boolean {
-  return answeredBy === "human" || answeredBy === "unknown";
-}
-
 export function buildGreetingInstructions(
   baseInstructions: string | undefined,
   greeting: string | undefined,
@@ -128,7 +124,7 @@ export function createOutboundGreetingController(params: {
     if (machineDetected) {
       return true;
     }
-    if (waitingForAmd && amdReleasesOpening(answeredBy)) {
+    if (waitingForAmd && (answeredBy === "human" || answeredBy === "unknown")) {
       waitingForAmd = false;
       clearTimer();
       triggerOpening();
