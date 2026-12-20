@@ -870,8 +870,8 @@ describe("Telegram registered adapter conformance over HTTP", () => {
 
     it.each(["send", "poll", "sticker", "topic-edit", "thread-close"] as const)(
       "rejects non-integer Telegram topic spellings before %s dispatch",
-      (action) => {
-        const parse = telegramPlugin.threading!.deliveryThreadIds![action]!;
+      (method) => {
+        const parse = telegramPlugin.threading!.deliveryThreadIds![method]!;
         for (const key of ["threadId", "thread_id", "messageThreadId", "message_thread_id"]) {
           for (const id of ["7.7e1", "77.0", 0, "0", 77.5, {}, false]) {
             expect(() => parse({ to: "-100123", [key]: id })).toThrow(/positive integer/);

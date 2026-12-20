@@ -19,6 +19,7 @@ import {
 } from "../../channels/plugins/message-action-discovery.js";
 import {
   isBoundThreadControl,
+  isChannelMessageActionName,
   resolveChannelMessageActionFacts,
 } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
@@ -37,7 +38,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { SessionRowProjectionBinding } from "../../gateway/session-row-projection-binding.js";
 import { stripTargetProviderPrefix } from "../../infra/outbound/channel-target-prefix.js";
 import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
-import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
+import {
+  actionHasTarget,
+  resolveActionThreadTarget,
+} from "../../infra/outbound/message-action-spec.js";
 import {
   resolveAllowedMessageActions,
   resolveEffectiveMessageToolsConfig,
@@ -450,15 +454,40 @@ function acceptsThreadId(channel: ReturnType<typeof listMessageActionDiscoveryCh
     : channel.acceptsThreadId !== false;
 }
 
-function* hasConfiguredSenderSteps(
+function* hasConfiguredDeliverySteps(
   params: MessageToolDiscoveryParams,
-  threaded = false,
+  threadActions?: readonly string[],
 ): MessageActionDiscoverySteps<boolean> {
+  const checkSender =
+    !threadActions ||
+    threadActions.some(
+      (action) => resolveChannelMessageActionFacts(action)?.threadTarget === "delivery",
+    );
+  const pluginActions = threadActions
+    ?.filter(isChannelMessageActionName)
+    .filter((action) => !resolveChannelMessageActionFacts(action)?.threadTarget);
   for (const channel of listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog)) {
     if (
       !isAccountEnabled(params.cfg.channels?.[channel.id]) ||
-      (threaded && !acceptsThreadId(channel))
+      (threadActions && !acceptsThreadId(channel))
     ) {
+      continue;
+    }
+    const selected =
+      channel.threading && channel.actions
+        ? pluginActions?.filter(
+            (action) => resolveActionThreadTarget(action, channel.threading).delivery,
+          )
+        : undefined;
+    if (selected?.length) {
+      const supported = yield* listCrossChannelSchemaSupportedMessageActionsSteps(
+        buildMessageActionDiscoveryInput({ ...params, currentAccountId: undefined }, channel.id),
+      );
+      if (supported.some((action) => selected.includes(action))) {
+        return true;
+      }
+    }
+    if (!checkSender) {
       continue;
     }
     const outbound = resolveConfiguredOutboundMessageToolDiscoveryAdapter(
@@ -553,7 +582,7 @@ function* resolveMessageToolSchemaActionsSteps(
     }
   }
   if (!available) {
-    available = yield* hasConfiguredSenderSteps(params);
+    available = yield* hasConfiguredDeliverySteps(params);
   }
   actions.add("send");
   if (!currentChannel) {
@@ -564,14 +593,8 @@ function* resolveMessageToolSchemaActionsSteps(
   }
   const filtered = Array.from(actions).filter(allowedAction);
   const advertised = filtered.length > 0 ? filtered : (allowed ?? []);
-  if (
-    !includeThreadId &&
-    allowAcrossProviders &&
-    advertised.some(
-      (action) => resolveChannelMessageActionFacts(action)?.threadTarget === "delivery",
-    )
-  ) {
-    includeThreadId = yield* hasConfiguredSenderSteps(params, true);
+  if (!includeThreadId && allowAcrossProviders && advertised.length) {
+    includeThreadId = yield* hasConfiguredDeliverySteps(params, advertised);
   }
   return { actions: sortUniqueStrings(advertised), available, channels, includeThreadId };
 }

@@ -623,7 +623,7 @@ describe("sendMessage replyToId threading", () => {
     "omits a blank standalone %s hint before preview, selection and dispatch",
     async (action) => {
       const sendText = vi.fn(async () => ({ channel: "threadchat", messageId: "m1" }));
-      const sendPoll = vi.fn(async () => ({ messageId: "p1" }));
+      const sendPollMock = vi.fn(async () => ({ messageId: "p1" }));
       const select = vi.fn(() => " ");
       const plugin: ChannelPlugin = {
         ...createChannelTestPluginBase({
@@ -634,7 +634,7 @@ describe("sendMessage replyToId threading", () => {
           resolveCurrentChannelId: ({ to }) => to,
           deliveryThreadIds: { [action]: select },
         },
-        outbound: { deliveryMode: "direct", sendText, sendPoll },
+        outbound: { deliveryMode: "direct", sendText, sendPoll: sendPollMock },
       };
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
@@ -643,7 +643,7 @@ describe("sendMessage replyToId threading", () => {
         const params = { channel: plugin.id, to: "room", ...hint, dryRun };
         return action === "send" ? sendThreadMessage(params) : sendDemoPoll(params);
       };
-      const delivered = action === "send" ? sendText : sendPoll;
+      const delivered = action === "send" ? sendText : sendPollMock;
       for (const hint of [{}, { threadId: undefined }, { threadId: "" }, { threadId: "  " }]) {
         await expect(call(hint, true)).resolves.toMatchObject({ dryRun: true });
         expect(delivered).not.toHaveBeenCalled();
