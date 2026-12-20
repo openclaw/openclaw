@@ -177,6 +177,9 @@ async function killLatestSubagentRun(params: {
         refreshDescendants: scope.refresh,
       })
     : { killed: false, superseded: true };
+  if (result.killed || result.continuationRetired) {
+    tree.stopAccepted = true;
+  }
   tree.completedCleanupError = result.completedCleanupError;
   tree.cleanupPending = result.cleanupPending;
   if (result.superseded && !tree.isCurrent(entry) && tree.canTraverse() && matchesExpected(entry)) {

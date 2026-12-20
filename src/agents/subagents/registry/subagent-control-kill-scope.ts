@@ -67,6 +67,7 @@ export type KillTree = KillBinding & {
   errors: Set<string>;
   completedCleanupError?: string;
   cleanupPending?: true;
+  stopAccepted?: true;
   discoveryFailed: boolean;
   dispatchHold?: ReturnType<typeof holdQueuedSwarmRun>;
 };
@@ -235,7 +236,7 @@ export async function withSubagentKillScope<T>(
       };
       const canTraverse = () => {
         const current = selectedEntry();
-        if (!current || !ownerCurrent(current) || !ownsRun()) {
+        if (!current || !ownsRun() || (!tree.stopAccepted && !ownerCurrent(current))) {
           return false;
         }
         const replacement = latest();

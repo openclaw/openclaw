@@ -61,16 +61,19 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
   const isCurrent = () => {
     const current = params.currentEntry();
     const claim = params.getClaim();
+    const committedKill =
+      current !== undefined &&
+      claim !== undefined &&
+      !current.killIntent &&
+      current.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
+      current.killReconciliation?.killedAt === claim.requestedAt &&
+      current.killReconciliation.taskCancellationAccepted === true &&
+      current.execution.lifecycleGeneration === claim.lifecycleGeneration;
     return (
       current !== undefined &&
-      params.isCurrent() &&
+      (params.isCurrent() || committedKill) &&
       (!claim ||
-        ((ownsIntent(current, claim) ||
-          (!current.killIntent &&
-            current.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
-            current.killReconciliation?.killedAt === claim.requestedAt &&
-            current.killReconciliation.taskCancellationAccepted === true &&
-            current.execution.lifecycleGeneration === claim.lifecycleGeneration)) &&
+        ((ownsIntent(current, claim) || committedKill) &&
           (claim.lifecycleGeneration === undefined ||
             isAgentEventLifecycleGenerationCurrent(claim.lifecycleGeneration))))
     );

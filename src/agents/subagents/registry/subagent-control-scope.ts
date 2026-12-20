@@ -264,16 +264,20 @@ export function captureExecRequestSubagentSelection(params: {
         turnIds.add(turnRunId);
       }
     }
+    let runsById: Map<string, SubagentRunRecord> | undefined;
     const matchesRequester = (entry: SubagentRunRecord) => {
       const requesterRunId = subagentRuns.resolveRequesterRunId(entry);
       if (requesterRunId !== undefined && turnIds.has(requesterRunId)) {
         return true;
       }
-      const requesterRuns = listSubagentRunsForRequester(admittedController.controllerSessionKey, {
-        requesterAgentId: admittedController.controllerAgentId,
-      });
-      const runsById = new Map(
-        requesterRuns
+      if (!entry.requesterSettleWake) {
+        return false;
+      }
+      // Retiring a sibling must not change this request's captured wake identity.
+      const capturedRunsById = (runsById ??= new Map(
+        listSubagentRunsForRequester(admittedController.controllerSessionKey, {
+          requesterAgentId: admittedController.controllerAgentId,
+        })
           .filter((candidate) =>
             isSameSubagentRun(
               getLatestLiveSubagentRunByChildSessionKey(
@@ -285,14 +289,14 @@ export function captureExecRequestSubagentSelection(params: {
             ),
           )
           .map((candidate) => [candidate.runId, candidate]),
-      );
+      ));
       return [...turnIds].some((runId) =>
         isRequesterSettleWakeForRun({
           entry,
           runId,
           requesterSessionKey: admittedController.controllerSessionKey,
           requesterAgentId: admittedController.controllerAgentId,
-          runsById,
+          runsById: capturedRunsById,
         }),
       );
     };
