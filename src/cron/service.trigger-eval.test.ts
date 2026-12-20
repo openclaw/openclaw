@@ -1372,7 +1372,12 @@ describe("cron trigger save checks", () => {
     [
       "calls a tool the job cannot reach",
       "const page = await fetch_page({ url: 'https://example.com' }); return { fire: !page };",
-      "calls fetch_page(), which is not a built-in tool or a tool in this job's payload.toolsAllow",
+      "calls fetch_page(), which is not in this job's payload.toolsAllow",
+    ],
+    [
+      "calls a built-in tool outside its tool cap",
+      "const page = await web_fetch({ url: 'https://example.com' }); return { fire: !page };",
+      "calls web_fetch(), which is not in this job's payload.toolsAllow",
     ],
     [
       "returns a fire value that is not a boolean",
@@ -1401,6 +1406,36 @@ describe("cron trigger save checks", () => {
     ).rejects.toThrow(`cron trigger script would fail on every run: it ${reason}`);
     expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
   });
+
+  it.each<[string, Partial<CronJobCreate>]>([
+    [
+      "trigger script",
+      {
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: [] },
+      },
+    ],
+    [
+      "script payload",
+      {
+        trigger: undefined,
+        payload: {
+          kind: "script",
+          script: "await exec({ command: 'true' }); return {};",
+          toolsAllow: [],
+        },
+      },
+    ],
+  ])(
+    "refuses a %s that calls a built-in tool with an empty tool cap",
+    async (subject, overrides) => {
+      const h = await createHarness();
+      await expect(h.cron.add(watcher(overrides))).rejects.toThrow(
+        `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`,
+      );
+      expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+    },
+  );
 
   it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
     const h = await createHarness();
@@ -1463,6 +1498,8 @@ describe("cron trigger save checks", () => {
       "await github__whoami({}); await acme_file_read({});",
     ],
     ["a mixed-case entry", ["exec", "GitHub__List_PRs"], "await github__list_prs({});"],
+    ["a tool group", ["group:web"], "await web_fetch({ url: 'https://example.com' });"],
+    ["the write grant", ["write"], "await apply_patch({ input: '' });"],
   ])(
     "saves a trigger whose tool cap names its tool through %s",
     async (_name, toolsAllow, call) => {
