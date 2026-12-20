@@ -14,7 +14,10 @@ const maxBytes = 3 * 1024 * 1024;
 const unavailable = "Codex cannot send this recording. Send text instead.";
 
 export function voiceUnavailable() {
-  return new AgentHarnessPreflightError(unavailable, { userMessage: unavailable });
+  return new AgentHarnessPreflightError(unavailable, {
+    userMessage: unavailable,
+    summaryAsTitle: true,
+  });
 }
 
 export async function nativeVoiceInput(

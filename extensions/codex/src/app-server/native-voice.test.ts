@@ -129,6 +129,20 @@ it("fails closed on changed or unreadable stored audio", async () => {
     );
   }
 });
+it("presents only the fixed recovery hint when capability verification fails", async () => {
+  await expect(
+    nativeVoiceInput(attempt(), {
+      ...route,
+      supportsAudio: async () => {
+        throw new Error("private transport detail data:audio/wav;base64,QUJD");
+      },
+    }),
+  ).rejects.toMatchObject({
+    userMessage: "Codex cannot send this recording. Send text instead.",
+    summaryAsTitle: true,
+  });
+});
+
 it("projects transcript audio without carrying its bytes", () => {
   expect(
     projectCodexUserItemText({

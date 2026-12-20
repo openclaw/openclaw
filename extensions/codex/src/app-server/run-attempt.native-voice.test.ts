@@ -142,6 +142,7 @@ it.each(["prepared", "user", "deferred"] as const)(
       if (step.startsWith("reject")) {
         await expect(run).rejects.toMatchObject({
           userMessage: "Codex cannot send this recording. Send text instead.",
+          summaryAsTitle: true,
         });
         expect(h.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
         expect(h.requests.some((r) => r.method === "account/login/start")).toBe(false);
