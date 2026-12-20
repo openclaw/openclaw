@@ -346,7 +346,9 @@ export default definePluginEntry({
           const native = typeof event.data.itemId === "string";
           if (phase === "start") {
             session.pending.add(native ? `native:${toolCallId}` : toolCallId);
-            session.toolCalls += 1;
+            if (typeof event.data.parentToolCallId !== "string") {
+              session.toolCalls += 1;
+            }
           } else if (!native) {
             session.pending.delete(toolCallId);
           }

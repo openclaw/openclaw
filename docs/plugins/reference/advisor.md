@@ -67,7 +67,8 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
   subagent finishes. Waiting counts toward the interval, but a review only runs
   while the agent is working; an overdue review runs when work resumes.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
-  many tool calls in a conversation.
+  many top-level tool calls in a conversation. A Code Mode `exec` counts once,
+  even if it calls several tools.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
   definition of "off course". Changes apply to the next review.
 

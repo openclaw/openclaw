@@ -151,6 +151,19 @@ async function startAdvisor(
   };
 }
 
+it("counts only outer calls but waits for nested tools before reviewing", async () => {
+  const run = await startAdvisor(2);
+  await run.send("tool", "start", { toolCallId: "exec-1" });
+  await run.send("tool", "start", { toolCallId: "read", parentToolCallId: "exec-1" });
+  await run.send("tool", "result", { toolCallId: "read" });
+  await run.send("tool", "result", { toolCallId: "exec-1" }, 0);
+
+  await run.send("tool", "start", { toolCallId: "exec-2" });
+  await run.send("tool", "start", { toolCallId: "write", parentToolCallId: "exec-2" });
+  await run.send("tool", "result", { toolCallId: "exec-2" }, 0);
+  await run.send("tool", "result", { toolCallId: "write" }, 1);
+});
+
 it("reviews complete tools at the threshold, rechecking queued and native calls", async () => {
   const run = await startAdvisor(2, "CORRECTION\nStop polling.");
   await run.tool(0);
