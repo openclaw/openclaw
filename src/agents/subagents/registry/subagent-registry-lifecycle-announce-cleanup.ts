@@ -432,6 +432,14 @@ export const startSubagentAnnounceCleanupFlow = (
         }
       });
     }
+    // Stop may retire delivery after this announcement attempt has begun.
+    if (
+      entry.suppressCompletionDelivery === true &&
+      cleanup === "delete" &&
+      !(await cleanupChildSession())
+    ) {
+      return;
+    }
     await finalizeSubagentCleanup(
       context,
       entry,

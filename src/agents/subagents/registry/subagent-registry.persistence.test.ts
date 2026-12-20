@@ -5,10 +5,11 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 
 // oxfmt-ignore
 import { announceSpy, createSubagentPersistenceRuntime, useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
-import { setRuntimeConfigSnapshot } from "../../../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../../../config/sessions/session-entry-current-check.js";
 import { callGateway } from "../../../gateway/call.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
@@ -345,6 +346,64 @@ describe("subagent registry persistence", () => {
       assertDispatchCurrent: expect.any(Function),
     });
     expect(readPersistedRun(run.runId)).toBeUndefined();
+  });
+
+  it("archives a delivered one-shot run interrupted before cleanup completion on startup", async () => {
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
+    });
+    const endedAt = Date.now() - 60_001;
+    const run = makeRun("interrupted-archive", {
+      childSessionKey: "agent:main:subagent:interrupted-archive",
+      childAgentId: "main",
+      childSessionIdentity: {
+        sessionId: "interrupted-archive-session",
+        lifecycleRevision: "interrupted-archive-revision",
+      },
+      cleanup: "delete",
+      expectsCompletionMessage: true,
+      execution: { status: "terminal", endedAt, outcome: { status: "ok" } },
+      completion: { required: true, resultText: "already delivered", capturedAt: endedAt },
+      delivery: { status: "delivered", deliveredAt: endedAt },
+      cleanupHandled: true,
+      archiveAtMs: Date.now() - 1,
+    });
+    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+    await writeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      agentId: "main",
+      sessionKey: run.childSessionKey,
+      sessionId: "interrupted-archive-session",
+      lifecycleRevision: "interrupted-archive-revision",
+      defaultSessionId: "interrupted-archive-session",
+      updatedAt: endedAt,
+    });
+    await closeOpenClawStateDatabaseAsync();
+    expect(readPersistedRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+    await resetSubagentRegistryForTests({ persist: false });
+    await initSubagentRegistry();
+    const gateway = createGatewayContext([], getRuntimeConfig);
+    gateway.localEmbedded = true;
+    gateway.lifecycleRuntime = createSubagentPersistenceRuntime(callGateway);
+    gateway.resolveGatewayContext = () => gateway;
+    await activateSubagentRegistry(gateway.resolveGatewayContext);
+    await vi.waitFor(() => expect(readPersistedRun(run.runId)).toBeUndefined(), {
+      timeout: 5_000,
+    });
+    expect(callGateway).toHaveBeenCalledWith({
+      method: "sessions.delete",
+      params: {
+        key: run.childSessionKey,
+        agentId: "main",
+        deleteTranscript: true,
+        emitLifecycleHooks: false,
+        expectedSessionId: "interrupted-archive-session",
+        expectedLifecycleRevision: "interrupted-archive-revision",
+      },
+      timeoutMs: 10_000,
+      assertDispatchCurrent: expect.any(Function),
+    });
+    expect(announceSpy).not.toHaveBeenCalled();
   });
 
   it("resume preserves steer-restart ownership when the child session is missing", async () => {

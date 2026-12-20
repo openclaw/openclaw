@@ -26,6 +26,7 @@ import {
   isSubagentRegistryWriteCommand,
   isSubagentCompletionMutation,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import * as announceDelivery from "../announce/subagent-announce-delivery.runtime.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   announcementFixture,
@@ -644,6 +645,76 @@ it.each([
       await fixture.settle();
       await closeOpenClawStateDatabaseAsync();
       await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    }
+  },
+);
+
+it.each([false, true])(
+  "finishes guarded cleanup when Stop retires a reply during requester lookup (busy=%s)",
+  async (busy) => {
+    const run = await registerCompletion("stop-during-requester-lookup", { cleanup: "delete" });
+    const requesterEntered = createDeferred();
+    const releaseRequester = createDeferred();
+    const loadRequester = announceDelivery.loadRequesterSessionEntry;
+    let heldRequester = false;
+    using requester = vi.spyOn(announceDelivery, "loadRequesterSessionEntry");
+    requester.mockImplementation(async (...args) => {
+      const result = await loadRequester(...args);
+      if (
+        !heldRequester &&
+        args[0] === "agent:main:main" &&
+        currentRun(run.runId)?.cleanupHandled
+      ) {
+        heldRequester = true;
+        requesterEntered.resolve();
+        await releaseRequester.promise;
+        return { ...result, entry: undefined };
+      }
+      return result;
+    });
+    const deletions: Array<(typeof fixture.gateway.mock.calls)[number][0]> = [];
+    const gateway = fixture.gateway.getMockImplementation()!;
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method === "sessions.delete") {
+        request.assertDispatchCurrent?.();
+        deletions.push(request);
+        return {};
+      }
+      return gateway(request);
+    });
+    let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
+    try {
+      completeRegistered(run);
+      await withTestTimeout(requesterEntered.promise, 10_000, "requester lookup did not start");
+      expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
+      expect(
+        await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
+          requesterNotified: true,
+          retirePendingDelivery: true,
+        }),
+      ).toBe(true);
+      if (busy) {
+        activeChild = createEmbeddedRunHandle();
+        attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+      }
+      releaseRequester.resolve();
+      await fixture.settle();
+      if (activeChild) {
+        expect(deletions).toHaveLength(0);
+        expect(currentRun(run.runId)).toBeDefined();
+        await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+        activeChild = undefined;
+      }
+      await vi.waitFor(() => expect(deletions).toHaveLength(1), { timeout: 25_000 });
+      expect(currentRun(run.runId)).toBeUndefined();
+      expect(fixture.announce).not.toHaveBeenCalled();
+      expect(turns.start).not.toHaveBeenCalled();
+    } finally {
+      releaseRequester.resolve();
+      if (activeChild) {
+        await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
+      }
+      await fixture.settle();
     }
   },
 );
