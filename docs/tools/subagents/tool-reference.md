@@ -286,12 +286,14 @@ the parent/requester agent.
 
 ### Host-managed multimodal attachments
 
-`attachmentRefs` is the stable handoff for images produced by a multimodal
-tool. The admitted turn's staged-media preparation issues the host handle;
-plugins may use that same prepared handle. A reference contains `id`, `name`, `mimeType`,
-`sizeBytes`, and a lowercase SHA-256 digest, then pass that reference to
-`sessions_spawn`. The Gateway resolves it through its authorized host resolver;
-the model never receives the private bytes. The completion text may still include
+`image_generate` can return an `attachmentRef` for a generated image. Pass
+the complete reference (`id`, `name`, `mimeType`, `sizeBytes`, and lowercase
+`sha256`) in the `attachmentRefs` array of `sessions_spawn` from the same
+session within 15 minutes. References are held in memory and expire on
+restart. A staged-media alias alone is not a complete reference.
+
+The Gateway resolves the image without putting its bytes in the tool call.
+The completion text may still include
 the generated media path, as it does for existing generated-media results; that
 path is not an authorization handle and is not used by `sessions_spawn`.
 

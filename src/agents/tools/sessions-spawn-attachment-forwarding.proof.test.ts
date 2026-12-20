@@ -30,10 +30,7 @@ import {
   registerAcpRuntimeBackend,
   testing as acpRuntimeRegistryTesting,
 } from "../../acp/runtime/registry.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { buildMediaGenerateToolExecutionResult } from "./media-generate-result-shared.js";
 
@@ -106,7 +103,9 @@ afterAll(() => {
 });
 
 async function makeWork(): Promise<void> {
-  if (!resolveStateDir) throw new Error("state directory helper was not loaded");
+  if (!resolveStateDir) {
+    throw new Error("state directory helper was not loaded");
+  }
   work = fs.mkdtempSync(path.join(resolveStateDir(), "media", "oc-tool-forward-"));
   fs.mkdirSync(work, { recursive: true });
   imagePath = path.join(work, "generated-image.png");
@@ -147,15 +146,12 @@ describe("PR #204379 shipped-tool forwarding proof", () => {
     await makeWork();
     await issueThroughProductionPath();
 
-    const tools = await createOpenClawTools(
-      {
-        stagedMediaPaths: new Map(),
-        workspaceDir: work,
-        runSessionKey: requesterSessionKey,
-        agentSessionKey: requesterSessionKey,
-      },
-      { toolChannel: "cli" },
-    );
+    const tools = await createOpenClawTools({
+      stagedMediaPaths: new Map(),
+      workspaceDir: work,
+      runSessionKey: requesterSessionKey,
+      agentSessionKey: requesterSessionKey,
+    });
     const spawnTool = tools.find((t) => t?.name === "sessions_spawn");
     expect(spawnTool, "shipped tool set must expose sessions_spawn").toBeTruthy();
 

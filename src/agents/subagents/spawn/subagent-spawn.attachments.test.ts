@@ -1,5 +1,5 @@
-import fs from "node:fs";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-
 import {
   cleanupMaterializedSubagentAttachments,
   materializeSubagentAttachments,
+  resolveAcpSessionsSpawnImageAttachments,
 } from "./subagent-attachments.js";
 import {
   createSubagentSpawnTestConfig,
@@ -150,7 +151,10 @@ it("fails closed for stale or unauthorized attachment references", async () => {
     resolveAttachmentReference: async () => null,
   });
 
-  expect(result).toMatchObject({ status: "error", error: expect.stringContaining("attachments_reference_unavailable") });
+  expect(result).toMatchObject({
+    status: "error",
+    error: expect.stringContaining("attachments_reference_unavailable"),
+  });
 });
 
 it.each([
@@ -253,4 +257,29 @@ it("stages and removes only host-owned attachments despite a symlinked workspace
   });
   expect(fs.existsSync(stagedDir(result))).toBe(false);
   expect(fs.readFileSync(path.join(escapedDir, "sentinel.txt"), "utf8")).toBe("must-survive");
+});
+
+it("checks attachment permissions and combined file count before resolving native or ACP references", async () => {
+  const resolveAttachmentReference = vi.fn(async () => null);
+  const request = { attachmentRefs: [reference], resolveAttachmentReference };
+  await expect(
+    materializeSubagentAttachments({
+      ...request,
+      config: {},
+      childSessionKey: "agent:main:child",
+      targetAgentId: "main",
+      sandboxed: false,
+    }),
+  ).resolves.toMatchObject({ status: "forbidden" });
+  await expect(
+    resolveAcpSessionsSpawnImageAttachments({
+      ...request,
+      config: { tools: { sessions_spawn: { attachments: { enabled: true, maxFiles: 1 } } } },
+      attachments: [{ name: "inline.txt", content: "a" }],
+    }),
+  ).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("attachments_file_count_exceeded"),
+  });
+  expect(resolveAttachmentReference).not.toHaveBeenCalled();
 });

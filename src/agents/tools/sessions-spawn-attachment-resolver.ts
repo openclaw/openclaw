@@ -10,9 +10,8 @@ import type {
 } from "../subagents/spawn/subagent-spawn-contract.js";
 
 /**
- * Resolves handles issued by the admitted turn's staged-media preparation.
- * The map is host-owned and is intentionally the only authority consulted;
- * callers cannot turn an arbitrary path into a sessions_spawn attachment.
+ * Accept only host-issued handles from the current turn's staged-media map
+ * or an unexpired generated image bound to the requesting session.
  */
 export function createStagedMediaAttachmentResolver(
   stagedMediaPaths: ReadonlyMap<string, string> | undefined,
@@ -26,17 +25,25 @@ export function createStagedMediaAttachmentResolver(
     requesterSessionKey?: string;
   }) => {
     const generated = generatedAttachmentRegistry.get(reference.id);
-    if (
-      generated &&
-      generated.expiresAt > Date.now() &&
-      (!generated.requesterSessionKeys.length ||
-        generated.requesterSessionKeys.includes(requesterSessionKey ?? ""))
-    ) {
+    if (generated) {
+      if (
+        generated.expiresAt <= Date.now() ||
+        !requesterSessionKey ||
+        !generated.requesterSessionKeys.includes(requesterSessionKey) ||
+        generated.name !== reference.name ||
+        generated.mimeType !== reference.mimeType ||
+        generated.sizeBytes !== reference.sizeBytes ||
+        generated.sha256 !== reference.sha256
+      ) {
+        return null;
+      }
       const data = await readLocalMediaFile(generated.path, getDefaultMediaLocalRoots(), {
         maxBytes: reference.sizeBytes,
       });
       const detectedMimeType = sniffImageMimeType(data, "").mimeType;
-      if (!detectedMimeType.startsWith("image/")) return null;
+      if (!detectedMimeType.startsWith("image/")) {
+        return null;
+      }
       return {
         ...reference,
         name: generated.name,
@@ -48,9 +55,10 @@ export function createStagedMediaAttachmentResolver(
     if (!mediaPath) {
       return null;
     }
-    const resolvedPath = options?.workspaceDir && !path.isAbsolute(mediaPath)
-      ? path.resolve(options.workspaceDir, mediaPath)
-      : mediaPath;
+    const resolvedPath =
+      options?.workspaceDir && !path.isAbsolute(mediaPath)
+        ? path.resolve(options.workspaceDir, mediaPath)
+        : mediaPath;
     const roots = options?.workspaceDir
       ? [...getDefaultMediaLocalRoots(), options.workspaceDir]
       : getDefaultMediaLocalRoots();
@@ -58,7 +66,9 @@ export function createStagedMediaAttachmentResolver(
       maxBytes: reference.sizeBytes,
     });
     const detectedMimeType = sniffImageMimeType(data, "").mimeType;
-    if (!detectedMimeType.startsWith("image/")) return null;
+    if (!detectedMimeType.startsWith("image/")) {
+      return null;
+    }
     return {
       ...reference,
       name: basenameFromAnyPath(resolvedPath),
@@ -72,7 +82,8 @@ type GeneratedAttachmentEntry = {
   path: string;
   name: string;
   mimeType: string;
-  requesterSessionKey?: string;
+  sizeBytes: number;
+  sha256: string;
   requesterSessionKeys: readonly string[];
   expiresAt: number;
 };
@@ -87,9 +98,18 @@ export function registerGeneratedAttachment(params: {
   sha256: string;
   requesterSessionKey?: string;
   requesterSessionKeys?: readonly string[];
-}): SubagentAttachmentReference {
+}): SubagentAttachmentReference | undefined {
+  const requesterSessionKeys = [
+    ...(params.requesterSessionKeys ?? []),
+    ...(params.requesterSessionKey ? [params.requesterSessionKey] : []),
+  ].filter((key, index, keys) => key.trim() && keys.indexOf(key) === index);
+  if (!requesterSessionKeys.length) {
+    return undefined;
+  }
   for (const [id, entry] of generatedAttachmentRegistry) {
-    if (entry.expiresAt <= Date.now()) generatedAttachmentRegistry.delete(id);
+    if (entry.expiresAt <= Date.now()) {
+      generatedAttachmentRegistry.delete(id);
+    }
   }
   const data = crypto.randomUUID();
   const reference = {
@@ -101,10 +121,7 @@ export function registerGeneratedAttachment(params: {
   };
   generatedAttachmentRegistry.set(reference.id, {
     ...params,
-    requesterSessionKeys: [
-      ...(params.requesterSessionKeys ?? []),
-      ...(params.requesterSessionKey ? [params.requesterSessionKey] : []),
-    ].filter((key, index, keys) => key && keys.indexOf(key) === index),
+    requesterSessionKeys,
     expiresAt: Date.now() + 15 * 60_000,
   });
   return reference;

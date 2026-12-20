@@ -63,7 +63,9 @@ async function resolveAttachmentReferences(params: {
   targetAgentId?: string;
   maxFileBytes: number;
 }): Promise<SubagentInlineAttachment[]> {
-  if (!params.refs?.length) return [];
+  if (!params.refs?.length) {
+    return [];
+  }
   if (!params.resolver) {
     throw new Error("attachments_reference_unavailable");
   }
@@ -80,7 +82,9 @@ async function resolveAttachmentReferences(params: {
       requesterSessionKey: params.requesterSessionKey,
       targetAgentId: params.targetAgentId,
     });
-    if (!value) throw new Error(`attachments_reference_unavailable (id=${reference.id})`);
+    if (!value) {
+      throw new Error(`attachments_reference_unavailable (id=${reference.id})`);
+    }
     if (value.name !== reference.name || value.mimeType !== reference.mimeType) {
       throw new Error(`attachments_reference_metadata_mismatch (id=${reference.id})`);
     }
@@ -128,12 +132,17 @@ type PreparedSubagentAttachment = {
   buf: Buffer;
 };
 
-function resolveSubagentAttachmentRequest(params: {
+async function resolveSubagentAttachmentRequest(params: {
+  attachmentRefs?: SubagentAttachmentReference[];
+  resolveAttachmentReference?: ResolveSubagentAttachmentReference;
+  requesterSessionKey?: string;
+  targetAgentId?: string;
   config: OpenClawConfig;
   attachments?: SubagentInlineAttachment[];
 }) {
   const requestedAttachments = params.attachments ?? [];
-  if (requestedAttachments.length === 0) {
+  const count = requestedAttachments.length + (params.attachmentRefs?.length ?? 0);
+  if (count === 0) {
     return null;
   }
 
@@ -152,14 +161,28 @@ function resolveSubagentAttachmentRequest(params: {
         "attachments are disabled for sessions_spawn (enable tools.sessions_spawn.attachments.enabled)",
     };
   }
-  if (requestedAttachments.length > limits.maxFiles) {
+  if (count > limits.maxFiles) {
     return {
       status: "error" as const,
       error: `attachments_file_count_exceeded (maxFiles=${limits.maxFiles})`,
     };
   }
 
-  return { status: "ok" as const, attachments: requestedAttachments, limits };
+  try {
+    const resolved = await resolveAttachmentReferences({
+      refs: params.attachmentRefs,
+      resolver: params.resolveAttachmentReference,
+      requesterSessionKey: params.requesterSessionKey,
+      targetAgentId: params.targetAgentId,
+      maxFileBytes: limits.maxFileBytes,
+    });
+    return { status: "ok" as const, attachments: [...requestedAttachments, ...resolved], limits };
+  } catch (err) {
+    return {
+      status: "error" as const,
+      error: err instanceof Error ? err.message : "attachments_reference_failed",
+    };
+  }
 }
 
 function sanitizeMountPathHint(value?: string): string | undefined {
@@ -277,29 +300,7 @@ export async function resolveAcpSessionsSpawnImageAttachments(params: {
   | { status: "error"; error: string }
   | null
 > {
-  const maxFileBytes = resolveNonNegativeIntegerOption(
-    params.config.tools?.sessions_spawn?.attachments?.maxFileBytes,
-    1024 * 1024,
-  );
-  let attachments: SubagentInlineAttachment[];
-  try {
-    attachments = [
-      ...(params.attachments ?? []),
-      ...(await resolveAttachmentReferences({
-        refs: params.attachmentRefs,
-        resolver: params.resolveAttachmentReference,
-        requesterSessionKey: params.requesterSessionKey,
-        targetAgentId: params.targetAgentId,
-        maxFileBytes,
-      })),
-    ];
-  } catch (err) {
-    return {
-      status: "error",
-      error: err instanceof Error ? err.message : "attachments_reference_failed",
-    };
-  }
-  const request = resolveSubagentAttachmentRequest({ ...params, attachments });
+  const request = await resolveSubagentAttachmentRequest(params);
   if (!request || request.status !== "ok") {
     return request;
   }
@@ -333,29 +334,7 @@ export async function materializeSubagentAttachments(params: {
   requesterSessionKey?: string;
   mountPathHint?: string;
 }): Promise<MaterializeSubagentAttachmentsResult | null> {
-  const maxFileBytes = resolveNonNegativeIntegerOption(
-    params.config.tools?.sessions_spawn?.attachments?.maxFileBytes,
-    1024 * 1024,
-  );
-  let attachments: SubagentInlineAttachment[];
-  try {
-    attachments = [
-      ...(params.attachments ?? []),
-      ...(await resolveAttachmentReferences({
-        refs: params.attachmentRefs,
-        resolver: params.resolveAttachmentReference,
-        requesterSessionKey: params.requesterSessionKey,
-        targetAgentId: params.targetAgentId,
-        maxFileBytes,
-      })),
-    ];
-  } catch (err) {
-    return {
-      status: "error",
-      error: err instanceof Error ? err.message : "attachments_reference_failed",
-    };
-  }
-  const request = resolveSubagentAttachmentRequest({ ...params, attachments });
+  const request = await resolveSubagentAttachmentRequest(params);
   if (!request || request.status !== "ok") {
     return request;
   }

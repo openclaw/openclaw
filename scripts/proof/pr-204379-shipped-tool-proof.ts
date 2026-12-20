@@ -54,18 +54,18 @@ const reference = registerGeneratedAttachment({
   requesterSessionKey,
   requesterSessionKeys: [requesterSessionKey],
 });
+if (!reference) {
+  throw new Error("No generated reference issued");
+}
 
 // Build the shipped tool set with the staged-media map the Gateway would pass
 // for this admitted turn.
-const tools = await createOpenClawTools(
-  {
-    stagedMediaPaths: new Map(),
-    workspaceDir: work,
-    runSessionKey: requesterSessionKey,
-    agentSessionKey: requesterSessionKey,
-  },
-  { toolChannel: "cli" },
-);
+const tools = await createOpenClawTools({
+  stagedMediaPaths: new Map(),
+  workspaceDir: work,
+  runSessionKey: requesterSessionKey,
+  agentSessionKey: requesterSessionKey,
+});
 
 const spawnTool = tools.find((t) => t?.name === "sessions_spawn");
 const report = {
@@ -83,7 +83,7 @@ report.steps.push({
 // --- Step 2: the shipped resolver resolves the issued reference ------------
 // The resolver is captured from the shipped construction path via the tool's
 // own context, exactly as the Gateway does when the tool executes.
-let resolvedFromShippedResolver = null;
+let resolvedFromShippedResolver;
 try {
   const { createStagedMediaAttachmentResolver } =
     await import("../../src/agents/tools/sessions-spawn-attachment-resolver.js");
@@ -133,7 +133,7 @@ report.steps.push({
 });
 
 // --- Step 4: visible sessions still reject nonempty attachmentRefs -------
-let visibleRejects = null;
+let visibleRejects;
 try {
   const { validateVisibleSpawnOptions } =
     await import("../../src/agents/tools/sessions-spawn-visible.schema.js");

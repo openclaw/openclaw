@@ -15,13 +15,13 @@ import {
   type AgentGeneratedAttachment,
 } from "../generated-attachments.js";
 import { isMediaGenerationOperationCurrent } from "../media-generation-activity.js";
-import { registerGeneratedAttachment } from "./sessions-spawn-attachment-resolver.js";
 import {
   readCurrentMediaGenerationRequester,
   type MediaGenerationTaskHandle,
 } from "./media-generate-background-completion.js";
 import type { MediaGenerationExecutionResult } from "./media-generate-background-shared.js";
 import type { MediaToolSandbox } from "./media-tool-shared.js";
+import { registerGeneratedAttachment } from "./sessions-spawn-attachment-resolver.js";
 
 export type MediaGenerateToolExecutionResult = MediaGenerationExecutionResult & {
   attachments: AgentGeneratedAttachment[];
@@ -69,7 +69,9 @@ export async function buildMediaGenerateToolExecutionResult(params: {
   const { result, attachments, mediaUrls } = params;
   const issuedAttachments = await Promise.all(
     attachments.map(async (attachment) => {
-      if (!attachment.path || attachment.type !== "image") return attachment;
+      if (!attachment.path || attachment.type !== "image") {
+        return attachment;
+      }
       try {
         const { buffer } = await readLocalFileSafely({
           filePath: attachment.path,

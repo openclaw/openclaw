@@ -3,11 +3,11 @@ import type { TelegramPostingRestriction } from "../../channels/telegram-posting
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SpawnedToolContext } from "../spawned-context.js";
-import type { ResolveSubagentAttachmentReference } from "../subagents/spawn/subagent-spawn-contract.js";
 import type {
   countActiveRunsForSession,
   registerSubagentRun,
 } from "../subagents/registry/subagent-registry.js";
+import type { ResolveSubagentAttachmentReference } from "../subagents/spawn/subagent-spawn-contract.js";
 import type { InProcessGatewayCaller } from "./in-process-gateway.js";
 
 export type SessionsSpawnToolOptions = {

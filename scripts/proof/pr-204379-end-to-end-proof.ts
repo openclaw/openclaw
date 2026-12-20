@@ -95,15 +95,12 @@ report.steps.push({
 });
 
 // --- Step 2: the SHIPPED tool set is constructed ---------------------------
-const tools = await createOpenClawTools(
-  {
-    stagedMediaPaths: new Map(),
-    workspaceDir: work,
-    runSessionKey: requesterSessionKey,
-    agentSessionKey: requesterSessionKey,
-  },
-  { toolChannel: "cli" },
-);
+const tools = await createOpenClawTools({
+  stagedMediaPaths: new Map(),
+  workspaceDir: work,
+  runSessionKey: requesterSessionKey,
+  agentSessionKey: requesterSessionKey,
+});
 const spawnTool = tools.find((t) => t?.name === "sessions_spawn");
 report.steps.push({
   step: 2,
@@ -115,7 +112,7 @@ report.steps.push({
 // --- Step 3: the SHIPPED resolver, as wired by the construction path -------
 // The construction path passes createStagedMediaAttachmentResolver to the
 // tool. Reproduce that wiring exactly, then resolve the issued reference.
-let shippedResolution = null;
+let shippedResolution;
 try {
   const { createStagedMediaAttachmentResolver } =
     await import("../../src/agents/tools/sessions-spawn-attachment-resolver.js");
@@ -146,7 +143,7 @@ report.steps.push({
 });
 
 // --- Step 4: native-child image access through the same reference ----------
-let nativeAccess = null;
+let nativeAccess;
 try {
   const { materializeSubagentAttachments } =
     await import("../../src/agents/subagents/spawn/subagent-attachments.js");
@@ -188,7 +185,7 @@ report.steps.push({
 });
 
 // --- Step 5: ACP runtime image receipt through the same reference ---------
-let acpReceipt = null;
+let acpReceipt;
 try {
   const { resolveAcpSessionsSpawnImageAttachments } =
     await import("../../src/agents/subagents/spawn/subagent-attachments.js");
@@ -246,7 +243,7 @@ function createShippedResolver() {
 }
 
 // --- Step 6: fail-closed on a forged reference through the same resolver ---
-let forgedClosed = null;
+let forgedClosed;
 try {
   const forged = { ...issued, id: "generated-not-issued" };
   const resolver = createShippedResolver();
@@ -293,10 +290,14 @@ const REQUIRED_FIELDS = {
 const failures = report.steps.filter((s) => {
   const required = REQUIRED_FIELDS[s.step] ?? [];
   // A step that produced no result at all is a failure.
-  if (!s || s.error !== undefined) return true;
+  if (!s || s.error !== undefined) {
+    return true;
+  }
   // Every required field must be present.
   for (const field of required) {
-    if (s[field] === undefined || s[field] === null) return true;
+    if (s[field] === undefined || s[field] === null) {
+      return true;
+    }
   }
   // Step 6 must FAIL CLOSED: the forged reference must not resolve.
   if (s.expected === "resolved=false") {
@@ -304,18 +305,28 @@ const failures = report.steps.filter((s) => {
   }
   // Boolean outcomes must be true, except the ones that must be false.
   for (const field of required) {
-    if (typeof s[field] !== "boolean") continue;
-    if (field === "receiptCarriesBytesInline") {
-      // The receipt must carry the staged file, not inline bytes.
-      if (s[field] !== false) return true;
+    if (typeof s[field] !== "boolean") {
       continue;
     }
-    if (s[field] !== true) return true;
+    if (field === "receiptCarriesBytesInline") {
+      // The receipt must carry the staged file, not inline bytes.
+      if (s[field] !== false) {
+        return true;
+      }
+      continue;
+    }
+    if (s[field] !== true) {
+      return true;
+    }
   }
   // Steps 4 and 5 must have succeeded.
-  if (s.status !== undefined && s.status !== "ok") return true;
+  if (s.status !== undefined && s.status !== "ok") {
+    return true;
+  }
   // The receipt must carry the staged file, not inline bytes.
-  if (s.receiptCarriesBytesInline === true) return true;
+  if (s.receiptCarriesBytesInline === true) {
+    return true;
+  }
   return false;
 });
 report.summary = {

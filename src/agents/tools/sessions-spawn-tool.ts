@@ -497,7 +497,7 @@ export function createSessionsSpawnTool(
 
         if (runtime === "acp") {
           const { spawnAcpDirect } = await loadAcpSpawnModule();
-          const acpAttachments = resolveAcpSessionsSpawnImageAttachments({
+          const acpAttachments = await resolveAcpSessionsSpawnImageAttachments({
             config: opts?.config ?? getRuntimeConfig(),
             attachments,
             attachmentRefs,
@@ -505,14 +505,10 @@ export function createSessionsSpawnTool(
             requesterSessionKey: opts?.agentSessionKey,
             targetAgentId: requestedAgentId,
           });
-          const resolvedAcpAttachments = await acpAttachments;
-          if (
-            resolvedAcpAttachments?.status === "forbidden" ||
-            resolvedAcpAttachments?.status === "error"
-          ) {
+          if (acpAttachments?.status === "forbidden" || acpAttachments?.status === "error") {
             return spawnResult({
-              status: resolvedAcpAttachments.status,
-              error: resolvedAcpAttachments.error,
+              status: acpAttachments.status,
+              error: acpAttachments.error,
             });
           }
           const result = await spawnAcpDirect(
@@ -520,7 +516,7 @@ export function createSessionsSpawnTool(
               ...spawnParams,
               resumeSessionId,
               streamTo,
-              attachments: resolvedAcpAttachments?.attachments,
+              attachments: acpAttachments?.attachments,
             },
             withParentExecutionIdentity(
               {

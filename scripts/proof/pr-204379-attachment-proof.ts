@@ -62,6 +62,9 @@ const reference = registerGeneratedAttachment({
   requesterSessionKey,
   requesterSessionKeys: [requesterSessionKey],
 });
+if (!reference) {
+  throw new Error("No generated reference issued");
+}
 report.steps.push({
   step: 1,
   what: "generated image issues host-managed attachmentRef",
