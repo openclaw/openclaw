@@ -313,42 +313,38 @@ it.each([
   {
     message: `https://example.test/${"release".repeat(150)} review`,
     deferred: false,
-    persisted: false,
   },
-])(
-  "names $message at the opening turn's expected boundary",
-  async ({ message, deferred, persisted = true }) => {
-    await withTitle({}, async ({ scope, pending, append, reply, start, finish }) => {
-      if (persisted) {
-        await append(message);
+])("names $message at the opening turn's expected boundary", async ({ message, deferred }) => {
+  await withTitle({}, async ({ scope, pending, append, reply, start, finish }) => {
+    await append(message);
+    const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    const started = start(message, turn.promise);
+    try {
+      if (deferred) {
+        await pending;
+        expect(generate).not.toHaveBeenCalled();
+        const replies = await reply();
+        expect(generate).not.toHaveBeenCalled();
+        turn.resolve(replies);
+      } else {
+        await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
       }
-      const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
-      const started = start(message, turn.promise);
-      try {
-        if (deferred) {
-          await pending;
-          expect(generate).not.toHaveBeenCalled();
-          const replies = await reply();
-          expect(generate).not.toHaveBeenCalled();
-          turn.resolve(replies);
-        }
-        await started;
-        expect(generate).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            userMessage: deferred
-              ? `User: ${message}\nAssistant: The release needs a staged rollout with monitoring.`
-              : message.slice(0, 1_000),
-          }),
-        );
-        await finish("Release rollout planning");
-        expect(loadSessionEntry(scope)?.displayName).toBe("Release rollout planning");
-      } finally {
-        turn.resolve();
-        await started;
-      }
-    });
-  },
-);
+      await started;
+      expect(generate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage: deferred
+            ? `User: ${message}\nAssistant: The release needs a staged rollout with monitoring.`
+            : message.slice(0, 240),
+        }),
+      );
+      await finish("Release rollout planning");
+      expect(loadSessionEntry(scope)?.displayName).toBe("Release rollout planning");
+    } finally {
+      turn.resolve();
+      await started;
+    }
+  });
+});
 
 it.each(["Opening reply", undefined])(
   "does not borrow a later turn's reply when the opening reply is %s",

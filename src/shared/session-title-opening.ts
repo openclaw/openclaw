@@ -1,4 +1,4 @@
-import { markdownToIR } from "@openclaw/markdown-core/ir";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 
 export function isThinTitleOpening(message: string): boolean {
