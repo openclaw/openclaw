@@ -36,6 +36,7 @@ import {
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
+import type { ParticipationCeiling } from "../participation-ceiling.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
@@ -43,7 +44,10 @@ import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import {
+  resolveEffectiveToolFsWorkspaceOnly,
+  resolveStoredSessionPermissionPolicy,
+} from "../tool-fs-policy.js";
 import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
@@ -125,6 +129,7 @@ export async function buildCliAgentSystemPrompt(params: {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  participationCeiling?: ParticipationCeiling;
 }) {
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   const defaultModelRef = resolveDefaultModelForAgent({
@@ -173,6 +178,11 @@ export async function buildCliAgentSystemPrompt(params: {
     preparedModelRuntime: params.preparedModelRuntime,
     preparedTtsPreferences: params.preparedTtsPreferences,
     agentId: params.agentId,
+    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
+      params.preparedSessionEntry,
+      params.workspaceDir,
+    ),
+    participationCeiling: params.participationCeiling,
     workspaceDir: params.workspaceDir,
     runtimeCwd,
     extraSystemPrompt: params.extraSystemPrompt,

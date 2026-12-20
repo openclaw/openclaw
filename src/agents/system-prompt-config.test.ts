@@ -124,6 +124,32 @@ function reasoningConfig(
 }
 
 describe("buildConfiguredAgentSystemPrompt", () => {
+  it("filters local docs by effective session confinement, not the configured flag", async () => {
+    const docs = {
+      workspaceDir: "/workspace",
+      runtimeCwd: "/workspace",
+      docsPath: "/opt/openclaw/docs",
+      sourcePath: "/opt/openclaw",
+      toolNames: ["read"],
+    };
+    const fullAccess = await buildConfiguredAgentSystemPrompt({
+      ...docs,
+      config: { tools: { fs: { workspaceOnly: true } } },
+      sessionPermissionPolicy: { mode: "full", root: "/workspace" },
+    });
+    expect(fullAccess).toContain("Docs: /opt/openclaw/docs");
+    expect(fullAccess).not.toContain("tools.fs.workspaceOnly ON");
+
+    const confined = await buildConfiguredAgentSystemPrompt({
+      ...docs,
+      config: { tools: { fs: { workspaceOnly: false } } },
+      sessionPermissionPolicy: { mode: "workspace", root: "/workspace" },
+    });
+    expect(confined).not.toContain("Docs: /opt/openclaw/docs");
+    expect(confined).toContain("Docs: https://docs.openclaw.ai");
+    expect(confined).toContain("tools.fs.workspaceOnly ON");
+  });
+
   it("suggests a project only when this conversation can move to a registered destination", async () => {
     const workspace = {
       id: "workspace:main",

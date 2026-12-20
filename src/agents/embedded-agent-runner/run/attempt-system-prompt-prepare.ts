@@ -460,6 +460,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,
+      sessionPermissionPolicy: params.setup.sessionPermissionPolicy,
+      participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+      requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+      trigger: attempt.trigger,
       fsReadRoot:
         readRunOperatorAuthority(attempt)?.participationCeiling?.source?.root ??
         params.setup.sessionPermissionPolicy?.root,

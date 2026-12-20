@@ -309,6 +309,8 @@ export async function prepareCliSystemPrompt({
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   return buildCliAgentSystemPrompt({
     ...params,
+    participationCeiling:
+      params.participationCeiling ?? requester?.operatorAuthority?.participationCeiling,
     requesterProfileId,
     prepareSessionProjectGuidance: sessionProjectGuidanceSource({
       workspaceDir: runtimeCwd,

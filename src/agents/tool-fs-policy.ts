@@ -51,6 +51,8 @@ export function resolveOpenClawToolsFsPolicy(params: {
   agentId?: string;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   participationCeiling?: ParticipationCeiling;
+  requireWorkspaceOnly?: true;
+  trigger?: string;
   attachmentReadRoot?: string;
 }): ToolFsPolicy | undefined {
   const sessionPolicy = params.sessionPermissionPolicy
@@ -58,6 +60,8 @@ export function resolveOpenClawToolsFsPolicy(params: {
     : undefined;
   const workspaceOnly =
     params.participationCeiling !== undefined ||
+    params.requireWorkspaceOnly === true ||
+    params.trigger === "memory" ||
     (sessionPolicy?.workspaceOnly ?? resolveEffectiveToolFsWorkspaceOnly(params));
   if (!workspaceOnly) {
     return undefined;
