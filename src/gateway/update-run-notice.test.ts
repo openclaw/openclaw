@@ -71,10 +71,24 @@ describe("host-owned update notices", () => {
         finishUpdateRun(initial.runId, { status: "succeeded" }),
         "finished update",
       );
-      const notify = await createUpdateRunNotifier(initial, () => ({}), {});
-      expect(
-        await notify(finished, "finished", source === "startup" ? { noticeThread } : undefined),
-      ).toEqual({ delivered: false, owned: true });
+      const restart =
+        source === "startup"
+          ? {
+              kind: "update" as const,
+              status: "ok" as const,
+              ts: 123,
+              stats: { noticeThread },
+            }
+          : undefined;
+      const notify = await createUpdateRunNotifier(
+        initial,
+        () => ({}),
+        {},
+        undefined,
+        undefined,
+        restart,
+      );
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
       expect(await messages()).toEqual([]);
       expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBe(false);
     },

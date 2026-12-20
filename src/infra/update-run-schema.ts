@@ -158,6 +158,7 @@ const text = z.string().max(UPDATE_RUN_TEXT_LIMIT);
 export const LifecycleNoticeThreadSchema = z.object({
   channel: text.min(1),
   to: text.min(1),
+  resolvedTo: text.min(1).optional(),
   accountId: text.min(1),
   threadId: text.optional(),
   ownerId: text.min(1).nullable().optional(),

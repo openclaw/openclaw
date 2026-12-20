@@ -106,6 +106,7 @@ export async function finalizeRestartUpdateRun(
         undefined,
         undefined,
         context,
+        payload,
       );
       await notify(updateRun, "verifying");
     }

@@ -182,7 +182,7 @@ export function recordRejectedUpdateNoticeInTransaction(
     (noticeThread && noticeThread.ownerId !== ownerId) ||
     (sessionKey !== undefined && sessionKey !== delivery.session?.key) ||
     (route?.channel !== undefined && route.channel !== delivery.channel) ||
-    (route?.to !== undefined && route.to !== delivery.to) ||
+    (route?.to !== undefined && (noticeThread?.resolvedTo ?? route.to) !== delivery.to) ||
     (route?.accountId !== undefined && route.accountId !== delivery.accountId) ||
     ((noticeThread || route?.threadId !== undefined) && route?.threadId !== threadId) ||
     (!sessionKey && !route?.to)

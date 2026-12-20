@@ -889,12 +889,20 @@ describe("scheduleRestartSentinelWake", () => {
     }
   });
 
-  it.each(["internal", "external", "incomplete"])(
+  it.each(["internal", "external", "incomplete", "embedded", "foreign account"])(
     "honors the original topic when the startup route is %s",
     async (mode) => {
       const sessionKey = "agent:main:main";
-      const destination = { channel: "whatsapp", to: "+15550002", accountId: "acct-2" };
-      const delivery = { ...destination, threadId: "89" };
+      const embedded = mode === "embedded" || mode === "foreign account";
+      const destination = embedded
+        ? { channel: "telegram", to: "-100123:topic:89", accountId: "acct-2" }
+        : { channel: "whatsapp", to: "+15550002", accountId: "acct-2" };
+      if (embedded) {
+        const ownerAccount = mode === "foreign account" ? "acct-3" : "acct-2";
+        setNoticeOwner(`account:telegram:${ownerAccount}:${destination.to}`);
+      }
+      const delivery = { ...destination, threadId: embedded ? undefined : "89" };
+      mocks.resolveOutboundTarget.mockReturnValue({ ok: true, to: destination.to });
       const saved = sentinelFixture({
         kind: "restart",
         status: "ok",
@@ -907,9 +915,11 @@ describe("scheduleRestartSentinelWake", () => {
       });
       mocks.readRestartSentinel.mockResolvedValue(saved);
       mocks.deliveryContextFromSession.mockReturnValue(
-        mode === "external"
-          ? { channel: "whatsapp", to: "+15550003", accountId: "acct-3", threadId: "90" }
-          : { channel: "webchat" },
+        embedded
+          ? { ...destination, threadId: "90" }
+          : mode === "external"
+            ? { channel: "whatsapp", to: "+15550003", accountId: "acct-3", threadId: "90" }
+            : { channel: "webchat" },
       );
       const admission = await import("../infra/outbound/deferred-delivery-admission.js");
       const prepare = vi.fn(async () => "original");
@@ -920,10 +930,12 @@ describe("scheduleRestartSentinelWake", () => {
       await wakeRestartSentinel();
       expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
       expect(mocks.clearSentinel).toHaveBeenCalledExactlyOnceWith(123, queueContext.environment);
-      if (mode === "incomplete") {
+      if (mode === "incomplete" || mode === "foreign account") {
         expect(prepare).not.toHaveBeenCalled();
         expect(mocks.logWarn).toHaveBeenCalledWith(
-          expect.stringContaining("captured thread"),
+          expect.stringContaining(
+            mode === "incomplete" ? "captured thread" : "target is not a current command owner",
+          ),
           expect.anything(),
         );
         expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();

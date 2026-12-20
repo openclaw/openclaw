@@ -184,6 +184,7 @@ type NoticeOriginParams = {
   sessionKey?: string;
   explicitDeliveryContext?: DeliveryContext;
   threadId?: string;
+  captured?: LifecycleNoticeThread;
   session?: NoticeSession;
   env?: NodeJS.ProcessEnv;
 };
@@ -215,6 +216,11 @@ async function resolveNoticeOrigin(params: NoticeOriginParams) {
       sessionDeliveryOrigin(entry)?.chatType ??
       "direct";
     context = mergeDeliveryContext(context, deliveryContextFromSession(entry));
+  }
+  // A saved address can carry the entire topic. Absence of a separate ID
+  // is part of that address, even after the session moves to another thread.
+  if (params.captured) {
+    return { session, origin: params.explicitDeliveryContext, chatType, threadId: params.threadId };
   }
   const origin = mergeDeliveryContext(params.explicitDeliveryContext, context);
   return {

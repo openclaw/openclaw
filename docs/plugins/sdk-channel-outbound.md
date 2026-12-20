@@ -584,20 +584,20 @@ terminal queue row replayable again.
 
 Core calls `message.durableFinal.admitDeferredDelivery` before live sends
 (including unqueued sends) and recovery. Check `cfg`, `channel`, `to`,
-`accountId` and `threadId` synchronously using loaded state. Omit the hook
-or return `{ status: "allowed" }` to proceed.
+`accountId` and `threadId` synchronously. Omit it or return
+`{ status: "allowed" }` to proceed.
 
 Return `{ status: "permanent_rejection", reason }` to stop before hooks,
-queue creation or dispatch. During recovery this fails the row before
-reconciliation or replay.
+enqueue or dispatch. Recovery fails the row before reconciliation or replay.
 
-An allowed result can supply `prepareDeliveryThreadOwner` to check a live route before hooks.
-Return a non-secret ID or `null` for a verified default endpoint. Throw on
-failure. Startup retries a temporary check on the same notice. Recovery
-sets `queued.unownedLifecycleNotice` for older notices without proof. Reject
-those on owner-bound routes. See skipped chat updates in `openclaw update status`.
+Allowed results can provide `prepareDeliveryThreadOwner`. Return a non-secret
+ID or `null` for a verified default endpoint. For movable addresses, also
+provide `resolveNoticeRecipient`. Return a stable destination. Core checks
+both at notice capture and enqueue, then sends to that destination. Throw
+on failure. Startup retries temporary errors.
 
-Test both phases (`live`, `recovery`) and outcomes via
+Reject `queued.unownedLifecycleNotice` on owner-bound routes. Check skipped
+notices with `openclaw update status`. Test `live` and `recovery` with
 `ChannelMessageDurableFinalAdapter` from `openclaw/plugin-sdk/channel-outbound`.
 
 ## Compatibility dispatch

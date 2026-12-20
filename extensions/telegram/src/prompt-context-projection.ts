@@ -7,10 +7,17 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
+import { lookupTelegramChatId } from "./api-fetch.js";
 import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
-import { parseTelegramTarget } from "./targets.js";
-import { prepareTelegramDeliveryBotId } from "./token.js";
+import {
+  normalizeTelegramChatId,
+  normalizeTelegramLookupTarget,
+  parseTelegramTarget,
+  replaceTelegramTargetChatId,
+} from "./targets.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
+import { prepareTelegramDeliveryToken } from "./token.js";
 import { resolveTelegramDeliveryThread } from "./topic-conversation.js";
 
 export type TelegramPromptContextSource = { transcriptMessageId: string };
@@ -282,20 +289,48 @@ export const telegramDurableFinalPolicy = {
               "A queued Telegram restart or update notice has no saved thread owner. Check the result locally before contacting the original chat.",
           };
         }
+        const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
+        const config = mergeTelegramAccountConfig(cfg, account);
         return {
           status: "allowed",
+          ...(target.chatType === "unknown"
+            ? {
+                resolveNoticeRecipient: async () => {
+                  const chatId = normalizeTelegramLookupTarget(target.chatId);
+                  const token = chatId && (await prepareTelegramDeliveryToken(cfg, account));
+                  // Lifecycle notices have a ten-second update budget. Leave time
+                  // for enqueue and send, and never write back an unconfirmed lookup.
+                  const resolved =
+                    chatId &&
+                    token &&
+                    (await lookupTelegramChatId({
+                      token,
+                      chatId,
+                      apiRoot: config.apiRoot,
+                      proxyUrl: config.proxy,
+                      network: config.network,
+                      signal: AbortSignal.timeout(5_000),
+                    }));
+                  const id = resolved && normalizeTelegramChatId(resolved);
+                  // getChat supports usernames for supergroups and channels only.
+                  if (!id || !Number.isSafeInteger(Number(id)) || Number(id) >= 0) {
+                    throw new Error(
+                      "Cannot verify the Telegram topic recipient. Check the username or use a numeric group ID.",
+                    );
+                  }
+                  return replaceTelegramTargetChatId(to, id);
+                },
+              }
+            : {}),
           prepareDeliveryThreadOwner: async () => {
-            const account = accountId ?? resolveDefaultTelegramAccountId(cfg);
-            const endpoint = telegramApiEndpointId(
-              mergeTelegramAccountConfig(cfg, account).apiRoot,
-            );
+            const endpoint = telegramApiEndpointId(config.apiRoot);
             if (thread.scope === "forum") {
               return telegramTopicOwnerId("forum", endpoint) ?? null;
             }
             const owner = telegramTopicOwnerId(
               "dm",
               endpoint,
-              await prepareTelegramDeliveryBotId(cfg, account),
+              resolveTelegramBotUserIdFromToken(await prepareTelegramDeliveryToken(cfg, account)),
             );
             if (!owner) {
               throw new Error(

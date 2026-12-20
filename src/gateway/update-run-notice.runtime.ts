@@ -11,6 +11,7 @@ import {
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-state-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
 import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
@@ -73,26 +74,31 @@ export async function createUpdateRunNotifier(
   deps: CliDeps = createDefaultDeps(),
   target?: Awaited<ReturnType<typeof resolveUpdateRunNoticeTarget>>,
   context: DeliveryQueueStateContext = captureDeliveryQueueStateContext(),
+  restart?: RestartSentinelPayload,
 ) {
   const env = context.workerContext.environment;
+  const noticeThread = initial.origin.noticeThread ?? restart?.stats?.noticeThread;
+  const saved =
+    initial.origin.deliveryContext ??
+    (noticeThread && restart?.deliveryContext
+      ? { ...restart.deliveryContext, threadId: restart.threadId }
+      : undefined);
   const noticeTarget = !hasUpdateChatOrigin(initial)
     ? { kind: "none" as const, reason: "no delivery target" }
     : (target ??
       (await resolveUpdateRunNoticeTarget({
         cfg: getConfig(),
         sessionKey: initial.origin.sessionKey,
-        explicitDeliveryContext: initial.origin.deliveryContext,
-        threadId: initial.origin.deliveryContext?.threadId,
+        captured: noticeThread,
+        explicitDeliveryContext: saved,
+        threadId: saved?.threadId,
         env,
       })));
   const { sessionKey } = initial.origin;
   return (
     run: UpdateRunRecord,
     kind: UpdateRunNoticeKind,
-    startup?: Pick<
-      Parameters<typeof sendGatewayLifecycleNotice>[0],
-      "noticeThread" | "onThreadOwnerUnavailable"
-    >,
+    startup?: Pick<Parameters<typeof sendGatewayLifecycleNotice>[0], "onThreadOwnerUnavailable">,
   ) =>
     runWithoutOwnedSessionTranscriptWrites(async () => {
       const milestone = kind === "parking" ? "activating" : kind;
@@ -124,7 +130,6 @@ export async function createUpdateRunNotifier(
           { env },
         );
       const cfg = getConfig();
-      const noticeThread = initial.origin.noticeThread ?? startup?.noticeThread;
       const currentTarget = checkCapturedNoticeTarget(
         authorizeUpdateRunNoticeTarget(cfg, noticeTarget),
         noticeThread,

@@ -256,11 +256,9 @@ async function loadRestartSentinelStartupTask(
         params.deps,
         undefined,
         noticeContext,
+        payload,
       );
-      const result = await notify(updateRun, "finished", {
-        noticeThread: payload.stats?.noticeThread,
-        onThreadOwnerUnavailable,
-      });
+      const result = await notify(updateRun, "finished", { onThreadOwnerUnavailable });
       if (!result.owned) {
         return { status: "skipped" as const, reason: "update-notice-unowned" };
       }
@@ -311,6 +309,7 @@ async function loadRestartSentinelStartupTask(
         sessionKey,
         session,
         env,
+        captured: noticeThread,
         explicitDeliveryContext: sessionKey ? payload.deliveryContext : undefined,
         threadId: sessionKey ? payload.threadId : undefined,
       }),

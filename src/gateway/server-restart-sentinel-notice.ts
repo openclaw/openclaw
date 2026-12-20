@@ -258,17 +258,22 @@ async function enqueueRestartSentinelNoticeClaimed(
     ) {
       return rejected;
     }
-    let current: string | null;
     try {
-      current = await prepareOwner();
+      if (captured.ownerId !== (await prepareOwner())) {
+        return rejected;
+      }
+      // Keep authorization on the original address. A reassigned username
+      // cannot take over delivery between capture, the first attempt and retry.
+      const resolvedTo = await liveAdmission.resolveNoticeRecipient?.();
+      if (resolvedTo !== captured.resolvedTo) {
+        return rejected;
+      }
+      delivery.to = resolvedTo ?? captured.to;
     } catch (error) {
       // A temporary read failure can be retried before any hooks run.
       // Throwing releases the claim instead of settling an undelivered notice.
       params.onThreadOwnerUnavailable?.();
       throw error;
-    }
-    if (captured.ownerId !== current) {
-      return rejected;
     }
   }
   const ownerId = captured?.ownerId;
@@ -404,12 +409,13 @@ async function deliverGatewayLifecycleNoticeAttempt(
   const messageSentEvents: { sourceIndex: number; event: MessageSentEvent }[] = [];
   const flushTerminalObservers = async (
     results: readonly OutboundDeliveryResult[],
+    to: string,
     runId?: string,
   ): Promise<void> => {
     const { emitMessageSent } = createMessageSentEmitter({
       hookRunner: getGlobalHookRunner(),
       channel: params.channel,
-      to: params.to,
+      to,
       accountId: params.accountId,
       sessionKeyForInternalHooks: params.sessionKey,
       runId,
@@ -455,7 +461,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
         {
           cfg: params.cfg,
           channel: params.channel,
-          to: params.to,
+          to: pending.to,
           accountId: params.accountId,
           replyToId: params.replyToId,
           threadId: params.threadId,
@@ -525,7 +531,7 @@ async function deliverGatewayLifecycleNoticeAttempt(
       }
       try {
         await owner.ack();
-        await flushTerminalObservers(results, pending.preparedBatch.runId);
+        await flushTerminalObservers(results, pending.to, pending.preparedBatch.runId);
         return true;
       } catch (err) {
         const error = formatErrorMessage(err);

@@ -12,10 +12,15 @@ import { createGatewayInstanceRuntime } from "../src/gateway/server-instance-run
 import type { GatewayLifecycleRuntime } from "../src/gateway/server-instance-runtime.types.js";
 import { registerGatewayLifecycleRuntime } from "../src/gateway/server-lifecycle-runtime-context.js";
 import { createContext } from "../src/gateway/server-plugin-in-process-dispatch.test-support.js";
+import {
+  deliverRestartSentinelNotice,
+  enqueueRestartSentinelNotice,
+} from "../src/gateway/server-restart-sentinel-notice.js";
 import { deliverOutboundPayloads } from "../src/infra/outbound/deliver.js";
 import { drainPendingDeliveriesCore } from "../src/infra/outbound/delivery-queue-recovery.js";
 import { loadUnfinishedDeliveries } from "../src/infra/outbound/delivery-queue-storage.js";
 import { createPendingFinalFixture } from "../src/infra/outbound/delivery-queue.test-helpers.js";
+import { captureLifecycleNoticeThread } from "../src/infra/outbound/lifecycle-notice-route.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -123,6 +128,127 @@ function beforeCompletion<T>(signal: Promise<T>, operation: Promise<unknown>, me
     }),
   ]);
 }
+
+it.each(["immediate", "recovered", "moved", "unverified"] as const)(
+  "binds a named Telegram notice to its numeric forum (%s)",
+  async (mode) => {
+    await withOpenClawTestState({ prefix: "notice-topic-" }, async ({ stateDir }) => {
+      let chatId = mode === "unverified" ? 123 : -100123;
+      const calls: string[] = [];
+      const sends: TelegramPayload[] = [];
+      const api = await startJsonLoopback((body, response) => {
+        const { method, url } = response.req;
+        calls.push(method + " " + url);
+        if (method === "GET") {
+          replyJson(response, { ok: true, result: { id: chatId, type: "supergroup" } });
+          return;
+        }
+        const message: TelegramPayload = JSON.parse(body);
+        sends.push(message);
+        replyJson(response, {
+          ok: true,
+          result: {
+            message_id: 42,
+            date: 1,
+            chat: { id: Number(message.chat_id), type: "supergroup" },
+            message_thread_id: 77,
+            is_topic_message: true,
+            text: message.text,
+          },
+        });
+      });
+      const cfg: OpenClawConfig = {
+        channels: {
+          telegram: {
+            apiRoot: api.url,
+            botToken: "123456:unused",
+            accounts: { work: { botToken: "654321:notice" } },
+          },
+        },
+      };
+      const { runtime, restore } = createLifecycle("notice", cfg);
+      const embedded = mode === "immediate";
+      const target = {
+        channel: "telegram",
+        accountId: "work",
+        to: embedded ? "@notice_forum:topic:77" : "@notice_forum",
+        threadId: embedded ? undefined : "77",
+      };
+      const lookup = "GET /bot654321:notice/getChat?chat_id=%40notice_forum";
+      const resolvedTo = embedded ? "-100123:topic:77" : "-100123";
+      try {
+        const noticeThread = await captureLifecycleNoticeThread(cfg, target);
+        const notice = {
+          ...target,
+          cfg,
+          message: "Restart complete",
+          noticeThread,
+          sessionKey: "agent:main:telegram:group:-100123:topic:77",
+          revision: 123,
+        };
+        expect(calls).toEqual([lookup]);
+        if (mode === "unverified") {
+          expect(noticeThread).toEqual(target);
+        } else {
+          expect(noticeThread).toMatchObject({
+            ...target,
+            resolvedTo,
+            ownerId: expect.any(String),
+          });
+        }
+        if (mode === "moved") {
+          chatId = -100456;
+        }
+        const queued = await enqueueRestartSentinelNotice(notice);
+        if (mode === "moved" || mode === "unverified") {
+          expect(queued).toMatchObject({
+            created: false,
+            rejectionReason: expect.stringContaining("destination"),
+          });
+          expect(calls).toEqual(mode === "moved" ? [lookup, lookup] : [lookup]);
+          expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+          return;
+        }
+        expect(queued.created).toBe(true);
+        expect(await loadUnfinishedDeliveries(stateDir)).toMatchObject([
+          { to: resolvedTo, accountId: "work" },
+        ]);
+        chatId = -100456;
+        if (mode === "immediate") {
+          expect(
+            await deliverRestartSentinelNotice({
+              ...notice,
+              queueId: queued.id,
+              deps: {},
+              summary: "restart",
+            }),
+          ).toBe(true);
+        }
+        const recover = () =>
+          drainPendingDeliveriesCore({
+            cfg,
+            stateDir,
+            log: { info() {}, warn() {}, error() {} },
+            deliver: deliverOutboundPayloads,
+            drainKey: "named-notice",
+            logLabel: "recovery",
+            selectEntry: () => ({ match: true, bypassBackoff: true }),
+          });
+        await recover();
+        expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+        await recover();
+        expect(calls).toEqual([lookup, lookup, "POST /bot654321:notice/sendMessage"]);
+        expect(sends).toMatchObject([
+          { chat_id: "-100123", message_thread_id: 77, text: notice.message },
+        ]);
+      } finally {
+        runtime.close();
+        restore();
+        await api.close();
+      }
+    });
+  },
+);
 
 it.each(["allowed", "gateway closed", "policy revoked"] as const)(
   "checks %s after a real serialized account queue wait",

@@ -678,17 +678,18 @@ describe("restart sentinel notice recovery", () => {
     },
   );
 
-  it.each(["original-endpoint", null] as const)(
+  it.each(["original-endpoint", null, "alias-endpoint"] as const)(
     "settles a pinned completion rejected during immediate delivery for %s",
     async (ownerId) => {
       await useRealDelivery();
+      const resolvedTo = ownerId === "alias-endpoint" ? "!resolved:example" : undefined;
       const route = {
         channel: "matrix",
-        to: "!operator:example",
+        to: resolvedTo ? "#operator:example" : "!operator:example",
         accountId: "work",
         threadId: "89",
       };
-      const noticeThread = { ...route, ownerId };
+      const noticeThread = { ...route, ownerId, resolvedTo };
       const run = runs.createUpdateRun({
         trigger: "chat",
         origin: { deliveryContext: route, noticeThread },
@@ -701,6 +702,7 @@ describe("restart sentinel notice recovery", () => {
           admitDeferredDelivery: () => ({
             status: "allowed",
             prepareDeliveryThreadOwner: () => endpoint,
+            ...(resolvedTo ? { resolveNoticeRecipient: async () => resolvedTo } : {}),
           }),
         },
       });
@@ -712,8 +714,8 @@ describe("restart sentinel notice recovery", () => {
         return undefined;
       });
       const attempts: unknown[] = [];
-      useMatrixPlugin(async ({ threadOwnerId }) => {
-        attempts.push({ threadOwnerId, endpoint });
+      useMatrixPlugin(async ({ threadOwnerId, to }) => {
+        attempts.push({ threadOwnerId, endpoint, to });
         throw notDispatched(false);
       });
       const request = {
@@ -728,7 +730,9 @@ describe("restart sentinel notice recovery", () => {
         delivered: false,
         rejectionReason: expect.stringContaining("before dispatch"),
       });
-      expect(attempts).toEqual([{ threadOwnerId: ownerId, endpoint: "replacement" }]);
+      expect(attempts).toEqual([
+        { threadOwnerId: ownerId, endpoint: "replacement", to: resolvedTo ?? route.to },
+      ]);
       expect(queueStatus(id)).toBe("failed");
       expect(hooks.runMessageSent).toHaveBeenCalledOnce();
       stateDb.closeOpenClawStateDatabaseForTest();

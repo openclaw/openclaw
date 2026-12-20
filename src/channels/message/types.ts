@@ -291,6 +291,8 @@ export type ChannelMessageDeferredDeliveryAdmissionResult =
   | {
       status: "allowed";
       prepareDeliveryThreadOwner?: () => string | null | Promise<string | null>;
+      /** Resolve a movable address to a stable recipient at notice capture and before enqueue. */
+      resolveNoticeRecipient?: () => Promise<string>;
     }
   | { status: "permanent_rejection"; reason: string };
 

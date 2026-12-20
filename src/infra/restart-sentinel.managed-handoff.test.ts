@@ -53,7 +53,8 @@ describe("managed handoff sentinel owner", () => {
       await withRestartSentinelStateDir(async () => {
         const noticeThread = {
           channel: "matrix",
-          to: "!operator:example",
+          to: "#operators:example",
+          resolvedTo: "!operator:example",
           accountId: "work",
           threadId: "89",
           ownerId,
