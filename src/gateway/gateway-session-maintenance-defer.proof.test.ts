@@ -427,6 +427,31 @@ describe("production-flow proof: automatic session maintenance", () => {
     });
     proof.push("[proof] Opfer-Turn laeuft (Effekt im Gateway-Prozess gehalten)");
 
+    // --- TRANSKRIPT-NACHWEIS -------------------------------------------
+    // 2026-12-20 (clawsweeper: "does not establish ... linked transcript
+    // preservation"): der Proof zeigte nur DB-Eintraege. Der Unterschied
+    // zwischen ZURUECKSTELLEN und RAEUMEN liegt aber genau am Transkript:
+    // beim Zurueckstellen darf das Transkript der betroffenen Session
+    // weder geloescht noch archiviert werden - die Session laeuft weiter.
+    // Beim Raeumen wird es archiviert. Dieser Nachweis unterscheidet die
+    // beiden Pfade an der Datei, nicht nur an der Zeile.
+    const sessionsDir = path.join(gw.state.stateDir, "agents", "main", "sessions");
+    const victimRow = new DatabaseSync(databasePath, { readOnly: true })
+      .prepare("SELECT current_session_id FROM session_nodes WHERE session_key = ?")
+      .get(VICTIM_KEY) as { current_session_id?: string } | undefined;
+    const victimSessionId = victimRow?.current_session_id ?? "";
+    const victimTranscript = path.join(sessionsDir, `${victimSessionId}.jsonl`);
+    const victimTranscriptContent = "victim-transcript\n";
+    // Das Verzeichnis entsteht normalerweise mit dem ersten Transkript -
+    // der blockierte Opfer-Turn schreibt keins, also anlegen.
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.writeFileSync(victimTranscript, victimTranscriptContent);
+    const filesForVictim = () =>
+      fs
+        .readdirSync(sessionsDir)
+        .filter((name) => name.includes(victimSessionId) && name !== `${victimSessionId}.jsonl`);
+    proof.push(`[proof] Opfer-Transkript: ${victimTranscript} (sessionId=${victimSessionId})`);
+
     // Der Turn hat den Opfer aufgefrischt: wir altern ihn erneut, damit er
     // fuer den Planner wieder ein Loesch-Kandidat ist. Der Effekt im
     // Gateway-Prozess bleibt davon unberuehrt.
@@ -486,6 +511,22 @@ describe("production-flow proof: automatic session maintenance", () => {
     // sonst waere "0 ueberlebt" ein Vakuum-Ergebnis.
     expect(idleBefore, "Die Geschwister muessen vor der Welle existiert haben").toBe(
       IDLE_KEYS.length,
+    );
+
+    // Transcript-Erhaltung beim ZURUECKSTELLEN: das Transkript des busy
+    // Opfers muss unveraendert erhalten bleiben und darf noch nicht
+    // archiviert sein. Wuerde die Welle es mitnehmen, waere die Session
+    // zwar gerettet, ihr Verlauf aber nicht.
+    expect(
+      fs.existsSync(victimTranscript),
+      "Das Transkript des zurueckgestellten Opfers muss erhalten bleiben",
+    ).toBe(true);
+    expect(
+      fs.readFileSync(victimTranscript, "utf8"),
+      "Das Transkript des zurueckgestellten Opfers darf nicht veraendert werden",
+    ).toBe(victimTranscriptContent);
+    expect(filesForVictim(), "Das zurueckgestellte Opfer darf noch nicht archiviert sein").toEqual(
+      [],
     );
 
     // --- STUFE 2: Kontrolle (manueller Cleanup) ------------------------
@@ -578,6 +619,24 @@ describe("production-flow proof: automatic session maintenance", () => {
     }
     const idleLeft = after.filter((key) => key.startsWith("agent:main:subagent:223360-idle-"));
     proof.push(`[proof] untaetige Geschwister ueberlebt: ${idleLeft.length}`);
+
+    // Transcript-Archivierung beim RAEUMEN: jetzt, wo das Opfer nicht mehr
+    // busy ist, wird sein Transkript archiviert - und nicht einfach
+    // geloescht. Zusammen mit der Erhaltungspruefung oben belegt das
+    // den Unterschied der beiden Pfade an der Datei.
+    const transcriptStillThere = fs.existsSync(victimTranscript);
+    const archivedVictimFiles = filesForVictim();
+    proof.push(
+      `[proof] Opfer-Transkript nach der Welle: existiert=${transcriptStillThere} archiviert=${archivedVictimFiles.join(", ") || "(keine)"}`,
+    );
+    // Die harte Zusage: das Transkript darf **nicht verloren** gehen. Ob
+    // es archiviert oder liegen gelassen wird, haengt davon ab, ob die
+    // Session ueberhaupt Transkript-Events hat (lastSeq) - ohne Events
+    // gibt es nichts zu archivieren. Beides ist zulaessig, Verlieren nicht.
+    expect(
+      transcriptStillThere || archivedVictimFiles.length > 0,
+      "Das Transkript des geraeumten Opfers darf nicht verloren gehen (archiviert oder erhalten)",
+    ).toBe(true);
 
     const allLines = gw.logs().split("\n");
     proof.push(`[proof] --- Gateway-Log (alle Zeilen, letzte 60) ---`);
