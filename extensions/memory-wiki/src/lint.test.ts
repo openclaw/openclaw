@@ -161,6 +161,39 @@ describe("lintMemoryWikiVault", () => {
     ).toEqual(broken.map((target) => `Broken wikilink target \`${target}\`.`));
   });
 
+  it("keeps path case significant for backlinks while matching titles without regard to case", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title: "Project" });
+    for (const [name, link] of [
+      ["Exact", "[Plan](../entities/Plan.md)"],
+      ["Short", "[[Plan#Intro]]"],
+      ["Title", "[[PROJECT]]"],
+      ["WrongFile", "[Plan](../entities/plan.md)"],
+      ["WrongFolder", "[[Entities/Plan]]"],
+      ["WrongBase", "[[plan]]"],
+    ] as const) {
+      await page(
+        `sources/${name}.md`,
+        { pageType: "source", id: `source.${name}`, title: name },
+        `# ${name}\n\n${link}\n`,
+      );
+    }
+
+    const result = await lintMemoryWikiVault(config);
+    expect(
+      result.issues
+        .filter((issue) => issue.code === "broken-wikilink")
+        .map((issue) => issue.path)
+        .toSorted(),
+    ).toEqual(["sources/WrongBase.md", "sources/WrongFile.md", "sources/WrongFolder.md"]);
+    const raw = await read("entities/Plan.md");
+    const related = raw.split(WIKI_RELATED_START_MARKER)[1]?.split(WIKI_RELATED_END_MARKER)[0];
+    expect(related).toContain("Exact");
+    expect(related).toContain("Short");
+    expect(related).toContain("Title");
+    expect(related).not.toContain("Wrong");
+  });
+
   it("resolves CommonMark and percent-encoded destinations for lint and backlinks", async () => {
     const { config, page, rootDir } = await createLintVault();
     const targets = ["plan.md", "plan(v2).md", "plan notes.md", "encoded notes.md"];

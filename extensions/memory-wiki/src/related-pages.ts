@@ -11,17 +11,20 @@ export type RelatedPageIndex = {
   positionsBySourceId: Map<string, number[]>;
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
+  positionsByAlias: Map<string, number[]>;
 };
 
 function normalizeComparableTarget(value: string): string {
-  return normalizeLowercaseStringOrEmpty(
-    value
-      .trim()
-      .replace(/\\/g, "/")
-      .replace(/\.md$/i, "")
-      .replace(/^\.\/+/, "")
-      .replace(/\/+$/, ""),
-  );
+  return value
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\.md$/i, "")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+$/, "");
+}
+
+function normalizeAlias(value: string): string {
+  return normalizeLowercaseStringOrEmpty(normalizeComparableTarget(value));
 }
 
 function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
@@ -36,17 +39,6 @@ function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
     unique.push(page);
   }
   return unique;
-}
-
-function buildPageLookupKeys(page: WikiPageSummary): Set<string> {
-  const keys = new Set<string>();
-  keys.add(normalizeComparableTarget(page.relativePath));
-  keys.add(normalizeComparableTarget(path.posix.basename(page.relativePath)));
-  keys.add(normalizeComparableTarget(page.title));
-  if (page.id) {
-    keys.add(normalizeComparableTarget(page.id));
-  }
-  return keys;
 }
 
 function pushPosition(map: Map<string, number[]>, key: string, position: number): void {
@@ -64,6 +56,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
+  const positionsByAlias = new Map<string, number[]>();
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -73,11 +66,11 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
     for (const target of candidate.linkTargets) {
-      pushPosition(
-        positionsByLinkTarget,
-        normalizeComparableTarget(target.split("#")[0] ?? ""),
-        position,
-      );
+      const key = normalizeComparableTarget(target.split("#")[0] ?? "");
+      pushPosition(positionsByLinkTarget, key, position);
+      if (!key.includes("/")) {
+        pushPosition(positionsByAlias, normalizeLowercaseStringOrEmpty(key), position);
+      }
     }
   });
   return {
@@ -86,6 +79,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
     positionsBySourceId,
     sourceIdOccurrences,
     positionsByLinkTarget,
+    positionsByAlias,
   };
 }
 
@@ -114,11 +108,14 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
-  const backlinkKeys = buildPageLookupKeys(page);
+  const { positionsByLinkTarget, positionsByAlias } = index;
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      ...[...backlinkKeys].map((key) => index.positionsByLinkTarget.get(key)),
+      positionsByLinkTarget.get(normalizeComparableTarget(page.relativePath)),
+      positionsByLinkTarget.get(normalizeComparableTarget(path.posix.basename(page.relativePath))),
+      positionsByAlias.get(normalizeAlias(page.title)),
+      page.id ? positionsByAlias.get(normalizeAlias(page.id)) : undefined,
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];
