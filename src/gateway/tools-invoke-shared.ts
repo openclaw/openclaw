@@ -57,6 +57,7 @@ import {
   resolveOperatorRolePolicy,
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
+import { APPROVALS_SCOPE } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -589,6 +590,25 @@ async function invokeGatewayToolWithSignal(
         config: params.cfg,
         sessionKey,
         approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+        requestOperatorHookApproval:
+          params.toolCallIdPrefix === "rpc" &&
+          !internalRpc &&
+          sourceClient?.connect.role === "operator"
+            ? async (request, timeoutMs) => {
+                const { dispatchTrustedPluginGatewayMethod } =
+                  await import("./server-plugins.js");
+                assertInvocationCurrent();
+                return dispatchTrustedPluginGatewayMethod(
+                  "plugin.approval.request",
+                  request,
+                  {
+                    scopes: [APPROVALS_SCOPE],
+                    timeoutMs,
+                    signal: params.signal,
+                  },
+                );
+              }
+            : undefined,
         workspaceDir,
       },
       signal: params.signal,

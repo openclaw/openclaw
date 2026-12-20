@@ -78,7 +78,11 @@ import type {
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
 } from "./hook-types.js";
-import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
+import {
+  getPluginValueInstance,
+  pluginInstanceState,
+  runPluginCleanup,
+} from "./plugin-instance-scope.js";
 import {
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
@@ -929,22 +933,25 @@ export function createHookRunner(
           if (acc?.block === true) {
             return acc;
           }
-          const approvalAlreadyRequested = acc?.requireApproval !== undefined;
+          let requireApproval = acc?.requireApproval;
           let params = next.params ?? acc?.params;
-          if (approvalAlreadyRequested) {
+          if (requireApproval) {
             params = acc?.params;
-          } else if (next.requireApproval && params !== undefined) {
-            params = cloneHookIsolationValue("before_tool_call", params);
+          } else if (next.requireApproval) {
+            requireApproval = { ...next.requireApproval, pluginId: reg.pluginId };
+            const owner = getPluginValueInstance(reg.handler);
+            if (owner?.pluginId === reg.pluginId) {
+              pluginInstanceState.values.setHost(requireApproval, owner);
+            }
+            if (params !== undefined) {
+              params = cloneHookIsolationValue("before_tool_call", params);
+            }
           }
           return {
             params,
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
-            requireApproval:
-              acc?.requireApproval ??
-              (next.requireApproval
-                ? { ...next.requireApproval, pluginId: reg.pluginId }
-                : undefined),
+            requireApproval,
           };
         },
         shouldStop: (result) => result.block === true,
