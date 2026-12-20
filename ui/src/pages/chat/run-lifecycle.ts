@@ -8,6 +8,7 @@ import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "..
 import {
   beginControlUiInteraction,
   classifyControlUiErrorOutcome,
+  type ControlUiInteractionHandle,
 } from "../../app/interaction-timing.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
@@ -300,6 +301,7 @@ async function settleChatAbortResponse(
   state: ChatAbortRunState,
   intent: ChatAbortIntent,
   result: ChatAbortRequestResult,
+  stopTiming?: ControlUiInteractionHandle | null,
 ): Promise<boolean> {
   if (ownsChatAbortIntent(state, intent)) {
     if (!result.ok) {
@@ -312,9 +314,20 @@ async function settleChatAbortResponse(
       } else {
         setChatRunError(state, message, intent.runId ?? undefined, "stop");
       }
-    } else if (result.refreshHistory && state.connected) {
-      await state.refreshCurrentChat?.();
+      const outcome = classifyControlUiErrorOutcome(result.error);
+      if (outcome) {
+        stopTiming?.finish(outcome);
+      } else {
+        stopTiming?.cancel();
+      }
+    } else {
+      if (result.refreshHistory && state.connected) {
+        await state.refreshCurrentChat?.();
+      }
+      stopTiming?.finish("ok");
     }
+  } else {
+    stopTiming?.cancel();
   }
   return result.ok;
 }
@@ -328,18 +341,7 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   const target = scope ? { ...captured, runId: null } : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
-  const settled = await settleChatAbortResponse(state, captured, result);
-  if (result.ok) {
-    stopTiming?.finish("ok");
-  } else {
-    const outcome = classifyControlUiErrorOutcome(result.error);
-    if (outcome) {
-      stopTiming?.finish(outcome);
-    } else {
-      stopTiming?.cancel();
-    }
-  }
-  return settled;
+  return settleChatAbortResponse(state, captured, result, stopTiming);
 }
 
 export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boolean> {

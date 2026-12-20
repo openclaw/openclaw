@@ -1,9 +1,12 @@
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { CONFIG_PAGE_IDS } from "../pages/config/config-sections.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 
 export const CONTROL_UI_INTERACTIONS_METHOD = "diagnostics.prometheus.controlUi.interactions";
+
+const SETTINGS_TIMED_ROUTE_IDS = new Set<string>(["profile", ...CONFIG_PAGE_IDS]);
 
 type ControlUiInteractionName =
   | "app_open"
@@ -14,12 +17,13 @@ type ControlUiInteractionName =
   | "create_session"
   | "search_palette"
   | "search_session"
+  | "session_edit"
   | "sidebar_update"
   | "settings_open"
   | "approval_resolve"
   | "other";
 
-type ControlUiInteractionOutcome = "ok" | "error" | "timeout";
+type ControlUiInteractionOutcome = "ok" | "error" | "timeout" | "abandoned";
 
 type ControlUiInteractionSample = {
   interaction: ControlUiInteractionName;
@@ -39,6 +43,12 @@ type TimingRouter = {
   subscribe: (listener: () => void) => () => void;
 };
 
+type InFlightEntry = {
+  interaction: ControlUiInteractionName;
+  startedAtMs: number;
+  cancel: () => void;
+};
+
 const FLUSH_INTERVAL_MS = 10_000;
 const MAX_QUEUED_SAMPLES = 256;
 const FLUSH_BATCH_THRESHOLD = 64;
@@ -50,9 +60,11 @@ type ActiveCollector = {
     startedAtMs?: number,
   ) => ControlUiInteractionHandle | null;
   registerSend: (runId: string, startedAtMs: number) => void;
-  claimSend: (runId: string) => ControlUiInteractionHandle | null;
+  getSend: (runId: string) => ControlUiInteractionHandle | null;
+  rekeySend: (oldRunId: string, newRunId: string) => void;
   claimAppOpen: () => ControlUiInteractionHandle | null;
   claimSessionSwitch: () => ControlUiInteractionHandle | null;
+  claimSettingsOpen: () => ControlUiInteractionHandle | null;
   onPaletteOpen: () => void;
   onPaletteCancel: () => void;
   onPaletteVisible: () => void;
@@ -71,8 +83,12 @@ export function registerControlUiSendTiming(runId: string, startedAtMs: number):
   activeCollector?.registerSend(runId, startedAtMs);
 }
 
-export function claimControlUiSendTiming(runId: string): ControlUiInteractionHandle | null {
-  return activeCollector?.claimSend(runId) ?? null;
+export function getControlUiSendTiming(runId: string): ControlUiInteractionHandle | null {
+  return activeCollector?.getSend(runId) ?? null;
+}
+
+export function rekeyControlUiSendTiming(oldRunId: string, newRunId: string): void {
+  activeCollector?.rekeySend(oldRunId, newRunId);
 }
 
 export function claimControlUiAppOpen(): ControlUiInteractionHandle | null {
@@ -82,6 +98,10 @@ export function claimControlUiAppOpen(): ControlUiInteractionHandle | null {
 
 export function claimControlUiSessionSwitch(): ControlUiInteractionHandle | null {
   return activeCollector?.claimSessionSwitch() ?? null;
+}
+
+export function claimControlUiSettingsOpen(): ControlUiInteractionHandle | null {
+  return activeCollector?.claimSettingsOpen() ?? null;
 }
 
 export function notifyControlUiPaletteOpen(): void {
@@ -96,7 +116,9 @@ export function notifyControlUiPaletteVisible(): void {
   activeCollector?.onPaletteVisible();
 }
 
-export function classifyControlUiErrorOutcome(error: unknown): ControlUiInteractionOutcome | null {
+export function classifyControlUiErrorOutcome(
+  error: unknown,
+): Exclude<ControlUiInteractionOutcome, "abandoned"> | null {
   if (typeof error === "object" && error !== null) {
     if ("name" in error && error.name === "AbortError") {
       return null;
@@ -183,10 +205,15 @@ export function startControlUiInteractionTiming(
 
   const queue: ControlUiInteractionSample[] = [];
   const pendingRafs = new Set<number>();
-  const pendingSends = new Map<string, { startedAtMs: number; epoch: number }>();
+  const activeInFlight = new Set<InFlightEntry>();
+  const pendingSends = new Map<
+    string,
+    { handle: ControlUiInteractionHandle; setKey: (next: string) => void }
+  >();
   let visibilityEpoch = 0;
-  let pendingSwitch: { startedAtMs: number; epoch: number } | null = null;
-  let paletteStartedAtMs: number | null = null;
+  let pendingSwitch: ControlUiInteractionHandle | null = null;
+  let pendingSettingsOpen: ControlUiInteractionHandle | null = null;
+  let paletteHandle: ControlUiInteractionHandle | null = null;
   let flushInFlight = false;
 
   const isEligible = (snapshot: GatewaySnapshot): boolean =>
@@ -221,13 +248,19 @@ export function startControlUiInteractionTiming(
     callback();
   };
 
-  const detachCollection = (): void => {
+  const detachCollection = (clearQueue: boolean): void => {
     if (!detachActive) {
+      if (clearQueue) {
+        queue.length = 0;
+      }
       return;
     }
     const cleanup = detachActive;
     detachActive = null;
     cleanup();
+    if (clearQueue) {
+      queue.length = 0;
+    }
   };
 
   const flush = (): void => {
@@ -245,7 +278,7 @@ export function startControlUiInteractionTiming(
       .catch((error: unknown) => {
         if (isDiagnosticsDisabledError(error)) {
           serverDisabled = true;
-          detachCollection();
+          detachCollection(true);
         }
       })
       .finally(() => {
@@ -271,27 +304,63 @@ export function startControlUiInteractionTiming(
     }
   };
 
+  const abandonAllInFlight = (): void => {
+    const now = performance.now();
+    const entries = [...activeInFlight];
+    activeInFlight.clear();
+    for (const entry of entries) {
+      entry.cancel();
+      recordSample(entry.interaction, "abandoned", Math.max(0, now - entry.startedAtMs));
+    }
+    if (appOpenPending) {
+      appOpenPending = false;
+      appOpenConsumed = true;
+      recordSample("app_open", "abandoned", Math.max(0, now - bootStartedAtMs));
+    }
+    pendingSwitch = null;
+    pendingSettingsOpen = null;
+    paletteHandle = null;
+    pendingSends.clear();
+  };
+
   const createHandle = (
     interaction: ControlUiInteractionName,
     startedAtMs: number,
+    onRetire?: () => void,
     epoch = visibilityEpoch,
   ): ControlUiInteractionHandle | null => {
     if (disposed || !active || epoch !== visibilityEpoch || isDocumentHidden()) {
       return null;
     }
     let settled = false;
+    const entry: InFlightEntry = {
+      interaction,
+      startedAtMs,
+      cancel: () => {
+        settled = true;
+        onRetire?.();
+      },
+    };
+    activeInFlight.add(entry);
     return {
       finish: (outcome: ControlUiInteractionOutcome) => {
         if (settled || disposed || !active || epoch !== visibilityEpoch || isDocumentHidden()) {
           return;
         }
         settled = true;
+        onRetire?.();
         schedulePaint(epoch, () => {
+          activeInFlight.delete(entry);
           recordSample(interaction, outcome, Math.max(0, performance.now() - startedAtMs));
         });
       },
       cancel: () => {
+        if (settled) {
+          return;
+        }
         settled = true;
+        activeInFlight.delete(entry);
+        onRetire?.();
       },
     };
   };
@@ -303,15 +372,15 @@ export function startControlUiInteractionTiming(
 
   const onDocumentVisibilityChange = (): void => {
     if (isDocumentHidden()) {
+      if (active) {
+        abandonAllInFlight();
+        flush();
+      }
       visibilityEpoch += 1;
       appOpenConsumed = true;
       appOpenPending = false;
       reconnectStartedAtMs = null;
       cancelPendingRafs();
-      pendingSwitch = null;
-      pendingSends.clear();
-      paletteStartedAtMs = null;
-      flush();
     }
   };
   const stopDocumentVisibility = listen(document, "visibilitychange", onDocumentVisibilityChange);
@@ -322,7 +391,9 @@ export function startControlUiInteractionTiming(
     }
     active = true;
 
-    let lastSessionRouteKey = resolveChatSessionRouteKey(readRouterPathname(router), basePath);
+    let lastPath = readRouterPathname(router);
+    let lastRouteId = lastPath ? routeIdFromPath(lastPath, basePath) : null;
+    let lastSessionRouteKey = resolveChatSessionRouteKey(lastPath, basePath);
 
     const collector: ActiveCollector = {
       begin: (interaction, startedAtMs = performance.now()) =>
@@ -331,21 +402,44 @@ export function startControlUiInteractionTiming(
         if (!active || isDocumentHidden() || !runId) {
           return;
         }
+        const existing = pendingSends.get(runId);
+        if (existing) {
+          existing.handle.cancel();
+          pendingSends.delete(runId);
+        }
         if (pendingSends.size >= MAX_PENDING_SENDS) {
-          const oldest = pendingSends.keys().next().value;
-          if (oldest !== undefined) {
-            pendingSends.delete(oldest);
+          const oldestKey = pendingSends.keys().next().value;
+          if (oldestKey !== undefined) {
+            pendingSends.get(oldestKey)?.handle.cancel();
+            pendingSends.delete(oldestKey);
           }
         }
-        pendingSends.set(runId, { startedAtMs, epoch: visibilityEpoch });
-      },
-      claimSend: (runId) => {
-        const entry = pendingSends.get(runId);
-        if (!entry) {
-          return null;
+        let currentRunId = runId;
+        const handle = createHandle("send", startedAtMs, () => {
+          if (pendingSends.get(currentRunId)?.handle === handle) {
+            pendingSends.delete(currentRunId);
+          }
+        });
+        if (handle) {
+          const record = {
+            handle,
+            setKey: (next: string) => {
+              if (pendingSends.get(currentRunId) === record) {
+                pendingSends.delete(currentRunId);
+              }
+              currentRunId = next;
+              pendingSends.set(next, record);
+            },
+          };
+          pendingSends.set(runId, record);
         }
-        pendingSends.delete(runId);
-        return createHandle("send", entry.startedAtMs, entry.epoch);
+      },
+      getSend: (runId) => pendingSends.get(runId)?.handle ?? null,
+      rekeySend: (oldRunId, newRunId) => {
+        if (!oldRunId || !newRunId || oldRunId === newRunId) {
+          return;
+        }
+        pendingSends.get(oldRunId)?.setKey(newRunId);
       },
       claimAppOpen: () => {
         if (!appOpenPending || appOpenConsumed) {
@@ -356,47 +450,70 @@ export function startControlUiInteractionTiming(
         return createHandle("app_open", bootStartedAtMs);
       },
       claimSessionSwitch: () => {
-        if (!pendingSwitch) {
-          return null;
-        }
-        const entry = pendingSwitch;
+        const handle = pendingSwitch;
         pendingSwitch = null;
-        return createHandle("switch_session", entry.startedAtMs, entry.epoch);
+        return handle;
+      },
+      claimSettingsOpen: () => {
+        const handle = pendingSettingsOpen;
+        pendingSettingsOpen = null;
+        return handle;
       },
       onPaletteOpen: () => {
-        if (!active || isDocumentHidden() || paletteStartedAtMs !== null) {
+        if (!active || isDocumentHidden() || paletteHandle !== null) {
           return;
         }
-        paletteStartedAtMs = performance.now();
+        paletteHandle = createHandle("search_palette", performance.now(), () => {
+          paletteHandle = null;
+        });
       },
       onPaletteCancel: () => {
-        paletteStartedAtMs = null;
+        const handle = paletteHandle;
+        paletteHandle = null;
+        handle?.cancel();
       },
       onPaletteVisible: () => {
-        if (!active || paletteStartedAtMs === null || isDocumentHidden()) {
-          paletteStartedAtMs = null;
-          return;
-        }
-        const startedAtMs = paletteStartedAtMs;
-        paletteStartedAtMs = null;
-        const epoch = visibilityEpoch;
-        schedulePaint(epoch, () => {
-          recordSample("search_palette", "ok", Math.max(0, performance.now() - startedAtMs));
-        });
+        const handle = paletteHandle;
+        paletteHandle = null;
+        handle?.finish("ok");
       },
     };
     activeCollector = collector;
 
     const unsubscribeRouter = router.subscribe(() => {
-      const nextSessionRouteKey = resolveChatSessionRouteKey(readRouterPathname(router), basePath);
+      const nextPath = readRouterPathname(router);
+      const nextRouteId = nextPath ? routeIdFromPath(nextPath, basePath) : null;
+      const nextSessionRouteKey = resolveChatSessionRouteKey(nextPath, basePath);
+      const prevPath = lastPath;
+      const prevRouteId = lastRouteId;
       const prevSessionRouteKey = lastSessionRouteKey;
+      lastPath = nextPath;
+      lastRouteId = nextRouteId;
       lastSessionRouteKey = nextSessionRouteKey;
-      if (nextSessionRouteKey === prevSessionRouteKey) {
+
+      if (nextPath === prevPath) {
         return;
       }
-      pendingSwitch = null;
-      if (prevSessionRouteKey && nextSessionRouteKey && !isDocumentHidden()) {
-        pendingSwitch = { startedAtMs: performance.now(), epoch: visibilityEpoch };
+
+      if (nextSessionRouteKey !== prevSessionRouteKey) {
+        pendingSwitch?.cancel();
+        pendingSwitch = null;
+        if (prevSessionRouteKey && nextSessionRouteKey && !isDocumentHidden()) {
+          pendingSwitch = createHandle("switch_session", performance.now());
+        }
+      }
+
+      if (nextRouteId !== prevRouteId) {
+        pendingSettingsOpen?.cancel();
+        pendingSettingsOpen = null;
+        if (
+          prevPath &&
+          nextRouteId &&
+          SETTINGS_TIMED_ROUTE_IDS.has(nextRouteId) &&
+          !isDocumentHidden()
+        ) {
+          pendingSettingsOpen = createHandle("settings_open", performance.now());
+        }
       }
     });
 
@@ -405,6 +522,8 @@ export function startControlUiInteractionTiming(
     }, FLUSH_INTERVAL_MS);
 
     detachActive = () => {
+      abandonAllInFlight();
+      flush();
       active = false;
       visibilityEpoch += 1;
       if (activeCollector === collector) {
@@ -413,11 +532,6 @@ export function startControlUiInteractionTiming(
       unsubscribeRouter();
       clearInterval(flushTimer);
       cancelPendingRafs();
-      pendingSwitch = null;
-      pendingSends.clear();
-      paletteStartedAtMs = null;
-      appOpenPending = false;
-      queue.length = 0;
     };
   };
 
@@ -429,7 +543,7 @@ export function startControlUiInteractionTiming(
     if (gateway.connectionRevision !== lastRevision) {
       lastRevision = gateway.connectionRevision;
       serverDisabled = false;
-      detachCollection();
+      detachCollection(true);
       hadConnected = false;
       reconnectStartedAtMs = null;
     }
@@ -437,7 +551,20 @@ export function startControlUiInteractionTiming(
     const eligible = isEligible(snapshot);
     if (!eligible) {
       if (active) {
-        detachCollection();
+        const transientDisconnect =
+          !serverDisabled &&
+          isDocumentGateway() &&
+          (snapshot.phase === "reconnecting" ||
+            snapshot.phase === "offline" ||
+            snapshot.phase === "connecting");
+        detachCollection(!transientDisconnect);
+      }
+      if (snapshot.phase === "connected") {
+        const currentPath = readRouterPathname(router);
+        const currentRouteId = currentPath ? routeIdFromPath(currentPath, basePath) : null;
+        if (currentPath && currentRouteId !== "chat") {
+          initialPresentationSeen = true;
+        }
       }
       if (
         hadConnected &&
@@ -467,23 +594,13 @@ export function startControlUiInteractionTiming(
             appOpenPending = true;
           } else {
             appOpenConsumed = true;
-            if (!isDocumentHidden()) {
-              const epoch = visibilityEpoch;
-              schedulePaint(epoch, () => {
-                recordSample("app_open", "ok", Math.max(0, performance.now() - bootStartedAtMs));
-              });
-            }
+            createHandle("app_open", bootStartedAtMs)?.finish("ok");
           }
         }
       } else if (reconnectStartedAtMs !== null) {
         const started = reconnectStartedAtMs;
         reconnectStartedAtMs = null;
-        if (!isDocumentHidden()) {
-          const epoch = visibilityEpoch;
-          schedulePaint(epoch, () => {
-            recordSample("reconnect", "ok", Math.max(0, performance.now() - started));
-          });
-        }
+        createHandle("reconnect", started)?.finish("ok");
       } else {
         hadConnected = true;
       }
@@ -494,12 +611,12 @@ export function startControlUiInteractionTiming(
   syncGatewayState();
 
   return () => {
-    disposed = true;
     if (onAppOpenClaimAttempt === markInitialPresentation) {
       onAppOpenClaimAttempt = null;
     }
     stopDocumentVisibility();
     unsubscribeGateway();
-    detachCollection();
+    detachCollection(true);
+    disposed = true;
   };
 }

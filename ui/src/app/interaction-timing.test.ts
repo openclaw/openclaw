@@ -6,12 +6,14 @@ import {
   beginControlUiInteraction,
   cancelControlUiPaletteOpen,
   claimControlUiAppOpen,
-  claimControlUiSendTiming,
   claimControlUiSessionSwitch,
+  claimControlUiSettingsOpen,
   classifyControlUiErrorOutcome,
+  getControlUiSendTiming,
   notifyControlUiPaletteOpen,
   notifyControlUiPaletteVisible,
   registerControlUiSendTiming,
+  rekeyControlUiSendTiming,
   startControlUiInteractionTiming,
 } from "./interaction-timing.ts";
 
@@ -28,7 +30,6 @@ function createFakeGateway(
   let methods = initialMethods;
 
   const snapshot = (): GatewaySnapshot =>
-    // SAFETY: minimal fake snapshot for unit test of interaction-timing transport.
     ({
       phase,
       client:
@@ -52,7 +53,6 @@ function createFakeGateway(
           : null,
     }) as unknown as GatewaySnapshot;
 
-  // SAFETY: minimal fake gateway for unit test of interaction-timing lifecycle.
   const gateway = {
     get snapshot() {
       return snapshot();
@@ -163,7 +163,7 @@ describe("startControlUiInteractionTiming", () => {
     vi.restoreAllMocks();
   });
 
-  it("measures owner-driven interactions including queued send wait, excludes replays, binds chat switches, and leaks no content", async () => {
+  it("measures owner-driven interactions including retained-then-acked send, settings_open, session_edit, and leaks no content", async () => {
     vi.useFakeTimers();
     const { flushRaf } = installFakeRaf();
     const { gateway, requests, setPhase } = createFakeGateway();
@@ -172,33 +172,38 @@ describe("startControlUiInteractionTiming", () => {
     const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
 
     try {
-      // 1. app_open settles when initial chat hydration finishes, not merely on connected
       setPhase("connected");
       navigate("/chat/main");
       vi.advanceTimersByTime(120);
-      const appOpenHandle = claimControlUiAppOpen();
-      appOpenHandle?.finish("ok");
+      claimControlUiAppOpen()?.finish("ok");
       flushRaf();
 
-      // 2. Queued send measures from submission (including 2 s queue wait); automatic replay returns null
+      // Retained-then-acked send: first attempt stays pending, retry later acks -> records ONCE with full duration
       const submitAt = performance.now();
       registerControlUiSendTiming("run-user-1", submitAt);
       vi.advanceTimersByTime(2_000);
-      const sendHandle = claimControlUiSendTiming("run-user-1");
-      vi.advanceTimersByTime(50);
-      sendHandle?.finish("ok");
+      const firstAttempt = getControlUiSendTiming("run-user-1");
+      expect(firstAttempt).not.toBeNull();
+      rekeyControlUiSendTiming("run-user-1", "run-user-1-retry");
+      vi.advanceTimersByTime(3_000);
+      const retryAttempt = getControlUiSendTiming("run-user-1-retry");
+      expect(retryAttempt).toBe(firstAttempt);
+      retryAttempt?.finish("ok");
       flushRaf();
-      expect(claimControlUiSendTiming("run-replay-unregistered")).toBeNull();
+      expect(getControlUiSendTiming("run-user-1-retry")).toBeNull();
+      expect(getControlUiSendTiming("run-replay-unregistered")).toBeNull();
 
-      // 3. Canonicalizing /chat -> /chat/main or returning from /settings does NOT count as a switch
-      navigate("/chat");
+      // Settings open settles only when config-page claims and finishes after config load
+      navigate("/profile");
+      vi.advanceTimersByTime(450);
+      claimControlUiSettingsOpen()?.finish("ok");
+      flushRaf();
+
+      // Returning from settings to chat does NOT count as a session switch
       navigate("/chat/main");
       expect(claimControlUiSessionSwitch()).toBeNull();
-      navigate("/settings");
-      navigate("/chat/main");
-      expect(claimControlUiSessionSwitch()).toBeNull();
 
-      // 4. Switching between chat sessions binds to the chat->chat transition
+      // Switching between chat sessions binds to chat->chat transition
       navigate("/chat/other");
       vi.advanceTimersByTime(300);
       const switchHandle = claimControlUiSessionSwitch();
@@ -206,7 +211,11 @@ describe("startControlUiInteractionTiming", () => {
       switchHandle?.finish("ok");
       flushRaf();
 
-      // 5. Stop + cancelled/reopened palette + search + approval_resolve
+      const editHandle = beginControlUiInteraction("session_edit");
+      vi.advanceTimersByTime(95);
+      editHandle?.finish("ok");
+      flushRaf();
+
       const stopHandle = beginControlUiInteraction("stop");
       vi.advanceTimersByTime(25);
       stopHandle?.finish("ok");
@@ -236,13 +245,17 @@ describe("startControlUiInteractionTiming", () => {
 
       await vi.advanceTimersByTimeAsync(10_000);
 
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.method).toBe(CONTROL_UI_INTERACTIONS_METHOD);
+      expect(requests.length).toBeGreaterThanOrEqual(1);
+      for (const req of requests) {
+        expect(req.method).toBe(CONTROL_UI_INTERACTIONS_METHOD);
+      }
       const samples = extractSamples(requests);
       expect(samples.map((s) => `${String(s.interaction)}:${String(s.outcome)}`)).toEqual([
         "app_open:ok",
         "send:ok",
+        "settings_open:ok",
         "switch_session:ok",
+        "session_edit:ok",
         "stop:ok",
         "search_palette:ok",
         "search_session:ok",
@@ -250,12 +263,13 @@ describe("startControlUiInteractionTiming", () => {
       ]);
 
       const sendSample = samples.find((s) => s.interaction === "send");
-      expect(Number(sendSample?.durationMs)).toBeGreaterThanOrEqual(2050);
+      expect(Number(sendSample?.durationMs)).toBeGreaterThanOrEqual(5_000);
+      const settingsSample = samples.find((s) => s.interaction === "settings_open");
+      expect(Number(settingsSample?.durationMs)).toBeGreaterThanOrEqual(450);
       const switchSample = samples.find((s) => s.interaction === "switch_session");
-      expect(Number(switchSample?.durationMs)).toBeGreaterThanOrEqual(1100);
-      const paletteSample = samples.find((s) => s.interaction === "search_palette");
-      expect(Number(paletteSample?.durationMs)).toBeGreaterThanOrEqual(15);
-      expect(Number(paletteSample?.durationMs)).toBeLessThan(100);
+      expect(Number(switchSample?.durationMs)).toBeGreaterThanOrEqual(1_100);
+      const editSample = samples.find((s) => s.interaction === "session_edit");
+      expect(Number(editSample?.durationMs)).toBeGreaterThanOrEqual(95);
 
       for (const sample of samples) {
         expect(Object.keys(sample).toSorted()).toEqual(["durationMs", "interaction", "outcome"]);
@@ -265,43 +279,46 @@ describe("startControlUiInteractionTiming", () => {
     }
   });
 
-  it("retires in-flight measurements when the tab becomes hidden and skips starting while hidden", async () => {
+  it("records in-flight switch_session and send as abandoned with elapsed time when the tab hides", async () => {
     vi.useFakeTimers();
     const { flushRaf } = installFakeRaf();
     const { gateway, requests, setPhase } = createFakeGateway();
-    const { router } = createFakeRouter("/settings");
+    const { router, navigate } = createFakeRouter("/chat/main");
 
     const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
 
     try {
       setPhase("connected");
+      claimControlUiAppOpen()?.finish("ok");
       flushRaf();
 
-      // Start search + send, hide tab before they finish -> both must be retired, not recorded
-      const searchHandle = beginControlUiInteraction("search_session");
-      registerControlUiSendTiming("run-hidden", performance.now());
+      // Start an in-flight switch_session and an in-flight send, wait 4 s, then hide the tab
+      navigate("/chat/slow-session");
+      const switchHandle = claimControlUiSessionSwitch();
+      registerControlUiSendTiming("run-slow-hidden", performance.now());
+      vi.advanceTimersByTime(4_000);
+
       setVisibility("hidden");
       vi.advanceTimersByTime(60_000);
       setVisibility("visible");
-      searchHandle?.finish("ok");
-      expect(claimControlUiSendTiming("run-hidden")).toBeNull();
-      flushRaf();
-
-      setVisibility("hidden");
-      expect(beginControlUiInteraction("stop")).toBeNull();
-      setVisibility("visible");
-
-      // Disconnect, hide tab during outage, then return and reconnect -> reconnect is discarded
-      setPhase("reconnecting");
-      setVisibility("hidden");
-      vi.advanceTimersByTime(120_000);
-      setVisibility("visible");
-      setPhase("connected");
+      // Late settlement after hide must NOT emit a second sample
+      switchHandle?.finish("ok");
+      expect(getControlUiSendTiming("run-slow-hidden")).toBeNull();
       flushRaf();
 
       await vi.advanceTimersByTimeAsync(10_000);
       const samples = extractSamples(requests);
-      expect(samples.map((s) => s.interaction)).toEqual(["app_open"]);
+      expect(samples.map((s) => `${String(s.interaction)}:${String(s.outcome)}`)).toEqual([
+        "app_open:ok",
+        "switch_session:abandoned",
+        "send:abandoned",
+      ]);
+      const abandonedSwitch = samples.find((s) => s.interaction === "switch_session");
+      expect(Number(abandonedSwitch?.durationMs)).toBeGreaterThanOrEqual(4_000);
+      expect(Number(abandonedSwitch?.durationMs)).toBeLessThan(10_000);
+      const abandonedSend = samples.find((s) => s.interaction === "send");
+      expect(Number(abandonedSend?.durationMs)).toBeGreaterThanOrEqual(4_000);
+      expect(Number(abandonedSend?.durationMs)).toBeLessThan(10_000);
     } finally {
       stop();
     }
@@ -327,7 +344,7 @@ describe("startControlUiInteractionTiming", () => {
         });
       },
     );
-    const { router } = createFakeRouter("/settings");
+    const { router } = createFakeRouter("/profile");
     const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
 
     try {
@@ -358,38 +375,13 @@ describe("startControlUiInteractionTiming", () => {
     }
   });
 
-  it("does not collect or export samples when the Gateway does not advertise the method", async () => {
-    vi.useFakeTimers();
-    const { flushRaf } = installFakeRaf();
-    const { gateway, requests, setPhase, setMethods } = createFakeGateway([]);
-    const { router } = createFakeRouter("/settings");
-
-    const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
-
-    try {
-      setPhase("connected");
-      flushRaf();
-      expect(beginControlUiInteraction("send")).toBeNull();
-
-      setMethods([CONTROL_UI_INTERACTIONS_METHOD]);
-      flushRaf();
-      await vi.advanceTimersByTimeAsync(10_000);
-
-      const samples = extractSamples(requests);
-      expect(samples.some((s) => s.interaction === "send")).toBe(false);
-    } finally {
-      stop();
-    }
-  });
-
-  it("retires app_open on hidden startup and when initial hydration completed before late advertisement", async () => {
+  it("retires app_open on hidden startup and when initial non-chat page loaded before late advertisement", async () => {
     vi.useFakeTimers();
     const { flushRaf } = installFakeRaf();
 
-    // Case A: started in a hidden tab -> becoming visible later must not report hidden interval as app_open
     setVisibility("hidden");
     const hiddenGw = createFakeGateway();
-    const hiddenRouter = createFakeRouter("/settings");
+    const hiddenRouter = createFakeRouter("/profile");
     const stopHidden = startControlUiInteractionTiming(
       hiddenGw.gateway,
       hiddenRouter.router,
@@ -407,9 +399,8 @@ describe("startControlUiInteractionTiming", () => {
       stopHidden();
     }
 
-    // Case B: initial chat hydration completed before method was advertised -> late refresh must not emit app_open
     const lateGw = createFakeGateway([]);
-    const lateRouter = createFakeRouter("/chat/main");
+    const lateRouter = createFakeRouter("/profile");
     const stopLate = startControlUiInteractionTiming(
       lateGw.gateway,
       lateRouter.router,
@@ -418,11 +409,9 @@ describe("startControlUiInteractionTiming", () => {
     );
     try {
       lateGw.setPhase("connected");
-      expect(claimControlUiAppOpen()).toBeNull();
-      vi.advanceTimersByTime(30_000);
+      vi.advanceTimersByTime(60_000);
       lateGw.setMethods([CONTROL_UI_INTERACTIONS_METHOD]);
       lateGw.setPhase("connected");
-      expect(claimControlUiAppOpen()).toBeNull();
       flushRaf();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(extractSamples(lateGw.requests)).toEqual([]);

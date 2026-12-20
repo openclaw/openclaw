@@ -215,7 +215,7 @@ The four RPC timing histograms use these finite upper bounds, in seconds:
 When `diagnostics-prometheus` is enabled with `diagnostics.enabled: true`, the Control UI automatically records click-to-visible-paint latency (from the user input event to the `requestAnimationFrame` after the visible state/DOM update) and sends batches every ~10 seconds over the authenticated Gateway WebSocket via `diagnostics.prometheus.controlUi.interactions`.
 
 - **Metric:** `openclaw_control_ui_interaction_seconds{interaction,outcome}` with buckets `0.025, 0.05, 0.1, 0.2, 0.5, 1, 2, 5` seconds.
-- **Labels:** fixed low-cardinality enums only — `interaction` (currently recorded by Control UI: `app_open`, `reconnect`, `switch_session`, `send`, `stop`, `search_palette`, `search_session`, `approval_resolve`; the exporter allowlist also reserves `create_session`, `sidebar_update`, `settings_open`, and `other`) and `outcome` (`ok`, `error`, `timeout`).
+- **Labels:** fixed low-cardinality enums only — `interaction` (currently recorded by Control UI: `app_open`, `reconnect`, `switch_session`, `send`, `stop`, `search_palette`, `search_session`, `session_edit`, `settings_open`, `approval_resolve`; the exporter allowlist also reserves `create_session`, `sidebar_update`, and `other`) and `outcome` (`ok`, `error`, `timeout`, `abandoned`). In-flight interactions interrupted when the tab hides or detaches are recorded as `abandoned` with their elapsed time so slow tails are never silently dropped.
 - **Privacy:** batches contain only `{ interaction, outcome, durationMs }`. No message content, session keys, titles, URLs, or user text are sent or retained.
 
 Run, harness-run, model-call, and message-dispatch duration histograms use the

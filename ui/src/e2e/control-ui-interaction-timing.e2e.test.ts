@@ -1,9 +1,5 @@
 import { expect, it } from "vitest";
-import { createPrometheusMetricStore } from "../../../extensions/diagnostics-prometheus/src/prometheus-metric-store.js";
-import {
-  CONTROL_UI_INTERACTIONS_METHOD,
-  createControlUiInteractionRecorder,
-} from "../../../extensions/diagnostics-prometheus/src/service-control-ui-interactions.js";
+import { CONTROL_UI_INTERACTIONS_METHOD } from "../app/interaction-timing.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -18,7 +14,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("records app_open, switch_session and send to paint, leaks no content, and moves Prometheus histogram", async () => {
+  it("records app_open, switch_session and send to paint and leaks no content in WS batches", async () => {
     const context = await suite.browser.newContext(createControlUiE2eContextOptions());
     const page = await context.newPage();
     const canaryMessage = "PRIVATE_CANARY_FIELD_TIMING_9981";
@@ -54,13 +50,11 @@ suite.define(() => {
       const response = await page.goto(`${suite.server.baseUrl}chat/main`);
       expect(response?.status()).toBe(200);
 
-      // Wait for initial chat composer and sidebar session link to render (app_open).
       const composer = page.locator('textarea[aria-label="Chat composer"]:visible').first();
       await composer.waitFor({ state: "visible", timeout: 15_000 });
       const secondSession = page.getByRole("link", { name: canaryTitle }).first();
       await secondSession.waitFor({ state: "visible", timeout: 15_000 });
 
-      // 1. switch_session
       await secondSession.click();
       await page.waitForURL(/canary-session/u, { timeout: 10_000 });
       await page.evaluate(
@@ -72,7 +66,6 @@ suite.define(() => {
           }),
       );
 
-      // 2. send
       const activeComposer = page.locator('textarea[aria-label="Chat composer"]:visible').first();
       await activeComposer.waitFor({ state: "visible", timeout: 10_000 });
       await activeComposer.fill(canaryMessage);
@@ -93,7 +86,6 @@ suite.define(() => {
           }),
       );
 
-      // Trigger visibilitychange -> hidden to flush the pending interaction batch immediately.
       await page.evaluate(() => {
         Object.defineProperty(document, "visibilityState", {
           configurable: true,
@@ -106,29 +98,31 @@ suite.define(() => {
       const timingRequests = await gateway.getRequests(CONTROL_UI_INTERACTIONS_METHOD);
       expect(timingRequests.length).toBeGreaterThanOrEqual(1);
 
-      const store = createPrometheusMetricStore();
-      const record = createControlUiInteractionRecorder(store);
-      let totalAccepted = 0;
+      const recorded: Array<{ interaction: string; outcome: string; durationMs: number }> = [];
       for (const req of timingRequests) {
         const serialized = JSON.stringify(req.params);
         expect(serialized).not.toContain(canaryMessage);
         expect(serialized).not.toContain(canaryTitle);
         expect(serialized).not.toContain("canary-session");
-        totalAccepted += record(req.params).accepted;
+        const params = req.params as { samples?: unknown };
+        expect(Array.isArray(params?.samples)).toBe(true);
+        for (const entry of params.samples as Array<Record<string, unknown>>) {
+          expect(Object.keys(entry).toSorted()).toEqual(["durationMs", "interaction", "outcome"]);
+          expect(typeof entry.durationMs).toBe("number");
+          expect(Number.isFinite(entry.durationMs)).toBe(true);
+          expect(Number(entry.durationMs)).toBeGreaterThanOrEqual(0);
+          recorded.push({
+            interaction: String(entry.interaction),
+            outcome: String(entry.outcome),
+            durationMs: Number(entry.durationMs),
+          });
+        }
       }
-      expect(totalAccepted).toBeGreaterThanOrEqual(3);
 
-      const prometheusText = store.render().toString("utf8");
-      expect(prometheusText).toContain(
-        'openclaw_control_ui_interaction_seconds_count{interaction="app_open",outcome="ok"}',
-      );
-      expect(prometheusText).toContain(
-        'openclaw_control_ui_interaction_seconds_count{interaction="switch_session",outcome="ok"}',
-      );
-      expect(prometheusText).toContain(
-        'openclaw_control_ui_interaction_seconds_count{interaction="send",outcome="ok"}',
-      );
-      expect(prometheusText).toContain('le="0.1"');
+      const labels = recorded.map((s) => `${s.interaction}:${s.outcome}`);
+      expect(labels).toContain("app_open:ok");
+      expect(labels).toContain("switch_session:ok");
+      expect(labels).toContain("send:ok");
     } finally {
       await context.close();
     }

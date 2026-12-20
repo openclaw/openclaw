@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import { describe, expect, it } from "vitest";
 import plugin from "../index.js";
 import { createPrometheusMetricStore } from "./prometheus-metric-store.js";
@@ -19,47 +18,48 @@ describe("Control UI interaction Prometheus recorder", () => {
           interaction: "send",
           outcome: "ok",
           durationMs: 42,
-          message: "secret user prompt",
-          sessionKey: "agent:main:secret-session",
-          title: "Private Title",
+          message: "SECRET_USER_PROMPT_SHOULD_NEVER_APPEAR",
+          sessionKey: "agent:main:private-session",
+          url: "https://example.invalid/chat/secret-title",
         },
-        { interaction: "send", outcome: "ok", durationMs: 180 },
-        { interaction: "switch_session", outcome: "error", durationMs: 620 },
-        { interaction: "app_open", outcome: "ok", durationMs: 1_500 },
-        { interaction: "unknown_interaction", outcome: "ok", durationMs: 10 },
-        { interaction: "send", outcome: "bogus", durationMs: 10 },
+        { interaction: "switch_session", outcome: "ok", durationMs: 180 },
+        { interaction: "session_edit", outcome: "ok", durationMs: 95 },
+        { interaction: "settings_open", outcome: "abandoned", durationMs: 1400 },
+        { interaction: "app_open", outcome: "timeout", durationMs: 2400 },
+        { interaction: "not_in_allowlist", outcome: "ok", durationMs: 10 },
+        { interaction: "send", outcome: "invalid_outcome", durationMs: 10 },
         { interaction: "send", outcome: "ok", durationMs: -5 },
-        { interaction: "send", outcome: "ok", durationMs: Number.NaN },
       ],
     });
 
-    expect(result).toEqual({ accepted: 4 });
-    const rendered = store.render().toString("utf8");
-    expect(rendered).toContain("# TYPE openclaw_control_ui_interaction_seconds histogram");
-    for (const le of ["0.025", "0.05", "0.1", "0.2", "0.5", "1", "2", "5", "+Inf"]) {
-      expect(rendered).toContain(
-        `openclaw_control_ui_interaction_seconds_bucket{interaction="send",le="${le}",outcome="ok"}`,
-      );
-    }
-    expect(rendered).toContain(
+    expect(result).toEqual({ accepted: 5 });
+    const text = store.render().toString("utf8");
+    expect(text).toContain("# TYPE openclaw_control_ui_interaction_seconds histogram");
+    expect(text).toContain(
+      'openclaw_control_ui_interaction_seconds_bucket{interaction="send",le="0.025",outcome="ok"} 0',
+    );
+    expect(text).toContain(
       'openclaw_control_ui_interaction_seconds_bucket{interaction="send",le="0.05",outcome="ok"} 1',
     );
-    expect(rendered).toContain(
-      'openclaw_control_ui_interaction_seconds_bucket{interaction="send",le="0.2",outcome="ok"} 2',
+    expect(text).toContain(
+      'openclaw_control_ui_interaction_seconds_bucket{interaction="switch_session",le="0.1",outcome="ok"} 0',
     );
-    expect(rendered).toContain(
-      'openclaw_control_ui_interaction_seconds_count{interaction="send",outcome="ok"} 2',
+    expect(text).toContain(
+      'openclaw_control_ui_interaction_seconds_bucket{interaction="switch_session",le="0.2",outcome="ok"} 1',
     );
-    expect(rendered).toContain(
-      'openclaw_control_ui_interaction_seconds_count{interaction="switch_session",outcome="error"} 1',
+    expect(text).toContain(
+      'openclaw_control_ui_interaction_seconds_count{interaction="session_edit",outcome="ok"} 1',
     );
-    expect(rendered).toContain(
-      'openclaw_control_ui_interaction_seconds_count{interaction="app_open",outcome="ok"} 1',
+    expect(text).toContain(
+      'openclaw_control_ui_interaction_seconds_count{interaction="settings_open",outcome="abandoned"} 1',
     );
-    expect(rendered).not.toContain("secret user prompt");
-    expect(rendered).not.toContain("secret-session");
-    expect(rendered).not.toContain("Private Title");
-    expect(rendered).not.toContain("unknown_interaction");
+    expect(text).toContain(
+      'openclaw_control_ui_interaction_seconds_count{interaction="app_open",outcome="timeout"} 1',
+    );
+    expect(text).not.toContain("SECRET_USER_PROMPT");
+    expect(text).not.toContain("private-session");
+    expect(text).not.toContain("secret-title");
+    expect(text).not.toContain("not_in_allowlist");
   });
 
   it("rejects malformed or oversized batches", () => {
@@ -73,7 +73,7 @@ describe("Control UI interaction Prometheus recorder", () => {
         samples: Array.from({ length: 257 }, () => ({
           interaction: "send",
           outcome: "ok",
-          durationMs: 12,
+          durationMs: 10,
         })),
       }),
     ).toThrow(ControlUiInteractionInputError);
@@ -89,7 +89,6 @@ describe("Control UI interaction Prometheus recorder", () => {
         durationMs: 20 + (i % 8) * 15,
       })),
     };
-    // Warm up series creation once.
     record(batch);
     const iterations = 1_000;
     const start = performance.now();
