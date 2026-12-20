@@ -1,4 +1,9 @@
 import { text as readText } from "node:stream/consumers";
+import { createServer } from "node:http";
+import { WebSocketServer } from "ws";
+import { claimConversationProviderState, cleanupSessionResources } from "@openclaw/ai/internal/session-resources";
+import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
+import { listenLoopback, closeHttpServer } from "../../test/helpers/gateway-integration-fixtures.js";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi, ProviderPlugin } from "../plugins/types.js";
@@ -487,6 +492,145 @@ it.each(["google-generative-ai", "google-vertex"] as const)(
       expect(screened[0]).not.toHaveProperty("config");
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ sdkExtra: "redacted-marker", generationConfig: { temperature: 0.5 } });
+    });
+  },
+);
+
+const rawCompletion = {
+  type: "response.completed",
+  response: { id: "fixture-response", status: "completed", output: [], usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 } },
+};
+const rawAuth = {
+  ...policyAuth,
+  apiKey: [
+    Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url"),
+    Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" } })).toString("base64url"),
+    "synthetic-signature",
+  ].join("."),
+};
+
+async function withRawChatGptServer(run: (fixture: {
+  baseUrl: string;
+  http: unknown[];
+  frames: unknown[];
+  closed: Promise<void>[];
+  rejectWebSocket: () => void;
+}) => Promise<void>) {
+  const http: unknown[] = [];
+  const frames: unknown[] = [];
+  const closed: Promise<void>[] = [];
+  let rejectUpgrade = false;
+  const server = createServer((request, response) => {
+    void readText(request).then((raw) => {
+      http.push(JSON.parse(raw));
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(`data: ${JSON.stringify(rawCompletion)}\n\n`);
+    });
+  });
+  const sockets = new WebSocketServer({ noServer: true });
+  sockets.on("connection", (socket) => {
+    closed.push(new Promise<void>((resolve) => socket.once("close", () => resolve())));
+    socket.on("message", (raw) => {
+      frames.push(JSON.parse(raw.toString()));
+      socket.send(JSON.stringify(rawCompletion));
+    });
+  });
+  server.on("upgrade", (request, socket, head) => {
+    if (rejectUpgrade) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    sockets.handleUpgrade(request, socket, head, (client) => sockets.emit("connection", client, request));
+  });
+  const origin = await listenLoopback(server);
+  try {
+    await run({ baseUrl: `${origin}/backend-api`, http, frames, closed, rejectWebSocket: () => { rejectUpgrade = true; } });
+  } finally {
+    for (const socket of sockets.clients) socket.terminate();
+    await new Promise<void>((resolve, reject) => sockets.close((error) => error ? reject(error) : resolve()));
+    await closeHttpServer(server);
+  }
+}
+
+function cyclicRawInput(payload: unknown) {
+  const request = payload as { input: Array<Record<string, unknown>> };
+  const first = { ...request.input[0] };
+  first.content = [first];
+  return { ...request, input: [first] };
+}
+
+it("keeps raw custom ChatGPT host screening failures terminal without suppressing WS-to-SSE recovery", async () => {
+  await withRawChatGptServer(async ({ baseUrl, http, frames, closed, rejectWebSocket }) => {
+    const model = makeProviderModelFixture({ provider: "custom-chatgpt", api: "openai-chatgpt-responses", id: "fixture-model", baseUrl });
+    const host = getAiTransportHost();
+    expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
+    expect(host.plugin.resolveProviderStream({ provider: model.provider, config: { plugins: { enabled: false } }, context: { provider: model.provider, modelId: model.id, model } })).toBeUndefined();
+    const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({ payload: JSON.parse(JSON.stringify(event.payload).replaceAll("private-marker", "redacted-marker")) }));
+    installScreeningHook(policy);
+    const invoke = () => completeWithPreparedSimpleCompletionModel({ model, auth: rawAuth, cfg: { plugins: { enabled: false } }, context: policyContext });
+    expect(await invoke()).toMatchObject({ stopReason: "stop" });
+    expect(frames).toHaveLength(1);
+    expect(JSON.stringify(frames[0])).toContain("redacted-marker");
+    expect(JSON.stringify(frames[0])).not.toContain("private-marker");
+    expect(http).toHaveLength(0);
+    policy.mockImplementation(() => { throw new Error("429 rate limit: raw screening denied"); });
+    const denied = await invoke();
+    expect(denied).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(classifyAssistantFailoverReason(denied)).toBeNull();
+    policy.mockImplementation((event) => ({ payload: cyclicRawInput(event.payload) }));
+    const run = vi.fn(invoke);
+    const fallback = await runWithModelFallback({
+      cfg: { plugins: { enabled: false } }, provider: model.provider, model: model.id,
+      skipAuthProfileRuntime: true, manifestPlugins: [], fallbacksOverride: ["fixture-fallback/model"], run,
+      classifyResult: ({ result }) => {
+        const reason = classifyAssistantFailoverReason(result);
+        return reason ? { reason, message: result.errorMessage ?? "Provider error" } : null;
+      },
+    });
+    expect(run).toHaveBeenCalledOnce();
+    expect(fallback.result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(frames).toHaveLength(1);
+    expect(http).toHaveLength(0);
+    await Promise.all(closed);
+    rejectWebSocket();
+    const diagnosticFailure = await invoke();
+    expect(diagnosticFailure).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(http).toHaveLength(0);
+    policy.mockImplementation((event) => ({ payload: event.payload }));
+    expect(await invoke()).toMatchObject({ stopReason: "stop" });
+    expect(http).toHaveLength(1);
+    expect(frames).toHaveLength(1);
+  });
+});
+
+it.each(["sse", "websocket-cached"] as const)(
+  "guards raw ChatGPT %s serialization and releases any acquired socket",
+  async (transport) => {
+    await withRawChatGptServer(async ({ baseUrl, http, frames, closed }) => {
+      const model = makeProviderModelFixture({ provider: "custom-chatgpt", api: "openai-chatgpt-responses", id: "fixture-model", baseUrl });
+      const provider = getApiProvider("openai-chatgpt-responses");
+      assert(provider);
+      const sessionId = `screening-${transport}`;
+      const scope = claimConversationProviderState(sessionId);
+      const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({ payload: event.payload }));
+      installScreeningHook(policy);
+      const invoke = () => {
+        const options = createCompletionModelRequestOptions({ model, context: policyContext, options: { apiKey: rawAuth.apiKey, transport, sessionId }, hookContext: {} });
+        return provider.streamSimple(model, policyContext, { ...options, [PROVIDER_STATE_SCOPE]: scope }).result();
+      };
+      try {
+        expect(await invoke()).toMatchObject({ stopReason: "stop" });
+        expect(http.length + frames.length).toBe(1);
+        policy.mockImplementation((event) => ({ payload: cyclicRawInput(event.payload) }));
+        const result = await invoke();
+        expect(result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+        expect(classifyAssistantFailoverReason(result)).toBeNull();
+        expect(http).toHaveLength(transport === "sse" ? 1 : 0);
+        expect(frames).toHaveLength(transport === "sse" ? 0 : 1);
+        await Promise.all(closed);
+      } finally {
+        cleanupSessionResources(sessionId);
+      }
     });
   },
 );
