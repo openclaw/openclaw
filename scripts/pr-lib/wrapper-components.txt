@@ -2138,6 +2138,7 @@ src/proxy-capture/store.async.ts
 src/proxy-capture/store.kernel.ts
 src/proxy-capture/store.sqlite.ts
 src/routing/account-id.ts
+src/routing/account-lookup.ts
 src/routing/binding-scope.ts
 src/routing/conversation-ref.ts
 src/routing/session-key.ts
