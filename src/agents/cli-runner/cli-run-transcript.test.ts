@@ -378,13 +378,9 @@ it.each([
   },
 );
 
-it.each([
-  ["one block", ["Alpha."], "Alpha.", ["Alpha."]],
-  ["two blocks", ["Alpha.", "Beta."], "Alpha.Beta.", ["Alpha.Beta."]],
-  ["last block only", ["Alpha.", "Beta."], "Beta.", ["Alpha.", "Beta."]],
-])(
-  "hides Claude CLI notes until commentary is shown (%s)",
-  async (shape, blocks, result, answer) => {
+it.each(["one", "two"])(
+  "hides Claude CLI notes until commentary is shown (%s-block answer)",
+  async (shape) => {
     const { runParams, target, persist } = await transcriptFixture(`native-${shape}`);
     const collector = collectCliNativeReplies(runParams, "fixture-model");
     const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
@@ -394,6 +390,7 @@ it.each([
       uuid,
       message: { id, content, stop_reason: null },
     });
+    const twoBlock = shape === "two";
     parser.push(
       joinJsonlFrames(
         snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
@@ -407,10 +404,11 @@ it.each([
             content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
           },
         },
-        ...blocks.map((text, index) =>
-          snapshot(`answer-${index}`, "response-final", [{ type: "text", text }]),
-        ),
-        { type: "result", subtype: "success", result },
+        snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+        ...(twoBlock
+          ? [snapshot("answer-2", "response-final", [{ type: "text", text: "Beta." }])]
+          : []),
+        { type: "result", subtype: "success", result: twoBlock ? "Beta." : "Alpha." },
       ),
     );
     parser.finish();
@@ -432,6 +430,7 @@ it.each([
       projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
         (message) => extractAssistantTranscriptSourceText(message),
       );
+    const answer = twoBlock ? ["Alpha.", "Beta."] : ["Alpha."];
     expect(texts({})).toEqual(answer);
     expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", ...answer]);
     expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(

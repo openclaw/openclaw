@@ -100,14 +100,6 @@ export function resolveCliAssistantRows(params: {
       : !params.sourceReplyWasDelivered && !output.pendingNativeText
         ? replies.at(-1)
         : undefined;
-  const finalText = !receipt && terminal?.externalId === checkpointId ? terminal?.text : undefined;
-  const finalMessageId = finalText && replies.at(-1)?.messageId;
-  if (finalMessageId) {
-    replies = replies.filter(
-      (reply) =>
-        reply.phase || reply.messageId !== finalMessageId || !finalText.includes(reply.text),
-    );
-  }
   return {
     text: params.sourceReplyWasDelivered
       ? ""
