@@ -1336,6 +1336,49 @@ describe("tui session actions", () => {
     }
   });
 
+  it("reports a terminal outcome from explicit session recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      const loadHistoryBackend = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history read timed out; retry shortly",
+            retryable: true,
+          }),
+        )
+        .mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "UNAVAILABLE",
+            message: "session history is unavailable",
+            retryable: false,
+          }),
+        );
+      const onHistoryRetryFailed = vi.fn();
+      const { loadHistory, setSession, state } = createHarness({
+        backend: { loadHistory: loadHistoryBackend },
+        context: { onHistoryRetryFailed },
+      });
+
+      await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
+      expect(onHistoryRetryFailed).not.toHaveBeenCalled();
+
+      // Explicit recovery before the pending timer fires clears that timer;
+      // its terminal failure must still end the retrying status.
+      await setSession(state.currentSessionKey);
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
+      expect(state.historyLoaded).toBe(false);
+      expect(onHistoryRetryFailed).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(loadHistoryBackend).toHaveBeenCalledTimes(2);
+      expect(onHistoryRetryFailed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("marks a startup load superseded by a session switch instead of failed", async () => {
     const historyA = createDeferred<unknown>();
     const loadHistoryBackend = vi

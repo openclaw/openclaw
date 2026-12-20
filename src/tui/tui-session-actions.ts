@@ -683,14 +683,16 @@ export function createSessionActions(context: SessionActionContext) {
         historyRetryTimer = setTimeout(() => {
           historyRetryTimer = null;
           if (!state.historyLoaded) {
-            void loadHistory({ preserveBtw }).then((result) => {
-              if (!result.loaded && !result.retrying && !result.superseded) {
-                onHistoryRetryFailed?.();
-              }
-            });
+            void loadHistory({ preserveBtw });
           }
         }, delayMs);
         historyRetryTimer.unref?.();
+      } else if (!state.historyLoaded) {
+        // Terminal outcome on the common load path: an explicit /session
+        // recovery clears the pending timer before loading, so reporting
+        // only from the timer continuation would leave the retrying footer
+        // up after retries have stopped.
+        onHistoryRetryFailed?.();
       }
       if (!isAbortError(err)) {
         chatLog.addSystem(
