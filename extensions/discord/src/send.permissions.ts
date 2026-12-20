@@ -191,7 +191,6 @@ async function checkMemberChannelPermissions(
       rest,
     );
   } catch (error) {
-    // A failed check must not let a listing advance past an unverified thread.
     if (opts.requireKnownVisibility) {
       opts.callerSignal?.throwIfAborted();
       opts.signal?.throwIfAborted();

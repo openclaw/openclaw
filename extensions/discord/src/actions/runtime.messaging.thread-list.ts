@@ -88,7 +88,7 @@ export async function projectDiscordThreadPage(params: {
     const channelType = readDiscordChannelType(thread);
     if (
       (threadGuildId && threadGuildId !== guildId) ||
-      (parent && (parentId !== parent.channelId || (!archived && !threadGuildId)))
+      (parent && parentId && parentId !== parent.channelId)
     ) {
       continue;
     }

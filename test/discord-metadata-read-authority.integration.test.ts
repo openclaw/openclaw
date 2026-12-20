@@ -30,7 +30,9 @@ const allowedThreadId = "100000000000000020";
 const siblingThreadId = "100000000000000021";
 const unknownThreadId = "100000000000000022";
 const deniedThreadId = "100000000000000023";
-const missingGuildThreadId = "100000000000000024";
+const foreignThreadId = "100000000000000024";
+const untaggedSiblingThreadId = "100000000000000025";
+const nextThreadId = "100000000000000019";
 const role = { id: guildId, name: "@everyone", permissions: "1024" };
 const member = { user: { id: userId, username: "member" }, roles: [guildId] };
 const channels = [current, sibling].map((id) => ({
@@ -57,14 +59,9 @@ const allowedThread = thread(allowedThreadId, current, "Allowed thread");
 const activeThreads = [
   allowedThread,
   thread(siblingThreadId, sibling, "Sibling thread"),
-  { id: unknownThreadId, name: "Unknown parent" },
+  { id: untaggedSiblingThreadId, parent_id: sibling, type: guildPublicThreadType },
   thread(deniedThreadId, current, "Disabled child thread"),
-  {
-    id: missingGuildThreadId,
-    type: guildPublicThreadType,
-    parent_id: current,
-    name: "Missing guild metadata",
-  },
+  { id: foreignThreadId, guild_id: sibling, type: guildPublicThreadType },
 ];
 
 function metadataRead(
@@ -329,6 +326,26 @@ describe("registered Discord metadata reads", () => {
       expect(fixture.requests).not.toContainEqual(getRequest(`/channels/${allowedThreadId}`));
       expect(fixture.requests).not.toContainEqual(getRequest(`/channels/${deniedThreadId}`));
       expect(fixture.requests.every((request) => request.method === "GET")).toBe(true);
+    },
+  );
+
+  it.each([{ guild_id: guildId }, { parent_id: current }, {}])(
+    "rejects an active page with unresolved parent scope %o",
+    async (scope) => {
+      allowCurrentThreads();
+      const unresolved = { id: unknownThreadId, type: guildPublicThreadType, ...scope };
+      fixture.route(activeThreadsPath, {
+        threads: [unresolved, allowedThread, thread(nextThreadId, current, "Next")],
+        members: [],
+      });
+
+      await expect(
+        dispatch("thread-list", { guildId, channelId: current, limit: 1 }),
+      ).rejects.toThrow("Discord returned an incomplete thread page. Retry this listing.");
+      expect(fixture.requests.filter(({ path }) => path === activeThreadsPath)).toEqual([
+        getRequest(activeThreadsPath),
+      ]);
+      expect(fixture.requests).not.toContainEqual(getRequest(`/channels/${unknownThreadId}`));
     },
   );
 
