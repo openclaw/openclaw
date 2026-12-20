@@ -5,7 +5,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as directoryDurability from "../infra/directory-durability.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
-import * as migrationManifest from "../infra/session-sqlite-migration-manifest.js";
 import {
   createSessionSqliteMigrationRun,
   writeSessionSqliteMigrationManifest,
@@ -33,7 +32,7 @@ describe("runDoctorSessionSqlite", () => {
       duplicate.manifest.completedAt = manifest.completedAt;
       writeSessionSqliteMigrationManifest(duplicate);
       const original = fs.readFileSync(archivePath);
-      using reads = vi.spyOn(migrationManifest, "readSessionSqliteMigrationManifest");
+      using reads = vi.spyOn(fs, "openSync");
       const cleanup = retire(store, async () => {
         if (changed) {
           duplicate.manifest.startedAt = "2026-01-01T00:00:00.000Z";
