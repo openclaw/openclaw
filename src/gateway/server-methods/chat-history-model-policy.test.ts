@@ -216,6 +216,112 @@ describe("historical model disclosure", () => {
     });
   });
 
+  it.each([true, false])(
+    "projects the blocked channel in history and startup (fallback enabled: %s)",
+    async (enabled) => {
+      await withHistoryState(async (state) => {
+        const f = fixture();
+        f.cfg.agents = {
+          ...f.cfg.agents,
+          defaults: {
+            model: { primary: "custom/voice", fallbacks: enabled ? ["remote/z-first"] : [] },
+            modelPolicy: { allow: ["remote/*", "custom/voice"] },
+          },
+        };
+        f.cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": "custom/blocked" } } };
+        f.setPolicy(f.cfg, ["custom/blocked", "custom/voice", "remote/z-first", "remote/a-second"]);
+        await state.writeConfig(f.cfg);
+        setRuntimeConfigSnapshot(f.cfg);
+        const scope = await seedHistorySession("mapped-channel", {
+          createdActor: { type: "human", source: "profile", id: f.person.id },
+          delivery: {
+            kind: "external",
+            route: { channel: "mattermost" },
+            context: { channel: "mattermost" },
+            origin: { provider: "mattermost" },
+          },
+          groupId: "chan-alpha",
+          chatType: "channel",
+        });
+        const context = await createHistoryReadContext({
+          getRuntimeConfig: () => f.cfg,
+          getCommittedRuntimeConfig: () => f.cfg,
+        });
+        context.readChatStartupProjection = async () => ({
+          metadata: { swarmEnabled: false },
+          defaultModelCatalog: [
+            { provider: "custom", id: "blocked", name: "Blocked" },
+            { provider: "remote", id: "z-first", name: "Z" },
+            { provider: "remote", id: "a-second", name: "A" },
+            { provider: "custom", id: "voice", name: "Voice" },
+          ],
+        });
+        const rpc = historyRpc(context, scope.sessionKey);
+        for (const method of ["chat.startup", "chat.history"] as const) {
+          const result = response(await rpc(method, {}, { client: f.client }));
+          expect.soft(result.defaults).toMatchObject({
+            modelProvider: enabled ? "remote" : null,
+            model: enabled ? "z-first" : null,
+          });
+          if (method === "chat.startup") {
+            expect.soft(result.metadata).toMatchObject({
+              modelSelectionPolicy: {
+                restricted: true,
+                defaultModel: enabled ? "remote/z-first" : null,
+              },
+            });
+          }
+        }
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "only retains an absent pin in the restricted catalog when permitted: %s",
+    async (permitted) => {
+      await withHistoryState(async () => {
+        const f = fixture();
+        f.cfg.agents = {
+          ...f.cfg.agents,
+          defaults: {
+            model: "fixture/voice",
+            modelPolicy: { allow: ["fixture/voice", "fixture/removed"] },
+          },
+        };
+        f.setPolicy(f.cfg, ["fixture/voice", ...(permitted ? ["fixture/removed"] : [])]);
+        const removed = { provider: "fixture", model: "removed" };
+        const voice = {
+          provider: "fixture",
+          id: "voice",
+          name: "Voice",
+          available: true,
+          input: ["audio" as const],
+        };
+        const policy = prepareOperatorModelPresentation({
+          cfg: f.cfg,
+          policyConfig: f.cfg,
+          client: f.client,
+        })?.forAgent("main", [voice], {
+          sessionEntry: {
+            modelOverride: removed.model,
+            providerOverride: removed.provider,
+            modelOverrideSource: "user",
+          },
+          turnModel: removed,
+        });
+        const result = policy?.metadata({ models: [voice], swarmEnabled: false });
+        expect(result?.modelSelectionPolicy?.defaultModel).toBe("fixture/voice");
+        const missing = result?.models?.find((row) => row.id === "removed");
+        if (permitted) {
+          expect(missing).toMatchObject({ provider: "fixture", available: false });
+          expect(missing?.input ?? []).not.toContain("audio");
+        } else {
+          expect(missing).toBeUndefined();
+        }
+      });
+    },
+  );
+
   it.each(["voice", "plain"])(
     "keeps the permitted %s fallback when an operator cannot retry the primary",
     async (fallback) => {

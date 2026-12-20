@@ -51,13 +51,13 @@ import {
 import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
-import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withCurrentReadAuthority } from "../../shared/current-read-authority.js";
+import { resolveAgentSelectionPolicy } from "../agent-selection-policy.js";
 import { readDeclaredProviderNames } from "../provider-presentation.js";
 import { loadDeferredCatalog } from "../server-model-catalog-auth.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
@@ -394,23 +394,7 @@ export async function prepareModelsListResult({
           manifestPlugins: metadataSnapshot,
           ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
         });
-      if (primary && !visibilityPolicy.allows(primary)) {
-        let defaultModel: string | null = null;
-        try {
-          const selection = visibilityPolicy.resolveSelection({
-            ...primary,
-            routeResolution: "resolved",
-          });
-          if (selection) {
-            defaultModel = buildModelCatalogRef(selection.provider, selection.model);
-          }
-        } catch (error) {
-          if (!(error instanceof ToolAuthorizationError)) {
-            throw error;
-          }
-        }
-        modelSelectionPolicy = { restricted: true, defaultModel };
-      }
+      modelSelectionPolicy = resolveAgentSelectionPolicy(visibilityPolicy, primary);
     }
     const manualSelectionAllowed = params.includeManualSelection
       ? visibilityPolicy.allows

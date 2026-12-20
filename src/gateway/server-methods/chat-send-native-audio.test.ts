@@ -12,6 +12,7 @@ import {
   makeEntry,
 } from "../../auto-reply/reply/model-selection.inputs.test-support.js";
 import { resolveReplyStoredModelSelection } from "../../auto-reply/reply/stored-model-override.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
 import { selectAttachments } from "../../media-understanding/attachments.select.js";
@@ -445,6 +446,13 @@ it.each([
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "denied" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "stale" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "channel" },
+  {
+    id: "gemini-3.5-flash-lite",
+    plan: true,
+    pinKey: true,
+    accepted: false,
+    reset: "channel-parent",
+  },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "matching" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false, reset: "degraded" },
   { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: true, reset: "restored" },
@@ -490,7 +498,16 @@ it.each([
             : {}),
         }),
       });
-      const channel = reset === "channel";
+      const parentSessionKey = reset === "channel-parent" ? "agent:main:mapped-parent" : undefined;
+      const parent = makeEntry({
+        providerOverride: "google",
+        modelOverride: id,
+        modelOverrideSource: "user",
+      });
+      if (parentSessionKey) {
+        await upsertSessionEntryCore({ agentId: "main", sessionKey: parentSessionKey }, parent);
+      }
+      const channel = reset === "channel" || Boolean(parentSessionKey);
       const configured = channel ? "gemini-2.0-flash" : id;
       if (channel) {
         cfg.channels = { modelByChannel: { mattermost: { "chan-alpha": `google/${id}` } } };
@@ -514,6 +531,7 @@ it.each([
       }
       const entry = makeEntry({
         ...(channel ? channelEntry : {}),
+        parentSessionKey,
         providerOverride: "google",
         modelOverride: reset && reset !== "matching" ? "gemini-2.0-flash" : id,
         modelOverrideSource: channel || reset === "stale" || reset === "matching" ? "auto" : "user",
@@ -539,9 +557,16 @@ it.each([
             authoritative: reset !== "degraded",
           },
           sessionEntry: copy,
-          sessionStore: { [params.sessionKey]: copy },
+          parentSessionKey,
+          sessionStore: {
+            [params.sessionKey]: copy,
+            ...(parentSessionKey ? { [parentSessionKey]: parent } : {}),
+          },
           sessionKey: params.sessionKey,
         });
+        if (parentSessionKey) {
+          expect(turn?.inherited).toBe(true);
+        }
         expect(reply.model).toBe(id);
         expect(copy.authProfileOverride).toBe(
           channel || reset === "degraded" ? "google:key" : undefined,
@@ -1151,6 +1176,101 @@ it.each([
       });
       expect(result.ok).toBe(channel === "voice");
       expect(entry.modelOverride).toBe("old");
+    });
+  },
+);
+
+it.each([true, false])(
+  "admits a recording on the replacement only when the missing pin is denied (permitted: %s)",
+  async (permitted) => {
+    await withOpenClawTestState({ label: "missing-recording" }, async (state) => {
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: "fixture/voice",
+          modelPolicy: { allow: ["fixture/*"] },
+        },
+      };
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "operator",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: { allow: ["fixture/voice", ...(permitted ? ["fixture/removed"] : [])] },
+        }),
+      });
+      const entry = makeEntry({
+        providerOverride: "fixture",
+        modelOverride: "removed",
+        modelOverrideSource: "user",
+      });
+      const params = attachmentParams("missing-recording", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const turn = await resolveGatewaySessionTurnModelRef({
+        cfg,
+        agentId: "main",
+        sessionKey: params.sessionKey,
+        entry,
+      });
+      expect(turn?.model).toBe("removed");
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: [
+          {
+            provider: "fixture",
+            id: "voice",
+            name: "Voice",
+            api: "openai-responses",
+            baseUrl: "https://fixture.invalid/v1",
+            input: ["text", "audio"],
+          },
+        ],
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "fixture:test": { type: "api_key", provider: "fixture", key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      const scope = {
+        agentId: "main",
+        sessionKey: params.sessionKey,
+        sessionEntry: entry,
+        turnModel: turn,
+      };
+      const read = await prepareSessionModelsList({
+        context,
+        client: null,
+        authority: operatorAuthority,
+        request: {
+          agentId: "main",
+          params: { view: "configured", sessionKey: params.sessionKey },
+          includeManualSelection: true,
+          readScope: scope,
+        },
+        publicationScope: scope,
+        assertCurrent: () => {},
+      });
+      const picker = read(cfg).catalog;
+      expect(picker.modelSelectionPolicy?.defaultModel).toBe("fixture/voice");
+      const missing = picker.models.find((row) => row.id === "removed");
+      if (permitted) {
+        expect(missing).toMatchObject({ provider: "fixture", available: false });
+        expect(missing?.input ?? []).not.toContain("audio");
+      } else {
+        expect(missing).toBeUndefined();
+      }
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, entry, resolvedSessionModel: turn },
+        admission: { operatorAuthority },
+        abortCleanup: () => {},
+        context,
+      });
+      expect(result.ok).toBe(!permitted);
+      expect(entry.modelOverride).toBe("removed");
     });
   },
 );

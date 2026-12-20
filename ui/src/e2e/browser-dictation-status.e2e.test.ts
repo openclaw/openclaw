@@ -519,6 +519,50 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
       }),
   );
+  it("keeps dictation for an allowed missing pin until the operator denies it", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        models: [
+          ...recordingScenario.models,
+          runtimeModel("removed", "demo", "Former voice", [], { input: ["text", "audio"] }),
+        ],
+        sessions: recordingScenario.sessions.map((row) => ({
+          ...row,
+          model: "removed",
+          modelOverrideSource: "user",
+        })),
+      });
+      const picker = page.locator('[data-chat-model-select="true"]');
+      const mic = page.locator(".chat-send-btn--voice");
+      const refresh = async (allowed: boolean) => {
+        await gateway.setMethodResponse("models.list", {
+          models: [
+            ...recordingScenario.models,
+            ...(allowed
+              ? [{ id: "removed", provider: "demo", name: "removed", available: false }]
+              : []),
+          ],
+          modelSelectionPolicy: { restricted: true, defaultModel: "demo/voice" },
+        });
+        await gateway.emitGatewayEvent("chat.metadata.changed", {});
+      };
+      await expect.poll(() => picker.textContent()).toContain("Former voice");
+      await expect
+        .poll(() => mic.getAttribute("aria-label"), { message: "available saved voice" })
+        .toBe("Record audio");
+      await refresh(true);
+      await expect.poll(() => picker.textContent()).toContain("removed");
+      await expect
+        .poll(() => mic.getAttribute("aria-label"), { message: "permitted missing pin" })
+        .toBe("Dictation");
+      await refresh(false);
+      await expect.poll(() => picker.textContent()).toContain("Voice");
+      await expect
+        .poll(() => mic.getAttribute("aria-label"), { message: "denied pin replacement" })
+        .toBe("Record audio");
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+    }));
   it.each([
     { saved: "plain", allowed: "voice", label: "Voice", action: "Record audio" },
     { saved: "voice", allowed: "plain", label: "Text only", action: "Dictation" },

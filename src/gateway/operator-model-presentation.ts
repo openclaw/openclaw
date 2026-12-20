@@ -6,6 +6,7 @@ import type {
   ModelsListResult,
   ModelChoice,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { ModelsListParams } from "../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import { isDefaultAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
@@ -39,6 +40,7 @@ import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
+import { resolveAgentSelectionPolicy } from "./agent-selection-policy.js";
 import { resolveOperatorRolePolicy } from "./operator-role-policy.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 import type {
@@ -462,9 +464,6 @@ export function prepareOperatorModelPolicyPresentation(params: {
         allowPluginNormalization: false,
       };
       const configuredDefault = resolveDefaultModelForAgent(normalization);
-      const automaticDefault = agentPolicy
-        ? (parseProviderModelRef(agentPolicy.defaultModel ?? "") ?? undefined)
-        : configuredDefault;
       const selection = {
         ...normalization,
         defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
@@ -487,6 +486,15 @@ export function prepareOperatorModelPolicyPresentation(params: {
           defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
           ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
         }));
+      const channel = session?.turnModel?.channelSelection;
+      const effectivePolicy =
+        agentPolicy ??
+        (session?.turnModel && (channel || visibility().hasProviderWildcards)
+          ? resolveAgentSelectionPolicy(visibility(), channel ?? configuredDefault)
+          : undefined);
+      const automaticDefault = effectivePolicy
+        ? (parseProviderModelRef(effectivePolicy.defaultModel ?? "") ?? undefined)
+        : configuredDefault;
       const resolveAllowedModel = (requested: ModelRef | undefined) => {
         const probe = session?.turnModel;
         if (probe?.unsupportedChat) {
@@ -505,7 +513,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
           !allowsStoredModelOverride(visibility(), model, sessionEntry)
             ? automaticDefault
             : model;
-        if (!initial && agentPolicy) {
+        if (!initial && effectivePolicy) {
           return undefined;
         }
         return resolveOperatorModelDefault({
@@ -536,8 +544,23 @@ export function prepareOperatorModelPolicyPresentation(params: {
               provider: defaultModel.provider,
             })
           : undefined;
-      const sessionModels = (rows: ModelChoice[]) => {
+      const sessionModels = (rows: ModelChoice[], includeSelection: boolean) => {
         const visible = filterModels(rows);
+        if (
+          includeSelection &&
+          saved &&
+          !savedModelDenied &&
+          !session?.turnModel?.unsupportedChat &&
+          (sessionEntry?.modelOverride || session?.turnModel?.inherited) &&
+          !visible.some((row) => row.provider === saved.provider && row.id === saved.model)
+        ) {
+          visible.push({
+            provider: saved.provider,
+            id: saved.model,
+            name: saved.model,
+            available: false,
+          });
+        }
         if (!defaultModel || !runtime || isDefaultAgentRuntimeId(runtime)) {
           return visible;
         }
@@ -583,13 +606,19 @@ export function prepareOperatorModelPolicyPresentation(params: {
       };
       return {
         resolveAllowedModel,
-        catalog(result: ModelsListResult): ModelsListResult {
+        catalog(
+          result: ModelsListResult,
+          request?: Pick<ModelsListParams, "view" | "provider">,
+        ): ModelsListResult {
           const { utilityModel: selectedUtilityModel, ...catalogResult } = result;
           const visibleUtilitySelection =
             !selectedUtilityModel?.modelRef || allowedReference(selectedUtilityModel.modelRef)
               ? projectUtilitySelection(result)
               : undefined;
-          const models = sessionModels(result.models);
+          const models = sessionModels(
+            result.models,
+            request?.view === "configured" && !request.provider,
+          );
           const decisionModels = result.decisionModels && filterModels(result.decisionModels);
           const utilityModel = result.defaultModels?.automaticUtilityModel
             ? allowedReference(result.defaultModels.automaticUtilityModel)
@@ -650,7 +679,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
         metadata(result: ChatMetadataResult): ChatMetadataResult {
           return {
             ...result,
-            ...(result.models ? { models: sessionModels(result.models) } : {}),
+            ...(result.models ? { models: sessionModels(result.models, true) } : {}),
             modelSelectionPolicy,
           };
         },

@@ -121,7 +121,7 @@ export async function prepareSessionModelsList({
           : primary;
       });
     return {
-      catalog: policy ? policy.catalog(projected) : projected,
+      catalog: policy ? policy.catalog(projected, params) : projected,
       restricted: Boolean(policy),
       resolveAllowedModel,
     };

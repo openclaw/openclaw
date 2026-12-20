@@ -1,5 +1,6 @@
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -142,6 +143,9 @@ export async function resolveGatewaySessionTurnModelRef(params: {
   catalog?: ModelCatalogSnapshot;
 }): Promise<GatewayTurnModel | undefined> {
   const { cfg, agentId, sessionKey, entry } = params;
+  const catalog =
+    params.catalog ??
+    getPublishedPreparedModelCatalogOwnerSnapshot({ config: cfg, agentId })?.modelCatalog;
   const selected = resolveSessionSelectedModelRef({
     cfg,
     agentId,
@@ -154,13 +158,13 @@ export async function resolveGatewaySessionTurnModelRef(params: {
             agentId,
             sessionKey,
             entry,
-            catalog: params.catalog,
+            catalog,
             store: {},
           })
         : () => undefined,
     },
     preparedRuntimeOwnership: null,
-    catalog: params.catalog,
+    catalog,
   });
   if (!selected) {
     return undefined;

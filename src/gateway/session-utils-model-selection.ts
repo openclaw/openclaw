@@ -12,7 +12,6 @@ import {
   needsSelectionCatalog,
   createModelVisibilityPolicy,
 } from "../agents/model-visibility-policy.js";
-import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveStoredSelection } from "../agents/stored-model-decision.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
@@ -67,17 +66,24 @@ function resolveSessionChannelModelRef(
     : undefined;
 }
 
-export function resolveGatewayStoredDecision(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  entry: SessionEntry | undefined;
-  primary: ReturnType<typeof resolveSessionConfiguredDefault>;
-  stored: StoredModelOverride;
-  channelPrimary?: GatewayTurnModel["channelSelection"];
-  sessionKey?: string;
-  catalog?: ModelCatalogSnapshot;
-}) {
+export function resolveGatewayStoredDecision(
+  params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    entry: SessionEntry | undefined;
+    primary: ReturnType<typeof resolveSessionConfiguredDefault>;
+    stored: StoredModelOverride;
+    channelPrimary?: GatewayTurnModel["channelSelection"];
+    sessionKey?: string;
+    catalog?: ModelCatalogSnapshot;
+  } & ModelManifestNormalizationContext,
+) {
   const { cfg, agentId, entry, primary, stored } = params;
+  const normalization = {
+    allowPluginNormalization: false,
+    allowManifestNormalization: true,
+    manifestPlugins: params.manifestPlugins,
+  };
   const direct = stored.source === "session" ? entry : undefined;
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
   const model = { provider: stored.provider ?? defaultProvider, model: stored.model };
@@ -89,7 +95,7 @@ export function resolveGatewayStoredDecision(params: {
           agentId,
           entry: direct,
           defaultProvider,
-          allowPluginNormalization: false,
+          ...normalization,
         }) ?? primary)
       : primary);
   const visibility = createModelVisibilityPolicy({
@@ -98,13 +104,9 @@ export function resolveGatewayStoredDecision(params: {
     catalog: [],
     defaultProvider,
     defaultModel: primary,
-    allowPluginNormalization: false,
-    allowManifestNormalization: true,
+    ...normalization,
   });
   const requiresAuthority = needsSelectionCatalog(visibility, primary);
-  const snapshot =
-    params.catalog ??
-    getPublishedPreparedModelCatalogOwnerSnapshot({ config: cfg, agentId })?.modelCatalog;
   const decision = resolveStoredSelection({
     cfg,
     agentId,
@@ -114,10 +116,10 @@ export function resolveGatewayStoredDecision(params: {
     primary: incoming,
     incoming,
     visibility,
-    catalog: snapshot?.entries,
+    catalog: params.catalog?.entries,
     locked: entry?.modelSelectionLocked,
-    authoritative: !requiresAuthority || snapshot?.authoritative !== false,
-    normalization: { allowPluginNormalization: false, allowManifestNormalization: true },
+    authoritative: !requiresAuthority || params.catalog?.authoritative !== false,
+    normalization,
   });
   return { ...decision, visibility };
 }
@@ -199,6 +201,7 @@ export function resolveSessionSelectedModelRef(
     primary: configuredDefault,
     stored: storedOverride,
     channelPrimary: channelModel,
+    manifestPlugins: params.manifestPlugins,
     catalog: params.catalog,
   });
   if (chat === false) {
@@ -247,6 +250,7 @@ export function resolveSessionSelectedModelRef(
       if (visibility.allows(inherited)) {
         return {
           ...inherited,
+          ...channel,
           storedOverrideSource: "parent",
           inherited: true,
           replacedOverride: true,
