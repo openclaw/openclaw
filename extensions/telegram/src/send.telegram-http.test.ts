@@ -641,6 +641,46 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests.map(({ fields }) => fields.chat_id)).toEqual(["@fixture", "-100123"]);
   });
 
+  it.each(["veto", "abort", "allowed"] as const)(
+    "only persists a named reaction destination after dispatch for %s",
+    async (decision) => {
+      const read = vi
+        .spyOn(configMutation, "readConfigFileSnapshotForWrite")
+        .mockRejectedValue(new Error("isolated"));
+      const load = vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
+      const controller = new AbortController();
+      const refused = new Error("reaction refused");
+      const reaction = reactMessageTelegram("@fixture:topic:77", 321, "👍", {
+        cfg,
+        api: bot.api,
+        signal: controller.signal,
+        gatewayClientScopes: ["operator.admin"],
+        onPlatformSendDispatch: async () => {
+          expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+          if (decision === "veto") {
+            throw refused;
+          }
+          if (decision === "abort") {
+            controller.abort(refused);
+          }
+        },
+      });
+      if (decision === "allowed") {
+        await expect(reaction).resolves.toEqual({ ok: true });
+        expect(requests.map(({ method }) => method)).toEqual(["getChat", "setMessageReaction"]);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(load).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(reaction).rejects.toBe(refused);
+        expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+        expect(read).not.toHaveBeenCalled();
+        expect(load).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("resolves topic-qualified mutations to the base chat while preserving reaction variants", async () => {
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;

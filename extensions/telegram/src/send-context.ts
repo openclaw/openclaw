@@ -220,7 +220,7 @@ async function resolveChatId(
   }
 }
 
-export async function resolveAndPersistChatId(
+export async function resolveTelegramChatTarget(
   context: Pick<TelegramApiContext, "cfg" | "api">,
   params: {
     lookupTarget: string;
@@ -228,20 +228,23 @@ export async function resolveAndPersistChatId(
     verbose?: boolean;
     gatewayClientScopes?: readonly string[];
   },
-): Promise<string> {
+) {
   const chatId = await resolveChatId(params.lookupTarget, {
     api: context.api,
     verbose: params.verbose,
   });
-  await maybePersistResolvedTelegramTarget({
-    cfg: context.cfg,
-    rawTarget: params.persistTarget,
-    resolvedChatId: chatId,
-    verbose: params.verbose,
-    gatewayClientScopes: params.gatewayClientScopes,
-    ...(params.gatewayClientScopes === undefined ? { trustedInternalWriteback: true } : {}),
-  });
-  return chatId;
+  return {
+    chatId,
+    persist: () =>
+      maybePersistResolvedTelegramTarget({
+        cfg: context.cfg,
+        rawTarget: params.persistTarget,
+        resolvedChatId: chatId,
+        verbose: params.verbose,
+        gatewayClientScopes: params.gatewayClientScopes,
+        ...(params.gatewayClientScopes === undefined ? { trustedInternalWriteback: true } : {}),
+      }),
+  };
 }
 
 export function normalizeMessageId(raw: string | number): number {

@@ -19,7 +19,7 @@ import {
   createTelegramNonIdempotentRequestWithDiag,
   createTelegramRequestWithDiag,
   normalizeMessageId,
-  resolveAndPersistChatId,
+  resolveTelegramChatTarget,
   resolveTelegramMessageIdOrThrow,
   withTelegramApiContext,
   type TelegramActionTopic,
@@ -67,7 +67,7 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
   return withTelegramApiContext(opts, async (context) => {
     const { cfg } = context;
     const rawTarget = String(to);
-    const chatId = await resolveAndPersistChatId(context, {
+    const { chatId, persist } = await resolveTelegramChatTarget(context, {
       lookupTarget: parseTelegramTarget(rawTarget).chatId,
       persistTarget: rawTarget,
       verbose: opts.verbose,
@@ -79,12 +79,16 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
       verbose: opts.verbose,
       shouldRetry,
     });
-    return operation({
+    const result = await operation({
       ...context,
       chatId,
       ...(messageIdInput !== undefined ? { messageId: normalizeMessageId(messageIdInput) } : {}),
       request,
     } as TelegramMessageActionContext<TMessageId>);
+    // Resolving a username only identifies the chat. A refused action must
+    // leave the operator's default and scheduled destinations untouched.
+    await persist();
+    return result;
   });
 }
 
@@ -204,12 +208,13 @@ export async function prepareTelegramOutbound(params: {
         chatType: target.chatType,
       })
     : undefined;
-  const chatId = await resolveAndPersistChatId(params.context, {
+  const { chatId, persist } = await resolveTelegramChatTarget(params.context, {
     lookupTarget: target.chatId,
     persistTarget: rawTarget,
     verbose: params.opts.verbose,
     gatewayClientScopes: params.opts.gatewayClientScopes,
   });
+  await persist();
   const threadParams = buildTelegramThreadReplyParams({
     ...params.thread,
     thread: threadSpec,
