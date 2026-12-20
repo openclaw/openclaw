@@ -284,7 +284,11 @@ it("bounds queued continuous silence without dropping accepted pauses or success
   fixture.callbacks.onMark?.("first", () => record("first"));
   fixture.callbacks.onAudio(Buffer.alloc(2_400 * 48));
   fixture.callbacks.onMark?.("pause", () => {
-    pauses.push(fixture.requireActiveState("expected accepted pause").resource.playbackDuration);
+    const state = fixture.player.state;
+    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
+      throw new Error("expected accepted pause");
+    }
+    pauses.push(state.resource.playbackDuration);
   });
   for (let frame = 0; frame < 100; frame += 1) {
     fixture.callbacks.onAudio(Buffer.alloc(20 * 48));
