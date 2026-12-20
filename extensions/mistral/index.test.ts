@@ -63,6 +63,8 @@ it("keeps standalone defaults separate from the registered static catalog", asyn
     "zai-glm-5-3": "high",
     "zai-glm-5": "high",
     "zai-glm-latest": "high",
+    "glm-5-latest": "high",
+    "glm-5-latest-short": "high",
     "zai-glm-5-3-flash": "high",
   });
   const medium = standalone.models.find((row) => row.id === id);

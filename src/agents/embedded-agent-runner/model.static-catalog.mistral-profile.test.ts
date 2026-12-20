@@ -136,6 +136,18 @@ const profiles = (
       defaultLevel: "high",
     },
     {
+      modelId: "glm-5-latest",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-5-latest",
+      defaultLevel: "high",
+    },
+    {
+      modelId: "glm-5-latest-short",
+      profileId: "openclaw/mistral-zai-glm-5-3",
+      alias: "my-glm-5-latest-short",
+      defaultLevel: "high",
+    },
+    {
       modelId: "zai-glm-5-3-flash",
       profileId: "openclaw/mistral-zai-glm-5-3",
       alias: "my-glm-flash",
