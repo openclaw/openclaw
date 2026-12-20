@@ -60,16 +60,28 @@ class MainActivityTest {
   }
 
   @Test
-  fun closingPartialTextWhileListeningDoesNotStartThinking() {
+  fun locallyClosedPartialTextDoesNotStartThinking() {
     val streaming = realtimeSnapshot(entryStreaming = true)
     val completed = realtimeSnapshot(entryStreaming = false)
-    val listening =
+    for (status in listOf(WearRealtimeTalkStatus.LISTENING, WearRealtimeTalkStatus.SPEAKING)) {
+      val closed =
+        completed.copy(
+          realtimeTalk =
+            completed.realtimeTalk.copy(
+              listening = status == WearRealtimeTalkStatus.LISTENING,
+              speaking = status == WearRealtimeTalkStatus.SPEAKING,
+              status = status,
+              conversation = streaming.realtimeTalk.conversation.map { it.copy(streaming = false) },
+            ),
+        )
+      assertNull(nextRealtimeThinkingTurnId(streaming, closed, currentTurnId = null))
+      assertEquals("prior", nextRealtimeThinkingTurnId(streaming, closed, currentTurnId = "prior"))
+    }
+    val spokenFinal =
       completed.copy(
-        realtimeTalk = completed.realtimeTalk.copy(listening = true, status = WearRealtimeTalkStatus.LISTENING),
+        realtimeTalk = completed.realtimeTalk.copy(speaking = true, status = WearRealtimeTalkStatus.SPEAKING),
       )
-
-    assertNull(nextRealtimeThinkingTurnId(streaming, listening, currentTurnId = null))
-    assertEquals("prior", nextRealtimeThinkingTurnId(streaming, listening, currentTurnId = "prior"))
+    assertEquals("user-1", nextRealtimeThinkingTurnId(streaming, spokenFinal, currentTurnId = null))
   }
 
   @Test
@@ -489,6 +501,7 @@ class MainActivityTest {
                 role = WearRealtimeTalkRole.USER,
                 text = "Hello",
                 streaming = entryStreaming,
+                textRevision = if (entryStreaming) 1 else 2,
               ),
             ),
         ),

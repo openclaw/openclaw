@@ -745,18 +745,14 @@ internal fun nextRealtimeThinkingTurnId(
   currentTurnId: String?,
 ): String? {
   if (!next.realtimeTalk.active) return null
-  if (previous?.realtimeTalk?.active != true || next.realtimeTalk.listening) return currentTurnId
-  val previousFinalUserTurnIds =
-    previous.realtimeTalk.conversation
-      .asSequence()
-      .filter { entry -> entry.role == WearRealtimeTalkRole.USER && !entry.streaming }
-      .map { entry -> entry.id }
-      .toSet()
+  if (previous?.realtimeTalk?.active != true) return currentTurnId
+  val previousEntries = previous.realtimeTalk.conversation.associateBy { it.id }
   return next.realtimeTalk.conversation
     .lastOrNull { entry ->
+      val prior = previousEntries[entry.id]
       entry.role == WearRealtimeTalkRole.USER &&
         !entry.streaming &&
-        entry.id !in previousFinalUserTurnIds
+        (prior == null || (prior.streaming && prior.textRevision != entry.textRevision))
     }?.id ?: currentTurnId
 }
 
