@@ -152,7 +152,7 @@ describe("createDeferredTuiBackend", () => {
 
   it("deduplicates repeated start() calls and gates RPCs until onLoaded and backend.start() finish", async () => {
     const loadGate = createDeferredCore<TuiBackend>();
-    const onLoadedGate = createDeferredCore<void>();
+    const onLoadedGate = createDeferredCore();
     const order: string[] = [];
     const backend = createFakeBackend();
     backend.start = vi.fn(() => {

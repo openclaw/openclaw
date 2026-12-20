@@ -110,13 +110,13 @@ export function createDeferredTuiBackend(params: {
     return backend;
   };
 
-  const callOptional = async <K extends keyof TuiBackend>(
-    key: K,
+  const callOptional = async (
+    key: keyof TuiBackend,
     invoke: (backend: ExitAwareBackend) => Promise<unknown>,
   ) => {
     const backend = await awaitReadyBackend();
     if (typeof backend[key] !== "function") {
-      throw new Error(`TUI backend does not support ${String(key)}`);
+      throw new Error(`TUI backend does not support ${key}`);
     }
     return await invoke(backend);
   };
