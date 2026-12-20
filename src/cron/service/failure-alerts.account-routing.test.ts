@@ -292,15 +292,17 @@ const lastReport = { mode: "announce", channel: "last", accountId: "slack-report
 const toTelegram = { delivery: { channel: "telegram", to: "42" } };
 
 it.each([
-  [{ sessionKey: "agent:main:report" }, { "agent:main:report": slackReports }],
-  [{}, { "agent:main:main": slackReports }],
+  ["its own session", { sessionKey: "agent:main:report" }, { "agent:main:report": slackReports }],
+  ["the agent main session", {}, { "agent:main:main": slackReports }],
+  ["the default agent", { agentId: undefined }, { "agent:main:main": slackReports }],
   [
+    "a session target",
     { sessionKey: "agent:main:execution", sessionTarget: "session:agent:main:report" },
     { "agent:main:execution": { channel: "telegram", to: "7" }, "agent:main:report": slackReports },
   ],
 ] as const)(
-  "clears accounts when a report in %j leaves its last-used chat",
-  async (job, routes) => {
+  "clears accounts when a report using %s leaves its last-used chat",
+  async (_, job, routes) => {
     await withLastChats(routes, async (fixture) => {
       const added = await fixture.cron.add(
         makeCronJob({
