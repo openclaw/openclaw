@@ -25,6 +25,7 @@ import {
   armObservedDialogResponseOnPage,
   ensurePageState,
   getPageForTargetId,
+  isPolicyDenyNavigationError,
   refLocator,
   respondToObservedDialogOnPage,
   restoreRoleRefsForTarget,
@@ -104,7 +105,7 @@ function createExplicitDownloadCapture(
           throw new Error("Download was superseded by another waiter");
         }
       } catch (error) {
-        rejected = !signal?.aborted;
+        rejected = !signal?.aborted && isPolicyDenyNavigationError(error);
         throw error;
       }
     },

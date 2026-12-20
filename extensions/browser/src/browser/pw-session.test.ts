@@ -218,6 +218,9 @@ describe("pw-session role refs cache", () => {
 describe("pw-session ensurePageState", () => {
   it("stores unmanaged downloads under unique managed paths", async () => {
     const { page, state, send } = observedPage();
+    const error = new Error("Passive save failed");
+    const failed = send("failed.pdf", vi.fn().mockRejectedValue(error));
+    await expect(failed.path?.()).rejects.toBe(error);
 
     const saveAsA = saveContents("download-a");
     const saveAsB = saveContents("download-b");

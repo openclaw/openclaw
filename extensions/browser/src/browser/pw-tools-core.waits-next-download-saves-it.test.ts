@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
 import type { BrowserDownloadResult } from "./download-types.js";
@@ -63,9 +64,12 @@ function downloadEvent(
   return { url: () => url, suggestedFilename: () => filename, saveAs, cancel };
 }
 
-async function savedDownload(download: ReturnType<typeof downloadEvent>) {
+async function savedDownload(
+  download: ReturnType<typeof downloadEvent>,
+  contents = "saved download",
+) {
   const savedPath = path.join(tempDirs.make("openclaw-recovered-download-"), "saved.bin");
-  await fs.writeFile(savedPath, "saved download");
+  await fs.writeFile(savedPath, contents);
   return {
     download,
     saved: Promise.resolve({
@@ -200,23 +204,33 @@ describe("pw-tools-core", () => {
     await expect(fs.readFile(next.path, "utf8")).resolves.toBe("next download");
   });
 
-  it("recovers the next saved download after rejecting a policy-denied candidate", async () => {
-    createDownloadEventHarness();
-    const denied = downloadEvent(writer("denied"), "denied.bin");
-    const allowed = downloadEvent(writer("allowed"), "allowed.bin");
-    Object.assign(sessionMocks.ensurePageState(), {
-      unreportedDownloads: [await savedDownload(denied), await savedDownload(allowed)],
-    });
-    const blocked = new Error("download URL blocked by policy");
-    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(blocked);
+  it.each(["policy denial", "temporary DNS failure"])(
+    "continues recovery after a %s",
+    async (mode) => {
+      createDownloadEventHarness();
+      const first = downloadEvent(writer("first"), "first.bin");
+      const next = downloadEvent(writer("next"), "next.bin");
+      Object.assign(sessionMocks.ensurePageState(), {
+        unreportedDownloads: [
+          await savedDownload(first, "first"),
+          await savedDownload(next, "next"),
+        ],
+      });
+      const failure =
+        mode === "policy denial"
+          ? new SsrFBlockedError("download URL blocked by policy")
+          : Object.assign(new Error("DNS lookup failed"), { code: "EAI_AGAIN" });
+      navigationGuardMocks.assertBrowserNavigationResultAllowed.mockRejectedValueOnce(failure);
 
-    await expect(waitForDownload({ ssrfPolicy: strictPolicy })).rejects.toBe(blocked);
-    const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
-    expect(recovered.suggestedFilename).toBe("allowed.bin");
-    await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe("saved download");
-    expect(denied.saveAs).not.toHaveBeenCalled();
-    expect(allowed.saveAs).not.toHaveBeenCalled();
-  });
+      await expect(waitForDownload({ ssrfPolicy: strictPolicy })).rejects.toBe(failure);
+      const recovered = await waitForDownload({ ssrfPolicy: strictPolicy });
+      const expected = mode === "policy denial" ? "next" : "first";
+      expect(recovered.suggestedFilename).toBe(`${expected}.bin`);
+      await expect(fs.readFile(recovered.path, "utf8")).resolves.toBe(expected);
+      expect(first.saveAs).not.toHaveBeenCalled();
+      expect(next.saveAs).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps the original export recoverable after a validation timeout", async () => {
     createDownloadEventHarness();
