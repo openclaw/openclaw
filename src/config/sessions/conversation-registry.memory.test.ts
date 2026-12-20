@@ -256,7 +256,7 @@ describe("memory conversation registry", () => {
       label: firstRoute?.displayName,
       threadId: "82",
     });
-    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("threadSource");
     expect(saved).not.toHaveProperty("fallbackLabel");
   });
 
@@ -283,7 +283,7 @@ describe("memory conversation registry", () => {
     const imported = {
       sessionKey: key,
       label: "Build history",
-      importedThread: true,
+      threadSource: "imported",
       role: "primary",
     };
     expect(await read(identity.conversationRef)).toMatchObject(imported);
@@ -294,7 +294,7 @@ describe("memory conversation registry", () => {
     expect(renamed?.topicName).toBe("Deployments");
     const renamedRow = await read(identity.conversationRef);
     expect(renamedRow?.label).toBe(renamed?.displayName);
-    expect(renamedRow).not.toHaveProperty("importedThread");
+    expect(renamedRow).not.toHaveProperty("threadSource");
   });
 
   it("refreshes a generated forum name without an import in memory", async () => {
@@ -321,7 +321,7 @@ describe("memory conversation registry", () => {
       sessionKey: key,
       role: "primary",
       label: "Build history",
-      importedThread: true,
+      threadSource: "imported",
       accountId: "work",
       observedFromSession: true,
     });
@@ -338,7 +338,7 @@ describe("memory conversation registry", () => {
       sessionKey: key,
       label: "Build history",
       threadOwnerId: "first",
-      importedThread: true,
+      threadSource: "imported",
     });
     const separate = await read(other.conversationRef);
     expect(separate).toMatchObject({ label: "Other forum", threadOwnerId: "second" });
@@ -363,11 +363,11 @@ describe("memory conversation registry", () => {
     }
     expect(await read(identity.conversationRef)).toMatchObject({
       label: "Build history",
-      importedThread: true,
+      threadSource: "imported",
     });
     expect(await read(other.conversationRef)).toMatchObject({
       label: "Other forum",
-      importedThread: true,
+      threadSource: "imported",
     });
   });
 
@@ -384,7 +384,7 @@ describe("memory conversation registry", () => {
     expect(await read(other.conversationRef)).toMatchObject({
       role: "primary",
       label: "Other forum",
-      importedThread: true,
+      threadSource: "imported",
     });
     const published = importedForumThread(null);
     await updateSessionLastRouteInScope(session, published.route);
@@ -400,7 +400,7 @@ describe("memory conversation registry", () => {
     const second = await recordForumMessage(session, "New team", "Shipment");
     const saved = await read(other.conversationRef);
     expect(saved?.label).toBe(second?.displayName);
-    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("threadSource");
     expect((await read(identity.conversationRef))?.label).toBe(renamed?.displayName);
   });
 
@@ -461,19 +461,30 @@ describe("memory conversation registry", () => {
     await register([{ ...known, metadata: imported.metadata }, imported], 2, undefined, {
       preserveExisting: true,
     });
+    const ref = imported.conversationRef;
+    expect(await registry.listConversations(scope, { conversationRefs: [ref, ref] })).toMatchObject(
+      [{ target: "reef:archive", threadSource: "imported", firstSeenAt: 2 }],
+    );
+    expect(await registry.listConversations(scope, { conversationRefs: [] })).toEqual([]);
+    expect(await read(known.conversationRef)).not.toHaveProperty("threadSource");
+    const observed = { ...address("new"), metadata: { threadSource: "observed" } };
+    await register([observed], 3);
+    expect(await read(observed.conversationRef)).toMatchObject({
+      threadSource: "observed",
+      lastSeenAt: 3,
+    });
     await register([base], 3);
     expect(await read(base.conversationRef)).toMatchObject({
       target: "reef:archive",
       label: "Builds",
-      importedThread: true,
+      threadSource: "imported",
       firstSeenAt: 2,
       lastSeenAt: 3,
     });
-    expect(await read(known.conversationRef)).not.toHaveProperty("importedThread");
     await register([{ ...base, label: "Releases" }], 4);
     const updated = await read(base.conversationRef);
     expect(updated?.label).toBe("Releases");
-    expect(updated).not.toHaveProperty("importedThread");
+    expect(updated).not.toHaveProperty("threadSource");
   });
 
   it("filters exact delivery coordinates without hiding ambiguous owners or changing catalogue deduplication", async () => {

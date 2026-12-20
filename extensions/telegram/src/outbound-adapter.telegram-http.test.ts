@@ -554,6 +554,77 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it.each([
+    ["123", false],
+    ["123:topic:77", true],
+  ] as const)(
+    "requires a private topic address to register an echoed receipt for %s",
+    async (to, addressed) => {
+      fixture.responseFor = () => ({
+        message_id: 102,
+        date: 1_700_000_000,
+        chat: { id: 123, type: "private", first_name: "Fixture" },
+        message_thread_id: 77,
+        text: "answer",
+      });
+      const params = { to, threadId: "77" };
+      const result = await sendPayload({ text: "answer" }, params);
+      expectMethods("sendMessage");
+      expectFields({ chat_id: "123", message_thread_id: 77 });
+      expect(result).toMatchObject({ receipt: { threadId: "77" } });
+      const entry = telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg,
+        accountId: "default",
+        action: "send",
+        params,
+        result: { channel: "telegram", deliveryStatus: "sent", result },
+      });
+      if (addressed) {
+        expect(entry).toMatchObject({
+          kind: "user",
+          id: "123:topic:77",
+          threadId: "77",
+          threadOwnerId: `123456.${createHash("sha256").update(new URL("/", cfg.channels.telegram.apiRoot).href).digest("hex").slice(0, 32)}`,
+        });
+      } else {
+        expect(entry).toBeUndefined();
+      }
+    },
+  );
+
+  it("confirms the location thread from a core delivery receipt", async () => {
+    fixture.responseFor = (method) =>
+      method === "sendLocation"
+        ? {
+            message_id: 102,
+            date: 1_700_000_000,
+            chat: { id: -1001, type: "supergroup", title: "Fixture group" },
+            message_thread_id: 77,
+            is_topic_message: true,
+          }
+        : undefined;
+    const params = { to: "-1001", threadId: "77" };
+    const result = await sendPayload({ location }, params);
+    expectMethods("sendLocation");
+    expectFields({ chat_id: "-1001", message_thread_id: 77 });
+    expect(
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg,
+        accountId: "default",
+        action: "send",
+        params,
+        result: { channel: "telegram", deliveryStatus: "sent", result },
+      }),
+    ).toMatchObject({
+      id: "-1001:topic:77",
+      threadId: "77",
+      threadOwnerId: createHash("sha256")
+        .update(new URL("/", cfg.channels.telegram.apiRoot).href)
+        .digest("hex")
+        .slice(0, 32),
+    });
+  });
+
   it("keeps the native reply on the location after its origin marker", async () => {
     await sendPayload(
       {
@@ -612,6 +683,98 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       clearTelegramRuntimeForTest();
       await state.cleanup();
     });
+
+    it.each(["adapter", "action", "photo", "album"])(
+      "registers a resolved forum username from the %s receipt",
+      async (pathway) => {
+        const chat = { id: -1001, type: "supergroup", is_forum: true, title: "Forum" };
+        const message = {
+          message_id: 102,
+          date: 1_700_000_000,
+          chat,
+          message_thread_id: 77,
+          is_topic_message: true,
+        };
+        fixture.responseFor = (method) => {
+          if (method === "getChat") {
+            return chat;
+          }
+          return method === "sendMediaGroup" ? [message, { ...message, message_id: 103 }] : message;
+        };
+        const media = pathway === "photo" || pathway === "album";
+        const params = media
+          ? { to: "@forum", threadId: "77", message: "Build" }
+          : { to: "@forum:topic:77", message: "Build" };
+        const result =
+          pathway === "action"
+            ? (await action("send", params)).details
+            : {
+                channel: "telegram",
+                deliveryStatus: "sent",
+                result: await sendPayload(
+                  {
+                    text: params.message,
+                    ...(pathway === "photo" ? { mediaUrl: photoPath } : {}),
+                    ...(pathway === "album"
+                      ? { mediaUrls: [photoPath, path.join(mediaDir, "second.png")] }
+                      : {}),
+                  },
+                  {
+                    to: params.to,
+                    threadId: params.threadId,
+                    mediaAccess: {
+                      localRoots: [mediaDir],
+                      workspaceDir: mediaDir,
+                      readFile: () => fs.readFile(photoPath),
+                    },
+                  },
+                ),
+              };
+        expectMethods(
+          "getChat",
+          pathway === "photo"
+            ? "sendPhoto"
+            : pathway === "album"
+              ? "sendMediaGroup"
+              : "sendMessage",
+        );
+        expectFields({ chat_id: "@forum" });
+        expectFields({ chat_id: "-1001", message_thread_id: media ? "77" : 77 }, 1);
+        const confirm = (to: string, delivered: unknown = result) =>
+          telegramPlugin.threading?.resolveConfirmedThread?.({
+            cfg,
+            accountId: "default",
+            action: "send",
+            params: { ...params, to },
+            result: delivered,
+          });
+        expect(confirm(params.to)).toMatchObject({ id: "-1001:topic:77", threadId: "77" });
+        expect(confirm("@other:topic:77")).toBeUndefined();
+        expect(confirm("@forum:topic:88")).toBeUndefined();
+        expect(confirm("-1002:topic:77")).toBeUndefined();
+        const received = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
+        expect(confirm(params.to, received)).toBeUndefined();
+        const route = {
+          requestedTo: params.to,
+          requestedThreadId: media ? 77 : undefined,
+          chatId: "-1001",
+          threadId: 77,
+          threadScope: "forum",
+        };
+        for (const mismatched of [
+          { chatId: "-1002" },
+          { threadScope: "direct-messages" },
+          { threadId: 88 },
+        ]) {
+          expect(
+            confirm(params.to, {
+              ...received,
+              meta: { telegramPreparedRoute: { ...route, ...mismatched } },
+            }),
+          ).toBeUndefined();
+        }
+      },
+    );
 
     it.each([
       ["requested topic", 77, false, "77"],

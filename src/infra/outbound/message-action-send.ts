@@ -683,6 +683,7 @@ export async function executeMessageSend(
     channel,
     action,
     to,
+    ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
     accountId: accountId ?? undefined,
     handledBy: send.handledBy,
     payload: send.payload,

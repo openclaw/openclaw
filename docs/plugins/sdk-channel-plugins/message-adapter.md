@@ -162,6 +162,25 @@ selection still takes precedence.
 
 ### Known threads
 
+If a successful action confirms a thread address, implement
+`threading.resolveConfirmedThread({ cfg, accountId, action, params, result })`. Return a directory
+entry with the full destination in `id` and the native thread ID in `threadId`.
+Use the effective delivery `accountId` and the supplied configuration. If the
+address belongs to one bot, include the same stable `threadOwnerId` used in listings.
+For sends, `params.to` and `params.threadId` describe the resolved destination,
+including a thread inherited from context. For other actions, `params` contains the
+action arguments. Check the provider receipt against the destination and return
+`undefined` for partial delivery or when a send falls back to the parent. A reply chain can also have a native thread ID.
+If your channel uses the same field for both, require evidence of a topic before
+registering one. For example, Telegram can echo a private reply ID after a send.
+The reply keeps that ID in its receipt. A matching private topic address lets
+the plugin register the topic from the receipt.
+
+The Gateway checks the resulting route for the selected account and agent before
+registering it. If registration fails after delivery, the action still succeeds.
+Keep the address from the result when you see `threadDiscoveryWarning`. Retrying
+a successful action with a new idempotency key can send the message twice.
+
 Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Check the saved `peerId` and delivery `target` when a `threadId` could also identify a reply chain. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.

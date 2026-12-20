@@ -18,7 +18,7 @@ export type ConversationRecord = {
   sessionKey?: string;
   role?: "participant" | "primary" | "related";
   observedFromSession?: true;
-  importedThread?: true;
+  threadSource?: "imported" | "observed";
   threadOwnerId?: string;
   routeContext?: ConversationRouteContext;
   routeContextObserved?: true;

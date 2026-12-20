@@ -302,7 +302,7 @@ describe("conversation registry", () => {
     await closeOpenClawAgentDatabasesAsync(tempDir);
     const saved = await read(identity.conversationRef);
     expect(saved).toMatchObject({ sessionKey: key, label: entry?.displayName, threadId: "82" });
-    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("threadSource");
     expect(saved).not.toHaveProperty("fallbackLabel");
   });
 
@@ -332,7 +332,7 @@ describe("conversation registry", () => {
     const imported = {
       sessionKey: key,
       label: "Build history",
-      importedThread: true,
+      threadSource: "imported",
       role: "primary",
     };
     expect(await read(identity.conversationRef)).toMatchObject(imported);
@@ -344,7 +344,7 @@ describe("conversation registry", () => {
     expect(renamed?.topicName).toBe("Deployments");
     const current = await read(identity.conversationRef);
     expect(current?.label).toBe(renamed?.displayName);
-    expect(current).not.toHaveProperty("importedThread");
+    expect(current).not.toHaveProperty("threadSource");
   });
 
   it("refreshes a generated forum name without an import across a database restart", async () => {
@@ -375,7 +375,7 @@ describe("conversation registry", () => {
       sessionKey: key,
       role: "primary",
       label: "Build history",
-      importedThread: true,
+      threadSource: "imported",
       accountId: "work",
       observedFromSession: true,
     });
@@ -393,7 +393,7 @@ describe("conversation registry", () => {
       sessionKey: key,
       label: "Build history",
       threadOwnerId: "first",
-      importedThread: true,
+      threadSource: "imported",
     });
     const separate = await read(other.conversationRef);
     expect(separate).toMatchObject({ label: "Other forum", threadOwnerId: "second" });
@@ -415,11 +415,11 @@ describe("conversation registry", () => {
     }
     expect(await read(identity.conversationRef)).toMatchObject({
       label: "Build history",
-      importedThread: true,
+      threadSource: "imported",
     });
     expect(await read(other.conversationRef)).toMatchObject({
       label: "Other forum",
-      importedThread: true,
+      threadSource: "imported",
     });
   });
 
@@ -439,12 +439,12 @@ describe("conversation registry", () => {
     expect(await read(other.conversationRef)).toMatchObject({
       role: "primary",
       label: "Other forum",
-      importedThread: true,
+      threadSource: "imported",
     });
     await commitInitialization(session, { entry: { updatedAt: 300 } });
     expect(await read(other.conversationRef)).toMatchObject({
       label: "Other forum",
-      importedThread: true,
+      threadSource: "imported",
     });
     const published = importedForumThread(null);
     await updateSessionLastRouteInScope(session, published.route);
@@ -460,7 +460,7 @@ describe("conversation registry", () => {
     const second = await recordForumMessage(session, "New team", "Shipment");
     const saved = await read(other.conversationRef);
     expect(saved?.label).toBe(second?.displayName);
-    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("threadSource");
     expect((await read(identity.conversationRef))?.label).toBe(renamed?.displayName);
   });
 
@@ -530,14 +530,21 @@ describe("conversation registry", () => {
     await closeOpenClawAgentDatabasesAsync(tempDir);
     expect(await read(base.conversationRef)).toMatchObject({
       label: "Builds",
-      importedThread: true,
+      threadSource: "imported",
       firstSeenAt: 100,
       lastSeenAt: 200,
     });
     await register({ ...base, label: "Releases" }, 300);
     const updated = await read(base.conversationRef);
     expect(updated?.label).toBe("Releases");
-    expect(updated).not.toHaveProperty("importedThread");
+    expect(updated).not.toHaveProperty("threadSource");
+    await register({ ...base, metadata: { threadSource: "observed" } }, 400);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(base.conversationRef)).toMatchObject({
+      threadSource: "observed",
+      firstSeenAt: 100,
+      lastSeenAt: 400,
+    });
   });
 
   it("catalogs a directory address without inventing a model-context session", async () => {

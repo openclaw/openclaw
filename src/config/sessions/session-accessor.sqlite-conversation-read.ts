@@ -81,7 +81,9 @@ export function selectConversationRowsFromDatabase(
       ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
       ...(row.label ? { label: row.label } : {}),
       ...(typeof row.thread_owner === "string" ? { threadOwnerId: row.thread_owner } : {}),
-      ...(row.thread_source === "imported" ? { importedThread: true as const } : {}),
+      ...(row.thread_source === "imported" || row.thread_source === "observed"
+        ? { threadSource: row.thread_source }
+        : {}),
       firstSeenAt: row.conversation_created_at,
       lastSeenAt: row.conversation_updated_at,
     };

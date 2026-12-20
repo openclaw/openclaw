@@ -497,6 +497,41 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
+  it("keeps a confirmed send and its replay successful when thread discovery fails", async () => {
+    const context = makeContext();
+    const resolveConfirmedThread = vi.fn(() => {
+      throw new Error("thread address unavailable");
+    });
+    registerMessageActionPlugin({ id: "slack", threading: { resolveConfirmedThread } });
+    const result = { ok: true, messageId: "delivered", receipt: { threadId: "77" } };
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
+    const request = {
+      channel: "slack",
+      action: "send",
+      params: { target: "channel:current", threadId: "77", message: "hi" },
+      idempotencyKey: "thread-discovery-warning",
+    };
+    for (const requestId of ["first", "replay"]) {
+      const { respond, promise } = startRequest(request, { context, requestId });
+      await promise;
+      expect(respond).toHaveBeenCalledOnce();
+      expect(firstRespondCall(respond).slice(0, 3)).toEqual([
+        true,
+        { ...result, threadDiscoveryWarning: expect.stringContaining("Keep the thread ID") },
+        undefined,
+      ]);
+    }
+    expect(resolveConfirmedThread).toHaveBeenCalledOnce();
+    expect(resolveConfirmedThread).toHaveBeenCalledWith({
+      cfg: expect.any(Object),
+      accountId: "default",
+      action: "send",
+      params: { to: "channel:current", threadId: "77" },
+      result,
+    });
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+  });
+
   function topicRoutingContext(withMediaLimits = false, agentId = "qa") {
     const cfg: OpenClawConfig = {
       agents: { entries: { [agentId]: {} } },
@@ -799,9 +834,17 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
   });
 
-  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
+  it("reserves the topic bot before confirming a normalized send and its retry", async ({
+    onTestFinished,
+  }) => {
     const context = topicRoutingContext();
-    registerTopicSendPlugin();
+    const registerThread = vi
+      .spyOn(await import("../conversation-list.js"), "registerConfirmedThread")
+      .mockImplementation(async ({ assertCurrent }) => assertCurrent());
+    onTestFinished(() => registerThread.mockRestore());
+    const entry = { kind: "group" as const, id: "-1001:topic:77", threadId: "77" };
+    const resolveConfirmedThread = vi.fn(() => entry);
+    registerTopicSendPlugin({ resolveConfirmedThread });
     const result = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
     const send = (idempotencyKey: string, accountId?: string) =>
@@ -826,6 +869,17 @@ describe("gateway send conversation ownership", () => {
     const replay = await send("bound-send", "builds");
     expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+    expect(resolveConfirmedThread).toHaveBeenCalledOnce();
+    expect(resolveConfirmedThread).toHaveBeenCalledWith({
+      cfg: context.getRuntimeConfig(),
+      accountId: "builds",
+      action: "send",
+      params: { to: "-1001", threadId: "77" },
+      result,
+    });
+    expect(registerThread).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ agentId: "qa", accountId: "builds", entry }),
+    );
     await send("override-send", "default");
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
   });
