@@ -274,6 +274,43 @@ it("reads one unread snapshot per chip scan and falls back only when missing", a
   check(undefined, true);
 });
 
+it("shares one unread snapshot across the open agent menu and chip", async () => {
+  const { sidebar, sessions } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = "main";
+  const display = owner.activeChipAgent();
+  const agents = [{ id: "MAIN" }, { id: "work" }, { id: "other" }];
+  const chip = vi.spyOn(owner, "activeChipAgent").mockReturnValue({ ...display, agents });
+  const snapshot = vi.spyOn(owner.sessionData, "chipUnreadAgentIds", "get");
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  const check = (ids: string[] | undefined, changed: boolean, reads = 1) => {
+    snapshot.mockClear().mockReturnValue(ids);
+    expect(owner.shouldPublishSessionData()).toBe(changed);
+    expect(snapshot).toHaveBeenCalledTimes(reads);
+  };
+  check(["work"], true);
+  check(["work"], false);
+  check(["other"], true);
+  check([], true);
+  const rows = ["one", "two"].map((name) =>
+    session(name, { key: `agent:work:${name}`, agentId: "work", unread: true }),
+  );
+  const work = { ...sessions.sessions.state.result!, sessions: rows, count: 2 };
+  owner.sessionData.sessionResultsByAgent = { work };
+  check(undefined, true);
+  owner.sessionData.sessionResultsByAgent = {
+    work: { ...work, sessions: rows.slice(1), count: 1 },
+  };
+  check(undefined, true);
+  check(["work"], false);
+  check([], true);
+  chip.mockReturnValue({ ...display, agents: [] });
+  check([], true, 0);
+  check([], false, 0);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
+});
+
 it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
   const { sidebar } = await mount([session("ordinary")]);
   const owner = getAppSidebarOwner(sidebar.hostElement)!;

@@ -883,10 +883,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.invalidate();
   }
 
-  agentUnreadCount(agentId: string): number {
+  agentUnreadCount(
+    agentId: string,
+    ids: readonly string[] | null = this.sessionData.chipUnreadAgentIds ?? null,
+    expanded?: string,
+  ): number {
     const normalized = normalizeAgentId(agentId);
-    const ids = this.sessionData.chipUnreadAgentIds;
-    if (ids && normalized !== this.expandedAgentId()) {
+    if (ids && normalized !== (expanded ?? this.expandedAgentId())) {
       return Number(ids.includes(normalized));
     }
     return this.sessionRowUnreadCount(normalized);
