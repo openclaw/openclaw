@@ -404,6 +404,26 @@ describe.each(["package", "managed"])("%s Chat Completions cache split", (name) 
     }
   });
 
+  it.each([
+    [110, 100],
+    [12.5, 0],
+  ])("bounds an invalid Mistral cache read of %s without measuring reuse", async (cached, read) => {
+    installUsageChunk({
+      usage: wireUsage(100, 10, { prompt_tokens_details: { cached_tokens: cached } }),
+    });
+    const route = {
+      ...model,
+      provider: "mistral",
+      id: "mistral-large-latest",
+      baseUrl: "https://api.mistral.ai/v1",
+    };
+    const result = await createFixtureStream(route, name === "managed").result();
+    expect(result.usage).toMatchObject({
+      ...tokenBuckets(100 - read, 10, read, 0),
+      cacheTelemetry: unavailable,
+    });
+  });
+
   it("keeps the billed buckets of a split larger than the prompt without measuring reuse", async () => {
     installUsageChunk({
       usage: wireUsage(100, 20, {

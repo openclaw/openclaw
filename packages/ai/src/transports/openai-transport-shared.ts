@@ -348,6 +348,7 @@ export function parseOpenAICompletionsUsage(
   },
 ): MutableAssistantOutput["usage"] {
   const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
+    provider: model.provider,
     read:
       rawUsage.prompt_tokens_details?.cached_tokens ??
       rawUsage.prompt_cache_hit_tokens ??

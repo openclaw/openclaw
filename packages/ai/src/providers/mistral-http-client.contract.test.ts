@@ -46,6 +46,7 @@ describe("Mistral HTTPClient contract", () => {
     ],
     ["invalid", { cached_tokens: "25" }, 0, "unavailable"],
     ["negative", { cached_tokens: -1 }, 0, "unavailable"],
+    ["fractional", { cached_tokens: 12.5 }, 0, "unavailable"],
     ["overflow", { cached_tokens: 110 }, 100, "unavailable"],
   ] as const)("accounts for %s cache reads through the SDK", async (_name, fields, read, state) => {
     const chunk = (usage: Record<string, unknown>, done: boolean) =>

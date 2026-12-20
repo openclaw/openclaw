@@ -369,15 +369,13 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             record.prompt_tokens_details?.cached_tokens ??
             record.cachedTokens ??
             record.cached_tokens;
-          const split = resolveOpenAICacheSplit({
+          const { cacheRead, cacheTelemetry } = resolveOpenAICacheSplit({
+            provider: "mistral",
             read: rawCachedTokens,
             write: undefined,
             prompt: promptTokens,
           });
-          // Preserve Mistral's billing clamp. A clamped overflow is not a
-          // measurement of a full cache hit, even when the result is positive.
-          const cacheRead = Math.min(promptTokens, split.cacheRead);
-          usageOutput.cacheTelemetry = split.cacheTelemetry ?? { state: "unavailable" };
+          usageOutput.cacheTelemetry = cacheTelemetry;
           usageOutput.input = Math.max(0, promptTokens - cacheRead);
           usageOutput.output = usage.completionTokens || 0;
           usageOutput.cacheRead = cacheRead;
