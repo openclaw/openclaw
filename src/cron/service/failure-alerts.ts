@@ -344,23 +344,27 @@ export function retargetFailureThread(
   next: CronStoredJob,
   patch: CronJobPatch,
 ): CronJobPatch {
+  const { delivery } = patch;
+  const destination = next.delivery?.failureDestination;
+  const nestedTopic = !destination?.to && destination?.threadId !== undefined;
   if (
-    !patch.delivery ||
-    !next.failureAlert ||
-    next.failureAlert.threadId === undefined ||
+    !delivery ||
+    next.failureAlert === false ||
+    (next.failureAlert?.threadId === undefined && !nestedTopic) ||
     (patch.failureAlert && "threadId" in patch.failureAlert) ||
+    (delivery.failureDestination && "threadId" in delivery.failureDestination) ||
     (previous.delivery?.to === next.delivery?.to &&
-      previous.delivery?.channel === next.delivery?.channel)
+      previous.delivery?.channel === next.delivery?.channel &&
+      previous.delivery?.mode === next.delivery?.mode)
   ) {
     return patch;
   }
   const before = resolveFailureAlert(state, previous);
   const after = resolveFailureAlert(state, next);
   if (
-    !before?.to ||
     !after?.to ||
     after.mode !== "announce" ||
-    sameFailureAlertRecipient(before, after)
+    (before && sameFailureAlertRecipient(before, after))
   ) {
     return patch;
   }
@@ -374,16 +378,22 @@ export function retargetFailureThread(
     return patch;
   }
   const threadId = next.delivery?.threadId ?? null;
-  const failureAlert = { ...patch.failureAlert, threadId };
-  next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
-  if (threadId !== null) {
-    return { ...patch, failureAlert };
+  let result = patch;
+  if (next.failureAlert?.threadId !== undefined) {
+    const failureAlert = { ...patch.failureAlert, threadId };
+    next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
+    result = { ...patch, failureAlert };
+    if (!nestedTopic && (threadId !== null || destination?.to)) {
+      return result;
+    }
   }
-  // An explicit destination clear survives SQLite without pinning the current
-  // channel or a configured default topic to this job.
-  const failureDestination = { ...patch.delivery.failureDestination, threadId: null };
+  const failureDestination = {
+    ...delivery.failureDestination,
+    ...(threadId === null && hasFailureRepairOwner(next) ? { mode: "announce" as const } : {}),
+    threadId,
+  };
   next.delivery = mergeCronDelivery(next.delivery, { failureDestination }, "announce");
-  return { ...patch, failureAlert, delivery: { ...patch.delivery, failureDestination } };
+  return { ...result, delivery: { ...delivery, failureDestination } };
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
@@ -728,7 +738,9 @@ function canRequestOwnerRepair(job: CronJob, alertConfig: ResolvedFailureAlert, 
       (route.channel !== undefined ||
         route.to !== undefined ||
         route.threadId !== undefined ||
-        (route === job.delivery?.failureDestination && Object.hasOwn(route, "threadId")) ||
+        (route === job.delivery?.failureDestination &&
+          route.mode === "announce" &&
+          Object.hasOwn(route, "threadId")) ||
         route.accountId !== undefined),
   );
   return (
