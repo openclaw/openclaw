@@ -60,16 +60,14 @@ export function applyMessageThreadId(
   if (delivery && plugin) {
     assertDeliveryThreadId(plugin, id);
   }
-  if (typeof id === "number") {
-    if (!Number.isSafeInteger(id)) {
-      throw new Error("Pass threadId as a string or safe integer.");
-    }
-    id = String(id);
+  if (typeof id === "number" && !Number.isSafeInteger(id)) {
+    throw new Error("Pass threadId as a string or safe integer.");
   }
-  if (typeof id !== "string") {
+  if (typeof id !== "string" && typeof id !== "number") {
     return undefined;
   }
-  const threadId = delivery ? id.trim() : id;
+  const value = String(id);
+  const threadId = delivery ? value.trim() : value;
   args.threadId = threadId;
   return threadId;
 }

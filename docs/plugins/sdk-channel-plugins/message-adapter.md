@@ -145,10 +145,12 @@ Use `actions.describeOperatorThreadActions` to report enabled administrator oper
 
 ### Selecting the thread account
 
-Use `threading.deliveryThreadIds` for delivery actions and explicit thread
-controls. A parser implies delivery unless a built-in policy takes precedence.
-OpenClaw skips parsers for `thread-create` and `topic-create` (parent chat)
-and for `thread-list` and `download-file` (no inheritance).
+Use `threading.deliveryThreadIds` for delivery actions and thread controls.
+A parser implies delivery unless a built-in policy takes precedence.
+`topic-edit` can use the current topic even when `acceptsThreadId` is false.
+Closing and reopening require an explicit selection. OpenClaw skips parsers
+for `thread-create` and `topic-create` (parent chat) and for `thread-list` and
+`download-file` (no inheritance).
 
 Return the effective ID or `undefined`. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting

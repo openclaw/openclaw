@@ -796,6 +796,71 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it.each(["explicit", "projected", "local"] as const)(
+    "edits the selected topic without threaded delivery (%s)",
+    async (mode) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(() => "77");
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["topic-edit", "send"],
+          gatewayActions: [],
+          capabilities: { chatTypes: ["group"], threads: true },
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          threading: {
+            acceptsThreadId: false,
+            deliveryThreadIds: {
+              "topic-edit": ({ messageThreadId }) =>
+                typeof messageThreadId === "number" ? messageThreadId : undefined,
+            },
+            resolveAutoThreadId,
+            resolveCurrentChannelId: mode === "local" ? undefined : ({ to }) => to,
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      const toolContext = {
+        currentChannelId: "room",
+        currentChannelProvider: channel,
+        currentThreadTs: "77",
+        currentChatType: "group" as const,
+      };
+      const explicit = mode === "explicit";
+      await runDelegated(
+        channel,
+        "topic-edit",
+        {
+          target: "room",
+          name: "Builds",
+          ...(explicit ? { threadId: "77", messageThreadId: 88 } : {}),
+        },
+        { toolContext },
+      );
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(explicit ? 0 : 1);
+      expect(handleAction.mock.calls[0]?.[0]).toMatchObject({
+        action: "topic-edit",
+        params: { threadId: explicit ? "88" : "77" },
+      });
+      await expect(
+        runDelegated(
+          channel,
+          "send",
+          {
+            target: "room",
+            threadId: "77",
+            message: "update",
+          },
+          { toolContext },
+        ),
+      ).rejects.toThrow(/does not support thread delivery/);
+      expect(handleAction).toHaveBeenCalledOnce();
+    },
+  );
+
   it("keeps the current thread for edits and requires the selected target for creation and controls", async () => {
     const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
     const actions = ["topic-edit", "thread-close", "topic-create", "thread-create"] as const;

@@ -433,23 +433,23 @@ export async function executeMessagePlugin(
     dryRun,
   };
   const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
-  const nativeTarget =
-    threadTarget === "delivery"
-      ? resolveNativeActionTarget(action, params, {
-          channel,
-          aliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action],
-        })
-      : undefined;
+  const nativeTarget = threadTarget.inherit
+    ? resolveNativeActionTarget(action, params, {
+        channel,
+        aliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action],
+      })
+    : undefined;
   const targetForThreading =
     nativeTarget ??
     normalizeOptionalString(params.to) ??
     normalizeOptionalString(params.channelId) ??
     "";
-  if (targetForThreading && (threadTarget === "delivery" || (!dryRun && !threadTarget))) {
+  if (targetForThreading && (threadTarget.inherit || (!dryRun && !threadTarget.mode))) {
     resolveActionDeliveryThread(
       ctx,
       targetForThreading,
       Boolean(readToolStringParam(params, "replyTo")),
+      threadTarget.mode !== "contextual",
     );
   }
 

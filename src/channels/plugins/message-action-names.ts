@@ -16,7 +16,7 @@ type ChannelMessageActionFacts = {
   readonly sendsContent?: true;
   readonly scheduledWrite?: "operator" | "provider";
   readonly crossContext?: "marker" | "guard";
-  readonly threadTarget?: "explicit" | "no-inherit" | "delivery" | "parent";
+  readonly threadTarget?: "explicit" | "contextual" | "no-inherit" | "delivery" | "parent";
   readonly bindThreadAccount?: true;
   readonly preferChannelId?: true;
   readonly operatorOnly?: true;
@@ -122,7 +122,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
   { name: "topic-create", ...THREAD_CREATE },
-  { name: "topic-edit", ...BOUND_THREAD_ACTION, preferChannelId: true },
+  { name: "topic-edit", ...BOUND_THREAD_ACTION, threadTarget: "contextual", preferChannelId: true },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },
   { name: "event-create", ...NO_CONVERSATION_READ },

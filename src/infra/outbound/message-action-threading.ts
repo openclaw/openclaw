@@ -27,6 +27,7 @@ export function resolveAndApplyOutboundThreadId(
     accountId?: string | null;
     toolContext?: ChannelThreadingToolContext;
     autoThreadPlugin?: DeliveryChannel;
+    delivery?: boolean;
     resolveReplyTransport?: ResolveReplyTransport;
     replyToIsExplicit?: boolean;
   },
@@ -47,7 +48,7 @@ export function resolveAndApplyOutboundThreadId(
   if (plugin && inherited !== undefined) {
     // Inheritance can run after explicit input validation. Check it before
     // the resolved ID can select another account or reach a preview or send.
-    threadId = applyMessageThreadId(actionParams, inherited, true, plugin);
+    threadId = applyMessageThreadId(actionParams, inherited, context.delivery !== false, plugin);
   }
   if (replyToId && threadId) {
     const canonicalReplyToId = context.resolveReplyTransport?.({
@@ -68,6 +69,7 @@ export function resolveActionDeliveryThread(
   ctx: ResolvedActionContext,
   to: string,
   replyToIsExplicit?: boolean,
+  delivery = true,
 ) {
   const { threading } = ctx.channelPlugin;
   // Retrying an empty lookup with the newly selected account could move a
@@ -78,6 +80,7 @@ export function resolveActionDeliveryThread(
     accountId: ctx.accountId,
     toolContext: ctx.input.toolContext,
     autoThreadPlugin: ctx.input.preparedThreadTarget ? undefined : ctx.channelPlugin,
+    delivery,
     resolveReplyTransport:
       replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
     replyToIsExplicit,
