@@ -18,6 +18,10 @@ const primary = { mode: "announce", channel: "telegram", to: a, threadId: 33 } a
 const move = { delivery: { channel: "telegram", to: b, threadId: 77 } };
 const topic = { after: 1, threadId: 41 };
 const owned = { owner: { sessionKey: "agent:main:owner" } };
+const slack = { mode: "announce", channel: "slack", to: "channel:C123" } as const;
+const account = { accountId: "slack-alerts" };
+const alertAccount = { ...owned, delivery: slack, failureAlert: { after: 1, ...account } };
+const nestedAccount = { ...owned, delivery: { ...slack, failureDestination: account } };
 const inherited = { delivery: primary, failureAlert: topic };
 const nested = { ...primary, failureDestination: { threadId: 41 } };
 const scoped = {
@@ -33,11 +37,73 @@ type TopicCase = {
   patch: CronJobPatch;
   followUp?: { mode: "none" | "announce" | "webhook"; threadId?: number; patch: CronJobPatch };
   config?: CronConfig;
-  expected: { to: string; threadId?: number } | "repair";
+  expected: { to: string; threadId?: number; accountId?: string } | "repair";
   marker?: boolean;
 };
 
 const cases: TopicCase[] = [
+  {
+    name: "owned account-only alert inherits the new topic",
+    initial: alertAccount,
+    patch: move,
+    marker: true,
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "owned account-only destination inherits the new topic",
+    initial: nestedAccount,
+    patch: move,
+    marker: true,
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "direct alert follows another move after losing its account",
+    initial: alertAccount,
+    patch: move,
+    followUp: { mode: "announce", patch: { delivery: { to: c, threadId: 99 } } },
+    expected: { to: c, threadId: 99 },
+  },
+  {
+    name: "direct destination follows a topic change in the new chat",
+    initial: nestedAccount,
+    patch: move,
+    followUp: { mode: "announce", patch: { delivery: { threadId: 88 } } },
+    expected: { to: b, threadId: 88 },
+  },
+  {
+    name: "muted channel move clears the inherited account before resuming",
+    initial: { ...alertAccount, delivery: { ...slack, mode: "none" } },
+    patch: move,
+    followUp: { mode: "none", patch: { delivery: { mode: "announce" } } },
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "explicit alert account on the new channel",
+    initial: alertAccount,
+    patch: { ...move, failureAlert: account },
+    expected: { to: b, ...account },
+  },
+  {
+    name: "same-channel move retains the account",
+    initial: nestedAccount,
+    patch: { delivery: { to: "channel:C456" } },
+    expected: { to: "channel:C456", ...account },
+  },
+  {
+    name: "independent alert stays on Slack",
+    initial: {
+      ...alertAccount,
+      failureAlert: { ...account, after: 1, channel: "slack", to: "channel:C456" },
+    },
+    patch: move,
+    expected: { to: "channel:C456", ...account },
+  },
+  {
+    name: "unknown previous channel keeps the account",
+    initial: { ...alertAccount, delivery: { mode: "announce", channel: "last" } },
+    patch: move,
+    expected: { to: b, ...account },
+  },
   { name: "chat move", initial: inherited, patch: move, expected: { to: b, threadId: 77 } },
   {
     name: "session and clear restore the same chat via new agent defaults",
@@ -261,6 +327,11 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
       const alert = expectDefined(send.mock.calls[0]?.[0], "failure hook");
       expect(alert.to).toBe(scenario.expected.to);
       expect(alert.threadId).toBe(scenario.expected.threadId);
+      expect(alert.accountId).toBe(scenario.expected.accountId);
+      expect(
+        (job.failureAlert && job.failureAlert.accountId) ??
+          job.delivery?.failureDestination?.accountId,
+      ).toBe(scenario.expected.accountId);
     }
   } finally {
     resumed.stop();

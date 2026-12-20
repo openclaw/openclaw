@@ -25,6 +25,7 @@ import {
 } from "./editor-status.ts";
 import { hasUnchangedCronSchedule, buildCronSchedule } from "./form-schedule.ts";
 import {
+  alertChannelChanged,
   hasCronFormErrors,
   isReadOnlyCronPayload,
   jobToForm,
@@ -307,6 +308,24 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       editingJob?.delivery?.mode === "webhook" ? undefined : editingJob?.delivery;
     const ownerChannel =
       form.deliveryChannel !== "last" ? form.deliveryChannel.trim() || undefined : undefined;
+    const failureDestination = { ...form.deliveryFailureDestination };
+    const failureAlert = buildFailureAlert(form, sourceJob?.failureAlert, Boolean(editingJob));
+    if (editingJob) {
+      const nested = editingJob.delivery?.failureDestination;
+      const previous = editingJob.failureAlert;
+      const moved = alertChannelChanged(editingJob, form);
+      for (const key of ["channel", "to", "threadId", "accountId", "mode"] as const) {
+        if (nested && failureDestination[key] === nested[key]) {
+          delete failureDestination[key];
+        }
+        if (failureAlert && previous) {
+          const unchanged = failureAlert[key] === previous[key];
+          if (key === "accountId" && moved ? !failureAlert.accountId : unchanged) {
+            delete failureAlert[key];
+          }
+        }
+      }
+    }
     const delivery = selectedDeliveryMode
       ? {
           mode: selectedDeliveryMode,
@@ -356,12 +375,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           ...(selectedDeliveryMode === "announce" && form.deliveryCompletionDestination
             ? { completionDestination: form.deliveryCompletionDestination }
             : {}),
-          ...(form.deliveryFailureDestination
-            ? { failureDestination: form.deliveryFailureDestination }
+          ...(form.deliveryFailureDestination &&
+          (!editingJob || Object.keys(failureDestination).length)
+            ? { failureDestination }
             : {}),
         }
       : undefined;
-    const failureAlert = buildFailureAlert(form, sourceJob?.failureAlert, Boolean(editingJob));
     const triggerScript = form.triggerScript.trim();
     const trigger = form.triggerEnabled
       ? editingJob?.trigger?.script === triggerScript &&
@@ -441,7 +460,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           state,
           client,
           editingJob,
-          controlsOnly ? { ...controls, failureAlert: editingJob.failureAlert } : job,
+          controlsOnly ? { ...controls, failureAlert } : job,
           "save",
           isCurrent,
           reportFeedback,

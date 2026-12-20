@@ -27,9 +27,26 @@ function isCronFormSessionTarget(value: string): value is CronFormState["session
   );
 }
 
+function changedChannel(before?: string, after?: string) {
+  return Boolean(before && after && before !== "last" && after !== "last" && before !== after);
+}
+
+export function alertChannelChanged(job: CronJob, form: CronFormState) {
+  const alert = job.failureAlert || undefined;
+  const nested = job.delivery?.failureDestination;
+  const before = alert?.channel ?? nested?.channel ?? job.delivery?.channel;
+  const after =
+    form.failureAlertChannel !== "last" || alert?.channel
+      ? form.failureAlertChannel
+      : (nested?.channel ?? form.deliveryChannel);
+  const pinned = !alert?.channel && (alert?.to || form.failureAlertTo || nested?.to);
+  return !pinned && form.failureAlertDeliveryMode !== "webhook" && changedChannel(before, after);
+}
+
 export function invalidateStaleDeliveryRoute(
   current: CronFormState,
   patch: Partial<CronFormState>,
+  editing?: CronJob | null,
 ): Partial<CronFormState> {
   const agentId =
     (patch.clearAgent ?? current.clearAgent) ? "" : (patch.agentId ?? current.agentId).trim();
@@ -53,10 +70,18 @@ export function invalidateStaleDeliveryRoute(
       patch.failureAlertAccountId?.trim() !== current.failureAlertAccountId.trim()) ||
     ("failureAlertTo" in patch && patch.failureAlertTo?.trim() !== current.failureAlertTo.trim()) ||
     agentChanged;
-  const resolved =
+  let resolved =
     deliveryIdentityChanged && patch.deliveryThreadId === undefined
       ? { ...patch, deliveryThreadId: undefined }
       : patch;
+  if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
+    if (changedChannel(current.deliveryChannel, patch.deliveryChannel)) {
+      resolved = { ...resolved, deliveryAccountId: patch.deliveryAccountId ?? "" };
+    }
+    if (alertChannelChanged(editing, { ...current, ...patch })) {
+      resolved = { ...resolved, failureAlertAccountId: patch.failureAlertAccountId ?? "" };
+    }
+  }
   return failureAlertIdentityChanged && patch.failureAlertThreadId === undefined
     ? { ...resolved, failureAlertThreadId: undefined }
     : resolved;

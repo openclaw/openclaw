@@ -556,7 +556,7 @@ it.each([
   }
 });
 
-it("round-trips hidden delivery destinations through clone and edit", async () => {
+it("clones hidden destinations and leaves failure routing untouched on edit", async () => {
   const sourceJob = createCronJob("job-routing", "Routed job", {
     sessionKey: "agent:ops:main",
     enabled: false,
@@ -584,8 +584,10 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
   state.cronForm.deliveryThreadId = "thread-42";
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("enabled");
+  expect(patch.delivery).not.toHaveProperty("failureDestination");
   expect(patch.delivery).toEqual({
     ...sourceJob.delivery,
+    failureDestination: undefined,
     threadId: "thread-42",
   });
 });
