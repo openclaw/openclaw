@@ -158,7 +158,7 @@ const defaultPublicDeprecatedExportsByEntrypointBudget = Object.freeze({
   "agent-runtime": 16,
   "memory-host-core": 2,
   "agent-harness": 3,
-  "agent-harness-runtime": 15,
+  "agent-harness-runtime": 16,
   "channel-inbound": 21,
   "inbound-envelope": 3,
   "channel-outbound": 2,
@@ -202,7 +202,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_DEPRECATED_EXPORTS",
-      222,
+      // isHostScopedAgentToolActive became a deprecated no-op when host-scoped tools were retired.
+      223,
       env,
     ),
     publicWildcardReexports: readPluginSdkSurfaceBudgetEnv(

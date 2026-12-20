@@ -10,18 +10,24 @@ const mocks = vi.hoisted(() => ({
 
 // mock-isolation: config, secrets and inference are verified by their owners; this pins dispatch.
 vi.mock("../config/io.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
+// mock-isolation: no real secret resolution in a dispatch test.
 vi.mock("../setup-inference/standalone-secrets-runtime.js", () => ({
   activateStandaloneSetupSecrets: async () => undefined,
 }));
+// mock-isolation: no real inference probe in a dispatch test.
 vi.mock("../setup-inference/setup-inference.js", () => ({
   verifySetupInference: async () => ({ ok: true }),
 }));
+// mock-isolation: pins the owner agent without a real config.
 vi.mock("../agents/agent-scope-config.js", () => ({ resolveAmbientOwnerAgentId: () => "main" }));
+// mock-isolation: the launch target is the input under test; never start a real TUI.
 vi.mock("../cli/run-main-launch-target.js", () => ({
   resolveBareRootLaunchTarget: async () => mocks.target,
   launchTui: vi.fn(),
 }));
+// mock-isolation: records the dispatched agent turn instead of running one.
 vi.mock("./agent-via-gateway.js", () => ({ agentCliCommand: mocks.agentCliCommand }));
+// mock-isolation: never exit the test process.
 vi.mock("../cli/one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: () => true }));
 
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() } as unknown as RuntimeEnv;

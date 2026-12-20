@@ -3607,6 +3607,7 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content.content--plugin-embed {
   padding: 0;
+  gap: 0;
 }
 
 .content--workboard {
@@ -3622,10 +3623,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
 .content--workboard > openclaw-router-outlet,
 .content.content--systems > openclaw-router-outlet {
   display: contents;
-}
-
-.content.content--plugin-embed {
-  gap: 0;
 }
 
 .content.content--plugin-embed

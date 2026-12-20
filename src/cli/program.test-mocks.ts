@@ -66,6 +66,7 @@ vi.mock("./channel-auth.js", () => ({
   runChannelLogout: programMocks.runChannelLogout,
 }));
 vi.mock("../tui/tui.js", () => ({ runTui: programMocks.runTui }));
+// mock-isolation: program tests pin command routing, not the Ask OpenClaw turn.
 vi.mock("../commands/ask-openclaw.js", () => ({
   runAskOpenClaw: programMocks.runAskOpenClaw,
 }));
