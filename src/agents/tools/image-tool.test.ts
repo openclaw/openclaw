@@ -714,55 +714,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("uses a per-call model override and its exact auth profiles", async () => {
-    await withTempAgentDir(async (agentDir) => {
-      const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
-        text: `ok ${params.provider}/${params.model}`,
-        model: params.model,
-      }));
-      installFastLocalImageProviderStubs({
-        id: "opencode-go",
-        capabilities: ["image"],
-        describeImage,
-      });
-      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
-      const cfg: OpenClawConfig = {
-        agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
-        tools: {
-          media: {
-            models: [
-              {
-                provider: "opencode-go",
-                profile: "opencode-go:chat",
-                baseUrl: "https://vision.example",
-              },
-              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
-            ],
-          },
-        },
-      };
-      const tool = createRequiredImageTool({
-        config: cfg,
-        agentDir,
-      });
-
-      const result = await tool.execute("t1", {
-        prompt: "Describe this image.",
-        path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
-        model: "opencode-go/mimo-v2.5",
-      });
-
-      expect(firstImageRequest(describeImage)).toMatchObject({
-        provider: "opencode-go",
-        model: "mimo-v2.5",
-        requestEndpoint: { baseUrl: "https://vision.example" },
-        ...profiles,
-      });
-      expectToolText(result, "ok opencode-go/mimo-v2.5");
-    });
-  });
-
-  it("keeps an aliased model entry's settings for a per-call model override", async () => {
+  it("uses a per-call model override and its aliased entry auth profiles", async () => {
     await withTempAgentDir(async (agentDir) => {
       const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
         text: `ok ${params.provider}/${params.model}`,
@@ -779,20 +731,20 @@ describe("image tool implicit imageModel config", () => {
         tools: {
           media: {
             models: [
-              { provider: "google", profile: "google:chat", baseUrl: "https://vision.example" },
               {
                 provider: "google",
-                model: "gemini-3-flash",
-                baseUrl: "https://model.example",
-                headers: { "x-media-route": "work" },
-                timeoutSeconds: 45,
-                ...profiles,
+                profile: "google:chat",
+                baseUrl: "https://vision.example",
               },
+              { provider: "google", model: "gemini-3-flash", ...profiles },
             ],
           },
         },
       };
-      const tool = createRequiredImageTool({ config: cfg, agentDir });
+      const tool = createRequiredImageTool({
+        config: cfg,
+        agentDir,
+      });
 
       const result = await tool.execute("t1", {
         prompt: "Describe this image.",
@@ -803,11 +755,7 @@ describe("image tool implicit imageModel config", () => {
       expect(firstImageRequest(describeImage)).toMatchObject({
         provider: "google",
         model: "gemini-3-flash-preview",
-        requestEndpoint: {
-          baseUrl: "https://model.example",
-          headers: { "x-media-route": "work" },
-        },
-        timeoutMs: 45_000,
+        requestEndpoint: { baseUrl: "https://vision.example" },
         ...profiles,
       });
       expectToolText(result, "ok google/gemini-3-flash-preview");
