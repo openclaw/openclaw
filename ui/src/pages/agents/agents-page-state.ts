@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pathForAgentPanel, routeSearch } from "../../app-route-paths.ts";
 import { togglePinnedAgent } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { canDeleteAgent, deleteAgent } from "../../lib/agents/delete-agent.ts";
 import { setDefaultAgent } from "../../lib/agents/mutations.ts";
 import { DEFAULT_AGENT_PANEL, type AgentsPanel } from "../../lib/agents/panels.ts";
@@ -603,8 +604,8 @@ export function createAgentsPageState(
         }
       },
       onCreateAgent: () =>
-        void import("../../app/create-agent.ts").then(({ createApplicationAgent }) =>
-          createApplicationAgent(context),
+        void retryControlUiImport(() => import("../../app/create-agent.ts")).then(
+          ({ createApplicationAgent }) => createApplicationAgent(context),
         ),
       onSelectPanel: (panel: AgentsPanel) =>
         navigateToAgentPanel(context, selectedAgentId, state.agentsPanel, panel),

@@ -13,11 +13,7 @@ import {
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
 import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
-import {
-  mutateConfigFileWithRetry,
-  transformConfigFileWithRetry,
-  withConfigMutationExclusive,
-} from "../config/config.js";
+import { mutateConfigFileWithRetry, transformConfigFileWithRetry } from "../config/config.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";

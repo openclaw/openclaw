@@ -81,7 +81,9 @@ const suite = createControlUiE2eSuite({
     const mcp = createServer((request, response) => {
       void handleMcp(request, response).catch(() => response.writeHead(500).end());
     });
-    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => {
+      mcp.listen(0, "127.0.0.1", resolve);
+    });
     const mcpPort = (mcp.address() as { port: number }).port;
     const provider = await listenChatProvider((request, response) => {
       void readText(request).then((body) => {

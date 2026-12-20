@@ -24,7 +24,6 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
 import { enableTurnObjectCensus, readTurnObjectCensus } from "../../infra/turn-object-census.js";
-import { createOpenClawCodingTools } from "../../plugin-sdk/agent-harness.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -35,7 +34,6 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createEmptyPluginSetupRegistry } from "../../plugins/setup-registry.test-support.js";
 import { mintSecretSentinel } from "../../secrets/sentinel.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -80,10 +78,7 @@ import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
-import {
-  createOpenClawOnlyToolConstructionPlan,
-  createPluginOnlyToolConstructionPlan,
-} from "../test-helpers/tool-construction-plan.js";
+import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import {

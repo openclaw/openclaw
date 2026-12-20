@@ -3,7 +3,6 @@
 import { createSignal, type Setter } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentIdentityResult } from "../api/types.ts";
-import { currentThemeBranding, setCurrentThemeBranding } from "../app/theme-branding.ts";
 import { i18n, t } from "../i18n/index.ts";
 import { pt_BR } from "../i18n/locales/pt-BR.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
