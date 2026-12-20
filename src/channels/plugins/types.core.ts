@@ -288,6 +288,14 @@ export type ChannelThreadingAdapter = {
     to: string;
     threadId: string | number;
   }) => string | undefined;
+  prepareThreadUpload?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string;
+    to: string;
+    threadId: string | number;
+    signal?: AbortSignal;
+    assertCurrent?: () => void;
+  }) => Promise<(<T>(deliver: () => Promise<T>) => Promise<T>) | undefined>;
   matchesToolContextTarget?: (params: {
     target: string;
     toolContext: ChannelThreadingToolContext;

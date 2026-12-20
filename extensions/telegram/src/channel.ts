@@ -158,6 +158,14 @@ function formatTelegramUnauthorizedTokenError(
   return `Telegram bot token unauthorized for account "${account.accountId}" (getMe returned ${status} from Telegram; source: ${source}). Update ${credentialPath} with the current BotFather token.`;
 }
 
+function pendingTelegramThreadTarget(to: string, threadId: string | number) {
+  const { expectedThreadChatId } = parseTelegramOutboundThread(threadId);
+  const target = parseTelegramTarget(to);
+  return expectedThreadChatId && target.chatType === "unknown"
+    ? { lookupTarget: target.chatId, expectedThreadChatId }
+    : undefined;
+}
+
 type TelegramHeartbeat = NonNullable<ChannelPlugin["heartbeat"]>;
 
 async function sendTelegramHeartbeatTyping(
@@ -889,10 +897,17 @@ export const telegramPlugin = createChatChannelPlugin({
     discovery: { source: "known", scope: "parent" },
     threadAddressing: "address",
     getThreadPreviewWarning: ({ to, threadId }) =>
-      parseTelegramOutboundThread(threadId).expectedThreadChatId &&
-      parseTelegramTarget(to).chatType === "unknown"
+      pendingTelegramThreadTarget(to, threadId)
         ? "Telegram has not verified that the username matches the topic's chat. Use the numeric chat ID to check it before sending."
         : undefined,
+    prepareThreadUpload: async ({ to, threadId, ...params }) => {
+      const pending = pendingTelegramThreadTarget(to, threadId);
+      if (!pending) {
+        return undefined;
+      }
+      const { prepareTelegramThreadUpload } = await loadTelegramSendModule();
+      return prepareTelegramThreadUpload({ ...params, ...pending });
+    },
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",

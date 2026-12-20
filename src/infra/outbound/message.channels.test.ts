@@ -308,6 +308,10 @@ describe("sendMessage replyToId threading", () => {
           id: "threadchat",
           capabilities: { chatTypes: ["channel"], threads: true },
         }),
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: (raw) => raw === "room" },
+        },
         threading: { getThreadPreviewWarning: warn },
         outbound: {
           deliveryMode: "direct",

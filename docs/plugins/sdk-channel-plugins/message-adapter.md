@@ -180,6 +180,15 @@ need no parser. Send and poll previews
 include this text in `payload.warning` and the CLI output. Telegram warns when
 a username still needs to match a chat-qualified topic. Use the numeric
 chat ID to verify it offline.
+To check a thread against a live recipient before writing a buffered upload,
+implement `threading.prepareThreadUpload`. This runs on the sending host after
+account and input validation. Previews and forwarded buffers skip the check.
+Throw to stop delivery before a file is written. Return `undefined` if the
+adapter needs no extra context. To reuse a verified recipient, return a
+function that runs the supplied delivery once in that request's context.
+Keep the authorized target and session intact. Never keep a lookup for a
+later request or retry.
+
 The Gateway validates the selected ID against its own resolved destination.
 If your parser requires a chat-qualified address such as `room:7`, set
 `scopedThreadId` on the callback to that address. The Gateway passes it

@@ -660,6 +660,65 @@ describe("gateway send conversation ownership", () => {
     },
   );
 
+  it.each(["send", "message.action"] as const)(
+    "checks the selected account before staging a scoped %s upload",
+    async (method) => {
+      let enabled = true;
+      const prepareThreadUpload = vi.fn<
+        NonNullable<NonNullable<ChannelPlugin["threading"]>["prepareThreadUpload"]>
+      >(async () => {
+        throw new Error("Wrong thread recipient");
+      });
+      registerTopicSendPlugin({ prepareThreadUpload });
+      mocks.resolveOutboundTarget.mockResolvedValue({ ok: true, to: "-1001" });
+      const cfg = topicRoutingContext(true).getRuntimeConfig();
+      const context = makeContext(() => ({ ...cfg, gateway: { uploads: { enabled } } }));
+      const client = { connect: { ...directCliClient().connect, scopes: ["operator.write"] } };
+      const attempt = async (key: string, buffer: string) => {
+        const request = {
+          channel: "telegram",
+          accountId: "builds",
+          agentId: "qa",
+          idempotencyKey: key,
+        };
+        const upload = { threadId: "-1001:topic:77", buffer, filename: "note.txt", message: "hi" };
+        const { respond } =
+          method === "send"
+            ? await runSend({ ...request, to: "-1001", ...upload }, client, context)
+            : await runMessageActionRequest(
+                { ...request, params: { target: "-1001", ...upload } },
+                client,
+                context,
+              );
+        const [ok, , error] = firstRespondCall(respond);
+        expect(ok).toBe(false);
+        return error?.message;
+      };
+      await withTempOpenClawStateDir(async (stateDir) => {
+        expect(await attempt("large", Buffer.from("12345678").toString("base64"))).toContain(
+          "Media too large",
+        );
+        expect(await attempt("invalid", "!!")).toContain("invalid base64");
+        expect(prepareThreadUpload).not.toHaveBeenCalled();
+        const buffer = Buffer.from("123456").toString("base64");
+        expect(await attempt("wrong", buffer)).toContain("Wrong thread recipient");
+        expect(prepareThreadUpload).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ accountId: "builds", to: "-1001", threadId: "77" }),
+        );
+        prepareThreadUpload.mockImplementationOnce(async () => {
+          enabled = false;
+          return undefined;
+        });
+        expect(await attempt("revoked", buffer)).toContain("uploads are disabled");
+        expect(prepareThreadUpload).toHaveBeenCalledTimes(2);
+        expect(await stagedOutboundFiles(stateDir)).toEqual([]);
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+        expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
+        expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
     registerTopicSendPlugin();
     const context = topicRoutingContext(true);
@@ -2011,7 +2070,7 @@ describe("gateway send conversation ownership", () => {
             buffer: Buffer.from("note").toString("base64"),
             filename: "note.txt",
           },
-          directCliClient(),
+          { connect: { ...directCliClient().connect, scopes: ["operator.write"] } },
         );
         expect(firstRespondCall(respond)[2]).toMatchObject({
           code: ErrorCodes.INVALID_REQUEST,

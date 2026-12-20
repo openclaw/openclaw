@@ -1,5 +1,6 @@
 export { buildInlineKeyboard } from "./inline-keyboard.js";
 export {
+  prepareTelegramThreadUpload,
   resetTelegramClientOptionsCacheForTests,
   type TelegramApiOverride,
 } from "./send-context.js";

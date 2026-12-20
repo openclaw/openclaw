@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ApiClientOptions, Bot, HttpError } from "grammy";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
@@ -186,7 +187,7 @@ function resolveToken(explicit: string | undefined, params: { accountId: string;
 
 async function resolveChatId(
   to: string,
-  params: { api: TelegramApiOverride; verbose?: boolean },
+  params: { api: TelegramApiOverride; verbose?: boolean; signal?: AbortSignal },
 ): Promise<string> {
   const numericChatId = normalizeTelegramChatId(to);
   if (numericChatId) {
@@ -202,7 +203,9 @@ async function resolveChatId(
     );
   }
   try {
-    const chat = await getChat.call(params.api, lookupTarget);
+    const chat = params.signal
+      ? await getChat.call(params.api, lookupTarget, params.signal)
+      : await getChat.call(params.api, lookupTarget);
     const resolved = normalizeTelegramChatId(String(chat?.id ?? ""));
     if (!resolved) {
       throw new Error(`resolved chat id is not numeric (${String(chat?.id ?? "")})`);
@@ -220,8 +223,69 @@ async function resolveChatId(
   }
 }
 
+type VerifiedUpload = {
+  lookupTarget: string;
+  chatId: string;
+  accountId: string;
+  botUserId?: number;
+  endpoint: string;
+  active: boolean;
+};
+const verifiedUploads = new AsyncLocalStorage<VerifiedUpload>();
+
+async function resolveThreadChatId(
+  context: TelegramApiContext,
+  params: {
+    lookupTarget: string;
+    expectedThreadChatId?: string;
+    verbose?: boolean;
+    signal?: AbortSignal;
+  },
+) {
+  const chatId = await resolveChatId(params.lookupTarget, {
+    api: context.api,
+    verbose: params.verbose,
+    signal: params.signal,
+  });
+  if (params.expectedThreadChatId !== undefined && params.expectedThreadChatId !== chatId) {
+    throw new PlatformMessageNotDispatchedError(
+      "The Telegram topic belongs to another chat. Select a topic from this chat.",
+      { cause: undefined, retryable: false },
+    );
+  }
+  return chatId;
+}
+
+export async function prepareTelegramThreadUpload(params: {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  lookupTarget: string;
+  expectedThreadChatId: string;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+}) {
+  const verified = await withTelegramApiContext(
+    { ...params, assertPlatformSendAuthorized: params.assertCurrent },
+    async (context) => ({
+      lookupTarget: params.lookupTarget,
+      chatId: await resolveThreadChatId(context, params),
+      accountId: context.account.accountId,
+      botUserId: context.botUserId,
+      endpoint: telegramApiEndpointId(context.account.config.apiRoot),
+      active: true,
+    }),
+  );
+  return async <T>(deliver: () => Promise<T>) => {
+    try {
+      return await verifiedUploads.run(verified, deliver);
+    } finally {
+      verified.active = false;
+    }
+  };
+}
+
 export async function resolveAndPersistChatId(
-  context: Pick<TelegramApiContext, "cfg" | "api">,
+  context: TelegramApiContext,
   params: {
     lookupTarget: string;
     persistTarget: string;
@@ -230,16 +294,16 @@ export async function resolveAndPersistChatId(
     gatewayClientScopes?: readonly string[];
   },
 ): Promise<string> {
-  const chatId = await resolveChatId(params.lookupTarget, {
-    api: context.api,
-    verbose: params.verbose,
-  });
-  if (params.expectedThreadChatId !== undefined && params.expectedThreadChatId !== chatId) {
-    throw new PlatformMessageNotDispatchedError(
-      "The Telegram topic belongs to another chat. Select a topic from this chat.",
-      { cause: undefined, retryable: false },
-    );
-  }
+  const verified = verifiedUploads.getStore();
+  const chatId =
+    verified?.active &&
+    verified.lookupTarget === params.lookupTarget &&
+    verified.chatId === params.expectedThreadChatId &&
+    verified.accountId === context.account.accountId &&
+    verified.botUserId === context.botUserId &&
+    verified.endpoint === telegramApiEndpointId(context.account.config.apiRoot)
+      ? verified.chatId
+      : await resolveThreadChatId(context, params);
   await maybePersistResolvedTelegramTarget({
     cfg: context.cfg,
     rawTarget: params.persistTarget,

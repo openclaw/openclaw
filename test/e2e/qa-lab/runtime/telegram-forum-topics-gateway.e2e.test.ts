@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { buffer as readRequest } from "node:stream/consumers";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, test } from "vitest";
 import {
@@ -7,11 +9,13 @@ import {
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
 import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
+import { ignoreMissingPath } from "../../../../src/infra/errno.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import {
   bindTelegramProof,
   createTelegramApi,
   settleTelegramCleanup,
+  succeedTelegram,
   telegramGatewayOptions,
   telegramProofChannel,
   telegramRequestHandler,
@@ -45,7 +49,42 @@ test("a Telegram topic keeps its address through operator actions and a General 
       return { ...chat, id: Number(chatId), is_forum: chatId === String(chat.id) };
     },
   });
-  await withServer(telegramRequestHandler(api.handle), async (apiRoot) =>
+  const methods: string[] = [];
+  const documents: Array<{ chatId: string; threadId: string; content: string }> = [];
+  const handle = telegramRequestHandler(async (req, res) => {
+    const method = req.url?.split("/").at(-1) ?? "";
+    if (method !== "getUpdates") {
+      methods.push(method);
+    }
+    if (req.url !== "/bot" + token + "/sendDocument") {
+      return api.handle(req, res);
+    }
+    const form = await new Response(new Uint8Array(await readRequest(req)), {
+      headers: { "content-type": String(req.headers["content-type"]) },
+    }).formData();
+    const reference = form.get("document");
+    const file =
+      typeof reference === "string" && reference.startsWith("attach://")
+        ? form.get(reference.slice("attach://".length))
+        : undefined;
+    if (!(file instanceof File)) {
+      throw new Error("Expected a multipart document");
+    }
+    documents.push({
+      chatId: String(form.get("chat_id")),
+      threadId: String(form.get("message_thread_id")),
+      content: await file.text(),
+    });
+    succeedTelegram(res, {
+      message_id: 20_000 + documents.length,
+      date: 1_754_000_000,
+      chat: archive,
+      message_thread_id: 77,
+      is_topic_message: true,
+      document: { file_id: "qa-file", file_unique_id: "qa-file", file_name: file.name },
+    });
+  });
+  await withServer(handle, async (apiRoot) =>
     withTempDir("openclaw-telegram-forum-", async (workspace) => {
       const mock = await startQaMockOpenAiServer();
       const owner = createQaGatewayChild();
@@ -388,6 +427,45 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["unhideGeneralForumTopic", to, undefined],
           ["deleteForumTopic", to, 77],
         ]);
+        const upload = (method: "send" | "message.action", threadId: string) => {
+          const params = {
+            to: alias,
+            threadId,
+            buffer: Buffer.from("Build report").toString("base64"),
+            filename: "build.txt",
+            contentType: "text/plain",
+            forceDocument: true,
+          };
+          return method === "send"
+            ? gateway.call("send", {
+                channel: "telegram",
+                accountId: "proof",
+                agentId: "qa",
+                ...params,
+                idempotencyKey: "document-" + threadId,
+              })
+            : act("send", params);
+        };
+        const files = () =>
+          fs
+            .readdir(path.join(gateway.tempRoot, "state", "media", "outbound"))
+            .catch(ignoreMissingPath);
+        const before = (await files()) ?? [];
+        for (const method of ["send", "message.action"] as const) {
+          const startMethod = methods.length;
+          await expect(upload(method, to + ":topic:77")).rejects.toMatchObject({
+            cause: { message: expect.stringContaining("belongs to another chat") },
+          });
+          expect(methods.slice(startMethod)).toEqual(["getChat"]);
+          expect((await files()) ?? []).toEqual(before);
+        }
+        for (const method of ["send", "message.action"] as const) {
+          const startMethod = methods.length;
+          await upload(method, archiveTopic);
+          expect(methods.slice(startMethod)).toEqual(["getChat", "sendDocument"]);
+        }
+        const delivered = { chatId: archiveParent, threadId: "77", content: "Build report" };
+        expect(documents).toEqual([delivered, delivered]);
       } finally {
         await settleTelegramCleanup(
           () => stopQaGatewayFixture(owner),

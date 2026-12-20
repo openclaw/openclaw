@@ -579,6 +579,54 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     );
   });
 
+  it("pins a scoped upload lookup only inside its matching delivery", async () => {
+    const prepare = telegramPlugin.threading!.prepareThreadUpload!;
+    const to = "@builds_forum";
+    const threadId = "-100123:topic:77";
+    const target = { cfg, to, threadId };
+    const deliver = () => sendPayload({ text: "Ready" }, { to, threadId });
+    expect(await prepare({ ...target, to: "-100123" })).toBeUndefined();
+    expect(await prepare({ ...target, threadId: "77" })).toBeUndefined();
+    expectMethods();
+    let chatId = -100456;
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+    await expect(prepare(target)).rejects.toThrow(/belongs to another chat/);
+    expectMethods("getChat");
+    chatId = -100123;
+    const run = await prepare(target);
+    assert(run);
+    chatId = -100456;
+    await run(deliver);
+    expectMethods("getChat", "getChat", "sendMessage");
+    expectFields({ chat_id: "-100123", message_thread_id: 77 }, 2);
+    await expect(deliver()).rejects.toThrow(/belongs to another chat/);
+    expectMethods("getChat", "getChat", "sendMessage", "getChat");
+  });
+
+  it("does not transfer an upload lookup to a different account or username", async () => {
+    const to = "@builds_forum";
+    const threadId = "-100123:topic:77";
+    let chatId = -100123;
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: chatId, type: "supergroup", title: "Builds" } : undefined;
+    const run = await telegramPlugin.threading!.prepareThreadUpload!({ cfg, to, threadId });
+    assert(run);
+    chatId = -100456;
+    const other = accountConfig("other", cfg.channels.telegram);
+    await run(async () => {
+      await expect(
+        sendPayload({ text: "Wrong account" }, { cfg: other, accountId: "other", to, threadId }),
+      ).rejects.toThrow(/belongs to another chat/);
+      await expect(
+        sendPayload({ text: "Wrong name" }, { to: "@archive_forum", threadId }),
+      ).rejects.toThrow(/belongs to another chat/);
+    });
+    expectMethods("getChat", "getChat", "getChat");
+    expectFields({ chat_id: to }, 1);
+    expectFields({ chat_id: "@archive_forum" }, 2);
+  });
+
   it.each(["send", "poll"] as const)(
     "preserves a qualified chat through registered %s lookup",
     async (kind) => {
