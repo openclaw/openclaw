@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { normalizeMessageActionInput } from "./message-action-normalization.js";
 import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
@@ -10,6 +11,34 @@ const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlug
   pluginId: "slack",
   artifactBasename: "channel-plugin-api.ts",
 });
+
+it.each(["send", "upload-file"] as const)(
+  "selects the Slack parent before implicit threading for %s",
+  (action) => {
+    const thread = "1712345678.000100";
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeMessageActionInput({
+        action,
+        args: { target: "channel:C123", ...args },
+        threading: slackPlugin.threading,
+        toolContext: {
+          currentChannelProvider: "slack",
+          currentChannelId: "C123",
+          currentThreadTs: thread,
+          replyToMode: "all",
+        },
+      }).args;
+    expect(() => normalize({ threadId: " " })).toThrow(/timestamp/);
+    expect(() => normalize({ thread_id: "" })).toThrow(/timestamp/);
+    expect(normalize({ topLevel: true, threadId: "stale" }).threadId).toBeNull();
+    expect(normalize({ topLevel: true, threadId: thread }).threadId).toBe(thread);
+    expect(normalize({ threadId: null }).threadId).toBeNull();
+    expect(normalize({ reply_to: thread, thread_id: " " }).threadId).toBe(thread);
+    expect(normalize({ replyTo: "1712345678.000200", threadId: thread }).threadId).toBe(
+      action === "send" ? "1712345678.000200" : thread,
+    );
+  },
+);
 
 it("keeps an ordinary message-tool update in the incoming Slack thread", async () => {
   const sendText = slackPlugin.outbound?.sendText;

@@ -1,10 +1,11 @@
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionName } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractToolSend, type ChannelToolSend } from "openclaw/plugin-sdk/tool-send";
 import { inspectSlackAccount } from "./account-inspect.js";
 import { listSlackAccountIds } from "./accounts.js";
-import { normalizeSlackThreadTsCandidate } from "./thread-ts.js";
+import { normalizeSlackThreadTsCandidate, requireSlackThreadTs } from "./thread-ts.js";
 
 export function listSlackMessageActions(
   cfg: OpenClawConfig,
@@ -47,15 +48,34 @@ export function listSlackMessageActions(
   return actions;
 }
 
-export function readSlackActionParent(
-  action: "send" | "upload-file",
-  args: Record<string, unknown>,
-) {
+function readSlackActionParent(action: "send" | "upload-file", args: Record<string, unknown>) {
   const threadId = readStringParam(args, "threadId");
   const replyTo = readStringParam(args, "replyTo");
   return action === "send"
     ? (normalizeSlackThreadTsCandidate(replyTo) ?? threadId)
     : (threadId ?? replyTo);
+}
+
+export function resolveSlackActionThreadTs(
+  action: "send" | "upload-file",
+  args: Readonly<Record<string, unknown>>,
+) {
+  const parent = readSlackActionParent(action, args);
+  const threadTs = normalizeSlackThreadTsCandidate(parent);
+  if (threadTs) {
+    return threadTs;
+  }
+  if (
+    readBooleanParam(args, "topLevel") === true ||
+    args.threadId === null ||
+    args.thread_id === null
+  ) {
+    return null;
+  }
+  if (parent !== undefined || args.threadId != null || args.thread_id != null) {
+    return requireSlackThreadTs(parent);
+  }
+  return undefined;
 }
 
 export function extractSlackToolSend(args: Record<string, unknown>): ChannelToolSend | null {
@@ -78,11 +98,14 @@ export function extractSlackToolSend(args: Record<string, unknown>): ChannelTool
       : (normalizeSlackThreadTsCandidate(readStringParam(args, "threadTs")) ??
         normalizeSlackThreadTsCandidate(extracted.threadId));
   const threadSuppressed =
-    extracted.threadSuppressed === true || args.topLevel === true || args.threadTs === null;
+    extracted.threadSuppressed === true ||
+    readBooleanParam(args, "topLevel") === true ||
+    args.thread_id === null ||
+    args.threadTs === null;
   return {
     ...extracted,
-    threadId: threadTs ?? extracted.threadId,
-    ...(!threadTs && !extracted.threadId && !threadSuppressed ? { threadImplicit: true } : {}),
+    threadId: threadTs,
+    ...(!threadTs && !threadSuppressed ? { threadImplicit: true } : {}),
     ...(threadSuppressed ? { threadSuppressed: true } : {}),
   };
 }

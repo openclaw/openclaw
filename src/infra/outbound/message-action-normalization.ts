@@ -52,9 +52,13 @@ export function resolveImplicitMessageActionTarget(
 
 export function applyMessageThreadId(
   args: Record<string, unknown>,
-  selected: string | number | undefined,
+  selected: string | number | null | undefined,
   delivery = true,
 ) {
+  if (delivery && selected === null) {
+    args.threadId = null;
+    return;
+  }
   const id = selected ?? args.threadId;
   if (typeof id === "number") {
     if (!Number.isSafeInteger(id)) {

@@ -141,7 +141,8 @@ controls. A parser implies delivery unless a built-in policy takes precedence.
 OpenClaw skips parsers for `thread-create` and `topic-create` (parent chat)
 and for `thread-list` and `download-file` (no inheritance).
 
-Return the effective ID or `undefined`. A Telegram poll with
+Return the effective ID or `undefined` to keep the input. For delivery, return
+`null` to clear a stale ID and suppress automatic threading. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
 IDs for explicit controls.
 

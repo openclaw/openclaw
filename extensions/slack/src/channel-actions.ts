@@ -21,7 +21,7 @@ import type { SlackActionContext } from "./action-context.js";
 import type { SlackBlock } from "./blocks-render.js";
 import { normalizeSlackOutboundText } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
-import { extractSlackToolSend, readSlackActionParent } from "./message-actions.js";
+import { extractSlackToolSend, resolveSlackActionThreadTs } from "./message-actions.js";
 import { describeSlackMessageTool } from "./message-tool-api.js";
 import { renderSlackMessagePresentationFallbackText } from "./presentation-fallback.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
@@ -31,7 +31,6 @@ import {
   type SlackReplyDeliveryMessage,
 } from "./reply-blocks.js";
 import { formatSlackTarget, parseSlackTarget, resolveSlackChannelId } from "./target-parsing.js";
-import { requireSlackThreadTs } from "./thread-ts.js";
 import { countSlackTextUtf8Bytes } from "./truncate.js";
 
 type SlackActionInvoke = (
@@ -135,14 +134,6 @@ function resolveSlackActionContext(
   };
 }
 
-function resolveActionThreadTs(action: "send" | "upload-file", params: Record<string, unknown>) {
-  const parent = readSlackActionParent(action, params);
-  if (parent !== undefined || params.threadId != null || params.thread_id != null) {
-    return requireSlackThreadTs(parent);
-  }
-  return undefined;
-}
-
 export function createSlackActions(
   providerId: string,
   options?: { invoke?: SlackActionInvoke },
@@ -166,7 +157,6 @@ export function createSlackActions(
       if (ctx.action !== "send") {
         return null;
       }
-      resolveActionThreadTs(ctx.action, ctx.params);
       if (readBooleanParam(ctx.params, "replyBroadcast") === true) {
         return null;
       }
@@ -248,8 +238,7 @@ export function createSlackActions(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const topLevel =
-          readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
+        const threadTs = resolveSlackActionThreadTs(action, actionParams);
         const toolContext =
           preparedMessages.length > 0
             ? {
@@ -264,8 +253,8 @@ export function createSlackActions(
             content: content ?? "",
             mediaUrl,
             ...(readSlackForceDocument(actionParams) ? { forceDocument: true } : {}),
-            threadTs: resolveActionThreadTs(action, actionParams),
-            ...(topLevel ? { topLevel: true } : {}),
+            threadTs: threadTs ?? undefined,
+            ...(threadTs === null ? { topLevel: true } : {}),
             ...(replyBroadcast ? { replyBroadcast } : {}),
           },
           toolContext,
@@ -435,8 +424,7 @@ export function createSlackActions(
         if (!filePath) {
           throw new Error("upload-file requires filePath, path, or media");
         }
-        const topLevel =
-          readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
+        const threadTs = resolveSlackActionThreadTs(action, actionParams);
         return await invokeSlackAction({
           action: "uploadFile",
           to,
@@ -448,9 +436,9 @@ export function createSlackActions(
             "",
           filename: readStringParam(actionParams, "filename"),
           title: readStringParam(actionParams, "title"),
-          threadTs: resolveActionThreadTs(action, actionParams),
+          threadTs: threadTs ?? undefined,
           ...(readSlackForceDocument(actionParams) ? { forceDocument: true } : {}),
-          ...(topLevel ? { topLevel: true } : {}),
+          ...(threadTs === null ? { topLevel: true } : {}),
         });
       }
 

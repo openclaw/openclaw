@@ -427,6 +427,26 @@ describe("Slack action adapter", () => {
     },
   );
 
+  it.each(["send", "upload-file"] as const)(
+    "honors a Slack root request with a stale parent for %s",
+    async (action) => {
+      const params = {
+        to: "channel:C1",
+        topLevel: true,
+        message: "Update",
+        filePath: "report.txt",
+        threadId: "msg-internal-1",
+      };
+      await dispatch(invoke, action, params, { cfg: slackConfig() });
+      expect(firstAction(invoke)).toMatchObject({ topLevel: true, threadTs: undefined });
+      expect(extractSlackToolSend({ ...params, action })).toMatchObject({
+        to: params.to,
+        threadId: undefined,
+        threadSuppressed: true,
+      });
+    },
+  );
+
   it.each(["invalid", 123.45, ""])(
     "rejects an explicit invalid thread before sending text or a file (%j)",
     async (threadId) => {

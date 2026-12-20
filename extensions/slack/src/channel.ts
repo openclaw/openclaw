@@ -63,6 +63,7 @@ import { shouldSuppressLocalSlackExecApprovalPrompt } from "./exec-approvals.js"
 import { resolveSlackGroupRequireMention, resolveSlackGroupToolPolicy } from "./group-policy.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { slackMentionAdapter } from "./mention-adapter.js";
+import { resolveSlackActionThreadTs } from "./message-actions.js";
 import { SLACK_PRESENTATION_CAPABILITIES } from "./presentation.js";
 import type { SlackProbe } from "./probe.js";
 import { normalizeSlackReplyPayload, resolveSlackReplyBlocks } from "./reply-blocks.js";
@@ -689,6 +690,10 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
   security: slackSecurityAdapter,
   threading: {
     threadAddressing: "message",
+    deliveryThreadIds: {
+      send: (args) => resolveSlackActionThreadTs("send", args),
+      "upload-file": (args) => resolveSlackActionThreadTs("upload-file", args),
+    },
     operations: {
       reply: {
         action: "send",
