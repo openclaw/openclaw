@@ -42,11 +42,16 @@ export function forgetStickyRefusalFallback(sessionId: string | undefined): void
   }
 }
 
-export function peekStickySessionFallback(
-  params: { sessionId?: string; stickyRefusalFallback?: boolean },
+export function takeStickySessionFallback(
+  params: { sessionId?: string; stickySessionFallback?: boolean; stickyRefusalFallback?: boolean },
   candidates: ModelFallbackCandidate[],
 ) {
-  const entry = params.sessionId ? stickyFallbacks.get(params.sessionId) : undefined;
+  const sessionId = params.sessionId;
+  if (params.stickySessionFallback !== true || !sessionId) {
+    return undefined;
+  }
+  const entry = stickyFallbacks.get(sessionId);
+  stickyFallbacks.delete(sessionId);
   const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
   // Candidate IDs are already resolved. Collapsing a leading provider here
   // can move a failure or a previous winner to a different model.
@@ -63,20 +68,6 @@ export function peekStickySessionFallback(
       ? candidates.findIndex((candidate) => routeKey(candidate) === routeKey(entry.fallback))
       : -1;
   const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
-  return { entry, requested, requestedKey, stickyIndex, stickyCandidate };
-}
-
-export function takeStickySessionFallback(
-  params: { sessionId?: string; stickyRefusalFallback?: boolean },
-  candidates: ModelFallbackCandidate[],
-) {
-  const sessionId = params.sessionId;
-  if (!sessionId) {
-    return undefined;
-  }
-  const { entry, requested, requestedKey, stickyIndex, stickyCandidate } =
-    peekStickySessionFallback(params, candidates);
-  stickyFallbacks.delete(sessionId);
   let orderedCandidates = candidates;
   let skippedAttempt: FallbackAttempt | undefined;
   if (stickyCandidate && requested && entry) {

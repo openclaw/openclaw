@@ -24,9 +24,10 @@ Doctor publishes shared-state schema during an update.
   unmanaged node config without `gateway.mode: "local"`, `openclaw node run` and
   the macOS node worker save the repair with a backup when it yields valid config.
   Other invalid legacy config stays unchanged and startup prints the `openclaw doctor --fix` hint. An interactive
-  terminal can offer to run Doctor and retry once; headless services stop. A valid
-  config mounted as a single file stays unchanged with a warning. If a migration
-  fails, startup names it and `openclaw doctor --fix`, and retries on the next start.
+  terminal can offer to run Doctor and retry once; headless services stop. For a valid
+  config on a single-file mount or in a read-only directory, startup warns, leaves
+  the config unchanged and continues independent repairs. If a migration fails,
+  startup names it and `openclaw doctor --fix`, and retries on the next start.
 - **Ordinary config reads and writes** require the current format. They do not
   repair legacy keys.
 

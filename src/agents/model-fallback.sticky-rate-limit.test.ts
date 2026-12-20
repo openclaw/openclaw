@@ -141,28 +141,6 @@ describe("session rate-limit fallback stickiness", () => {
     await expectSelectedModel("sticky-session", "primary");
   });
 
-  it("peeks without extending the idle window or using a removed backup", async () => {
-    const sessionId = "sticky-refresh";
-    const peek = (fallbacks: string[]) =>
-      runWithModelFallback({
-        cfg: { agents: { defaults: { model: { primary: "sticky-provider/primary", fallbacks } } } },
-        provider: "sticky-provider",
-        model: "primary",
-        sessionId,
-        stickySessionFallback: "peek",
-        fallbacksOverride: [],
-        skipAuthProfileRuntime: true,
-        manifestPlugins: [],
-        run: async (_provider, model) => model,
-      });
-    await runTurn(sessionId, failPrimary(), true);
-    vi.setSystemTime(start + 9 * minute);
-    expect((await peek([])).result).toBe("primary");
-    expect((await peek(["sticky-provider/backup"])).result).toBe("backup");
-    vi.setSystemTime(start + 11 * minute);
-    await expectSelectedModel(sessionId, "primary");
-  });
-
   it("caps sliding reuse at 30 minutes and clears a failed sticky attempt", async () => {
     await runTurn("sticky-session", failPrimary(), true);
     for (const minutes of [5, 10, 15, 20, 25, 30]) {
@@ -250,24 +228,6 @@ describe("session refusal fallback stickiness", () => {
     expect((await refusalTurn("named-session", backups, first)).result).toBe("answered");
     expect(routes(first)).toEqual(["selected", "sticky-provider:one", "sticky-provider:two"]);
 
-    const peek = vi.fn<Parameters<typeof runWithModelFallback<string>>[0]["run"]>(
-      async () => "status",
-    );
-    await runWithModelFallback({
-      cfg: {
-        agents: { defaults: { model: { primary: "sticky-provider/primary", fallbacks: backups } } },
-      },
-      provider: "sticky-provider",
-      model: "primary",
-      sessionId: "named-session",
-      stickySessionFallback: "peek",
-      stickyRefusalFallback: true,
-      fallbacksOverride: [],
-      skipAuthProfileRuntime: true,
-      manifestPlugins: [],
-      run: peek,
-    });
-    expect(routes(peek)).toEqual(["sticky-provider:two"]);
     const second = vi.fn<Parameters<typeof runWithModelFallback<string>>[0]["run"]>(
       async () => "answered",
     );

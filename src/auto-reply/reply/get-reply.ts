@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isImplicitAcpWorkspaceCandidate } from "../../agents/agent-scope-config.js";
 import {
@@ -19,6 +20,8 @@ import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
+import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.types.js";
+import { isHiddenChatMessage } from "../../gateway/chat-display-projection.helpers.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -29,9 +32,19 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
+  isHostGeneratedInputProvenance,
+  isProgressCardRefreshInputProvenance,
+  normalizeInputProvenance,
+} from "../../sessions/input-provenance.js";
+import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
+import {
+  isSessionTranscriptModelArtifact,
+  readSessionTranscriptTerminalModel,
+} from "../../sessions/transcript-terminal-model.js";
+import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
@@ -88,10 +101,7 @@ import { SessionResetCleanupError } from "./session-reset-cleanup.js";
 import { initSessionState, resolveReplySessionPreprocessingState } from "./session.js";
 import { mergeSkillFilters } from "./skill-filter.js";
 import { stageRemoteInboundMediaIfNeeded } from "./stage-remote-inbound-media.js";
-import {
-  isReplyModelSelectionLocked,
-  resolveReplyStoredModelSelection,
-} from "./stored-model-override.js";
+import { resolveReplyStoredModelSelection } from "./stored-model-override.js";
 import { createTypingController } from "./typing.js";
 
 const stageReplyMediaRuntimeLoader = createLazyImportLoader(() => import("./stage-reply-media.js"));
@@ -105,6 +115,56 @@ export async function getReplyFromConfig(
   return withReplySessionDiffBaseline((baseline) =>
     resolveReplyFromConfig(ctx, options, configOverride, baseline),
   );
+}
+
+async function readProgressRefreshRoute(scope: SessionTranscriptReadScope, signal?: AbortSignal) {
+  const { readSessionTranscriptBoundedMessageTailPageAsync } =
+    await import("../../gateway/session-transcript-readers.js");
+  let serving: ReturnType<typeof readSessionTranscriptTerminalModel> = null;
+  let acknowledgement = false;
+  for (let offset = 0; ;) {
+    const page = await readSessionTranscriptBoundedMessageTailPageAsync(
+      scope,
+      { maxBytes: 256 * 1024, maxMessages: 32, offset, readOnly: true },
+      signal,
+    );
+    const { events, newestContiguousEventCount: count, totalMessages } = page;
+    for (let i = events.length - 1; i >= events.length - count; i--) {
+      const event = events[i]?.event;
+      const message = asOptionalRecord(asOptionalRecord(event)?.message);
+      if (serving && message?.role === "user") {
+        const key =
+          message.idempotencyKey ?? asOptionalRecord(message["__openclaw"])?.idempotencyKey;
+        const source = normalizeInputProvenance(message.provenance);
+        const internal = message.display === false || isHostGeneratedInputProvenance(source);
+        if (!internal && (key !== undefined || source?.kind === "external_user")) {
+          return key === buildRunUserTurnIdempotencyKey(serving.runId) ? serving : null;
+        }
+        if (!acknowledgement || (!internal && !isHiddenChatMessage(message))) {
+          return null;
+        }
+        serving = null;
+      }
+      if (
+        (!serving || acknowledgement) &&
+        message?.role === "assistant" &&
+        message.stopReason !== "error" &&
+        message.stopReason !== "aborted" &&
+        message.display !== false &&
+        !isSessionTranscriptModelArtifact(message)
+      ) {
+        acknowledgement = isHiddenChatMessage(message);
+        serving = readSessionTranscriptTerminalModel(event);
+        if (!serving) {
+          return null;
+        }
+      }
+    }
+    offset += count;
+    if (!count || offset >= totalMessages) {
+      return offset >= totalMessages && (!serving || acknowledgement) ? undefined : null;
+    }
+  }
 }
 
 async function resolveReplyFromConfig(
@@ -502,10 +562,7 @@ async function resolveReplyFromConfig(
     } = sessionState;
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
-    const sessionModelSelectionLocked = isReplyModelSelectionLocked(
-      sessionEntry,
-      finalized.InputProvenance,
-    );
+    const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,
@@ -531,6 +588,28 @@ async function resolveReplyFromConfig(
       model = defaultModel;
       hasResolvedTurnModelOverride = false;
       turnAuthProfile = undefined;
+    }
+    const progressRefresh = isProgressCardRefreshInputProvenance(finalized.InputProvenance);
+    const serving = progressRefresh
+      ? await readProgressRefreshRoute(
+          { agentId, sessionId, sessionKey, storePath },
+          opts?.abortSignal,
+        )
+      : undefined;
+    if (serving !== undefined) {
+      const servingProvider = normalizeOptionalString(serving?.modelProvider);
+      const servingModel = normalizeOptionalString(serving?.model);
+      if (
+        !servingProvider ||
+        !servingModel ||
+        sessionEntry.liveModelSwitchPending ||
+        sessionEntry.modelFallback?.source === "agent-patch"
+      ) {
+        return rejectSessionPreparation(new Error("No confirmed model for progress refresh."));
+      }
+      provider = servingProvider;
+      model = servingModel;
+      hasResolvedTurnModelOverride = true;
     }
     const admittedSessionSettings = optsWithCommandQueueOverride?.admittedSessionSettings;
     const turnToolOverrides = admittedSessionSettings
@@ -688,6 +767,9 @@ async function resolveReplyFromConfig(
       resolveReplyDirectives({
         ctx: finalized,
         ...replyContext,
+        ...(serving
+          ? { sessionStore: { [sessionKey]: { ...sessionEntry, modelSelectionLocked: true } } }
+          : {}),
         agentCfg,
         sessionCtx,
         runtimePolicySessionKey,
@@ -813,6 +895,7 @@ async function resolveReplyFromConfig(
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
     const runAutoFallbackPrimaryProbe =
+      progressRefresh ||
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
@@ -992,7 +1075,9 @@ async function resolveReplyFromConfig(
         commandAuthorized,
         directives,
         ...modelLevels,
-        modelState: runModelState,
+        modelState: progressRefresh
+          ? { ...runModelState, operatorModelOverride: true }
+          : runModelState,
         provider: runProvider,
         preparedModelProfile: modelLevels.preparedModelProfile ?? preparedModelProfile,
         model: runModel,

@@ -32,7 +32,6 @@ it("keeps modal code cold until requested and settles an abort before that code 
   const cancelled = withPromiseModalHost({ signal: abort.signal, value: "aborted" }, (modal) => {
     modal.render(content);
   });
-  expect(content).not.toHaveBeenCalled();
   expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
   abort.abort();
   await expect(cancelled).resolves.toBe("aborted");

@@ -14,23 +14,15 @@ import {
 import { resolveSessionModelOverrideRouteResolution } from "../../config/sessions/model-override-provenance.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
-import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import type { FollowupRun } from "./queue.js";
 
 export function resolveRunAfterAutoFallbackPrimaryProbeRecheck(params: {
   run: FollowupRun["run"];
   entry?: SessionEntry;
   sessionKey?: string;
-  alreadyChecked?: boolean;
 }): FollowupRun["run"] {
-  const { run } = params;
-  const probe = run.autoFallbackPrimaryProbe;
-  if (run.modelSelectionLocked || isModelSelectionLocked(params.entry)) {
-    return run.modelSelectionLocked && !probe
-      ? run
-      : { ...run, modelSelectionLocked: true, autoFallbackPrimaryProbe: undefined };
-  }
-  if (!probe || params.alreadyChecked || !params.sessionKey || !params.entry) {
+  const probe = params.run.autoFallbackPrimaryProbe;
+  if (!probe || !params.sessionKey || !params.entry) {
     return params.run;
   }
   const refreshedProbe = resolveAutoFallbackPrimaryProbe({
@@ -104,10 +96,7 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
   getActiveSessionEntry: () => SessionEntry | undefined;
   storePath?: string;
 }): Promise<void> {
-  if (
-    params.run.modelSelectionLocked ||
-    shouldPreserveUserFacingSessionStateForInputProvenance(params.run.inputProvenance)
-  ) {
+  if (shouldPreserveUserFacingSessionStateForInputProvenance(params.run.inputProvenance)) {
     return;
   }
   const probe = params.run.autoFallbackPrimaryProbe;
@@ -117,11 +106,9 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
   if (!params.sessionKey || !params.activeSessionStore) {
     return;
   }
-  const canClear = (entry: SessionEntry) =>
-    !isModelSelectionLocked(entry) && entryMatchesAutoFallbackPrimaryProbe(entry, probe);
   if (!params.storePath) {
     const entry = params.activeSessionStore[params.sessionKey] ?? params.getActiveSessionEntry();
-    if (entry && canClear(entry)) {
+    if (entry && entryMatchesAutoFallbackPrimaryProbe(entry, probe)) {
       clearAutoFallbackPrimaryProbeSelection(entry);
       params.activeSessionStore[params.sessionKey] = entry;
     }
@@ -132,7 +119,7 @@ export async function clearRecoveredAutoFallbackPrimaryProbeSelection(params: {
     { storePath: params.storePath, sessionKey: params.sessionKey },
     (persistedEntry) => {
       comparedEntry = persistedEntry;
-      if (!canClear(persistedEntry)) {
+      if (!entryMatchesAutoFallbackPrimaryProbe(persistedEntry, probe)) {
         return null;
       }
       const shouldClearAuthProfile =

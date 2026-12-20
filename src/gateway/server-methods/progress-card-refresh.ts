@@ -108,12 +108,17 @@ export async function requestProgressCardRefresh(
     result?.status === "timeout" ||
     result?.status === "aborted";
   if (!ok || terminalFailure) {
-    const failure = terminalFailure
-      ? errorShape(ErrorCodes.UNAVAILABLE, REFRESH_FAILED, {
-          details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
-        })
-      : (error ?? errorShape(ErrorCodes.UNAVAILABLE, REFRESH_FAILED));
-    invocation.respond(false, undefined, failure, meta);
+    invocation.respond(
+      false,
+      undefined,
+      (terminalFailure ? undefined : error) ??
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          REFRESH_FAILED,
+          terminalFailure ? { details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" } } : undefined,
+        ),
+      meta,
+    );
     return;
   }
   const accepted = { runId, status: "accepted", revision };

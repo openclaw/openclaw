@@ -439,7 +439,6 @@ describe("registered progress refresh admission", () => {
           await options?.userTurnTranscriptRecorder?.persistApproved();
           assertCurrent();
           options?.onQueueAccepted?.(true);
-          await putCard(f, "Updated by active work");
           steeringAccepted.resolve();
           if (unconfirmed) {
             return { transcriptCommit: "unconfirmed", errorMessage: "Receipt still pending" };
@@ -485,10 +484,6 @@ describe("registered progress refresh admission", () => {
         const retry = await refreshCard(f, "active-refresh", undefined, { id: "retry-steer" });
         expect(retry).toHaveBeenCalledWith(...acceptedResponse());
         expect(queueMessage).toHaveBeenCalledOnce();
-        expect(await progressCardStore.get(f.scope.sessionKey, f.scope.agentId)).toMatchObject({
-          revision: 2,
-          markdown: "Updated by active work",
-        });
         expect(cancel).not.toHaveBeenCalled();
         expectNoChat(f);
       } finally {

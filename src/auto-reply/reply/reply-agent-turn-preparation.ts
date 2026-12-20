@@ -15,7 +15,6 @@ import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { ReplyRunLifecycleAdmissionBlockedError } from "../../sessions/session-controller.contracts.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
@@ -61,7 +60,6 @@ import type {
 } from "./reply-turn-admission.types.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
-import { isReplyModelSelectionLocked } from "./stored-model-override.js";
 
 export function prepareReplyAgentTurn<TConfigured>(
   params: PrepareReplyAgentTurnParams<TConfigured> & {
@@ -312,20 +310,18 @@ export async function prepareReplyAgentTurn<TConfigured>(
           (initialEntry?.sessionId === operation.sessionId
             ? initialEntry.lifecycleRevision
             : undefined);
-      const progressRefresh = isProgressCardRefreshInputProvenance(run.inputProvenance);
-      if (progressRefresh || sessionRotated || activeEntry?.sessionId === operation.sessionId) {
+      if (sessionRotated || activeEntry?.sessionId === operation.sessionId) {
         run = {
           ...run,
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
-          modelSelectionLocked: progressRefresh || activeEntry?.modelSelectionLocked === true,
+          modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
           ...(sessionRotated || lifecycleRevisionChanged
-            ? { cliSessionBindingFacts: undefined }
+            ? {
+                cliSessionBindingFacts: undefined,
+                autoFallbackPrimaryProbe: undefined,
+              }
             : {}),
-          autoFallbackPrimaryProbe:
-            progressRefresh || sessionRotated || lifecycleRevisionChanged
-              ? undefined
-              : run.autoFallbackPrimaryProbe,
         };
       }
       run = resolveRunAfterAutoFallbackPrimaryProbeRecheck({
@@ -425,10 +421,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               sessionFile: resolveRunSessionFile(turn.queued.run),
               cliSessionBindingFacts: undefined,
               autoFallbackPrimaryProbe: undefined,
-              modelSelectionLocked: isReplyModelSelectionLocked(
-                entry,
-                turn.queued.run.inputProvenance,
-              ),
+              modelSelectionLocked: entry.modelSelectionLocked === true,
             },
           };
         }

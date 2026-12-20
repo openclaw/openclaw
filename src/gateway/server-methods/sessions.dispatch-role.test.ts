@@ -34,6 +34,7 @@ import { createWorkerEnvironmentService } from "../worker-environments/service.j
 import { BUNDLE_ARTIFACT, createProvider } from "../worker-environments/service.test-support.js";
 import { createWorkerEnvironmentStore } from "../worker-environments/store.js";
 import { environmentsHandlers } from "./environments.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import {
   dispatchTestSessionId as sessionId,
   dispatchTestSessionKey as sessionKey,
@@ -266,11 +267,7 @@ it.each([
         }
         const respond = await dispatch;
         if (scenario === "allowed" || scenario === "legacy admin") {
-          expect(respond).toHaveBeenCalledWith(
-            true,
-            expect.objectContaining({ ok: true }),
-            undefined,
-          );
+          expectRpcResult(respond, expect.objectContaining({ ok: true }));
           expect(allocate).toHaveBeenCalledOnce();
           expect(await placements.getAsync(sessionId)).toMatchObject({ state: "active" });
           if (scenario === "allowed") {
@@ -278,21 +275,16 @@ it.each([
               ["operator.write", ["test"]],
               ["operator.read", []],
             ] as const) {
-              expect(await request(scope, "environments.list")).toHaveBeenCalledWith(
-                true,
+              expectRpcResult(
+                await request(scope, "environments.list"),
                 expect.objectContaining({ dispatchableProfileIds }),
-                undefined,
               );
             }
           }
         } else {
           expect(allocate).not.toHaveBeenCalled();
           expect(destroy).not.toHaveBeenCalled();
-          expect(respond).toHaveBeenCalledWith(
-            false,
-            undefined,
-            expect.objectContaining({ code: ErrorCodes.FORBIDDEN }),
-          );
+          expectRpcError(respond, { code: ErrorCodes.FORBIDDEN });
         }
         if (
           scenario !== "ungranted" &&

@@ -2,12 +2,12 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { filterSessionRows } from "../sessions/navigation.ts";
 import { setSessionInvolvement } from "../sessions/session-involvement-write.runtime.ts";
 import {
@@ -478,9 +478,7 @@ describe("roster activity lifecycle", () => {
     expect(sessions.state.error).toBe(operationError);
     notify.mockClear();
     firstSubscription.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Session updates unavailable",
+      gatewayRequestError("UNAVAILABLE", "Session updates unavailable", {
         retryable: true,
         retryAfterMs: 100,
       }),

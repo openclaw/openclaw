@@ -120,32 +120,6 @@ async function createCliReplyOperation(followupRun: ReturnType<typeof createFoll
 }
 
 describe("executeAgentTurn: primary probe routing", () => {
-  it.each(["run", "session"])("keeps a pending probe off a locked %s", async (lock) => {
-    const probe = createProbe();
-    const entry = createFallbackSelection(probe);
-    entry.modelSelectionLocked = lock === "session";
-    const followup = createProbeRun({
-      modelSelectionLocked: lock === "run",
-      provider: probe.fallbackProvider,
-      model: probe.fallbackModel,
-    });
-    const snapshot = { ...entry };
-    const fixture = storedProbe(entry, followup, "locked-" + lock);
-    state.runWithModelFallbackMock.mockImplementationOnce(runFallbackCandidate);
-    state.runEmbeddedAgentMock.mockResolvedValueOnce(
-      routeResult("ok", probe.fallbackProvider, probe.fallbackModel),
-    );
-    await fixture.execute();
-    expect(state.runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        provider: probe.fallbackProvider,
-        model: probe.fallbackModel,
-        modelSelectionLocked: true,
-      }),
-    );
-    expect(fixture.store["locked-" + lock]).toEqual(snapshot);
-  });
-
   it.each([
     { kind: "queued_followup", model: "claude", auth: "anthropic:admitted" },
     { kind: "visible", model: "claude-opus-4-7", auth: "anthropic:later" },

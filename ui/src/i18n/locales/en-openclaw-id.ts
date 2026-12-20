@@ -142,7 +142,7 @@ const enOpenClawId = {
       "If you have the original key files, restore them on the computer running OpenClaw and restart the Gateway. Or use your recovery kit to move to new keys on that computer.",
     standbyHeldElsewhere: "Another copy of this claw is running",
     standbyHeldElsewhereDetail:
-      "Another Gateway is serving {hostname} right now, so remote access is off on this one.\nTwo running copies of one claw drift apart: chats, schedules and settings change in one and not the other, and scheduled work can run twice.\nStop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer; this one takes over automatically.",
+      "Another Gateway is serving {hostname} right now, so remote access is off on this one.\nTwo running copies of one claw drift apart: chats, schedules and settings change in one and not the other, and scheduled work can run twice.\nStop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.",
     standbyStale: "This copy of the claw is out of date",
     standbyStaleDetail:
       "Another copy of {hostname} has changes this one doesn't, usually because this copy was restored from an older backup.\nRemote access stays off here so people and devices removed since then can't get back in.\nStop this Gateway and keep using the current copy.",

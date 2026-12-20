@@ -6,6 +6,7 @@ import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { isProgressCardRefreshInputProvenance } from "../../../sessions/input-provenance.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
@@ -339,7 +340,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   const requestedSelection = await shouldSwitchToLiveModel({
     cfg: params.config,
     sessionPersistence: params.sessionPersistence,
-    sessionKey: runInput.resolvedSessionKey,
+    sessionKey: isProgressCardRefreshInputProvenance(params.inputProvenance)
+      ? undefined
+      : runInput.resolvedSessionKey,
     agentId: params.agentId,
     defaultProvider: preparedRuntime.provider,
     defaultModel: preparedRuntime.modelId,

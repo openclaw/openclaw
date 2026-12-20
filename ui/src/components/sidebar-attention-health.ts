@@ -4,6 +4,7 @@ import { t } from "../i18n/index.ts";
 import { registerOpenClawIdEnglish } from "../i18n/locales/en-openclaw-id.ts";
 import { formatDurationHuman } from "../lib/format-duration.ts";
 import { formatDateTimeMs } from "../lib/format.ts";
+import { readMembership, usesMembership } from "../lib/openclaw-id/membership.ts";
 import type {
   OpenClawIdPeopleLink,
   OpenClawIdPublication,
@@ -134,7 +135,7 @@ function joinRequestAttention(
         time: formatDurationHuman(request.decideByMs - nowMs),
       }),
     },
-    arrivedAtMs: request.requestedAt * 1000,
+    arrivedAtMs: request.requestedAt ? request.requestedAt * 1000 : undefined,
     action: {
       kind: "navigate",
       routeId: "access",
@@ -197,7 +198,30 @@ async function readOpenClawIdAttention(
   if (!current()) {
     return null;
   }
+  const v2 = usesMembership(status.link) && status.status.state === "on";
+  const manage =
+    status.owner || status.connection?.kind === "owner" || status.channel === "local_operator";
+  const [inventory, enrollment] = v2
+    ? await Promise.all([
+        manage ? readMembership(client.request.bind(client), status.link).catch(() => null) : null,
+        manage || status.connection?.kind === "member"
+          ? client
+              .request<{
+                pending: {
+                  role: "member" | "owner";
+                  accountId?: string;
+                  expiresAtMs: number;
+                } | null;
+              }>("openclawId.enrollment.pending", {})
+              .then(
+                ({ pending }) => pending,
+                () => null,
+              )
+          : null,
+      ])
+    : [null, null];
   const link =
+    !usesMembership(status.link) &&
     status.status.state !== "keys_refused" &&
     status.status.state !== "off" &&
     status.owner &&
@@ -207,7 +231,31 @@ async function readOpenClawIdAttention(
   const key =
     buildOpenClawIdStandbyAttention(status) ??
     buildOpenClawIdKeyAttention(status, link?.publication);
-  const requests = link ? listJoinRequests(link) : [];
+  const requests =
+    inventory?.role === "owner"
+      ? inventory.invites.flatMap((invite) =>
+          invite.pending
+            ? [
+                {
+                  kind: invite.kind,
+                  inviteId: invite.inviteId,
+                  name: invite.label,
+                  requestedAt: (invite.pending.requestedAtMs ?? 0) / 1000,
+                  decideByMs: invite.expiresAtMs,
+                },
+              ]
+            : [],
+        )
+      : link
+        ? listJoinRequests(link)
+        : [];
+  const member = status.connection?.kind === "member" ? status.connection : undefined;
+  const pendingEnrollment = (nowMs: number) =>
+    enrollment &&
+    enrollment.expiresAtMs > nowMs &&
+    (member ? enrollment.role === "member" && enrollment.accountId === member.accountId : manage)
+      ? enrollment
+      : null;
   const browsers = link?.browserRequests ?? [];
   const pendingBrowsers = (nowMs: number) =>
     browsers.filter((request) => request.expiresAt * 1000 > nowMs);
@@ -216,6 +264,35 @@ async function readOpenClawIdAttention(
     items: (nowMs) => [
       ...(key ? [key] : []),
       ...pendingAt(nowMs).map((request) => joinRequestAttention(request, nowMs)),
+      ...(pendingEnrollment(nowMs) && enrollment
+        ? [
+            {
+              type: "attention",
+              category: "system",
+              kind: "openClawIdBrowserRequest",
+              severity: "warning",
+              icon: "monitor",
+              requiresAction: true,
+              dismissal: null,
+              signature: JSON.stringify([
+                "enrollment",
+                status.link.clawId,
+                enrollment.role,
+                enrollment.expiresAtMs,
+              ]),
+              label: t("openclawId.approveAnotherDevice"),
+              detail: t("openclawId.joinRequestTimeLeft", {
+                time: formatDurationHuman(enrollment.expiresAtMs - nowMs),
+              }),
+              action: {
+                kind: "openClawIdBrowserApproval",
+                remote: status.channel === "tunnel",
+                enrollment: true,
+                label: t("openclawId.approveNewDevice"),
+              },
+            } satisfies SidebarAttentionItem,
+          ]
+        : []),
       ...pendingBrowsers(nowMs).map((request): SidebarAttentionItem => ({
         type: "attention",
         category: "system",
@@ -254,11 +331,15 @@ async function readOpenClawIdAttention(
           label: t("openclawId.approveNewDevice"),
         },
       })),
-      ...(link?.recoveryUses ?? []).map((use) => recoveryUseAttention(status.link.clawId, use)),
+      ...(inventory?.role === "owner"
+        ? (inventory.recoveryUses ?? [])
+        : (link?.recoveryUses ?? [])
+      ).map((use) => recoveryUseAttention(status.link.clawId, use)),
     ],
     nextChangeAt: (nowMs) => {
       const pending = [
         ...pendingAt(nowMs),
+        ...(pendingEnrollment(nowMs) && enrollment ? [{ decideByMs: enrollment.expiresAtMs }] : []),
         ...pendingBrowsers(nowMs).map((request) => ({ decideByMs: request.expiresAt * 1000 })),
       ];
       return pending.length

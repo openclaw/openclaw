@@ -53,22 +53,6 @@ it.each(["rate_limit", "context_overflow"] as const)(
   },
 );
 
-it("does not redirect a locked refresh when the sticky model is denied", async () => {
-  const options = { sessionId: "restricted-refresh", skipAuthProfileRuntime: true };
-  const ordinary = { ...options, operatorAuthority: undefined, stickySessionFallback: true };
-  run.mockRejectedValueOnce(new FailoverError("fixture limit", { reason: "rate_limit" }));
-  run.mockResolvedValue("answer");
-  expect((await fallback(ordinary)).model).toBe("restricted-v1");
-  run.mockClear();
-  prepare.mockClear();
-  await expect(
-    fallback({ ...options, stickySessionFallback: "peek", fallbacksOverride: [] }),
-  ).rejects.toThrow("operator role cannot use this model");
-  expect(prepare).not.toHaveBeenCalled();
-  expect(run).not.toHaveBeenCalled();
-  expect((await fallback(ordinary)).model).toBe("restricted-v1");
-});
-
 it("rejects a denied alias before provider or harness preparation", async () => {
   await expect(fallback({ model: "special", fallbacksOverride: [] })).rejects.toThrow(
     "operator role cannot use this model",

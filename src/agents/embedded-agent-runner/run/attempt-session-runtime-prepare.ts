@@ -502,7 +502,11 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const recordCurrentTurnImageFailure = (count: number) => {
     state.currentTurnImageFailureCount = Math.max(state.currentTurnImageFailureCount, count);
   };
+  const runtimePersistenceStartedAt = Date.now();
   await attempt.userTurnTranscriptRecorder?.waitForRuntimePersistence();
+  if (attempt.userTurnTranscriptRecorder) {
+    input.setup.recordPrepWait?.("stream-setup.user-turn-persistence", runtimePersistenceStartedAt);
+  }
   const boundary = await measureEmbeddedAgentPreparation(
     "attempt.history-boundary",
     () =>
@@ -516,6 +520,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,
+          recordPrepWait: input.setup.recordPrepWait,
           sessionManager,
           setActiveSessionSystemPrompt,
         }),

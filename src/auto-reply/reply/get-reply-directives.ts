@@ -559,7 +559,6 @@ export async function resolveReplyDirectives(params: {
       agentId,
       agentCfg,
       sessionEntry: targetSessionEntry,
-      inputProvenance: ctx.InputProvenance,
       sessionStore,
       sessionKey,
       parentSessionKey:

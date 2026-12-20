@@ -64,7 +64,9 @@ import {
   type SourceReplyDeliveryRuntimeOptions,
 } from "./source-reply-delivery-runtime.js";
 
-export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
+export async function runAgentFallbackCandidates(
+  params: AgentFallbackCycleParams & { modelPatch: { finish?(success: boolean): Promise<void> } },
+) {
   const turn = params.turn;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
@@ -129,6 +131,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const queuedRun = turn.followupRun.run;
+  const progressRefresh = isProgressCardRefreshInputProvenance(queuedRun.inputProvenance);
+  if (progressRefresh) {
+    await params.modelPatch.finish?.(false);
+  }
   const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
@@ -168,15 +174,16 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
-        useActiveSessionModel: isProgressCardRefreshInputProvenance(queuedRun.inputProvenance),
-        context: buildModelResolveContext({
-          run: turn.followupRun.run,
-          replyRoute: turn.followupRun,
-          sessionCtx: turn.sessionCtx,
-          hasRepliedRef: turn.opts?.hasRepliedRef,
-          trigger,
-        }),
+        modelSelectionLocked: progressRefresh || explicitCli || queuedRun.modelSelectionLocked,
+        context: progressRefresh
+          ? { inputProvenance: queuedRun.inputProvenance }
+          : buildModelResolveContext({
+              run: turn.followupRun.run,
+              replyRoute: turn.followupRun,
+              sessionCtx: turn.sessionCtx,
+              hasRepliedRef: turn.opts?.hasRepliedRef,
+              trigger,
+            }),
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
@@ -257,7 +264,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const useCliExecution = runOptions.route.kind === "cli";
-        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
+        const candidateRun = progressRefresh
+          ? { ...effectiveRun, modelSelectionLocked: true }
+          : resolveFallbackCandidateRun(effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution
@@ -365,6 +374,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               model: route.requestedModel,
             };
             if (
+              !progressRefresh &&
               !announcedFallback &&
               !route.selectionChanged &&
               info.phase === "model_call_started" &&

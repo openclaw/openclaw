@@ -49,7 +49,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitOperatorTurnModel } from "../../gateway/operator-admission.js";
 import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessions/auth-profile-preservation.js";
-import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
 import * as storedModelOverrides from "../../sessions/stored-model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -62,7 +61,6 @@ import {
   mergePreparedConfiguredCatalog,
   resolveRuntimeNormalization,
 } from "./model-runtime-normalization.js";
-import { isReplyModelSelectionLocked } from "./stored-model-override.js";
 export {
   resolveModelDirectiveSelection,
   type ModelDirectiveSelection,
@@ -157,7 +155,6 @@ export async function createModelSelectionState(params: {
   agentId: string;
   agentCfg: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]> | undefined;
   sessionEntry?: SessionEntry;
-  inputProvenance?: InputProvenance;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
   parentSessionKey?: string;
@@ -214,7 +211,7 @@ export async function createModelSelectionState(params: {
   let { provider, model } = params;
   const primaryProvider = params.primaryProvider ?? defaultProvider;
   const primaryModel = params.primaryModel ?? defaultModel;
-  const modelSelectionLocked = isReplyModelSelectionLocked(sessionEntry, params.inputProvenance);
+  const modelSelectionLocked = sessionEntry?.modelSelectionLocked === true;
   const agentEntry = params.agentId ? resolveAgentConfig(cfg, params.agentId) : undefined;
 
   const createVisibilityPolicy = (catalog: ModelCatalog) =>

@@ -68,7 +68,7 @@ import {
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
-import { peekStickySessionFallback, takeStickySessionFallback } from "./model-fallback-sticky.js";
+import { takeStickySessionFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
   isProviderRefusalFallbackAttempt,
@@ -127,21 +127,15 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
-  const peek = params.stickySessionFallback === "peek";
-  let plannedCandidates = resolveModelCandidateChain({
+  const plannedCandidates = resolveModelCandidateChain({
     cfg: params.cfg,
     agentId: params.agentId,
     provider: params.provider,
     model: params.model,
-    fallbacksOverride: peek ? undefined : params.fallbacksOverride,
+    fallbacksOverride: params.fallbacksOverride,
     requestedRouteResolution: params.requestedRouteResolution,
     manifestPlugins: params.manifestPlugins,
   });
-  if (peek) {
-    const { stickyCandidate, requested } = peekStickySessionFallback(params, plannedCandidates);
-    const active = stickyCandidate ?? requested;
-    plannedCandidates = active ? [{ ...active, routeOrigin: "requested" }] : [];
-  }
   const operatorModelPolicy = operatorAuthority?.modelPolicy;
   let candidates = operatorModelPolicy
     ? plannedCandidates.filter(operatorModelPolicy.allows)
@@ -149,10 +143,7 @@ async function runWithModelFallbackInternal<T>(
   if (operatorModelPolicy && candidates.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
-  const stickyFallback =
-    params.stickySessionFallback === true
-      ? takeStickySessionFallback(params, candidates)
-      : undefined;
+  const stickyFallback = takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
   await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
@@ -234,11 +225,10 @@ async function runWithModelFallbackInternal<T>(
   const hasFallbackCandidates = candidates.length > 1;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   const runAttribution = { runId: params.runId, sessionId: params.sessionId, lane: params.lane };
-  const requestedRoute = peek && requestedCandidate ? requestedCandidate : params;
   const runObs = {
     ...runAttribution,
-    requestedProvider: requestedRoute.provider,
-    requestedModel: requestedRoute.model,
+    requestedProvider: params.provider,
+    requestedModel: params.model,
     fallbackConfigured: hasFallbackCandidates,
   };
 
@@ -484,8 +474,8 @@ async function runWithModelFallbackInternal<T>(
             : {}),
           isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
           modelRoutingProvenance: {
-            requestedProvider: runObs.requestedProvider,
-            requestedModel: runObs.requestedModel,
+            requestedProvider: params.provider,
+            requestedModel: params.model,
             stage: isPrimary ? "initial" : "fallback",
             selectionChanged,
             fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,

@@ -229,7 +229,7 @@ function parseGatewayHealthRouteArgs(argv: string[]) {
 function parseSessionsRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
     commandPath: ["sessions"],
-    booleanFlags: ["--json", "--all-agents"],
+    booleanFlags: ["--json", "--all-agents", "--status-only"],
     valueFlags: ["--agent", "--store", "--active", "--limit"],
   });
   if (!values) {
@@ -237,6 +237,7 @@ function parseSessionsRouteArgs(argv: string[]) {
   }
   return {
     json: hasFlag(argv, "--json"),
+    ...(hasFlag(argv, "--status-only") ? { statusOnly: true } : {}),
     allAgents: hasFlag(argv, "--all-agents"),
     agent: values.get("--agent"),
     store: values.get("--store"),

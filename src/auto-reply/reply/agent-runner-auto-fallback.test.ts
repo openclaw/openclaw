@@ -19,28 +19,21 @@ const autoEntry: SessionEntry = {
   modelOverrideFallbackOriginModel: primary.model,
 };
 
-it.each(["newer user selection", "new session lock", "auto auth pin", "user auth pin"] as const)(
+it.each(["newer user selection", "auto auth pin", "user auth pin"] as const)(
   "recovers a primary probe without overwriting %s",
   async (scenario) => {
-    const rejected = scenario === "newer user selection" || scenario === "new session lock";
+    const rejected = scenario === "newer user selection";
     const authSource = scenario === "user auth pin" ? "user" : "auto";
     const entry = { ...autoEntry };
-    const persisted: SessionEntry =
-      scenario === "new session lock"
-        ? { ...entry, modelSelectionLocked: true }
-        : rejected
-          ? {
-              sessionId: "newer-session",
-              updatedAt: 2,
-              providerOverride: "openai",
-              modelOverride: "gpt-5.5",
-              modelOverrideSource: "user",
-            }
-          : {
-              ...entry,
-              authProfileOverride: "openai:fallback",
-              authProfileOverrideSource: authSource,
-            };
+    const persisted: SessionEntry = rejected
+      ? {
+          sessionId: "newer-session",
+          updatedAt: 2,
+          providerOverride: "openai",
+          modelOverride: "gpt-5.5",
+          modelOverrideSource: "user",
+        }
+      : { ...entry, authProfileOverride: "openai:fallback", authProfileOverrideSource: authSource };
     const snapshot = { ...persisted };
     updateSessionEntry
       .mockReset()
