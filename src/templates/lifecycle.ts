@@ -1,13 +1,13 @@
 import { lstat, realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { parseRequestedClawHubSkillRef } from "../skills/lifecycle/clawhub-store.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { resolveUserPath } from "../utils.js";
 import { templateAgentCopyNumber, selectNextTemplateAgentId } from "./add-agent-id.js";
 import { templateOwnedAgentConfig } from "./agent-config-ownership.js";

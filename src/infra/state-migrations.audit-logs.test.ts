@@ -7,7 +7,6 @@ import { expect, it as baseIt, vi } from "vitest";
 import { CONFIG_AUDIT_MAX_ENTRIES, CONFIG_AUDIT_SCOPE } from "../config/io.audit.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE } from "./system-agent-audit.js";
 import * as fsSafe from "./fs-safe.js";
 import { createSqliteAuditRecordStore } from "./sqlite-audit-record-store.js";
 import {
@@ -29,6 +28,7 @@ import {
   writeAuditRestoreJournal,
 } from "./state-migrations.audit.test-support.js";
 import { withGatewayLockHeld } from "./state-migrations.gateway-lock.test-support.js";
+import { SYSTEM_AGENT_AUDIT_SCOPE } from "./system-agent-audit.js";
 
 const at = (day: string) => `2026-07-${day}T00:00:00.000Z`;
 const jsonLine = (record: unknown) => `${JSON.stringify(record)}\n`;

@@ -7,8 +7,8 @@ import {
   loadTranscriptEvents,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { verifySetupInferenceConfig } from "../../setup-inference/setup-inference-turn.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as sessionCreation from "../session-create-service.js";
 import {

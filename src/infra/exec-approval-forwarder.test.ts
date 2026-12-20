@@ -387,7 +387,6 @@ describe("exec approval forwarder", () => {
         expect(deliver).toHaveBeenCalledTimes(forwarded ? 1 : 0);
       },
     );
-
   });
 
   it.each(["webchat", "tui"])(

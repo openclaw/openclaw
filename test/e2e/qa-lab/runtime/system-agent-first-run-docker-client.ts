@@ -7,11 +7,11 @@ import { runGuidedOnboarding } from "../../../../dist/commands/onboard-guided.js
 import { clearConfigCache } from "../../../../dist/config/config.js";
 import type { OpenClawConfig } from "../../../../dist/config/types.openclaw.js";
 import type { RuntimeEnv } from "../../../../dist/runtime.js";
+import { activateSetupInference } from "../../../../dist/setup-inference/setup-inference.js";
 import {
   beginLocalOnboarding,
   readLocalOnboardingStateForConfig,
 } from "../../../../dist/state/local-onboarding-state.js";
-import { activateSetupInference } from "../../../../dist/setup-inference/setup-inference.js";
 import { createE2eStateDir } from "../../../../scripts/e2e/lib/temp-state-dir.ts";
 import type { GuidedOrchestrationFixture } from "../../../../src/commands/onboard-guided-runtime.test-support.js";
 import type { GuidedOnboardingDeps } from "../../../../src/commands/onboard-guided.js";

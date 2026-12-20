@@ -17,13 +17,13 @@ import {
   createSqliteAuditRecordWriter,
 } from "../../infra/sqlite-audit-record-store.async.js";
 import type { SequencedSqliteAuditRecordEntry } from "../../infra/sqlite-audit-record.kernel.js";
-import type { SubsystemLogger } from "../../logging/subsystem.js";
-import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
 import {
   appendSystemAgentAuditEntry,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
 } from "../../infra/system-agent-audit.js";
+import type { SubsystemLogger } from "../../logging/subsystem.js";
+import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";

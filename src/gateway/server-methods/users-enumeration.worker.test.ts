@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { createSqliteAuditRecordReader } from "../../infra/sqlite-audit-record-store.async.js";
 import * as writerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { SYSTEM_AGENT_AUDIT_SCOPE } from "../../infra/system-agent-audit.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -16,7 +17,6 @@ import {
 } from "../../state/user-profile-writes.js";
 import { setUserProfileRole, syncGitHubIdentity } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE } from "../../infra/system-agent-audit.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { handleGatewayRequest } from "../server-methods.js";

@@ -10,9 +10,7 @@ import { messageSearchDestination } from "../lib/sessions/message-search-destina
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 import { SESSION_ACTION_PREFIX } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";
-import {
-  DESKTOP_PANEL_TOGGLE_EVENT,
-} from "./panel-toggle-contract.ts";
+import { DESKTOP_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 
 type CommandPaletteProps = ReturnType<CommandPaletteState["readProps"]>;
 

@@ -91,7 +91,9 @@ export function ChangeHistorySettings() {
             {(status) =>
               status.entries.length ? (
                 <For each={status.entries}>
-                  {(entry) => <SettingsRow info title={entry.summary} description={describe(entry)} />}
+                  {(entry) => (
+                    <SettingsRow info title={entry.summary} description={describe(entry)} />
+                  )}
                 </For>
               ) : (
                 <SettingsEmpty message={t("custodian.history.empty")} />

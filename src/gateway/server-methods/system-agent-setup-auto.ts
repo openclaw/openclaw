@@ -8,10 +8,9 @@ import { resolveConfiguredPrimaryModelForAgent } from "../../agents/utility-mode
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { applyMergePatch, createMergePatch } from "../../config/merge-patch.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { appendSystemAgentAuditEntry } from "../../infra/system-agent-audit.js";
 import { transformConfigWithPendingPluginInstalls } from "../../plugins/install-record-commit.js";
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
-import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { appendSystemAgentAuditEntry } from "../../infra/system-agent-audit.js";
 import { prepareAutomaticSetupCodex } from "../../setup-inference/setup-inference-codex.js";
 import {
   SetupInferenceActivationIndeterminateError,
@@ -28,6 +27,7 @@ import {
   type SetupInferenceConfigTarget,
 } from "../../setup-inference/setup-inference-transition.js";
 import { applySetupNativeSessionCatalogPreference } from "../../setup-inference/setup-native-session-catalogs.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { runExclusiveSystemAgentSetupActivation } from "./setup-admission.js";
 import {
   activateGatewaySetupInference,

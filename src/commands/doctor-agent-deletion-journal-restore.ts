@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { listAgentIds } from "../agents/agent-scope-config.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { createConfigIO } from "../config/io.js";
 import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -27,7 +28,6 @@ import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
 
 function readVerifiedOwner(database: DatabaseSync, agentId: string) {

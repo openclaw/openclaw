@@ -1,9 +1,9 @@
 import { listAgentEntries } from "../agents/agent-roster.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { shortenHomePath } from "../utils.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 
 export function describeSystemAgentConfigConflict(config: OpenClawConfig): string | undefined {
   const sourceConfig = getRuntimeConfigCapture(config)?.source ?? config;

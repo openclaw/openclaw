@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { assert, describe, expect, it } from "vitest";
+import { SYSTEM_AGENT_ID } from "../agents/system-agent-id.js";
 import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
-import { SYSTEM_AGENT_ID } from "../agents/system-agent-id.js";
 import {
   projectInferenceRoute,
   resolveSystemAgentConfiguredRouteFromConfig as resolveRoute,

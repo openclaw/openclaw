@@ -1,6 +1,6 @@
 import type { ThemeBranding } from "../../../packages/gateway-protocol/src/theme.ts";
-import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { isReservedSystemAgentId } from "../../../src/agents/system-agent-id.js";
+import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 
 const LOAD_SALT = Math.trunc(Math.random() * 0xffffffff);
 

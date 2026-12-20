@@ -11,13 +11,13 @@ import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
-import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { verifySystemAgentInferenceWithFallback } from "../setup-inference/inference-fallback.js";
 import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
 } from "../setup-inference/inference-route.js";
 import { runSetupInferenceTurn } from "../setup-inference/setup-inference-turn.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 
 export type UpdateRepairInferenceResult =
   | {

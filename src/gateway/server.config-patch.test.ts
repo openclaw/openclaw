@@ -205,7 +205,6 @@ describe("gateway config methods", () => {
 
 describe("gateway config methods", () => {
   installConfigWriteGatewayHooks({ watchConfigFiles: false });
-
 });
 
 describe("gateway config methods", () => {

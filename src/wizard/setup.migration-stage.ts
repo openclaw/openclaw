@@ -15,6 +15,11 @@ import type {
   MigrationItem,
   MigrationPlan,
 } from "../plugins/types.js";
+import {
+  restoreSetupInferenceConfig,
+  type SetupInferenceConfigTarget,
+  type SetupInferenceConfigWriteOptions,
+} from "../setup-inference/setup-inference-transition.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../state/openclaw-agent-db-disposal.js";
 import {
@@ -27,11 +32,6 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import {
-  restoreSetupInferenceConfig,
-  type SetupInferenceConfigTarget,
-  type SetupInferenceConfigWriteOptions,
-} from "../setup-inference/setup-inference-transition.js";
 import { hashSetupMigrationConfig } from "./setup.migration-canonical.js";
 import {
   assertDisjointPromotionTargets,

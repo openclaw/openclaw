@@ -179,7 +179,7 @@ type EnglishCatalog = TranslationMap & {
       | "fileOpenedOnGateway",
       string
     >;
-  custodian: TranslationMap & { autoSetup: TranslationMap & { thisComputer: string } };
+  custodian: TranslationMap;
   debug: TranslationMap & {
     lanes: TranslationMap & Partial<Record<"lane" | "active" | "queued" | "blocked", string>>;
     overlay: TranslationMap & { title: string } & Partial<

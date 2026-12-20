@@ -24,7 +24,9 @@ vi.mock("../agents/model-catalog.js", () => ({ loadManifestModelCatalog: mocks.c
 // mock-isolation: replaces live inference verification; tests must not call a provider.
 vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInference: vi.fn() }));
 // mock-isolation: replaces the live model probe; tests must not call a provider.
-vi.mock("../setup-inference/setup-inference-turn.js", () => ({ runSetupInferenceTurn: mocks.probe }));
+vi.mock("../setup-inference/setup-inference-turn.js", () => ({
+  runSetupInferenceTurn: mocks.probe,
+}));
 
 // mock-isolation: Project fixture routes without reading live agent state or credentials.
 vi.mock("../setup-inference/inference-route.js", () => ({

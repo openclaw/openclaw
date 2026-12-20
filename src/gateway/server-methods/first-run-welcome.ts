@@ -7,6 +7,7 @@ import {
 import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
+import { isReservedSystemAgentId } from "../../agents/system-agent-id.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -19,7 +20,6 @@ import {
   withFirstRunWelcomeCards,
   MOLTY_IDENTITY,
 } from "../../shared/first-run-welcome.js";
-import { isReservedSystemAgentId } from "../../agents/system-agent-id.js";
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { createGatewaySession } from "../session-create-service.js";

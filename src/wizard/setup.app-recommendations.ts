@@ -18,16 +18,16 @@ import {
 } from "../plugins/official-external-plugin-catalog.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
-  installSkillFromClawHub,
-  resolveClawHubSkillVerificationTarget,
-} from "../skills/lifecycle/clawhub.js";
-import { createOnboardingRecommendationsStore } from "../state/onboarding-recommendations.js";
-import {
   getSetupAppRecommendations,
   type SetupAppRecommendationMatch,
   type SetupAppRecommendationsResult,
   type SetupAppScanPhase,
 } from "../setup-inference/setup-app-recommendations.js";
+import {
+  installSkillFromClawHub,
+  resolveClawHubSkillVerificationTarget,
+} from "../skills/lifecycle/clawhub.js";
+import { createOnboardingRecommendationsStore } from "../state/onboarding-recommendations.js";
 import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 

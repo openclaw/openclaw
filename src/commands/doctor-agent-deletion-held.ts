@@ -5,11 +5,11 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope-config.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deletion-journal.read.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 
 export function formatHeldAgentStoreGuidance(
   target: { agentId: string; path: string },

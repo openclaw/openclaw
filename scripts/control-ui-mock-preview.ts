@@ -142,7 +142,6 @@ function installControlUiPreview(processSessionKey: string): void {
       );
     }, 200);
   });
-
 }
 
 export function createControlUiPreviewInitScript(processSessionKey: string): string {

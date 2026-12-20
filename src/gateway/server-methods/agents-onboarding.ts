@@ -22,6 +22,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { verifySetupInferenceConfig } from "../../setup-inference/setup-inference-turn.js";
 import { buildAgentOnboardingGreeting } from "../../shared/agent-onboarding.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
@@ -29,7 +30,6 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../shared/transcript-only-openclaw-assistant.js";
-import { verifySetupInferenceConfig } from "../../setup-inference/setup-inference-turn.js";
 import type { TemplateSetupReport } from "../../templates/conversation.js";
 import { TEMPLATE_AGENT_OPENING_MESSAGE } from "../../templates/conversation.js";
 import { buildTemplateDependencyMessage } from "../../templates/setup-prompt.js";

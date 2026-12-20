@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { resolveStateDir } from "../config/paths.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -37,7 +38,6 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 
 type JournalDatabase = Pick<OpenClawStateDatabase, "db" | "path">;
 

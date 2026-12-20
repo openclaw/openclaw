@@ -8,6 +8,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as clawHubSkills from "../infra/clawhub-skills.js";
 import * as catalog from "../plugins/official-external-plugin-catalog.js";
 import type { RuntimeEnv } from "../runtime.js";
+import * as recommendations from "../setup-inference/setup-app-recommendations.js";
+import type {
+  SetupAppRecommendationsResult,
+  SetupAppScanPhase,
+} from "../setup-inference/setup-app-recommendations.js";
 import * as skillLifecycle from "../skills/lifecycle/clawhub.js";
 import * as recommendationsStore from "../state/onboarding-recommendations.js";
 import {
@@ -15,11 +20,6 @@ import {
   type OnboardingRecommendationsRecord,
   type OnboardingRecommendationsStore as Store,
 } from "../state/onboarding-recommendations.js";
-import * as recommendations from "../setup-inference/setup-app-recommendations.js";
-import type {
-  SetupAppRecommendationsResult,
-  SetupAppScanPhase,
-} from "../setup-inference/setup-app-recommendations.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { WizardPrompter } from "./prompts.js";
 import { setupAppRecommendations as runAppRecommendations } from "./setup.app-recommendations.js";

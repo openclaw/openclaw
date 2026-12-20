@@ -1,6 +1,13 @@
 {
   "source": "ui/src/i18n/locales/en-chat-tool-operations.ts and en-chat-tool-labels.ts",
   "labels": {
+    "subagentResultDeliveryFailed": "Couldn’t deliver subagent result",
+    "subagentResultsDeliveryFailed": "Couldn’t deliver subagent results",
+    "subagentResult": "Subagent result",
+    "statusNote": {
+      "fastModeOff": "Fast mode turned off for the rest of this run",
+      "fastModeOn": "Fast mode is back on for the next run"
+    },
     "patch": {
       "move": "Move {source} → {path}",
       "add": "Add {path}",
@@ -11,12 +18,13 @@
     "agentsTimedOut": "{names} timed out",
     "agentsFailed": "{names} failed",
     "agentsStopped": "{names} stopped",
-    "agentsTrackingInterrupted": "Tracking interrupted for {names}",
+    "agentsTrackingInterrupted": "Tracking stopped; result unconfirmed for {names}",
     "completionAgent": "An agent",
     "completionAgents": "{count} agents",
     "summary": "Summary",
     "toolInput": "Tool input",
     "toolOutput": "Tool output",
+    "operationPreview": "Preview: {action}",
     "rawDetails": "Raw details",
     "executionDetails": "Execution details",
     "launch": {
@@ -27,7 +35,7 @@
         "limitReached": "Couldn't start a subagent. This session has {active} of {limit} active subagents. Wait for one to finish, then retry.",
         "namedLimitReached": "{name} couldn't start. This session has {active} of {limit} active subagents. Wait for one to finish, then retry.",
         "interrupted": "Subagent launch interrupted",
-        "unknown": "Subagent launch outcome unknown"
+        "unknown": "Subagent start not confirmed"
       },
       "chat": {
         "running": "Opening child chat",
@@ -94,6 +102,7 @@
     "waitingForNamedAgents": "Waiting for {names}",
     "waitedForNamedAgents": "Waited for {names}",
     "waitForNamedAgents": "Wait for {names}",
+    "localExecution": "Local",
     "runningCommand": "Running {command}",
     "ranCommand": "Ran {command}",
     "runCommand": "Run {command}",
@@ -202,7 +211,7 @@
       "subagentsPending": "Subagent launches",
       "subagentsPendingContinuation": "subagent launches",
       "failedSummary": "Some actions failed",
-      "blockedSummary": "Blocked",
+      "blockedSummary": "Has blocked activity",
       "skippedSummary": "Skipped actions",
       "unknownSummary": "Outcome unknown",
       "titleOne": "1 operation",
@@ -252,7 +261,7 @@
       "reviewing": "{reviewer} reviewing",
       "approved": "{reviewer} approved",
       "denied": "{reviewer} denied",
-      "timedOut": "{reviewer} timed out",
+      "timedOut": "Review by {reviewer} timed out",
       "aborted": "{reviewer} stopped",
       "risk": "{level} risk",
       "authorization": "{level} authorization",
@@ -3509,7 +3518,8 @@
         "create": {
           "action": "Create Crabbox",
           "running": "Creating Crabbox",
-          "done": "Created Crabbox"
+          "done": "Created Crabbox",
+          "reused": "Reused Crabbox"
         },
         "status": {
           "action": "Check Crabbox",
@@ -3534,7 +3544,8 @@
         "stop": {
           "action": "Stop Crabbox",
           "running": "Stopping Crabbox",
-          "done": "Stopped Crabbox"
+          "done": "Stopped Crabbox",
+          "nothingToStop": "No Crabbox to stop"
         }
       },
       "diffs": {
@@ -3724,7 +3735,8 @@
         "move": {
           "action": "Move chat to project",
           "running": "Moving chat to project",
-          "done": "Moved chat to project"
+          "done": "Moved chat to project",
+          "requested": "Requested project move"
         }
       },
       "subagents": {

@@ -5,7 +5,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { CONFIG_AUDIT_SCOPE } from "../config/io.audit.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE } from "./system-agent-audit.js";
 import { engineStringPosition } from "./database-engine/scalar.js";
 import { root as createFsSafeRoot } from "./fs-safe.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
@@ -26,6 +25,7 @@ import {
   readLegacyAuditSourcePrefixSnapshotForBackup,
 } from "./state-migrations.audit-recovery.js";
 import { inspectLegacyMigrationLinkedMove } from "./state-migrations.no-replace-move.js";
+import { SYSTEM_AGENT_AUDIT_SCOPE } from "./system-agent-audit.js";
 
 type LegacyAuditBackupCheckpoint = {
   key: string;

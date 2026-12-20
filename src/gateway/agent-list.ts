@@ -3,6 +3,7 @@ import path from "node:path";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import { listAgentEntries, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
 import { resolveAgentEntryDisplayName } from "../agents/identity.js";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SessionScope } from "../config/sessions.js";
@@ -16,7 +17,6 @@ import {
 import { getPreparedAgentDeletionDiscovery } from "../state/agent-deletion-journal-status.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 
 type GatewayAgentListRow = {
   id: string;

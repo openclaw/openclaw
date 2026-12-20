@@ -147,7 +147,9 @@ export function filterCommandPaletteItems(params: {
   desktopAvailable: boolean;
   primaryModelSearch?: boolean;
 }) {
-  const baseItems = getCommandPaletteBaseItems(params.desktopAvailable).filter((item) => params.includeSlashCommands || item.category !== "search");
+  const baseItems = getCommandPaletteBaseItems(params.desktopAvailable).filter(
+    (item) => params.includeSlashCommands || item.category !== "search",
+  );
   if (!params.query) {
     return { named: baseItems, more: [] };
   }

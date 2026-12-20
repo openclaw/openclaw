@@ -677,7 +677,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       custodian: {
         ...registerPluginManagementEnglish.catalog.custodian,
         ...en.custodian,
-        autoSetup: registerPluginManagementEnglish.catalog.custodian.autoSetup,
       },
       chat: {
         ...chat,

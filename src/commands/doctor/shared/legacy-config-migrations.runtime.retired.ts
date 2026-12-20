@@ -764,7 +764,9 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
         );
       }
       if (deleteRetiredPath(raw.tools, ["openclaw"])) {
-        changes.push("Removed retired tools.openclaw; config changes use the exec approval policy.");
+        changes.push(
+          "Removed retired tools.openclaw; config changes use the exec approval policy.",
+        );
       }
       visitAgentConfigScopes(raw, (scope, path) => {
         if (deleteRetiredPath(scope.tools, ["openclaw"])) {

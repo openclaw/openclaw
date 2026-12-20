@@ -8,14 +8,14 @@ import {
 import * as sqliteQueries from "../../infra/kysely-sync.js";
 import * as auditReaders from "../../infra/sqlite-audit-record-store.async.js";
 import { createSqliteAuditRecordStore } from "../../infra/sqlite-audit-record-store.js";
-import { createDeferredCore } from "../../shared/deferred.js";
-import * as stateReader from "../../state/openclaw-state-db-readonly.js";
-import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import {
   SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
   SYSTEM_AGENT_AUDIT_SCOPE,
   type SystemAgentAuditEntry,
 } from "../../infra/system-agent-audit.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import * as stateReader from "../../state/openclaw-state-db-readonly.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import {

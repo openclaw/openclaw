@@ -8,11 +8,11 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
-import { SYSTEM_AGENT_AUDIT_SCOPE } from "../system-agent-audit.js";
 import * as nodeSqlite from "../node-sqlite.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { createLegacyAuditDatabaseWitness } from "../state-migrations.audit-backup.js";
 import { migrateLegacyDebugProxyCaptureSidecar } from "../state-migrations.debug-proxy.js";
+import { SYSTEM_AGENT_AUDIT_SCOPE } from "../system-agent-audit.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 

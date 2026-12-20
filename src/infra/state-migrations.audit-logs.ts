@@ -5,11 +5,6 @@ import {
   CONFIG_AUDIT_SCOPE,
   type ConfigAuditRecord,
 } from "../config/io.audit.js";
-import {
-  SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
-  SYSTEM_AGENT_AUDIT_SCOPE,
-  type SystemAgentAuditEntry,
-} from "./system-agent-audit.js";
 import { syncDirectoryIfSupported } from "./directory-durability.js";
 import { root as createFsSafeRoot } from "./fs-safe.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
@@ -56,6 +51,11 @@ import {
   LegacyMigrationMoveUnavailableError,
 } from "./state-migrations.no-replace-move.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
+import {
+  SYSTEM_AGENT_AUDIT_MAX_ENTRIES,
+  SYSTEM_AGENT_AUDIT_SCOPE,
+  type SystemAgentAuditEntry,
+} from "./system-agent-audit.js";
 import { decodeUtf8Input, Utf8InputError } from "./utf8-input.js";
 
 export { detectLegacyAuditLogs } from "./state-migrations.audit-checkpoints.js";

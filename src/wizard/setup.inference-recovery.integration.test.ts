@@ -34,7 +34,9 @@ import {
 
 const mocks = vi.hoisted(() => ({ verify: vi.fn<typeof verifySetupInferenceConfig>() }));
 // mock-isolation: replaces live inference verification; tests must not call a provider.
-vi.mock("../setup-inference/setup-inference.js", () => ({ verifySetupInferenceConfig: mocks.verify }));
+vi.mock("../setup-inference/setup-inference.js", () => ({
+  verifySetupInferenceConfig: mocks.verify,
+}));
 // mock-isolation: replaces the live model probe; tests must not call a provider.
 vi.mock("../setup-inference/setup-inference-turn.js", () => ({
   revalidateStableSetupInferenceOwner: async () => {},

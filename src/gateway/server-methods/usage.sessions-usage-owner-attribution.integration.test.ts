@@ -8,6 +8,7 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { SYSTEM_AGENT_ID } from "../../agents/system-agent-id.js";
 import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
 import { handleContextCommand } from "../../auto-reply/reply/commands-context-command.js";
 import { commandFixture } from "../../auto-reply/reply/commands-handler-fixture.test-support.js";
@@ -47,7 +48,6 @@ import { buildUsageOverview } from "../../shared/usage-overview.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { SYSTEM_AGENT_ID } from "../../agents/system-agent-id.js";
 import {
   type OpenClawTestState,
   withOpenClawTestState,

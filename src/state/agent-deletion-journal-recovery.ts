@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { recordLegacyMigrationReceipt } from "../infra/state-migrations.receipts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { isReservedSystemAgentId } from "../agents/system-agent-id.js";
 import {
   AGENT_DELETION_RECOVERY_SOURCE_KEY as SOURCE_KEY,
   AGENT_DELETION_RECONSTRUCTION_DESCRIPTION as DESCRIPTION,

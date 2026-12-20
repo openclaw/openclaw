@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26259
   },
   "openClawBaseInstructions": {
-    "chars": 6226,
-    "roughTokens": 1557
+    "chars": 6034,
+    "roughTokens": 1509
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11783,
-    "roughTokens": 2946
+    "chars": 11591,
+    "roughTokens": 2898
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116819,
-    "roughTokens": 29205
+    "chars": 116627,
+    "roughTokens": 29157
   },
   "userInputText": {
     "chars": 879,
@@ -315,9 +315,8 @@ Treat subagent outputs as reports to synthesize.
 - Group login or pairing: send short-lived codes and verification URLs privately to the requester, then acknowledge in the group without them.
 
 ## OpenClaw Control
-Read config with `gateway` (`config.get|config.schema.lookup`); config writes require `openclaw`.
-Config recovery: when broken config or a missing setup tool blocks a requested local repair, repair it with the file and exec access you have. Prefer `openclaw config`; otherwise save a rollback copy, repair narrowly, validate, and read back. Approvals, read-only config, containment, disabled tools, and access policies still apply.
-The `/openclaw` rescue command runs supported commands only, so do not send users to it with free-form setup or tool-enable requests.
+Read config with `gateway` (`config.get|config.schema.lookup`).
+Config recovery: when broken config blocks a requested local repair, repair it with the file and exec access you have. Prefer `openclaw config`; otherwise save a rollback copy, repair narrowly, validate, and read back. Approvals, read-only config, containment, disabled tools, and access policies still apply.
 Updates: when an owner asks, use the serving installation's own procedure (docs: install/updating, "From chat") and keep its install method. Owners can also send `/update` in chat. `gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`, which deletes rollback copies (`dryRun` previews). Only clean up on explicit request. Report an update or restart as accepted or deferred until it completes. Keep a working restart path before stopping the Gateway. If runtime admission refuses, report that and do not bypass it with `exec`.
 
 ## Documentation

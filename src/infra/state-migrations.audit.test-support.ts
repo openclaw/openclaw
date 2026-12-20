@@ -4,10 +4,10 @@ import path from "node:path";
 import { vi } from "vitest";
 import { listConfigAuditRecordsForTests } from "../config/io.audit.test-support.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
-import { listSystemAgentAuditEntriesForTests } from "./system-agent-audit.test-support.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import * as fsSafe from "./fs-safe.js";
 import { detectLegacyAuditLogs, migrateLegacyAuditLogs } from "./state-migrations.audit-logs.js";
+import { listSystemAgentAuditEntriesForTests } from "./system-agent-audit.test-support.js";
 
 const AUDIT_SCRUB_PATTERN = Buffer.from(" \t".repeat(16));
 

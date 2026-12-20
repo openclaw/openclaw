@@ -59,7 +59,9 @@ vi.mock("../../plugins/manifest-contract-eligibility.js", () => ({
   loadManifestMetadataSnapshot: () => ({ plugins: [] }),
 }));
 // mock-isolation: Never append audit events to the operator's database.
-vi.mock("../../infra/system-agent-audit.js", () => ({ appendSystemAgentAuditEntry: fixture.audit }));
+vi.mock("../../infra/system-agent-audit.js", () => ({
+  appendSystemAgentAuditEntry: fixture.audit,
+}));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const presentedCodex = {

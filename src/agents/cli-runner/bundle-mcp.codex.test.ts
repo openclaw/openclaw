@@ -283,5 +283,4 @@ describe("prepareCliBundleMcpConfig resume hash", () => {
     expect(first.mcpConfigHash).not.toBe(second.mcpConfigHash);
     expect(first.mcpResumeHash === second.mcpResumeHash).toBe(reusable);
   });
-
 });

@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as sqliteQueries from "./kysely-sync.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
-import { appendSystemAgentAuditEntry, SYSTEM_AGENT_AUDIT_STORE_LABEL } from "./system-agent-audit.js";
+import * as sqliteQueries from "./kysely-sync.js";
+import {
+  appendSystemAgentAuditEntry,
+  SYSTEM_AGENT_AUDIT_STORE_LABEL,
+} from "./system-agent-audit.js";
 import { listSystemAgentAuditEntriesForTests } from "./system-agent-audit.test-support.js";
 
 describe("OpenClaw audit log", () => {

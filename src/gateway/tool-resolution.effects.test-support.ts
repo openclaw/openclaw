@@ -28,14 +28,14 @@ export function registerGatewayToolFinalEffectTests() {
       setRuntimeConfigSnapshot(cfg);
       const image = (
         await resolveGatewayScopedTools({
-        cfg,
-        sessionKey: "agent:main:effects",
-        senderIsOwner: true,
-        workspaceDir,
-        agentDir: path.join(stateDir, "agent"),
-        modelHasVision: true,
-        surface: "loopback",
-      })
+          cfg,
+          sessionKey: "agent:main:effects",
+          senderIsOwner: true,
+          workspaceDir,
+          agentDir: path.join(stateDir, "agent"),
+          modelHasVision: true,
+          surface: "loopback",
+        })
       ).tools.find((tool) => tool.name === "view_image");
       assert(image);
       const png = Buffer.from(

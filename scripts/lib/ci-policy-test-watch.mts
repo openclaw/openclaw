@@ -1394,8 +1394,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/state/user-profiles.worker.ts",
     ],
   },
-  ...[
-  ].map((testFile): PolicyTestWatch => ({
+  ...[].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
       "extensions/buzz/openclaw.plugin.json",

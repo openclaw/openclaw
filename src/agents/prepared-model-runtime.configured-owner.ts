@@ -1,8 +1,8 @@
-import { isReservedSystemAgentId } from "./system-agent-id.js";
 import type {
   PreparedModelRuntimeInput,
   PreparedModelRuntimeOwner,
 } from "./prepared-model-runtime.types.js";
+import { isReservedSystemAgentId } from "./system-agent-id.js";
 
 export function findConfiguredOwnerCandidates(
   owners: Map<string, PreparedModelRuntimeOwner>,

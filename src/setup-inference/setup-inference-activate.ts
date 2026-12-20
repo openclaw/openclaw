@@ -24,6 +24,7 @@ import { applyMergePatch, createMergePatch, mergePatchConflicts } from "../confi
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { appendSystemAgentAuditEntry } from "../infra/system-agent-audit.js";
 import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
 import { createPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginCache } from "../plugins/plugin-cache.js";
@@ -31,7 +32,6 @@ import { ProviderAuthFailure, readProviderAuthFailure } from "../plugins/provide
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { resolveUserPath } from "../utils.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
-import { appendSystemAgentAuditEntry } from "../infra/system-agent-audit.js";
 import {
   projectInferenceRoute,
   resolveSystemAgentConfiguredRouteFromConfig,

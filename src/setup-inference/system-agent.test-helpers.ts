@@ -15,6 +15,7 @@ import * as modelAuth from "../agents/model-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../agents/model-runtime-aliases.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { listSystemAgentAuditEntriesForTests } from "../infra/system-agent-audit.test-support.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import {
@@ -27,7 +28,6 @@ import {
   type resolvePluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot.js";
 import * as pluginArtifactIdentity from "../plugins/plugin-runtime-artifact-identity.js";
-import { listSystemAgentAuditEntriesForTests } from "../infra/system-agent-audit.test-support.js";
 import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfigSnapshot,
