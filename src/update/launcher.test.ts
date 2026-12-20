@@ -751,7 +751,7 @@ describe("resident update launcher", () => {
     await fs.mkdir(rescue);
     await fs.writeFile(
       path.join(rescue, ".env"),
-      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_CONFIG_PATH=~/.openclaw/openclaw.json\n# OPENCLAW_HOME=~\n",
+      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_HOME=~\nLOG_LEVEL=info # OPENCLAW_CONFIG_PATH=/primary/openclaw.json\n",
     );
     const run = start(launcher, undefined, undefined, {
       HOME: state,
