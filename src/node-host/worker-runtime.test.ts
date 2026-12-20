@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { MCP_ELICITATION_TIMEOUT_MS } from "../agents/mcp-client-elicitation.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -17,6 +19,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import type { NodeHostClient } from "./client.js";
 import type { NodeHostConfig } from "./config.js";
 import type { NodeHostGatewayConnection } from "./connection.js";
 import * as pluginNodeHost from "./plugin-node-host.js";
@@ -105,7 +108,6 @@ function startWorkerFixture(
     ) => { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
   } = {},
 ) {
-  // The private worker owns stdin; this shared test process does not.
   const destroyStdin = vi.spyOn(process.stdin, "destroy").mockReturnValue(process.stdin);
   const events = new EventEmitter();
   const input = Object.assign(events, {
@@ -197,6 +199,46 @@ async function withWorker(
   }
 }
 
+it("returns the MCP question answer through the private bridge for the issuing connection", async () => {
+  const params = {
+    event: "mcp.elicitation",
+    payload: {
+      id: "tool-grant",
+      requestId: "question",
+      params: { message: "Which team?", requestedSchema: { type: "object" } },
+    },
+  };
+  const answer = { action: "accept", content: { team: "engineering" } };
+  await withWorker(
+    async ({ connect, messages }) => {
+      connect(1);
+      const client: NodeHostClient = fixture.start.mock.calls[0]![0].client;
+      const ask = () => client.request("node.event", params, { timeoutMs: null });
+      await expect(ask()).resolves.toEqual(answer);
+      expect(messages).toContainEqual({
+        type: "gateway-request",
+        generation: 1,
+        id: expect.any(String),
+        method: "node.event",
+        params,
+        timeoutMs: MCP_ELICITATION_TIMEOUT_MS + 5_000,
+      });
+
+      const stale = expect(ask()).rejects.toThrow("route changed");
+      connect(2);
+      await stale;
+    },
+    true,
+    undefined,
+    {
+      gatewayResponse: ({ method }) => ({
+        ok: true,
+        result: method === "node.event" ? answer : {},
+      }),
+    },
+  );
+});
+
 it("refreshes runner facts only for the current private bridge generation", async () => {
   await withWorker(async ({ send, connect, messages }) => {
     connect(2);
@@ -286,6 +328,41 @@ it.each([
   },
 );
 
+it("keeps configured MCP tools on the Gateway route for the private app bridge", async () => {
+  fixture.prepare.mockImplementationOnce(async (params) => ({
+    ...(await prepareNodeHostRuntime({
+      ...params,
+      config: {
+        nodeHost: {
+          workerRuns: { enabled: true },
+          skills: { enabled: false },
+          mcp: { servers: { fixture: { command: "fixture-mcp" } } },
+        },
+      },
+      env: {},
+    })),
+    start: fixture.start,
+  }));
+  await withWorker(async ({ connect, send, messages }) => {
+    const command = "mcp.tools.call.v1";
+    expect(readyMessage(messages)).toMatchObject({
+      manifest: { commands: expect.arrayContaining([command]) },
+    });
+    connect(1, { ...currentGateway, capabilities: [WORKER_LOCAL_MCP_PROTOCOL_FEATURE] });
+    await vi.waitFor(() => expect(messages).toContainEqual(runnerPublication({ enabled: true })));
+    const inventory = messages.find((message) => message.method === "node.runnerInventory.update");
+    expect(inventory?.params).not.toHaveProperty("workerHost.localMcp");
+    const request = {
+      id: "routed",
+      nodeId: "app",
+      command,
+      paramsJSON: '{"server":"fixture","tool":"search","arguments":{}}',
+    };
+    send({ type: "invoke", generation: 1, request });
+    expect(fixture.runtime.invoke).toHaveBeenCalledWith(request);
+  });
+});
+
 it("publishes hosting through the app route and retires it on disconnect", async () => {
   const { send, connect, ready, messages, stderr, stop } = startWorkerFixture();
   const resumeInvocation = createDeferredCore();
@@ -321,8 +398,6 @@ it("publishes hosting through the app route and retires it on disconnect", async
       throw new Error("runtime was not started");
     }
     const count = messages.length;
-    // Capacity is owned by the supervisor; cleanup from an old invocation can
-    // notify it after reconnect without acquiring that invocation's authority.
     resumeInvocation.resolve();
     await capacityPublished.promise;
     await vi.waitFor(() =>
@@ -407,8 +482,6 @@ it.runIf(process.platform !== "win32").for([
               },
               agents: {},
             });
-            // Exec-host selection is captured on import. This lane exercises real
-            // Node policy/commit/spawn; native app execution has its own proof.
             const { handleInvoke } =
               await vi.importActual<typeof import("./invoke.js")>("./invoke.js");
             fixture.handleInvoke.mockImplementation(handleInvoke);
@@ -463,8 +536,6 @@ it.runIf(process.platform !== "win32").for([
                     nodeId: "node",
                     command: "system.run",
                     paramsJSON: JSON.stringify({
-                      // A shell-wrapped `true` has independent builtin trust.
-                      // Bare argv requires the actual skill entry in this lane.
                       command: ["true"],
                       cwd: dir,
                       agentId: "main",
@@ -496,7 +567,6 @@ it.runIf(process.platform !== "win32").for([
             connect(1, "a");
             expectExecuted(await invoke(1, "a-warm"));
             worker.connect(2, null);
-            // Advance expiry only after the real process has completed.
             elapsedMs = scenario.elapsedMs;
             connect(3, scenario.target);
             const replacement = await invoke(3, "new-invoke");

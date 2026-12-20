@@ -15,6 +15,7 @@ export const chatMetadataSessionFields = [
   "pluginOwnerId",
   "providerOverride",
   "modelOverride",
+  "modelOverrideSource",
   "modelOverrideRouteResolution",
   "modelOverrideFallbackOriginProvider",
   "modelOverrideFallbackOriginModel",
@@ -35,14 +36,10 @@ export type ChatMetadataReadParams = {
   storePath?: string;
   requesterProfileId?: string;
   sessionEntry?: ChatMetadataSessionEntry;
-  /** Exact active placement fact prepared by the worker placement owner. */
   workerInference?: "worker";
-  /** Saved reads retain their selected row and physical store until response settlement. */
   isCurrent?: () => boolean;
   assertCurrent?: () => void;
-  /** Refresh saved-session authority and begin preparation before yielding again. */
   withCurrent?: CurrentReadAuthority["withCurrent"];
-  /** Synchronous saved-session authority at credential-bearing provider dispatch. */
   beforeRequest?: () => void;
   release?: () => void;
   draftAccountSelection?: UserModelAccountSelection;
@@ -56,7 +53,6 @@ export type ChatMetadataResult = {
   modelSelectionPolicy?: ModelsListResult["modelSelectionPolicy"];
   swarmEnabled: boolean;
   runtimeSelectionLocked?: boolean;
-  /** Current required worker-inference policy, not placement readiness or send authority. */
   requiredWorkerInferenceProfileId?: string;
   accountSelection?: ChatAccountSelection;
 };

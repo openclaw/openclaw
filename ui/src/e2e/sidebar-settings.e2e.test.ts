@@ -13,7 +13,7 @@ const suite = createSidebarCustomizationSuite("Control UI sidebar settings mocke
 let page: Page;
 async function openSettings() {
   await page.keyboard.press("Control+Shift+,");
-  return waitForControlUiSettingsTakeover(page);
+  return waitForControlUiSettingsTakeover(page, "profile");
 }
 async function openNewSession() {
   await page.goto(`${suite.server.baseUrl}new`);
@@ -33,7 +33,8 @@ suite.define(() => {
   it("dismisses an open font picker before exiting Settings with Escape", async () => {
     await installMockGateway(page);
     await openNewSession();
-    await openSettings();
+    const { sidebar } = await openSettings();
+    await sidebar.getByRole("link", { name: "Appearance", exact: true }).click();
     const picker = page.locator("openclaw-select-picker:has(#settings-font-chat)");
     const trigger = picker.locator(".picker-select__trigger");
     await trigger.click();
@@ -58,7 +59,7 @@ suite.define(() => {
     { state: "open sidebar", collapseSidebar: false, nativeWebChrome: false },
     { state: "closed sidebar", collapseSidebar: true, nativeWebChrome: false },
     { state: "native web chrome", collapseSidebar: false, nativeWebChrome: true },
-  ])("keeps Inbox out of Settings after $state", async (testCase) => {
+  ])("keeps Inbox in the navigation rail in Settings after $state", async (testCase) => {
     if (testCase.nativeWebChrome) {
       await installNativeWebChrome(page);
     }
@@ -66,14 +67,18 @@ suite.define(() => {
 
     await openNewSession();
     if (testCase.collapseSidebar) {
-      await page.locator('[data-navigation-view][aria-pressed="true"]').click();
+      await page
+        .locator("openclaw-app-sidebar")
+        .getByRole("button", { name: "Collapse sidebar", exact: true })
+        .click();
       await page.locator(".shell--nav-collapsed").waitFor();
     }
     const chatInbox = page.locator(".sidebar-rail__bottom .sidebar-issues-button");
     await chatInbox.waitFor({ state: "visible" });
 
-    await openSettings();
-    expect(await page.locator(".sidebar-issues-button").count()).toBe(0);
+    const { sidebar: settingsSidebar } = await openSettings();
+    await chatInbox.waitFor({ state: "visible" });
+    expect(await settingsSidebar.locator(".sidebar-issues-button").count()).toBe(0);
   });
 
   it.each([

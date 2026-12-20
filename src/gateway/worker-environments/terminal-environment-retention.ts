@@ -30,7 +30,6 @@ export function pruneTerminalWorkerEnvironments(
     .orderBy("state_changed_at_ms", "asc")
     .orderBy("environment_id", "asc")
     .limit(input.limit);
-  // Selection and deletion share the writer transaction; referenced rows never consume the limit.
   return executeWorkerEnvironmentWrite(
     db,
     query

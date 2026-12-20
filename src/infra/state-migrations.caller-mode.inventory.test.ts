@@ -4,10 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { withDoctorSqliteMaintenanceLock } from "../commands/doctor-sqlite-maintenance-lock.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
-import {
-  listPluginDoctorStateMigrationEntries,
-  resolveLivePluginDoctorStateMigrationInventory,
-} from "../plugins/doctor-contract-registry.js";
+import { prepareLivePluginDoctorStateMigrationInventory } from "../plugins/doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { clearPluginDoctorContractRegistryCache } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndexSync } from "../plugins/installed-plugin-index-store.js";
@@ -88,8 +86,8 @@ function repairResult(requiredPluginIds: string[], changes: string[] = []) {
   return { changes, completedPluginIds: undefined, requiredPluginIds, warnings: [] };
 }
 
-function discoverActions(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  return resolveLivePluginDoctorStateMigrationInventory({ config, env }).descriptors.map(
+async function discoverActions(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  return (await prepareLivePluginDoctorStateMigrationInventory({ config, env })).descriptors.map(
     ({ pluginId, id }) => ({ pluginId, id }),
   );
 }
@@ -135,7 +133,6 @@ it("repairs a planned bundled owner omitted by a partial index after acquiring f
   const fullIndex = withPluginCache(createPluginCache(), () =>
     loadInstalledPluginIndex({ config, env }),
   );
-  // Older Doctor initialization persisted a projection with otherwise current metadata.
   await writePersistedInstalledPluginIndex(
     {
       ...fullIndex,
@@ -154,7 +151,7 @@ it("repairs a planned bundled owner omitted by a partial index after acquiring f
     return withPluginMetadataSnapshotScope(
       snapshot,
       async () => {
-        const actions = discoverActions(config, env);
+        const actions = await discoverActions(config, env);
         expect(actions).toEqual([
           { pluginId: "kept-owner", id: "session-action" },
           { pluginId: "omitted-owner", id: "session-action" },
@@ -200,12 +197,12 @@ it("keeps supported discovery and execution order stable when a configured alias
     },
   };
   const env = makeEnv(root);
-  const frozenActions = discoverActions(aliasConfig, env);
+  const frozenActions = await discoverActions(aliasConfig, env);
   expect(frozenActions).toEqual([
     { pluginId: "acpx", id: "acpx-session-action" },
     { pluginId: "codex", id: "codex-session-action" },
   ]);
-  expect(discoverActions(baseConfig, env)).toEqual(frozenActions);
+  expect(await discoverActions(baseConfig, env)).toEqual(frozenActions);
   await expect(repair(baseConfig, env, frozenActions.toReversed())).resolves.toEqual({
     ...repairResult(["acpx", "codex"]),
     warnings: [expect.stringContaining("immutable action order")],
@@ -265,8 +262,13 @@ it.each([
     closeOpenClawStateDatabaseForTest();
     clearPluginDoctorContractRegistryCache();
     if (inventory === "staging-unavailable") {
-      // Invalidate an ordinary read before testing artifact-preserving discovery.
-      expect(listPluginDoctorStateMigrationEntries({ config: cfg, env })).toHaveLength(1);
+      expect(
+        await readPluginDoctorContracts({
+          config: cfg,
+          env,
+          surface: "stateMigrations",
+        }),
+      ).toHaveLength(1);
       clearPluginDoctorContractRegistryCache();
     }
     let stagingFaultArmed = false;
@@ -282,7 +284,6 @@ it.each([
           receipt.id === "config-machine-state" &&
           receipt.outcome !== "refused"
         ) {
-          // Fail discovery snapshots only after prerequisite schema preparation.
           vi.stubEnv("XDG_CACHE_HOME", unavailableCacheRoot);
           env.XDG_CACHE_HOME = unavailableCacheRoot;
           stagingFaultArmed = true;
@@ -304,7 +305,6 @@ it.each([
     }
     if (inventory !== "readable") {
       const blocker = result.stepReceipts.findIndex((receipt) => receipt.outcome === "refused");
-      // Agent history now needs the artifact-preserving snapshot before plugin inventory does.
       expect(result.stepReceipts[blocker]).toMatchObject({
         id: inventory === "staging-unavailable" ? "agent-migration-targets" : "plugin-doctor-state",
         refusal: {
@@ -332,7 +332,6 @@ it.each([
       return;
     }
     expect(result.warnings).toEqual([]);
-    // A later Doctor invocation must still plan the unconsumed handoff from live state.
     const repeated = await autoMigrateLegacyState(params);
     expect(repeated.postSessionPluginMigration).toEqual(result.postSessionPluginMigration);
     expect(repeated.stepReceipts.length).toBeGreaterThan(0);

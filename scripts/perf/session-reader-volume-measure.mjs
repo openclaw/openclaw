@@ -1,21 +1,3 @@
-/**
- * Owner-boundary proof over usage-refresh-stats-measure.ts's synthetic agent DB.
- * First enrich only that fixture: --root <fixture> --prepare-identity.
- * Then: --root <fixture> --operation identity|hydration|accounting --revision <base>
- *   --samples 5 [--cold] [--allocation] [--profile-dir <directory>]
- * Each A1/A2/B sample uses a fresh worker and admitted connection. The exact production
- * SQL owners run inside withHistoryDatabase and its cumulative physical-read counters.
- * A1/A2 load the selected owners from --revision; B uses the working tree. Gitless
- * copies accept --baseline-file <json> --baseline-sha256 <hash>: an exact object
- * mapping the selected repository-relative owner paths below to their source text.
- * Admission/module warmup is excluded; SQLite pages are released before every sample.
- * Cold additionally evicts only the owned DB/WAL with Linux fadvise. Warm retains the
- * OS cache after warming the complete selected operation. Allocation samples this
- * worker, excluding native SQLite allocations. Acceptance: identical complete
- * results, less work and no material regression; physical reads may remain unchanged
- * when both queries use the same pages. Report CPU/time against A/A spread and any
- * >20% regression. These are owner measurements, not Gateway/RPC latency.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,11 +9,16 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { evictLinuxFilePageCache } from "../lib/linux-page-cache.ts";
 
 const { values } = parseArgs({
   options: {
     root: { type: "string" },
     operation: { type: "string", default: "identity" },
+    flow: { type: "string", default: "kernel" },
+    actor: { type: "string", default: "absent" },
+    label: { type: "string", default: "candidate" },
+    concurrency: { type: "string", default: "4" },
     revision: { type: "string" },
     "baseline-file": { type: "string" },
     "baseline-sha256": { type: "string" },
@@ -85,7 +72,13 @@ const ownerFiles = {
   ],
 }[values.operation];
 
-if (isMainThread) {
+if (values.flow === "repeat") {
+  assert(isMainThread && !values.revision && !values["baseline-file"]);
+  assert(["hydration", "accounting"].includes(values.operation));
+  const { measureRepeatedSessionReaders } = await import("./session-reader-repeat-measure.mjs");
+  await measureRepeatedSessionReaders({ values, root, fixture, samples, selected, target });
+} else if (isMainThread) {
+  assert.equal(values.flow, "kernel");
   if (values["prepare-identity"]) {
     const { runOpenClawAgentWriteTransaction, closeOpenClawAgentDatabasesAsync } =
       await import("../../src/state/openclaw-agent-db.js");
@@ -250,16 +243,7 @@ if (isMainThread) {
       if (!existsSync(filename)) {
         continue;
       }
-      const result = spawnSync(
-        "python3",
-        [
-          "-c",
-          "import os,sys; f=os.open(sys.argv[1],os.O_RDONLY); os.fsync(f); os.posix_fadvise(f,0,0,os.POSIX_FADV_DONTNEED); os.close(f)",
-          filename,
-        ],
-        { encoding: "utf8" },
-      );
-      assert.equal(result.status, 0, result.stderr);
+      evictLinuxFilePageCache(filename);
     }
   }
   const inspector = new Session();

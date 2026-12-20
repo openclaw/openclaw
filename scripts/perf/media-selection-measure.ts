@@ -1,10 +1,3 @@
-// Owner microbenchmark: 40 synthetic plugins and 32 mixed-media attachments.
-// OPENCLAW_STATE_DIR="$PWD/.local/media-bench" node --expose-gc --import ./scripts/tsx.mjs \
-//   scripts/perf/media-selection-measure.ts timing 5000
-// Repeat with allocation; alternate base/candidate at least five times. For baseline
-// source overlays use OPENCLAW_BENCH_BASELINE_DIR and the existing
-// --import ./scripts/perf/worker-retained-heap-preload.ts. Setup is untimed; allocation
-// includes collected objects. CPU/GC use a separate untraced pass. No Gateway claims.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -13,10 +6,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import type { OpenClawConfig } from "../../src/config/types.js";
 import { selectAttachments } from "../../src/media-understanding/attachments.select.js";
 import { resolveAutoMediaKeyProviders } from "../../src/media-understanding/defaults.js";
-import type {
-  MediaAttachment,
-  MediaUnderstandingProvider,
-} from "../../src/media-understanding/types.js";
+import type { MediaUnderstandingProvider } from "../../src/media-understanding/provider-types.js";
+import type { MediaAttachment } from "../../src/media-understanding/types.js";
 import { prepareRuntimePluginsConfig } from "../../src/plugins/config-state.js";
 import { setGatewayPluginMetadataSnapshot } from "../../src/plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../../src/plugins/current-plugin-metadata-state.js";
@@ -137,7 +128,6 @@ try {
     await nextTurn();
     await nextTurn();
     observer.disconnect();
-    // Observer delivery is asynchronous; count only collections started in the work window.
     const gc = gcEvents.filter((event) => event.start >= start && event.start < start + wallMs);
     const sampledBytes =
       mode === "allocation"

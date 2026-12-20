@@ -3,13 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
-import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store.js";
+import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { readFiniteSqliteNumber } from "../infra/sqlite-number.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
@@ -35,12 +35,8 @@ function pragmaNumber(database: DatabaseSync, name: "auto_vacuum" | "page_count"
   return value;
 }
 
-/** VACUUM may place its temporary database on a different volume from its WAL. */
 function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.ProcessEnv) {
   const databaseDirectory = path.dirname(sqlitePath);
-  // node:sqlite does not expose SQLITE_FCNTL_TEMPFILENAME. Unix SQLite caches
-  // environment choices at initialization; Windows uses native temp APIs.
-  // Check possible volumes conservatively rather than guessing the selected one.
   const candidates = new Set([
     databaseDirectory,
     ...[env.SQLITE_TMPDIR, env.TMPDIR, env.TMP, env.TEMP, os.tmpdir()].filter(
@@ -49,8 +45,6 @@ function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.Proces
     ...(process.platform === "win32" ? [] : ["/var/tmp", "/usr/tmp", "/tmp", process.cwd()]),
   ]);
   const devices = new Set<bigint>();
-  // SQLite documents up to twice the original database size for VACUUM's
-  // temporary database and rollback journal/WAL. Keep the updater's metadata allowance.
   const required = bytes * 2 + 64 * 1024 * 1024;
   for (const candidate of candidates) {
     let stat: fs.BigIntStats;
@@ -82,7 +76,6 @@ function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.Proces
   }
 }
 
-/** The existing Doctor owner calls this only after its readers and writers have drained. */
 export async function enableDoctorSqliteReclamation(params: {
   env: NodeJS.ProcessEnv;
   agents: readonly AgentDatabaseMigrationTarget[];
@@ -102,8 +95,6 @@ export async function enableDoctorSqliteReclamation(params: {
     params.assertCurrent();
   };
   for (const target of targets) {
-    // Native SQLite is synchronous. Deliver signals queued during the previous
-    // operation before admitting another file, without interrupting an admitted VACUUM.
     await setImmediate();
     assertAdmission();
     const sqlitePath = path.resolve(target.path);
@@ -147,18 +138,22 @@ export async function enableDoctorSqliteReclamation(params: {
     let verified = false;
     try {
       assertIdentity();
-      // Inspect committed WAL content without creating a new source WAL index after drainage.
       const requiresConversion = await withArtifactPreservingStateReads(
         async () => {
+          const recoveryPending =
+            fs.existsSync(`${sqlitePath}-journal`) ||
+            (fs.statSync(`${sqlitePath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
           await using snapshot = {
-            prepared: await prepareSqliteReadOnlyLocation(sqlitePath, {
-              preserveSourceArtifacts: true,
-              signal: params.signal,
-              requireCleanup: true,
-            }),
+            prepared: recoveryPending
+              ? await prepareSqliteReadOnlyLocation(sqlitePath, {
+                  preserveSourceArtifacts: true,
+                  signal: params.signal,
+                  requireCleanup: true,
+                })
+              : undefined,
             readerClosed: true,
             async [Symbol.asyncDispose]() {
-              if (this.readerClosed && !(await this.prepared.cleanupAsync())) {
+              if (this.readerClosed && this.prepared && !(await this.prepared.cleanupAsync())) {
                 throw new SqliteSnapshotCleanupError(
                   "SQLite reclamation inspection cleanup failed.",
                 );
@@ -167,7 +162,10 @@ export async function enableDoctorSqliteReclamation(params: {
           };
           assertAdmission();
           assertIdentity();
-          const database = openNodeSqliteDatabase(snapshot.prepared.location, { readOnly: true });
+          const database = openNodeSqliteDatabase(
+            snapshot.prepared?.location ?? resolveImmutableSqliteFileUri(sqlitePath),
+            { readOnly: true },
+          );
           snapshot.readerClosed = false;
           try {
             if (readEngineAnchorIdentity(database, sqlitePath).engine === "postgres") {

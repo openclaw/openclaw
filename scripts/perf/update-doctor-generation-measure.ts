@@ -1,4 +1,3 @@
-// Run with node --import ./scripts/tsx.mjs; see scripts/perf/README.md.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -15,6 +14,17 @@ const generationOnly = process.argv[3] === "generations-only";
 const samples = Number(process.argv[4] ?? 5);
 assert.ok(Number.isSafeInteger(samples) && samples > 0);
 const sourceRoot = path.resolve(process.argv[5] ?? ".");
+if (process.argv[3] === "stopped-backup-phases") {
+  const { measureStoppedBackupPhases } = await import("./stopped-backup-measure.ts");
+  await measureStoppedBackupPhases({
+    label,
+    samples,
+    sourceRoot,
+    fixture: process.argv[6],
+    hashSource: hashFile,
+  });
+  process.exit(0);
+}
 if (process.argv[3] === "backup-capture") {
   await measureBackupCapture();
   process.exit(0);
@@ -71,8 +81,6 @@ console.log(
   JSON.stringify({ label, fixtureBytes: bytes, files: paths.length, platform: process.platform }),
 );
 
-// macOS resourceUsage.fsRead counts I/O operations, not logical bytes. Report it
-// without relabeling it; /proc/self/io supplies logical read bytes on Linux.
 function io() {
   const usage = process.resourceUsage();
   const proc = process.platform === "linux" ? fs.readFileSync("/proc/self/io", "utf8") : "";
@@ -110,8 +118,6 @@ for (let sample = 0; sample < samples; sample += 1) {
       }
     } else if (phase === "generation-bytes") {
       const originalRead = fs.readSync;
-      // Count bytes returned to synchronous hashing/source admission, including
-      // bounded headers. Native SQLite/copy reads are outside this measurement.
       fs.readSync = new Proxy(originalRead, {
         apply(target, thisArg, args) {
           const result: unknown = Reflect.apply(target, thisArg, args);
@@ -163,8 +169,6 @@ for (let sample = 0; sample < samples; sample += 1) {
   }
 }
 
-// Counts only: preload the frozen SQL observer and supply SQLMEASURE_OUT.
-// label ledger-writes warm-samples source-root source-head
 async function measureLedgerWrites() {
   const head = process.argv[6];
   assert.match(head ?? "", /^[a-f0-9]{40}$/u);
@@ -194,7 +198,6 @@ async function measureLedgerWrites() {
   );
   const generationReader: typeof import("../../src/infra/update-database-generations.js") =
     await load("src/infra/update-database-generations.ts");
-  // The baseline predates parent observation; measure its existing ledger owner unchanged.
   const receipts: {
     observeUpdateParentDatabaseWrites?: typeof import("../../src/cli/update-cli/update-command-database-receipts.js").observeUpdateParentDatabaseWrites;
   } = await load("src/cli/update-cli/update-command-database-receipts.ts");
@@ -216,7 +219,6 @@ async function measureLedgerWrites() {
           sourceGenerations,
           warnings: [],
         };
-        // Cold is the first write after state handles close, not a cold module load.
         for (let sample = 0; sample <= samples; sample += 1) {
           const temperature = sample === 0 ? "cold" : "warm";
           const actionPhase = `${owner}-${captured ? "captured" : "ordinary"}-${temperature}-${sample}`;
@@ -272,8 +274,6 @@ async function measureLedgerWrites() {
   }
 }
 
-// Entry imports, fixture creation, and verification stay outside timing. Lazy
-// owner imports remain in first-capture timing; read instrumentation is separate.
 async function measureBackupCapture() {
   const mode = process.argv[6] ?? "auto";
   const payloadMiB = Number(process.argv[7] ?? 16);
@@ -348,7 +348,6 @@ async function measureBackupCapture() {
     const controlCopyMethod = copy.method;
     copy.close();
     fs.unlinkSync(copyPath);
-    // Real clock age qualifies the existing digest memo; do not fake Date.now.
     await new Promise((resolve) => {
       setTimeout(resolve, 2100);
     });
@@ -429,7 +428,6 @@ async function measureBackupCapture() {
           fsReadOperations: after.fsRead - before.fsRead,
           ...(process.platform === "linux" ? { logicalReadBytes: after.rchar - before.rchar } : {}),
           ...(measure === "counts" ? { sourceReadBytes, privateReadBytes } : {}),
-          // Lifetime high-water includes setup and verification, not just capture.
           resourceUsageMaxRSS: process.resourceUsage().maxRSS,
           load: loadavg(),
         }),
@@ -442,7 +440,6 @@ async function measureBackupCapture() {
   }
 }
 
-// Keep this oracle independent of snapshot hashing without retaining payload-sized buffers.
 function hashFile(file: string): string {
   const fd = fs.openSync(file, "r");
   try {

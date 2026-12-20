@@ -10,7 +10,6 @@ import { readGatewayRequestMutationAuthority } from "../server-methods/session-m
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
-/** Human Talk starts share channel restoration; provider consultations never restore. */
 export async function restoreTalkSessionTarget(
   request: GatewayRequestHandlerOptions,
   target: PreparedTalkSessionTarget,

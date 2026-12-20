@@ -22,7 +22,6 @@ import {
 } from "./credential-fixtures.test-support.js";
 import { resolveSessionAuthSelection, resolveUserLinkedAuthProfile } from "./session-override.js";
 
-// Runtime eligibility has separate owner coverage; account ownership stays real here.
 vi.mock("../model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -86,7 +85,7 @@ async function select(
   return resolveSessionAuthSelection({
     ...shared,
     provider: model.provider,
-    modelId: model.model,
+    modelId: model.model ?? modelId,
     isNewSession,
     requesterProfileId,
   });
@@ -155,6 +154,7 @@ describe("person-linked session auth", () => {
 
         const { result, sessionEntry } = await applyMixedDirectives({
           body: `${prefix}/model openai/${modelId}@${personalId}`,
+          cfg: { commands: { text: true }, agents: { defaults: { model: `openai/${modelId}` } } },
           ctx,
           agentDir: state.agentDir(),
           channel: "webchat",

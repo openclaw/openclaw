@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasNativeExternalLink, postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { dispatchWidgetPrompt } from "../../components/mcp-app-security.ts";
 import { openExternalUrlSafe } from "../open-external-url.ts";
 
@@ -18,6 +19,15 @@ const STATE_PAYLOAD_MAX_BYTES = 8 * 1024;
 const STATE_COALESCE_WINDOW_MS = 5_000;
 const STATE_RATE_WINDOW_MS = 60_000;
 const STATE_RATE_MAX_ATTEMPTS = 12;
+
+function consumeUserActivation(): boolean {
+  try {
+    document.createElement("input").showPicker();
+  } catch {
+    return false;
+  }
+  return !navigator.userActivation.isActive;
+}
 
 export function isBoardWidgetBridgeRequest(value: unknown): value is BoardWidgetBridgeRequest {
   if (!value || typeof value !== "object") {
@@ -42,7 +52,6 @@ function requiredString(params: Record<string, unknown>, key: string): string {
   return value;
 }
 
-/** Transport admission, ticket identity, and in-flight coalescing stay synchronous. */
 export class BoardWidgetBridgeOwner {
   private readonly recentStatePayloads = new Map<string, number>();
   private readonly pendingStates = new Map<string, Promise<unknown>>();
@@ -55,6 +64,7 @@ export class BoardWidgetBridgeOwner {
       client: BoardWidgetBridgeGatewayClient;
       rateKey: string;
       confirmPrompt: (text: string) => boolean | Promise<boolean>;
+      widgetActivated: () => Promise<boolean>;
     },
   ) {
     this.options = { ...options };
@@ -120,19 +130,22 @@ export class BoardWidgetBridgeOwner {
       throw new Error("widget host request params are invalid");
     }
     switch (request.method) {
-      // Opening a link the user clicked is navigation, not a granted capability,
-      // so this stays outside the tool-grant checks. Opening goes through the
-      // Control UI's openExternalUrlSafe owner, which applies noopener/noreferrer
-      // regardless of the `rel` a widget wrote. The absolute-http(s) gate here is
-      // deliberately narrower than that shared policy: widget-supplied links must
-      // not reach `blob:`, which the general external-link path allows.
       case "host.open": {
         const url = requiredString(params, "url");
-        if (!/^https?:\/\//i.test(url)) {
+        if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) {
           throw new Error("widget link url is invalid");
         }
-        if (!openExternalUrlSafe(url)) {
-          throw new Error("widget link could not be opened");
+        if (hasNativeExternalLink()) {
+          const activated =
+            navigator.userActivation?.isActive && (await this.options.widgetActivated());
+          if (options.isCurrent?.() === false) {
+            throw new Error("widget link request is no longer current");
+          }
+          if (!activated || !consumeUserActivation() || !postNativeExternalLink(url)) {
+            throw new Error("widget link could not be opened");
+          }
+        } else {
+          openExternalUrlSafe(url);
         }
         return { ok: true };
       }
@@ -161,12 +174,13 @@ export class BoardWidgetBridgeOwner {
       }
       case "state.emit":
         return await this.emitState(params.payload);
+      case "data.query":
       case "data.read":
       case "action.run": {
-        const read = request.method === "data.read";
-        const key = read ? "bindingId" : "action";
+        const read = request.method !== "action.run";
+        const key = request.method === "data.query" ? "queryName" : read ? "bindingId" : "action";
         const target = requiredString(params, key);
-        const callParams = params.params;
+        const callParams = key === "queryName" ? undefined : params.params;
         if (callParams !== undefined && !isRecord(callParams)) {
           throw new Error(
             read ? "widget data binding params are invalid" : "widget action params are invalid",

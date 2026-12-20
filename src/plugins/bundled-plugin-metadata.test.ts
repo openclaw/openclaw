@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it } from "vitest";
+import { writeJsonFile } from "../../test/helpers/temp-repo.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { collectBundledChannelConfigsCore } from "./bundled-channel-config-metadata.js";
 import { listBundledPluginMetadata } from "./bundled-plugin-metadata.js";
 import { resolveBundledPluginGeneratedPath } from "./bundled-plugin-scan.js";
@@ -11,14 +13,12 @@ import {
   createGeneratedPluginTempRoot,
   installGeneratedPluginTempRootCleanup,
   pluginTestRepoRoot as repoRoot,
-  writeJson,
 } from "./generated-plugin-test-helpers.js";
 import { loadBundledPluginManifestRegistry } from "./manifest-registry-build.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { writeBundledRuntimeSidecarPathBaseline } from "./runtime-sidecar-paths-baseline.js";
 
-// llama-cpp starts for its enabled local_image tool factory, not a startup sidecar.
 const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS = ["llama-cpp", "memory-core", "xai"] as const;
 
 installGeneratedPluginTempRootCleanup();
@@ -35,12 +35,12 @@ function expectGeneratedPathResolution(tempRoot: string, expectedRelativePath: s
 }
 
 function writeAlphaPlugin(pluginRoot: string, manifest: Record<string, unknown>) {
-  writeJson(path.join(pluginRoot, "package.json"), {
+  writeJsonFile(path.join(pluginRoot, "package.json"), {
     name: "@openclaw/alpha",
     version: "0.0.1",
     openclaw: { extensions: ["./index.ts"] },
   });
-  writeJson(path.join(pluginRoot, "openclaw.plugin.json"), {
+  writeJsonFile(path.join(pluginRoot, "openclaw.plugin.json"), {
     id: "alpha",
     configSchema: { type: "object" },
     ...manifest,
@@ -143,7 +143,9 @@ describe("bundled plugin metadata", () => {
       ...EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS,
     ].toSorted((left, right) => left.localeCompare(right));
 
-    expect(expectedPluginIds).not.toContain("slack-huddles");
+    for (const id of ["google-meet", "teams-meetings", "zoom-meetings", "slack-huddles"]) {
+      expect(expectedPluginIds).not.toContain(id);
+    }
     expect(
       resolveGatewayStartupPluginPlanFromRegistry({
         config: {},
@@ -180,6 +182,28 @@ describe("bundled plugin metadata", () => {
         manifestRegistry,
       }).pluginIds,
     ).toContain("openai");
+  });
+
+  it("loads Google sign-in hooks for a channel before the first Google login", () => {
+    const manifestRegistry = createRepoBundledManifestRegistry();
+    const index = createInstalledPluginIndexForManifests(manifestRegistry);
+    const channels = { telegram: { enabled: true, botToken: "test-token" } };
+    const plan = (config: OpenClawConfig) =>
+      resolveGatewayStartupPluginPlanFromRegistry({ config, env: {}, index, manifestRegistry })
+        .pluginIds;
+
+    expect(plan({})).not.toContain("google");
+    const telegram = plan({ channels });
+    expect(telegram).toEqual(expect.arrayContaining(["telegram", "google"]));
+    expect(telegram).not.toContain("opencode-go");
+    expect(plan({ channels: { discord: { enabled: true, token: "test-token" } } })).toContain(
+      "google",
+    );
+    expect(plan({ channels: { telegram: { enabled: false } } })).not.toContain("google");
+    expect(plan({ channels, plugins: { allow: ["telegram"] } })).not.toContain("google");
+    expect(plan({ channels, plugins: { entries: { google: { enabled: false } } } })).not.toContain(
+      "google",
+    );
   });
 
   it("prefers built generated paths when present and falls back to source paths", () => {
@@ -244,7 +268,7 @@ describe("bundled plugin metadata", () => {
 
     expect(listBundledPluginMetadata({ rootDir: tempRoot })[0]?.manifest.name).toBe("Before");
 
-    writeJson(path.join(pluginRoot, "openclaw.plugin.json"), {
+    writeJsonFile(path.join(pluginRoot, "openclaw.plugin.json"), {
       id: "alpha",
       name: "After",
       configSchema: { type: "object" },

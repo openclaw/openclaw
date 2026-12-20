@@ -56,7 +56,6 @@ function runCloseout(options: {
   }
   commit("base");
   let mainSha = git("rev-parse", "HEAD");
-  // A real local tag alone must not authorize closeout: origin owns publication.
   if (options.published !== false) {
     git("tag", `v${version}`);
   }

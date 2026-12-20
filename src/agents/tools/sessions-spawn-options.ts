@@ -1,3 +1,5 @@
+import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SpawnedToolContext } from "../spawned-context.js";
@@ -12,10 +14,9 @@ export type SessionsSpawnToolOptions = {
   registerRun?: typeof registerSubagentRun;
   countActiveRuns?: typeof countActiveRunsForSession;
   agentSessionKey?: string;
-  /** Trusted parent invocation fact, not a model-facing spawn parameter. */
   senderIsOwner?: boolean;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterTurnRunId?: string;
-  /** Separate key used only for completion routing (registerSubagentRun requesterSessionKey). */
   completionOwnerKey?: string;
   agentChannel?: string;
   agentAccountId?: string;
@@ -24,17 +25,38 @@ export type SessionsSpawnToolOptions = {
   currentMessagingTarget?: string;
   currentChannelId?: string;
   currentThreadTs?: string;
-  /** Host-minted provenance of the ambient current conversation for thread binding. */
   currentConversationOrigin?: import("../../gateway/mcp-grant-store.js").McpCurrentConversationOrigin;
   currentMessageId?: string | number;
   replyToMode?: ReplyToMode;
   sandboxed?: boolean;
   config?: OpenClawConfig;
-  /** Explicit agent ID override for cron/hook sessions where session key parsing may not work. */
   requesterAgentIdOverride?: string;
   requesterRunId?: string;
   swarmCollector?: boolean;
-  /** Backend-derived parent incarnation; never sourced from model arguments. */
+  oneShotCliRun?: boolean;
   expectedParentSessionId?: string;
+  independent?: boolean;
   signal?: AbortSignal;
+  assertActive?: () => void;
 } & SpawnedToolContext;
+
+type VisibleSessionsSpawnOptions = SessionsSpawnToolOptions & {
+  onSpawnEffectsStart?: () => void;
+  assertActive?: () => void;
+};
+
+export type VisibleSessionSpawnParams = {
+  raw: Record<string, unknown>;
+  task: string;
+  taskName?: string;
+  label: string;
+  runtime: "subagent" | "acp";
+  requestedAgentId?: string;
+  runTimeoutSeconds?: number;
+  sandbox: "inherit" | "require";
+  expectsCompletionMessage: boolean;
+  cyberAccessProgram?: CyberAccessProgram;
+  options?: VisibleSessionsSpawnOptions;
+  /** Set when a placed parent's child inherits its exact profile. */
+  inheritedPlacement?: import("./sessions-spawn-cloud.js").InheritedChildPlacement;
+};

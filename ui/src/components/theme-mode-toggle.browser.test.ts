@@ -12,7 +12,6 @@ describe("theme mode toggle", () => {
       renderSidebarIdentityMenu({
         position: { x: 16, bottom: 16, width: 250 },
         nativeGatewaySnapshot: null,
-        canPairDevice: true,
         basePath: "",
         gatewayVersion: "test",
         updateAvailable: false,
@@ -20,7 +19,6 @@ describe("theme mode toggle", () => {
         triggerWidth: 250,
         onClose() {},
         onNavigate() {},
-        onPairMobile() {},
         get themeMode() {
           return mode();
         },

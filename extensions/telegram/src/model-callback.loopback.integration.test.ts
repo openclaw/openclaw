@@ -53,7 +53,6 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
 }
 
 function sendJson(response: ServerResponse, result: unknown): void {
-  // Same-process model selection can stall past the loopback socket's idle timeout.
   response.writeHead(200, { "content-type": "application/json", connection: "close" });
   response.end(JSON.stringify({ ok: true, result }));
 }
@@ -286,7 +285,6 @@ describe("Telegram model callback loopback", () => {
           { provider: "claude-cli", id: "claude-opus-4-6", name: "Claude Opus (CLI)" },
           { provider: PROVIDER, id: MODEL, name: MODEL, api: "ollama" as const },
         ];
-        // Fix external inventory/auth facts; grouping, callback routing, HTTP and persistence stay real.
         await mockPublishedModelRuntimeForTest({
           config,
           facts: {
@@ -349,10 +347,10 @@ describe("Telegram model callback loopback", () => {
 
         await tap("mdl_prov");
         expect(renderedButtons().map((button) => button.text)).toEqual([
-          "anthropic (1)",
-          "ollama (1)",
+          "Anthropic (1)",
+          "Ollama (1)",
         ]);
-        await selectButton((button) => button.text === "anthropic (1)");
+        await selectButton((button) => button.text === "Anthropic (1)");
         await selectButton((button) => button.text.includes("Claude Opus"));
         expect(requests.at(-1)?.payload.text).toContain(
           "Runtime set to <b>claude-cli</b> from configured policy.",
@@ -367,7 +365,7 @@ describe("Telegram model callback loopback", () => {
         expect(defaultEntry?.agentRuntimeOverride).toBeUndefined();
 
         await tap("mdl_prov");
-        await selectButton((button) => button.text === "ollama (1)");
+        await selectButton((button) => button.text === "Ollama (1)");
         const modelButton = renderedButtons().find((button) =>
           button.callback_data.startsWith("mdl1~m:"),
         );
@@ -379,7 +377,6 @@ describe("Telegram model callback loopback", () => {
           "sendMessage",
           ...Array.from({ length: 6 }, () => ["answerCallbackQuery", "editMessageText"]).flat(),
         ]);
-        // Compact callbacks cross generic-interactive and model auth; opaque refs skip generic dispatch.
         expect(callbackSteps).toEqual([
           ...Array.from({ length: 5 }, () => [
             "context",
@@ -437,22 +434,19 @@ describe("Telegram model callback loopback", () => {
 
         await tapModel(bot, callbackData, mediaMessage, true);
 
-        // Clear stale buttons before sending the replacement confirmation.
         expect(requests.map(({ method }) => method)).toEqual([
           "answerCallbackQuery",
           "editMessageText",
+          "sendMessage",
           "deleteMessage",
           "editMessageReplyMarkup",
-          "sendMessage",
         ]);
-        expect(requests[3]?.payload).toMatchObject({
+        expect(requests[4]?.payload).toMatchObject({
           chat_id: CHAT_ID,
           message_id: 99,
           reply_markup: { inline_keyboard: [] },
         });
-        expect(requests.at(-1)?.payload.text).toContain(
-          `Model changed to <b>${PROVIDER}/${MODEL}</b>`,
-        );
+        expect(requests[2]?.payload.text).toContain(`Model changed to <b>${PROVIDER}/${MODEL}</b>`);
       },
     );
   });

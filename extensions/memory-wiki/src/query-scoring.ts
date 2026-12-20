@@ -1,5 +1,3 @@
-// Query scoring for live wiki pages and compiled digest entries: pure functions
-// over page and digest data, shared by the host prefilter and the reader worker.
 import type { MemoryReference, MemoryCitation } from "openclaw/plugin-sdk/memory-host-search";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -15,7 +13,6 @@ import type {
 import type { ParsedWikiMarkdown, WikiClaim, WikiPageSummary } from "./markdown.js";
 import { isPersonLikePage } from "./person-page.js";
 
-/** A wiki page as read for queries: its summary plus raw text and parsed markdown. */
 export type QueryableWikiPage = WikiPageSummary & {
   raw: string;
   parsed: ParsedWikiMarkdown;
@@ -119,7 +116,6 @@ export type WikiSearchResult = WikiResultMetadata & {
   evidenceSourceIds?: string[];
 } & WikiResultSource;
 
-// Wiki pages and legacy memory read by path; native provider records use opaque lookups.
 export type WikiResultSource =
   | { corpus: "wiki"; path: string }
   | { corpus: "memory"; path: string; reference?: never; lookup?: never }
@@ -134,7 +130,6 @@ export function sortWikiSearchResults(results: WikiSearchResult[]): WikiSearchRe
   });
 }
 
-// Normalize comparisons only; preserve the original page text, snippets, and paths.
 function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
@@ -239,7 +234,7 @@ function buildQueryTokens(queryLower: string): string[] {
     ...new Set(
       queryLower
         .split(/[^\p{L}\p{N}\p{M}@._-]+/u)
-        .map((token) => token.trim())
+        .map((token) => token.replace(/\.+$/u, ""))
         .filter((token) => token.length >= 2),
     ),
   ];
@@ -495,7 +490,6 @@ function scorePage(params: {
       if (hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)) {
         modeScore += 32;
       }
-      // Digests retain only top relationships; ranking still uses the full count.
       const relationshipCount =
         "relationships" in page ? page.relationships.length : (page.relationshipCount ?? 0);
       score += modeScore + Math.min(8, relationshipCount * 2);
@@ -534,8 +528,6 @@ function scorePage(params: {
       score += matchingClaims.length > 0 ? 42 : 0;
       break;
   }
-  // Digest candidates admit phrase and distributed token matches in metadata.
-  // Live pages also match and score their body text.
   if (!("raw" in page)) {
     return score;
   }

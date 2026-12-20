@@ -60,9 +60,9 @@ function bindFixture(fixture: OpenClawTestState) {
       }),
     config: (auth?: OpenClawConfig["auth"]) =>
       authConfig(auth, { entries: { main: {}, worker: { agentDir: fixture.agentDir("worker") } } }),
-    migrateShared: () =>
+    migrateShared: async () =>
       migrateSharedAuthStore({
-        detected: detectSharedAuthStoreMigration({
+        detected: await detectSharedAuthStoreMigration({
           stateDir: fixture.stateDir,
           doctorOnlyStateMigrations: true,
         }),
@@ -250,7 +250,6 @@ describe("Doctor auth alias preservation", () => {
         resolveSharedAuthStorePath(fixture.env),
         resolveAuthProfileDatabasePath(agentDir),
       ];
-      // Reproduce a shipped rename receipt that predates field normalization.
       recordAuthAliasMigration({
         profileIdMap: new Map([[legacyId, canonicalId]]),
         stores: paths.map((databasePath) => ({
@@ -274,9 +273,6 @@ describe("Doctor auth alias preservation", () => {
       }
       expect(readPersistedAuthProfileStoreRaw(agentDir)).toEqual(source);
       expect(fixture.shared()).toEqual(renamed);
-      // Model the partial commit left by independent database owners. Its
-      // normalization fingerprint must survive the failed write transaction.
-      // Keep Doctor's property order because the receipt hashes exact JSON.
       write(
         agentDir,
         authStore({
@@ -293,7 +289,6 @@ describe("Doctor auth alias preservation", () => {
         keyStore(canonicalId, "anthropic", "synthetic-original"),
       );
       expect(collect().get(legacyId)).toBe(canonicalId);
-      // A rollback or interrupted multi-owner commit can leave the other owner on its exact preimage.
       write(agentDir, renamed);
       expect(collect().get(legacyId)).toBe(canonicalId);
       await repair();
@@ -347,7 +342,6 @@ describe("Doctor auth alias preservation", () => {
         );
         fixture.write(workerStore, agentDir);
         const run = () => fixture.run(cfg);
-        // The durable store commit survives even when the caller cannot save this candidate.
         await run();
         expect(fixture.shared()).toMatchObject({
           profiles: { "openai:work": { provider: "openai", key: "synthetic-original-account" } },
@@ -355,7 +349,6 @@ describe("Doctor auth alias preservation", () => {
         if (replaceAccount) {
           fixture.write(keyStore("openai:work", "openai", "synthetic-replacement-account"));
         } else {
-          // A stopped multi-store pass can leave one owner at its recorded pre-migration state.
           fixture.write(workerStore, agentDir);
         }
         const resumed = await run();

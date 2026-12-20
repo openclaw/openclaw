@@ -47,7 +47,6 @@ function color(token: string) {
 }
 
 function settledStyle(element: Element) {
-  // Start color transitions before finishing them to check the selected palette.
   void getComputedStyle(element).color;
   finishElementAnimations(element);
   return getComputedStyle(element);
@@ -80,7 +79,6 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
         {renderSidebarIdentityMenu({
           position: { x: 16, bottom: 16, width: 250 },
           nativeGatewaySnapshot: null,
-          canPairDevice: true,
           basePath: "",
           gatewayVersion: "test",
           updateAvailable: true,
@@ -89,7 +87,6 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
           triggerWidth: 250,
           onClose() {},
           onNavigate() {},
-          onPairMobile() {},
         })}
         <Picker
           params={{
@@ -152,6 +149,7 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
       root.style.setProperty("--bg-elevated", "rgb(32, 45, 38)");
       root.style.setProperty("--bg-hover", "rgb(45, 62, 51)");
     }
+    await userEvent.hover(find("#theme-panel"));
     if (!menu.matches(":popover-open")) {
       find(".oc-menu-trigger").click();
     }

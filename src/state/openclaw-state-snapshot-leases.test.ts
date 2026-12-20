@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { expect, it } from "vitest";
 import { assertDoctorAgentLeaseAdmission } from "../commands/doctor-agent-lease-refusal.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -30,8 +30,6 @@ it.each(["private canary", "SQLite snapshot", "archive"] as const)(
       let copyPath = path.join(copiedStateDir, "state", "openclaw.sqlite");
       await fs.mkdir(path.dirname(copyPath), { recursive: true });
       if (kind === "private canary") {
-        // The deployer copies first, then asks the candidate's lease-only owner
-        // to prepare that isolated image without applying archive queue policy.
         await createVerifiedSqliteSnapshot({ sourcePath: source.path, targetPath: copyPath });
         const copy = new DatabaseSync(copyPath);
         try {

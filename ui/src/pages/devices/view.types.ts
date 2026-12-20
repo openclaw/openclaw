@@ -1,14 +1,15 @@
 import type { EnvironmentSummary, SystemInfoResult } from "@openclaw/gateway-protocol";
 import type { PresenceEntry } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
+import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import type {
   DevicesPageDataState,
   InventoryRemovalRequest,
 } from "../../lib/nodes/page-operations.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
+import type { Machine } from "./ssh-machines.tsx";
 
 export type DevicesRouteData = {
-  // Client identity alone cannot distinguish provider replacement or reconnect epochs.
   gateway: ApplicationContext["gateway"];
   gatewaySnapshot: ApplicationGatewaySnapshot;
   devices: DevicesPageDataState;
@@ -34,25 +35,21 @@ export type DevicesProps = Omit<
   canPairDevice: boolean;
   canManagePairing: boolean;
   canAdmin: boolean;
+  roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  sshConfig?: RuntimeConfigCapability;
+  onEditSsh?: (machine: Machine) => void;
+  savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;
-  configDirty: boolean;
   configFormMode: "form" | "raw";
   execApprovalsTarget: "gateway" | "node";
   execApprovalsTargetNodeId: string | null;
   onDevicePairSetupOpen: () => void;
   onDeviceApprove: (requestId: string) => void;
   onDeviceReject: (requestId: string) => void;
-  /** Carries the row's resolved display name so the rotation outcome names the same
-   *  device the operator just clicked, without rederiving the label precedence. */
-  onDeviceRotate: (device: { id: string; name: string }, role: string, scopes?: string[]) => void;
-  onDeviceRevoke: (deviceId: string, role: string) => void;
-  /**
-   * Opens the alias editor for one paired device. `operatorLabel` is the alias
-   * currently stored for it, undefined while the device still shows its
-   * self-reported name.
-   */
+  onDeviceRotate: (device: { id: string; name: string }, role: string) => void;
+  onDeviceRevoke: (device: { id: string; name: string }, role: string) => void;
   onDeviceRename: (device: { id: string; name: string; operatorLabel?: string }) => void;
   onNodeApprove: (requestId: string) => void;
   onNodeReject: (requestId: string) => void;
@@ -62,9 +59,7 @@ export type DevicesProps = Omit<
   onLoadExecApprovals: () => void;
   onBindDefault: (nodeId: string | null) => void;
   onBindAgent: (agentId: string, nodeId: string | null) => void;
-  onSaveBindings: () => void;
   onExecApprovalsTargetChange: (kind: "gateway" | "node", nodeId: string | null) => void;
-  onExecApprovalsSelectAgent: (agentId: string) => void;
   onExecApprovalsPatch: (path: Array<string | number>, value: unknown) => void;
   onExecApprovalsRemove: (path: Array<string | number>) => void;
   onSaveExecApprovals: () => void;

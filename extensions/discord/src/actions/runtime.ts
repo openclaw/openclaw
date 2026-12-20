@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createDiscordActionGate, resolveDefaultDiscordAccountId } from "../accounts.js";
 import type { Activity } from "../internal/plugin-contract.js";
+import { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
 import { getGateway } from "../monitor/gateway-registry.js";
 import * as discordModerationActionRuntime from "../send.js";
 import { handleDiscordGuildAction, isDiscordGuildAction } from "./runtime.guild.js";
@@ -102,7 +103,16 @@ export async function handleDiscordAction(
       const mutate = remove
         ? discordModerationActionRuntime.removeReactionDiscord
         : discordModerationActionRuntime.reactMessageDiscord;
-      await mutate(channelId, messageId, emoji, ctx.withReactionRuntimeOptions());
+      const reactionOptions = ctx.withReactionRuntimeOptions();
+      await mutate(channelId, messageId, emoji, reactionOptions);
+      if (!remove && params.trackToolCalls === true) {
+        trackAddedDiscordReaction({
+          accountId: reactionOptions.accountId,
+          channelId,
+          messageId,
+          emoji,
+        });
+      }
       return jsonResult({ ok: true, [remove ? "removed" : "added"]: emoji });
     }
     const result =
@@ -122,8 +132,12 @@ export async function handleDiscordAction(
     }
     const command = readDiscordModerationCommand(action, params);
     const senderUserId = readStringParam(params, "senderUserId");
-    const withOpts = () => createDiscordActionOptions({ cfg, accountId });
-    // CLI/manual flows may not have sender context; enforce only when present.
+    const withOpts = () =>
+      createDiscordActionOptions({
+        cfg,
+        accountId,
+        ...(options?.callerSignal ? { extra: { callerSignal: options.callerSignal } } : {}),
+      });
     const hasPermission = await (senderUserId
       ? discordModerationActionRuntime.hasAnyGuildPermissionDiscord(
           command.guildId,
@@ -192,7 +206,6 @@ export async function handleDiscordAction(
         );
       }
       const activity: Activity = { name: activityName ?? "", type: typeNum };
-      // Streaming URL (Twitch/YouTube). May not render for bots but is the correct payload shape.
       if (typeNum === 1) {
         const url = readStringParam(params, "activityUrl");
         if (url) {

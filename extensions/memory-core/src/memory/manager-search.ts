@@ -4,7 +4,7 @@ import {
   admitStoreSearch,
   type TextQuery,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -13,28 +13,31 @@ import {
   normalizeStringEntriesLower,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+import { escapeRegExp, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   bm25RankToScore,
   buildMatchQueryFromTerms,
+  findStrongerUnicode61Window,
   planKeywordSearch,
+  prepareUnicode61SnippetQuery,
   tokenizeFtsQuery,
+  unicode61SnippetPhrase,
 } from "./keyword-query.js";
 import {
   projectMemorySearchRow,
   resolveSnippetProjection,
   type MemorySearchRow,
-  type SearchRowResult,
 } from "./manager-search-shared.js";
-import { buildSqliteMemorySourceFilter, type MemorySourceFilter } from "./source-filter.js";
+import type {
+  BodyKeywordSearchResult,
+  ExactPathSpecificity,
+  MemoryKeywordWorkerQuery,
+  PathKeywordSearchResult,
+} from "./manager-search-types.js";
+import { buildSqliteMemorySourceFilter } from "./source-filter.js";
 
 const EXACT_PATH_SPECIFICITY_SQL_FUNCTION = "openclaw_memory_exact_path_specificity";
 const NORMALIZED_CONTAINS_SQL_FUNCTION = "openclaw_memory_normalized_contains";
-// Since SQLite 3.47 a bare bound LIMIT value or LIKE pattern is plan-relevant
-// (sqlite3ExprIsInteger and isLikeOrGlob call sqlite3VdbeSetVarmask; 3.53.4
-// select.c:2538, whereexpr.c:208-215), and node:sqlite clears bindings before
-// every run, so such a statement recompiles each time. Search SQL binds them as
-// `LIMIT +?` and `LIKE (? || '')` instead; no LIKE here can use an index.
 
 function loadKeywordRowsWithFallback<T>(
   plan: { matchQuery: TextQuery | null; substringTerms: string[] },
@@ -55,13 +58,6 @@ function loadKeywordRowsWithFallback<T>(
   }
   return { rows: loadRows(null, plan.substringTerms), usedMatch: false };
 }
-
-type PathKeywordSearchResult = SearchRowResult & {
-  textScore: 0;
-  pathScore: number;
-  exactPathSpecificity: ExactPathSpecificity;
-  hasBodyMatch: false;
-};
 
 function mergePathKeywordScores(target: PathKeywordSearchResult, hit: PathKeywordSearchResult) {
   target.pathScore = Math.max(target.pathScore, hit.pathScore);
@@ -93,10 +89,81 @@ function comparePathKeywordSearchResults(
   );
 }
 
-export type ExactPathSpecificity = 0 | 1 | 2 | 3;
-
 function normalizeSearchTokens(raw: string): string[] {
   return normalizeStringEntriesLower(tokenizeFtsQuery(raw.normalize("NFC")));
+}
+
+function selectKeywordSnippet(
+  text: string,
+  prefix: string,
+  maxChars: number,
+  snippetQuery: ReturnType<typeof prepareUnicode61SnippetQuery>,
+): { snippet: string; displaySnippet?: string } {
+  const { phrases, windowPhrases } = snippetQuery;
+  if (text.length <= maxChars || phrases.length === 0 || !prefix) {
+    return { snippet: prefix };
+  }
+  const coverage = (snippet: string, source: string, preserveDotlessI = false) => {
+    const next = source.slice(snippet.length, snippet.length + 2);
+    const whole = /^[\p{L}\p{M}\p{N}\p{Co}]/u.test(next)
+      ? snippet.replace(/[\p{L}\p{M}\p{N}\p{Co}]+$/u, "")
+      : snippet;
+    const passage = ` ${unicode61SnippetPhrase(whole, preserveDotlessI)} `;
+    const groups = preserveDotlessI ? windowPhrases : phrases;
+    return groups.filter((forms) => forms.some((phrase) => passage.includes(phrase))).length;
+  };
+  let best = prefix;
+  let bestSource = text;
+  let bestCoverage = coverage(prefix, text);
+  const needsWindowCoverage = (snippet: string) =>
+    phrases !== windowPhrases || snippet.includes("\u0131");
+  if (bestCoverage === phrases.length && !needsWindowCoverage(prefix)) {
+    return { snippet: prefix };
+  }
+  const lines = text.split("\n");
+  for (const line of lines) {
+    if (lines.length === 1 || bestCoverage === phrases.length) {
+      break;
+    }
+    const candidate = truncateUtf16Safe(line, maxChars);
+    const hits = coverage(candidate, line);
+    if (hits > bestCoverage) {
+      best = candidate;
+      bestSource = line;
+      bestCoverage = hits;
+    }
+  }
+  let displaySnippet: string | undefined;
+  if (needsWindowCoverage(best)) {
+    if (!lines.some((line) => line.length > maxChars)) {
+      return { snippet: best };
+    }
+    bestCoverage = coverage(best, bestSource, true);
+    for (const line of lines) {
+      if (lines.length === 1 || bestCoverage === windowPhrases.length) {
+        break;
+      }
+      const candidate = truncateUtf16Safe(line, maxChars);
+      const hits = coverage(candidate, line, true);
+      if (hits > bestCoverage) {
+        displaySnippet = candidate;
+        bestCoverage = hits;
+      }
+    }
+  }
+  for (const line of lines) {
+    if (bestCoverage === windowPhrases.length) {
+      break;
+    }
+    if (line.length > maxChars) {
+      const window = findStrongerUnicode61Window(line, snippetQuery, maxChars, bestCoverage);
+      if (window) {
+        displaySnippet = sliceUtf16Safe(line, window.start, window.start + maxChars);
+        bestCoverage = window.coverage;
+      }
+    }
+  }
+  return displaySnippet ? { snippet: best, displaySnippet } : { snippet: best };
 }
 
 function literalSearchMatcher(value: string, whole = false): RegExp {
@@ -130,7 +197,6 @@ function scoreFallbackKeywordResult(params: {
   const textLengthBoost = Math.min(params.text.length / 160, 0.18);
 
   const lexicalBoost = uniqueQueryOverlap * 0.45 + density * 0.2 + pathBoost + textLengthBoost;
-  // Scale boosts into the remaining headroom so relevance survives recency weighting.
   return (params.ftsScore + lexicalBoost) / (1 + lexicalBoost);
 }
 
@@ -191,10 +257,6 @@ type SearchSqlFunctionState = {
   matchExactPath: (candidatePath: string) => ExactPathSpecificity;
 };
 
-// Replacing a SQL function expires every prepared statement on the connection,
-// so register once per connection and let each search swap the state read here.
-// Searches set it and run their statements synchronously, so it is fixed for a
-// whole statement run; every call site passes a column, never a constant.
 const searchSqlFunctions = new WeakMap<DatabaseSync, SearchSqlFunctionState>();
 
 function resolveSearchSqlFunctions(db: DatabaseSync): SearchSqlFunctionState {
@@ -216,8 +278,6 @@ function resolveSearchSqlFunctions(db: DatabaseSync): SearchSqlFunctionState {
 }
 
 function registerSubstringSqlFunction(db: DatabaseSync, terms: readonly string[]): void {
-  // Prepare bound literals once. Unicode ignore-case uses simple folding;
-  // lowercasing is contextual and LIKE/upper-lower anchors miss equivalent forms.
   resolveSearchSqlFunctions(db).substringMatchers = new Map(
     terms.map((term) => [term, literalSearchMatcher(term)]),
   );
@@ -266,8 +326,6 @@ function buildExactPathCandidatePatterns(query: string): string[] {
       patterns.add(`%${escapeLikePattern(asciiAnchor)}%`);
     }
     if (normalized.toLowerCase() !== normalized.toUpperCase()) {
-      // SQLite LIKE cannot enumerate mixed-case Unicode forms. Bound the JS
-      // casefold predicate with explicit lower/upper Unicode anchors.
       for (const anchor of resolveUnicodeCandidateAnchors(normalized)) {
         patterns.add(`%${escapeLikePattern(anchor)}%`);
       }
@@ -311,8 +369,6 @@ function planPathKeywordSearch(params: {
       const substringTerms = tokens.filter((token) => !isAscii(token));
       if (substringTerms.length > 0) {
         const matchQuery = buildMatchQueryFromTerms(tokens.filter(isAscii));
-        // unicode61 matches whole tokens only. Add a bounded Unicode-aware
-        // substring plan while ASCII terms remain constrained by MATCH.
         addPlan(query, { matchQuery, substringTerms });
       }
     }
@@ -320,17 +376,9 @@ function planPathKeywordSearch(params: {
   return plans;
 }
 
-export async function searchKeyword(params: {
-  db: DatabaseSync;
-  ftsTable: string;
-  query: string;
-  ftsTokenizer?: "unicode61" | "trigram";
-  limit: number;
-  snippetMaxChars: number;
-  sourceFilter: MemorySourceFilter;
-  boostFallbackRanking?: boolean;
-  matchAny?: boolean;
-}): Promise<Array<SearchRowResult & { textScore: number; hasBodyMatch: true }>> {
+export async function searchKeyword(
+  params: MemoryKeywordWorkerQuery["body"] & { db: DatabaseSync },
+): Promise<BodyKeywordSearchResult[]> {
   if (params.limit <= 0) {
     return [];
   }
@@ -357,8 +405,6 @@ export async function searchKeyword(params: {
   const ranking = fullText.rank(index);
   const rank = ranking.value.compile(dialect).sql;
   const rankOrder = ranking.order === "asc" ? "ASC" : "DESC";
-  // Lexical FTS is model-agnostic (issue #48300), but old databases may
-  // already contain orphaned FTS rows from prior model-scoped cleanup.
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const loadRows = (
     matchQuery: TextQuery | null,
@@ -368,8 +414,6 @@ export async function searchKeyword(params: {
     if (terms.length > 0) {
       registerSubstringSqlFunction(params.db, terms);
     }
-    // Hidden rank lets FTS5 supply score order before LIMIT. Pin its mapping per
-    // query so a persisted custom rank cannot change our default BM25 scores.
     const match = matchQuery ? fullText.match(index, matchQuery).compile(dialect) : undefined;
     const matchClause = match?.sql ?? "1=1";
     const columns = "id, path, source, start_line, end_line, text";
@@ -377,8 +421,6 @@ export async function searchKeyword(params: {
       FROM ${params.ftsTable}
       WHERE ${matchClause}${liveChunkClause}${sourceFilter.sql}
       ORDER BY rank ${rankOrder} LIMIT +?`;
-    // SQLite cannot combine MATCH with scalar OR predicates. Bound the BM25
-    // leg first; substring-only trigram hits fill spare capacity without a score.
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
     const sql = mixedOr
       ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
@@ -418,14 +460,11 @@ export async function searchKeyword(params: {
         substring: literalSearchMatcher(token),
       }))
     : [];
+  const snippetQuery =
+    usedMatch && params.ftsTokenizer !== "trigram"
+      ? prepareUnicode61SnippetQuery(plan.tokens)
+      : undefined;
   return rows.map((row) => {
-    // Substring fallback only confirms recall — it has no BM25 ranking, so
-    // treating it as a perfect text match (textScore = 1) let weak substring
-    // hits combine with vectorScore in the hybrid merge and produce spurious
-    // finalScore = 1.0 for non-identical content. Score these as a zero text
-    // signal so only the vector score contributes to contentScore; boost mode
-    // still derives a lexicalBoost from query/text overlap via
-    // scoreFallbackKeywordResult below.
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
     const score = params.boostFallbackRanking
       ? scoreFallbackKeywordResult({
@@ -435,43 +474,23 @@ export async function searchKeyword(params: {
           ftsScore: textScore,
         })
       : textScore;
-    return Object.assign(projectMemorySearchRow(row, params.snippetMaxChars, score), {
+    const result = projectMemorySearchRow(row, params.snippetMaxChars, score);
+    if (snippetQuery) {
+      Object.assign(
+        result,
+        selectKeywordSnippet(row.text, result.snippet, params.snippetMaxChars, snippetQuery),
+      );
+    }
+    return Object.assign(result, {
       textScore,
       hasBodyMatch: true as const,
     });
   });
 }
 
-export async function searchKeywordWithFallback(params: {
-  db: DatabaseSync;
-  body: Omit<Parameters<typeof searchKeyword>[0], "db" | "matchAny">;
-  path: Omit<Parameters<typeof searchPathKeyword>[0], "db">;
-}) {
-  const runBody = (matchAny = false) =>
-    searchKeyword({ ...params.body, db: params.db, matchAny })
-      .then((rows) => ({ rows, error: undefined }))
-      .catch((error: unknown) => ({ rows: [], error: formatErrorMessage(error) }));
-  let body = await runBody();
-  const path = await searchPathKeyword({ ...params.path, db: params.db })
-    .then((rows) => ({ rows, error: undefined }))
-    .catch((error: unknown) => ({ rows: [], error: formatErrorMessage(error) }));
-  // A filename hit also preserves AND precision. Expand only an empty result.
-  if (body.rows.length === 0 && path.rows.length === 0 && !body.error && !path.error) {
-    body = await runBody(true);
-  }
-  return { body, path };
-}
-
-export async function searchPathKeyword(params: {
-  db: DatabaseSync;
-  pathFtsTable: string;
-  query: string;
-  exactPathLimit?: number;
-  ftsTokenizer?: "unicode61" | "trigram";
-  limit: number;
-  snippetMaxChars: number;
-  sourceFilter: MemorySourceFilter;
-}): Promise<PathKeywordSearchResult[]> {
+export async function searchPathKeyword(
+  params: MemoryKeywordWorkerQuery["path"] & { db: DatabaseSync },
+): Promise<PathKeywordSearchResult[]> {
   if (params.limit <= 0) {
     return [];
   }
@@ -498,8 +517,6 @@ export async function searchPathKeyword(params: {
   const planSubstringFilter = buildSubstringFilter(plan.substringTerms, pathColumn);
   registerSubstringSqlFunction(params.db, plan.substringTerms);
   const matchExactPath = prepareExactPathMatcher(params.query);
-  // This reader consumes the query synchronously; substring plans can change
-  // without replacing the original-query matcher.
   resolveSearchSqlFunctions(params.db).matchExactPath = matchExactPath;
   const projectPathRow = (
     row: MemorySearchRow,
@@ -534,9 +551,6 @@ export async function searchPathKeyword(params: {
   type ExactPathRow = MemorySearchRow & {
     exact_path_specificity: ExactPathSpecificity;
   };
-  // ASCII identifiers use FTS before suffix filtering; Unicode keeps LIKE.
-  // Exclude empty files before LIMIT and keep one read snapshot. Both first-chunk
-  // joins pin loop order and indexes so stale one-row statistics cannot cause scans.
   const loadExactRows = (useLexicalCandidates: boolean): ExactPathRow[] => {
     const qualifiedPatternClause = exactCandidatePatterns
       .map(() => `${pathColumn} LIKE (? || '') ESCAPE '\\'`)
@@ -596,7 +610,6 @@ export async function searchPathKeyword(params: {
       if (!useLexicalExactCandidates) {
         throw err;
       }
-      // Tokenizer-specific MATCH failures must not suppress exact path recall.
       exactRows = loadExactRows(false);
     }
   }
@@ -616,8 +629,6 @@ export async function searchPathKeyword(params: {
     const specificityOperator = specificity === "exact" ? ">" : "=";
     const qualifiedSpecificityClause = ` AND ${EXACT_PATH_SPECIFICITY_SQL_FUNCTION}(${pathColumn}) ${specificityOperator} 0`;
     const queryParams = [...(match?.parameters ?? []), ...terms, ...sourceFilter.params];
-    // Filter empty sources before LIMIT, then resolve first chunks only for the
-    // retained paths. Keep both phases in the same statement's read snapshot.
     const statement =
       `WITH retained_paths AS MATERIALIZED (\n` +
       `  SELECT ${params.pathFtsTable}.path, ${params.pathFtsTable}.source,\n` +
@@ -636,8 +647,6 @@ export async function searchPathKeyword(params: {
     }).rows;
   };
   const loadLexicalRows = (lexicalPlan: (typeof pathPlans)[number]) => {
-    // Partition before LIMIT so an exact-filename flood cannot consume the
-    // normal lexical budget reserved for partial path matches.
     const loadPartitions = (matchQuery: TextQuery | null, terms: string[]) => {
       registerSubstringSqlFunction(params.db, terms);
       return [
@@ -690,8 +699,6 @@ export async function searchPathKeyword(params: {
     byId.set(entry.id, entry);
     nonExactCount += 1;
   }
-  // Exact filenames get bounded headroom only when the manager explicitly
-  // requests it; otherwise `limit` remains the total-result contract.
   const resultLimit = hasExplicitExactPathHeadroom ? exactPathLimit + params.limit : params.limit;
   return [...byId.values()].toSorted(comparePathKeywordSearchResults).slice(0, resultLimit);
 }

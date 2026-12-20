@@ -7,10 +7,10 @@ import { valid as validSemver } from "semver";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../../config/gateway-env-selection.js";
 import { GATEWAY_SERVICE_SELECTOR_ENV_KEYS } from "../../daemon/constants.js";
 import { removePathWithinRoot } from "../../infra/fs-safe-remove.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { createPrivateSqliteTempDirectory } from "../../infra/sqlite-private-directory.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
-import { compareSemverStrings } from "../../infra/update-check.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { parseOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
@@ -33,7 +33,6 @@ type ArtifactInitialization = Pick<InitializedUpdate, "stagedPackage"> & {
   >;
 };
 
-/** Candidate hooks may initialize their own profile, never the profile awaiting admission. */
 export async function withPrivateStagedPackageInstall<T>(
   params: StageParams,
   use: (candidate: {
@@ -62,7 +61,6 @@ export async function withPrivateStagedPackageInstall<T>(
         await fs.mkdir(tmp);
         assertWorkspace();
         const env = { ...params.installEnv };
-        // Child env overlays process.env. Tombstones must survive until spawn.
         for (const key of [
           ...[...GATEWAY_CONFIG_SELECTION_ENV_KEYS].filter(
             (selector) => selector.startsWith("OPENCLAW_") || selector === "PI_CODING_AGENT_DIR",
@@ -115,7 +113,6 @@ export async function withPrivateStagedPackageInstall<T>(
       }
     },
     async () => {
-      // Accepted children may still use HOME/state/tmp after the updater exits.
       if (retainWorkspace) {
         return;
       }
@@ -135,7 +132,6 @@ export async function withPrivateStagedPackageInstall<T>(
   );
 }
 
-/** Explicit artifacts need their own declaration; a familiar version is not provenance. */
 function readFreshUpdateArtifactMetadata(manifest: unknown) {
   if (
     !isRecord(manifest) ||
@@ -160,7 +156,6 @@ function readFreshUpdateArtifactMetadata(manifest: unknown) {
   };
 }
 
-/** Bind the inspected artifact to the existing fresh-profile admission flow. */
 export async function runFreshUpdateArtifact(
   params: {
     initialization: ArtifactInitialization;

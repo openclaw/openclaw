@@ -159,11 +159,6 @@
       "class": "core-runtime",
       "risk": ["env-loading"]
     },
-    "entities": {
-      "owner": "core:html-entities",
-      "class": "core-runtime",
-      "risk": ["parser", "untrusted-html"]
-    },
     "esbuild": {
       "owner": "core:plugin-loader",
       "class": "core-runtime",
@@ -193,11 +188,6 @@
       "owner": "plugin:telegram",
       "class": "plugin-runtime",
       "risk": ["telegram-bot-api", "network"]
-    },
-    "highlight.js": {
-      "owner": "core:syntax-highlighting",
-      "class": "core-runtime",
-      "risk": ["syntax-highlighting"]
     },
     "hosted-git-info": {
       "owner": "core:git-utils",
@@ -307,11 +297,6 @@
       "activation": ["input_file.application_pdf", "plugins.entries.document-extract.enabled"],
       "risk": ["wasm", "parser", "untrusted-files"]
     },
-    "qrcode": {
-      "owner": "core:qr-setup",
-      "class": "default-runtime-initially",
-      "risk": ["terminal-rendering", "png-encoding"]
-    },
     "rastermill": {
       "owner": "core:media",
       "class": "core-runtime",
@@ -326,11 +311,6 @@
       "owner": "capability:memory-sqlite-vec",
       "class": "default-runtime-initially",
       "risk": ["native", "database-extension"]
-    },
-    "tar": {
-      "owner": "core:archive-handling",
-      "class": "core-runtime",
-      "risk": ["archive-parser", "untrusted-files"]
     },
     "tslog": {
       "owner": "core:logging",

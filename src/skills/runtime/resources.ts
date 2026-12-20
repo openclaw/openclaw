@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,10 @@ import { acquireFileLock } from "../../infra/file-lock.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../../plugins/bundled-dir.js";
+import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
+import { isPathInside } from "../../plugins/path-safety.js";
+import { pluginCacheRealpathSync } from "../../plugins/plugin-cache-files.js";
 import {
   copyExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
@@ -31,29 +36,26 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
-  skillLibraryRevisionDir,
   SkillTreeDirectoryError,
 } from "../library/bundle.js";
+import { skillLibraryRevisionDir } from "../library/paths.js";
 import { readSkillLibrarySelectionManifests } from "../library/selection-read.js";
 import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
-import {
-  createSyntheticSourceInfo,
-  escapeSkillXml,
-  type Skill,
-} from "../loading/skill-contract.js";
+import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
-import { parseSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
+import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
+import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import { resolveSkillResourceCandidates } from "./resource-candidates.js";
-import { SkillResourceDeliveryLimitError } from "./resource-delivery-error.js";
+import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
 
@@ -85,10 +87,27 @@ export async function resolveExplicitSkillResource(
     loadSingleSkillDirectory({
       skillDir,
       rootRealPath,
+      fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
+        (name) => name === path.basename(selection.path),
+      ),
       source: "openclaw-resources",
       maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
     })?.skill ?? null
   );
+}
+
+function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
+  if (resolveSkillTelemetrySource(skill) === "bundled") {
+    return true;
+  }
+  const bundledPluginsDir = areBundledPluginsDisabled() ? undefined : resolveBundledPluginsDir();
+  if (
+    bundledPluginsDir &&
+    isPathInside(pluginCacheRealpathSync(bundledPluginsDir) ?? bundledPluginsDir, rootRealPath)
+  ) {
+    return true;
+  }
+  return !shouldRejectHardlinkedPluginFiles({ origin: "workspace", rootDir: rootRealPath });
 }
 
 export async function readSkillResourceFiles(
@@ -101,10 +120,10 @@ export async function readSkillResourceFiles(
   try {
     return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
       symlinks: "follow-within-root",
+      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {
-    // Translate the native root-only disappearance on the host, before transport serialization.
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
         skill: skill.name,
@@ -132,7 +151,6 @@ function matchesExplicitSelection(skill: Skill, selection: ExplicitSkillSelectio
   );
 }
 
-// The caller retains these bytes for its turn. Catalog versions do not version supporting files.
 export async function prepareSkillResourceDelivery(
   inputSnapshot: SkillSnapshot | undefined,
   assertCurrent: () => void,
@@ -165,7 +183,6 @@ export async function prepareSkillResourceDelivery(
   const explicitSelections = inputExplicitSelections.map((selection) =>
     copyExplicitSkillSelectionFileHost(selection, { ...selection }),
   );
-  // Library-only and node-native catalogs need no workspace filesystem access.
   let sourceReader: SkillResourceSourceReader | undefined;
   const getSourceReader = (skill?: Skill) => {
     if (skill && resolveSkillFileHost(skill) === "gateway") {
@@ -197,7 +214,7 @@ export async function prepareSkillResourceDelivery(
       )
     : [];
   library.assertCurrent();
-  const candidates = resolveSkillResourceCandidates(snapshot, libraryEntries)!;
+  const candidates = resolveSkillResourceCandidates(snapshot, libraryEntries);
   for (const selected of explicitSelections) {
     if (
       selected.path.startsWith("node://") ||
@@ -205,8 +222,6 @@ export async function prepareSkillResourceDelivery(
     ) {
       continue;
     }
-    // Explicit references are host-resolved command paths, including eligible hidden skills.
-    // Read only that directory; a resource turn must not repeat global skill discovery.
     const skillDir = path.dirname(selected.path);
     const selectedFileHost = resolveExplicitSkillSelectionFileHost(selected);
     const gatewayOwned = snapshot.skills.some((skill) => skill.gatewayFilePath === selected.path);
@@ -261,10 +276,23 @@ export async function prepareSkillResourceDelivery(
       }),
     ),
   ];
-  let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
+  const required: Skill[] = [];
+  const discovery: Skill[] = [];
   for (const skill of candidates) {
-    if (skill.filePath.startsWith("node://")) {
-      continue;
+    if (!skill.filePath.startsWith("node://")) {
+      const selected =
+        snapshot.resolvedSkills?.some((entry) => entry.filePath === skill.filePath) ||
+        explicitSelections.some((selection) => matchesExplicitSelection(skill, selection)) ||
+        pins.some((selection) => selection.name === skill.name);
+      (selected ? required : discovery).push(skill);
+    }
+  }
+  const deliveredCandidates = [...required, ...discovery];
+  const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
+  let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
+  for (const [index, skill] of deliveredCandidates.entries()) {
+    if (skills.length === deliverySlots) {
+      break;
     }
     const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
     const explicitlySelected = explicitSelections.some((selection) =>
@@ -305,16 +333,54 @@ export async function prepareSkillResourceDelivery(
       }
       continue;
     }
+    if (!files.some((file) => file.path === "SKILL.md")) {
+      const marker = path.win32.basename(skill.filePath);
+      if (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === marker)) {
+        files = files.map((file) =>
+          (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
+            ? { ...file, path: "SKILL.md" }
+            : file,
+        );
+      }
+    }
     let bundle: ReturnType<typeof prepareSkillBundle>;
     try {
       bundle = prepareSkillBundle(files);
     } catch (error) {
       throw contextualizeSkillResourceError(skill, error);
     }
-    total += bundle.files.reduce((sum, file) => sum + file.sizeBytes, 0);
-    if (total > SKILL_LIBRARY_MAX_BUNDLE_BYTES) {
-      throw new SkillResourceDeliveryLimitError();
+    let bundleBytes = bundle.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+    const remaining =
+      SKILL_LIBRARY_MAX_BUNDLE_BYTES -
+      total -
+      Math.min(deliveredCandidates.length - index - 1, deliverySlots - skills.length - 1) * 1024;
+    if (bundleBytes > remaining) {
+      const instructions = bundle.files.find((file) => file.path === "SKILL.md")!;
+      const note =
+        "\n\n## Worker resource delivery\n\nSupporting files were omitted to keep this turn within the 8 MiB worker delivery limit. " +
+        "Do not run commands that depend on missing files. Continue with available tools; if a missing resource is needed, explain which one and ask for that resource or a narrower skill selection.\n";
+      const keepInstructions =
+        instructions.sizeBytes + Buffer.byteLength(note) <=
+        Math.min(remaining, SKILL_LIBRARY_MAX_FILE_BYTES);
+      const content = keepInstructions
+        ? instructions.bytes.toString("utf8") + note
+        : "# Skill unavailable in this worker turn\n\nThe complete instructions could not fit and were not delivered." +
+          note;
+      const largest = bundle.files.reduce((a, b) => (a.sizeBytes >= b.sizeBytes ? a : b));
+      log.warn("Skill resource delivery reduced to fit the worker limit.", {
+        skill: skill.name,
+        root: skill.baseDir,
+        bundleBytes,
+        remainingBytes: remaining,
+        omittedFiles: bundle.files.length - (keepInstructions ? 1 : 0),
+        largestFile: largest.path,
+        largestFileBytes: largest.sizeBytes,
+      });
+      files = [{ path: "SKILL.md", content, encoding: "utf8" }];
+      bundle = prepareSkillBundle(files);
+      bundleBytes = bundle.files[0]!.sizeBytes;
     }
+    total += bundleBytes;
     const sourcePath =
       resolveSkillFileHost(skill) === "workspace" &&
       candidates.some(
@@ -335,19 +401,24 @@ export async function prepareSkillResourceDelivery(
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
       description: skill.description,
       revision: bundle.revision,
-      files,
+      files: bundle.files.map(({ path: filePath, bytes, executable }) => {
+        const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+        const file: SkillLibraryFile =
+          text !== undefined &&
+          Buffer.byteLength(JSON.stringify(JSON.stringify(text))) <=
+            Math.ceil(bytes.length / 3) * 4 + 6
+            ? { path: filePath, content: text }
+            : { path: filePath, content: bytes.toString("base64"), encoding: "base64" };
+        if (executable) {
+          file.executable = true;
+        }
+        return file;
+      }),
     });
   }
-  // Discovery is optional; prompted, explicit, and pinned resources keep their slots.
-  const required = new Set(
-    skills.filter(
-      (skill) => skill.modelVisible || pins.some((selection) => selection.name === skill.name),
-    ),
-  );
-  let discoverySlots = Math.max(0, SKILL_RESOURCE_MAX_SKILLS - required.size);
   const delivery = {
     version: 1 as const,
-    skills: skills.filter((skill) => required.has(skill) || discoverySlots-- > 0),
+    skills,
   };
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Selected skill catalog exceeds the worker resource contract.");
@@ -355,11 +426,14 @@ export async function prepareSkillResourceDelivery(
   return delivery;
 }
 
-/** Owns private turn inputs independently of credential-bearing worker state. */
 export async function materializeSkillResources(
   delivery: SkillResourceDelivery,
   assertCurrent: () => void,
-  scope?: { sessionId: string; workspaceDir: string },
+  scope?: {
+    sessionId: string;
+    workspaceDir: string;
+    onPhase?: (phase: "lock-start" | "lock-ready" | "files-start" | "files-ready") => void;
+  },
 ) {
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Invalid skill resource delivery.");
@@ -387,8 +461,7 @@ export async function materializeSkillResources(
         `skill-resources-${sha256Hex(JSON.stringify([scope.sessionId, scope.workspaceDir])).slice(0, 16)}`,
       )
     : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-skill-resources-"));
-  // The lock covers deletion as well as use. Only a definitely dead process may
-  // surrender a crashed turn's path; elapsed time never evicts a live reader.
+  scope?.onPhase?.("lock-start");
   const lock = scope
     ? await acquireFileLock(directory, {
         retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
@@ -396,6 +469,7 @@ export async function materializeSkillResources(
         staleRecovery: "remove-if-definitely-stale",
       })
     : undefined;
+  scope?.onPhase?.("lock-ready");
   let cleanupPromise: Promise<void> | undefined;
   const cleanup = () =>
     (cleanupPromise ??= (async () => {
@@ -406,6 +480,7 @@ export async function materializeSkillResources(
       }
     })());
   try {
+    scope?.onPhase?.("files-start");
     if (scope) {
       assertCurrent();
       await fs.rm(directory, { recursive: true, force: true });
@@ -438,7 +513,7 @@ export async function materializeSkillResources(
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
         pathMappings.push(
           [source, filePath, skill.name],
-          [source.slice(0, -"SKILL.md".length), `${baseDir}${path.sep}`],
+          [source.slice(0, -path.win32.basename(source).length), `${baseDir}${path.sep}`],
         );
       }
       resolvedSkills.push({
@@ -453,47 +528,44 @@ export async function materializeSkillResources(
         disableModelInvocation: skill.modelVisible === false,
       });
     }
+    scope?.onPhase?.("files-ready");
     assertCurrent();
     const rewritePaths = (text: string) =>
       pathMappings.reduce(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
         text,
       );
+    const snapshot = {
+      skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
+      resolvedSkills,
+      discoverySkills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
+      prompt: formatSkillsForPromptBounded({
+        skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
+        preserveOrder: true,
+      }),
+    };
+    prepareSkillReadIndex(snapshot);
     return {
       directory,
-      snapshot: {
-        skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),
-        resolvedSkills,
-        discoverySkills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
-        prompt: formatSkillsForPromptBounded({
-          skills: resolvedSkills.filter((skill) => !skill.disableModelInvocation),
-          preserveOrder: true,
-        }),
-      },
+      snapshot,
       rewriteReferences: (text: string) => {
-        let cursor = Math.max(0, text.indexOf("<available_skills>\n"));
-        const parts = [rewritePaths(text.slice(0, cursor))];
-        for (const { name, location } of parseSkillsPromptCatalog(text)) {
-          const nameStart = text.indexOf(`<name>${escapeSkillXml(name)}</name>`, cursor);
-          const tag = `<location>${escapeSkillXml(location)}</location>`;
-          const start = nameStart < 0 ? -1 : text.indexOf(tag, nameStart);
-          if (start < 0) {
-            continue;
-          }
-          const named = pathMappings.filter((mapping) => mapping[2] === name);
-          const exact = named.filter(([source]) => source === location);
-          const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
-          const targets = [...new Set(candidates.map(([, target]) => target))];
-          const target = targets.length === 1 ? targets[0]! : location;
-          // Catalog locations are XML and may be compact; other references retain raw path syntax.
-          parts.push(
-            rewritePaths(text.slice(cursor, start)),
-            `<location>${escapeSkillXml(target)}</location>`,
+        const mapped = mapSkillsPromptCatalog(
+          text,
+          (name, location) => {
+            const named = pathMappings.filter((mapping) => mapping[2] === name);
+            const exact = named.filter(([source]) => source === location);
+            const candidates = exact.length ? exact : location.startsWith("~/") ? named : [];
+            const targets = [...new Set(candidates.map(([, target]) => target))];
+            return targets.length === 1 ? { location: targets[0]! } : undefined;
+          },
+          rewritePaths,
+        );
+        if (mapped === undefined && `\n${text}\n`.split("\n<available_skills>\n").length > 2) {
+          log.warn(
+            "Skill catalog locations not moved: the prompt holds more than one <available_skills> block (a workspace file likely contains a catalog-shaped example). Remove it so skills can be read.",
           );
-          cursor = start + tag.length;
         }
-        parts.push(rewritePaths(text.slice(cursor)));
-        return parts.join("");
+        return mapped ?? rewritePaths(text);
       },
       cleanup,
     };

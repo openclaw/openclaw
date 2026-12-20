@@ -12,9 +12,16 @@ export type SessionTranscriptAnchorEntry = Pick<
   | "permissionMode"
 >;
 
+export type InheritedTranscriptMessage = {
+  sessionId: string;
+  messageId: string;
+  idempotencyKey: string;
+};
+
 export type SessionTranscriptAnchorFacts = {
   anchors: TranscriptEntryAnchor[];
-  activePathRelation?: "exact" | "ancestor" | "off-path";
+  inheritedMessageSource?: InternalSessionEntry["forkSource"];
+  onActivePath?: boolean;
   session?: { sessionId: string; lifecycleRevision?: string };
   header?: unknown;
   watermark?: SessionTranscriptWatermark;

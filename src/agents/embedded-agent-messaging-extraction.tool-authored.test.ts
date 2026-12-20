@@ -1,5 +1,3 @@
-// Tool-authored source replies: a `canDeliverSourceReply` tool hands the host a
-// finished reply in `details.sourceReply`; nothing has been sent yet.
 import { describe, expect, it } from "vitest";
 import {
   extractMessagingToolSourceReplyPayload,
@@ -25,8 +23,20 @@ describe("tool-authored source replies", () => {
       mediaUrls: ["/tmp/albaran.pdf"],
       attachments: [{ path: "/tmp/albaran.pdf", mimeType: "application/pdf" }],
     });
-    // The same result is not an already-sent internal-ui mirror.
     expect(extractMessagingToolSourceReplyPayload(result)).toBeUndefined();
+  });
+
+  it("marks the callback controls of a tool-authored reply as agent-owned", () => {
+    const buttons = (value: string) => ({
+      blocks: [
+        { type: "buttons", buttons: [{ label: "Pick", action: { type: "callback", value } }] },
+      ],
+    });
+    expect(
+      extractToolAuthoredSourceReplyPayload({
+        details: { sourceReply: { text: "Pick one", presentation: buttons(":pick:a") } },
+      }),
+    ).toEqual({ text: "Pick one", presentation: buttons(":::pick:a") });
   });
 
   it("admits a media-only reply", () => {
@@ -90,19 +100,16 @@ describe("tool-authored source replies", () => {
     { label: "empty sourceReply", details: { sourceReply: {} } },
     { label: "whitespace text", details: { sourceReply: { text: "   " } } },
     { label: "non-record sourceReply", details: { sourceReply: "plain string" } },
-    // Delivery only admits text or media, so attachments alone cannot end a turn.
     {
       label: "attachment-only sourceReply",
       details: { sourceReply: { attachments: [{ path: "/tmp/albaran.pdf" }] } },
     },
-    // Delivery drops blank media, so blank entries alone cannot end a turn.
     { label: "blank mediaUrls", details: { sourceReply: { mediaUrls: ["", "   "] } } },
     { label: "blank mediaUrl", details: { sourceReply: { mediaUrl: "  " } } },
     {
       label: "blank mediaUrls shadowing a mediaUrl",
       details: { sourceReply: { mediaUrls: [" "], mediaUrl: "/tmp/flyer.png" } },
     },
-    // A non-final reply is not deliverable; the model keeps the turn.
     { label: "final: false", details: { sourceReply: { text: "Comprobando…", final: false } } },
   ])("ignores results with $label", ({ details }) => {
     expect(extractToolAuthoredSourceReplyPayload({ content: [], details })).toBeUndefined();

@@ -50,7 +50,6 @@ describe("runDoctorSessionSqlite", () => {
         expect(result.totals.removedFiles).toBe(2);
         expect(fs.existsSync(archivePath)).toBe(false);
         expect(result.artifacts.filter((item) => item.outcome === "protected")).toHaveLength(2);
-        // The post-confirmation inventory supplies each manifest's only read.
         for (const file of [manifestPath, duplicate.manifestPath]) {
           expect(reads.mock.calls.filter(([input]) => input === file)).toHaveLength(1);
         }
@@ -65,7 +64,7 @@ describe("runDoctorSessionSqlite", () => {
     const replacement = Buffer.alloc(original.length, "x");
     fs.writeFileSync(archivePath, replacement);
 
-    const preview = inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
+    const preview = await inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
     expect(preview.artifacts.find((artifact) => artifact.path === archivePath)).toMatchObject({
       outcome: "blocked",
       reason: "artifact-metadata-changed",

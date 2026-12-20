@@ -1,28 +1,33 @@
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { assertRepositoryWorkspaceDiskIdentity } from "../../state/session-repository-workspaces.authority.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
+import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
 import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import type { WorkerEnvironmentService } from "./service.js";
-import { aliasSessionRepositoryCheckpoint } from "./session-repository-checkpoint-refs.js";
+import {
+  aliasSessionRepositoryCheckpoint,
+  publicationRef,
+} from "./session-repository-checkpoint-refs.js";
 import {
   readSessionRepositoryArtifacts,
   stageSessionRepositoryCheckpoint,
 } from "./session-repository-checkpoints.js";
 import type { WorkerWorkspaceQuiescence } from "./tunnel-contract.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
+import { updateWorkspaceResultRefs } from "./workspace-result-git.js";
 import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
 
-/** Caller owns the existing session reservation/result claim; transport joins its workspace commands. */
 export async function captureRepositoryDiskCheckpoint<T>(
   params: {
     identity: WorkerSessionPlacementIdentity;
     repository: SessionRepositoryWorkspaceRecord;
     checkpointRef: string;
     additionalRefs?: readonly string[];
-    purpose: "publication" | "gateway-move";
+    purpose: "publication" | "gateway-move" | "child-fork";
     placements: WorkerSessionPlacementStore;
     environments: Pick<WorkerEnvironmentService, "get" | "startTunnel" | "ensureRetainedRunning">;
     assertCurrent: () => void;
@@ -35,13 +40,22 @@ export async function captureRepositoryDiskCheckpoint<T>(
 ): Promise<T> {
   const { repository, identity, checkpointRef, placements, environments } = params;
   const authority = repository.diskAuthority;
-  if (!authority || !repository.baseManifestHash || !repository.manifestHash) {
+  if (
+    !authority ||
+    !repository.baseCommit ||
+    !repository.baseManifestHash ||
+    !repository.manifestHash
+  ) {
     throw new Error("An initialized exact repository disk is required for capture");
   }
   if (params.purpose === "gateway-move" && !params.quiescence) {
     throw new Error("Repository disk export requires its admitted Move quiescence owner");
   }
   const store = getSessionRepositoryWorkspaceStore();
+  const cleanupSource =
+    params.purpose === "child-fork"
+      ? captureOpenClawStateWorkerContext({ path: store.path })
+      : undefined;
   params.assertCurrent();
   if (
     params.purpose === "publication" &&
@@ -50,7 +64,6 @@ export async function captureRepositoryDiskCheckpoint<T>(
       stagedResultRef: checkpointRef,
     }))
   ) {
-    // The immutable artifact can precede its receipt binding after a lost reply. Never recapture it.
     const retained = await readSessionRepositoryArtifacts({
       workspaceId: repository.workspaceId,
       checkpointRef,
@@ -103,7 +116,6 @@ export async function captureRepositoryDiskCheckpoint<T>(
     }
   };
   assertCurrent();
-  // Move prepares before quiescing. Refresh here could stop its admitted native owner.
   if (
     !params.quiescence &&
     !isWorkerRetainedWindowOpen(environments.get(authority.environmentId))
@@ -135,9 +147,12 @@ export async function captureRepositoryDiskCheckpoint<T>(
   try {
     assertCurrent();
     if (params.purpose === "gateway-move") {
-      // Existing checkpoint restoration preserves HEAD and files, not partial index contents.
       const index = await tunnel.runWorkspaceCommand({
-        argv: ["git", "diff", "--cached", "--quiet", "HEAD", "--"],
+        argv: workerGitInspectionArgv(
+          placement.remoteWorkspaceDir,
+          repository.baseCommit,
+          "staged",
+        ),
         transportRetry: "never",
         assertCurrent,
         timeoutMs: 30_000,
@@ -164,7 +179,7 @@ export async function captureRepositoryDiskCheckpoint<T>(
             );
           }
           if (
-            params.purpose === "gateway-move" &&
+            params.purpose !== "publication" &&
             (!payload.gitHistory?.descendsFromBase || payload.gitHistory.unavailableReason)
           ) {
             throw new Error(
@@ -176,6 +191,7 @@ export async function captureRepositoryDiskCheckpoint<T>(
             workspaceId: repository.workspaceId,
             expectedRevision: repository.revision,
             checkpointRef,
+            requireGitHistory: params.purpose === "child-fork",
             assertCurrent,
           });
           staged = checkpoint;
@@ -204,8 +220,18 @@ export async function captureRepositoryDiskCheckpoint<T>(
     try {
       await staged?.discard();
     } finally {
-      if (!params.quiescence) {
-        await quiescence.resume();
+      try {
+        if (!params.quiescence) {
+          await quiescence.resume();
+        }
+      } finally {
+        if (cleanupSource) {
+          await updateWorkspaceResultRefs(
+            store.artifactPath(repository.workspaceId),
+            [{ ref: checkpointRef }, { ref: publicationRef(checkpointRef) }],
+            () => cleanupSource.admission.assertCurrent(),
+          );
+        }
       }
     }
   }

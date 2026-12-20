@@ -1,6 +1,5 @@
 import type { SessionSharingEntry } from "./session-accessor.sqlite-entry-cache.types.js";
 
-/** Content-free policy inputs retained by writes that outlive the creator's current turn. */
 export function captureSessionExecutionPolicy(entry: SessionSharingEntry | undefined) {
   if (!entry) {
     return undefined;
@@ -20,6 +19,8 @@ export function captureSessionExecutionPolicy(entry: SessionSharingEntry | undef
     modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
     modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
+    inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
     spawnedBy: entry.spawnedBy,

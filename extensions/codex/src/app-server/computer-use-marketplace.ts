@@ -1,4 +1,3 @@
-/** Managed local wrapper for Codex's reserved bundled marketplace. */
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -66,7 +65,6 @@ export async function ensureCodexManagedBundledMarketplace(params: {
   await assertNotSymlink(physicalTargetPath, "managed bundled marketplace");
   const active = activeInstalls.get(physicalTargetPath);
   if (active) {
-    // Source changes during publication are picked up by the next acquisition.
     return await active;
   }
   const install = publishManagedWrapper({
@@ -153,8 +151,6 @@ async function publishManagedWrapper(params: {
     if (existing) {
       assertDirectoryIdentityStable(parent, "managed bundled marketplace parent");
       assertCurrent?.();
-      // The wrapper is generated from the desktop bundle. If publication fails
-      // after removal, the next acquisition rebuilds it without a rollback tree.
       await fs.rm(physicalTargetPath, { recursive: true });
     }
     assertDirectoryIdentityStable(parent, "managed bundled marketplace parent");

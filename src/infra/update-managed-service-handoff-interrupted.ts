@@ -10,15 +10,17 @@ import {
 import { createPublicationOwner } from "./package-update-publication-owner.js";
 import { readBuiltGatewayBuildId } from "./update-git-runtime.js";
 import { verifyPackageUpdateRecovery } from "./update-global.js";
+import { resolveUpdateInstallRoot } from "./update-install-root.js";
 import type { ManagedUpdateLeaseDatabaseIdentity } from "./update-managed-service-handoff-identity.js";
 import type { UpdateRecovery } from "./update-recovery.js";
+import { listUnverifiedDataAtRisk, readRecordedDataAtRisk } from "./update-run-data-at-risk.js";
 import { findUpdateGatewayStop } from "./update-run-gateway-stop.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import { readUpdateRunRecord, readUpdateRuns } from "./update-run-read.kernel.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { loadPluginCohortRecovery } from "./update-run-recovery-store.js";
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 
-/** This one-shot helper already owns the parked state; no installed snapshot worker is needed. */
 export function readManagedHandoffUpdateRun(runId: string) {
   return withUpdateRunRead(({ db }) => readUpdateRunRecord(db, runId), { allowNativeRead: true });
 }
@@ -29,9 +31,9 @@ export function readManagedHandoffGatewayStop() {
   });
 }
 
-/** The parked helper continues its own run; publication keeps its sealed owner and checks. */
 export async function recoverInterruptedManagedUpdate(params: {
   root: string;
+  installedRoot: string;
   runId: string;
   owner: string;
   databaseIdentity: ManagedUpdateLeaseDatabaseIdentity;
@@ -39,21 +41,14 @@ export async function recoverInterruptedManagedUpdate(params: {
   originalIdentity: string;
   timeoutMs: number;
   assertCurrent: () => void;
-  /** Returns the run as read by the installed runtime after post-core repair. */
   finalize: () => Promise<UpdateRunRecord | undefined>;
 }) {
-  const { root, assertCurrent } = params;
+  const { root, installedRoot, assertCurrent } = params;
   const run = readManagedHandoffUpdateRun(params.runId);
   if (!run || run.status !== "running") {
     throw new Error("Interrupted updater has no current running record");
   }
-  const risk =
-    run.verification.recovery?.serviceRestartSafe === false
-      ? run.verification.recovery.dataAtRisk
-      : undefined;
-  if (risk) {
-    throw new Error(`keep the gateway stopped: data at risk (${risk})`);
-  }
+  assertRunRestartSafe(readRecordedDataAtRisk(run));
   assertCurrent();
   const anchor = resolvePackageActivationAnchor(root);
   let publication;
@@ -74,8 +69,6 @@ export async function recoverInterruptedManagedUpdate(params: {
     admission.admit(assertCurrent);
     if (!isPackageActivationComplete(anchor, publication)) {
       publicationOwner = createPublicationOwner(anchor, journal, assertCurrent, publication);
-      // An untouched preparation cancels activation. Once publication starts,
-      // complete it forward, then let the installed post-core owner converge state.
       if (
         publication.phase === "prepared" &&
         !publication.intent &&
@@ -92,16 +85,17 @@ export async function recoverInterruptedManagedUpdate(params: {
   assertCurrent();
   const installed =
     params.original.serviceRestartSafe && params.original.buildId
-      ? await readCurrentGitUpdateRecovery(root, params.timeoutMs)
+      ? await readCurrentGitUpdateRecovery(installedRoot, params.timeoutMs)
       : {
-          ...(await verifyPackageUpdateRecovery(root)),
-          buildId: (await readBuiltGatewayBuildId(root)) ?? undefined,
+          ...(await verifyPackageUpdateRecovery(installedRoot)),
+          buildId: (await readBuiltGatewayBuildId(installedRoot)) ?? undefined,
         };
   assertCurrent();
   if (!installed.serviceRestartSafe || !installed.version) {
     throw new Error("Installed runtime identity could not be verified");
   }
-  const identity = packageActivationIdentity(root, true);
+  const installedIdentity = () => packageActivationIdentity(fs.realpathSync(installedRoot), true);
+  const identity = installedIdentity();
   const original =
     identity === params.originalIdentity &&
     params.original.serviceRestartSafe &&
@@ -110,16 +104,32 @@ export async function recoverInterruptedManagedUpdate(params: {
   if (original) {
     await publicationOwner?.retireVerified();
     assertCurrent();
-    return { recovery: params.original, status: "rolled-back" as const };
+    let warning: string | undefined;
+    if (loadPluginCohortRecovery(params.runId, { allowNativeRead: true })) {
+      const repaired = await params.finalize().catch((error: unknown) => {
+        warning = `Plugin recovery remains pending (${String(error)}); run openclaw update repair before the next update.`;
+        return readManagedHandoffUpdateRun(params.runId);
+      });
+      assertCurrent();
+      assertRestartSafe(repaired);
+    }
+    return { recovery: params.original, status: "rolled-back" as const, warning };
   }
   const candidate = publication?.descriptor.candidate;
+  const release = run.origin.packageRelease;
   const expected = candidate
     ? candidate.identity === identity
       ? candidate
       : undefined
-    : params.original.serviceRestartSafe && params.original.buildId && run.after.buildId
-      ? run.after
-      : undefined;
+    : release && resolveUpdateInstallRoot(release.slot) === root
+      ? release.to.identity === identity
+        ? { version: release.to.version, buildId: release.to.build }
+        : undefined
+      : params.original.serviceRestartSafe && params.original.buildId && run.after.buildId
+        ? run.after
+        : installedRoot !== root && run.target.kind === "package" && run.target.version
+          ? { version: run.target.version, buildId: run.after.buildId }
+          : undefined;
   if (
     !expected?.version ||
     installed.version !== expected.version ||
@@ -127,17 +137,35 @@ export async function recoverInterruptedManagedUpdate(params: {
   ) {
     throw new Error("Installed runtime does not match this update's recorded candidate");
   }
-  const recovery = (await params.finalize())?.verification.recovery;
+  const repaired = await params.finalize();
   assertCurrent();
-  if (
-    packageActivationIdentity(root, true) !== identity ||
-    (recovery?.serviceRestartSafe === false && recovery.dataAtRisk)
-  ) {
-    throw new Error(
-      "Installed generation changed or data risk was recorded during post-core repair",
-    );
+  assertRestartSafe(repaired);
+  if (installedIdentity() !== identity) {
+    throw new Error("Installed generation changed during post-core repair");
   }
   await publicationOwner?.retireVerified();
   assertCurrent();
   return { recovery: installed, status: "succeeded" as const };
+}
+
+function assertRestartSafe(run: UpdateRunRecord | undefined) {
+  let history: UpdateRunRecord[] | undefined;
+  try {
+    history = withUpdateRunRead(({ db }) => readUpdateRuns(db, { limit: 100 }), {
+      allowNativeRead: true,
+    });
+  } catch {
+    history = undefined;
+  }
+  assertRunRestartSafe(
+    history ? listUnverifiedDataAtRisk(history)[0]?.mark : readRecordedDataAtRisk(run),
+  );
+}
+
+function assertRunRestartSafe(dataAtRisk: string | undefined) {
+  if (dataAtRisk) {
+    throw new Error(
+      `gateway left stopped: data at risk (${dataAtRisk}) recorded and not verified by repair`,
+    );
+  }
 }

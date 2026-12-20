@@ -34,7 +34,6 @@ suite.define(() => {
         displayName: "Node version requirements",
         derivedTitle: "Node version requirements",
       };
-      // Route verification must read the same committed title as the live event.
       await gateway.setSessionsListResponse({ ...SESSION_LIST_DEFAULTS, sessions: [session] });
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: key,

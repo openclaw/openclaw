@@ -1,3 +1,4 @@
+import type { CodeModeStoreWrites } from "../../agents/code-mode-session-store-replay.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type {
@@ -16,11 +17,23 @@ import type {
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
 import type { SessionTranscriptAnchorEntry } from "./session-transcript-anchor-read.types.js";
+import type { SessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 export type { PreparedSessionTranscriptHydration } from "./session-history-read.types.js";
 
+export type SessionTranscriptMaintenanceCheckpoint = {
+  generation: string;
+  rawSeq: number;
+  leafEntryId: string | null;
+};
+
 export type SessionTranscriptMaintenanceRead =
+  | {
+      operation: "code-mode-store";
+      leafEntryId: string | null;
+      checkpoint?: SessionTranscriptMaintenanceCheckpoint;
+    }
   | { operation: "previous"; beforeSeq: number }
   | { operation: "identity"; eventId: string }
   | { operation: "version" }
@@ -47,6 +60,7 @@ export type SessionTranscriptMaintenanceFacts = {
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];
   events?: TranscriptEvent[];
+  store?: { writes: CodeModeStoreWrites; incremental: boolean };
 };
 
 export type SessionTranscriptHydrationWorkerResult =
@@ -55,13 +69,29 @@ export type SessionTranscriptHydrationWorkerResult =
       version: SessionTranscriptReadSnapshot["version"];
       eventCount: number;
     }
-  | Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>;
+  | Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>
+  | SessionTranscriptStreamedBoundedResult;
+
+export type SessionTranscriptStreamedBoundedResult = Omit<
+  Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>,
+  "kind" | "snapshot"
+> & {
+  kind: "streamed-bounded";
+  snapshot: Omit<
+    Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>["snapshot"],
+    "events"
+  >;
+  sequences: number[];
+  eventCount: number;
+};
 
 export type SessionTranscriptHydrationChunk = {
   kind: "transcript-hydration-chunk";
   encoding: string;
   frames: Array<{ data: Uint8Array; endOfEvent: boolean; seq?: number }>;
 };
+
+export type SessionTranscriptHydrationObserver = (eventJson: string, seq: number) => void;
 
 export type SessionTranscriptCurrentTurnEntryRead = {
   kind: "current-turn-entry";
@@ -74,15 +104,18 @@ export type SessionTranscriptCurrentTurnEntryRequest = {
   entryId: string;
   version: SessionTranscriptContextVersion;
   includeEntry: boolean;
+  allowLaterAppends?: boolean;
 };
 
 export type SessionTranscriptHydrationWorkerInput = {
   kind: "transcript-hydration";
+  caller?: SessionTranscriptHydrationCaller;
   database: { agentId: string; path: string };
   target: SessionTranscriptReadScope;
   resolvedScope: ResolvedTranscriptReadScope;
   expectedIdentity?: DatabaseFileIdentity;
   afterSeq?: number;
+  messageIdempotencyKey?: string;
   includeEventJson?: boolean;
   compaction?: true;
   limits?: SessionTranscriptContextSelection;
@@ -93,7 +126,7 @@ export type SessionTranscriptHydrationWorkerInput = {
 
 type SessionTranscriptRuntimeHydrationInput = Omit<
   SessionTranscriptHydrationWorkerInput,
-  "kind" | "limits" | "target" | "expectedIdentity"
+  "kind" | "caller" | "limits" | "target" | "expectedIdentity"
 > & { target: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv } };
 
 export type SessionTranscriptCurrentTurnEntryWorkerInput = SessionTranscriptRuntimeHydrationInput &
@@ -137,6 +170,7 @@ export type SessionTranscriptHydrationReaders = {
   readTranscript: (
     input: Omit<SessionTranscriptHydrationWorkerInput, "kind" | "database">,
     signal?: AbortSignal,
+    observeEventJson?: SessionTranscriptHydrationObserver,
   ) => Promise<PreparedSessionTranscriptHydration>;
   readCurrentTurnEntry: (
     input: Omit<SessionTranscriptCurrentTurnEntryWorkerInput, "kind" | "database">,

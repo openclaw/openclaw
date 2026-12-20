@@ -2,10 +2,8 @@ import type { RouteLoaderOptions } from "@openclaw/uirouter";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import {
-  formatMissingOperatorReadScopeMessage,
-  isMissingOperatorReadScopeError,
-} from "../../lib/gateway-errors.ts";
+import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { createDefaultUsageDateRange, DEFAULT_USAGE_SESSION_SORT } from "./helpers.ts";
 import { requestUsageSnapshot } from "./request-usage-snapshot.ts";
 import type { UsageRouteData } from "./types.ts";
@@ -45,7 +43,6 @@ export async function loadUsageRouteData(
     return pending;
   }
   try {
-    // The route captures its owner before import(); never retarget a retired request.
     const current = gateway.snapshot;
     if (
       !options.shouldRun() ||

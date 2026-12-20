@@ -17,6 +17,7 @@ import {
 } from "../../test/helpers/private-update-handoff-store.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processGroups from "../process/child-process-tree.js";
+import * as reservationCensus from "../process/command-reservation-census.js";
 import { runUtf8CommandWithTimeout } from "../process/exec-runner.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
@@ -195,6 +196,9 @@ describe.skipIf(process.platform === "win32")("managed command process custody",
 
   it("retains every installation after helper death until the tracked group exits, including orphan rows", async () => {
     const f = fixture();
+    const candidates = vi
+      .spyOn(reservationCensus, "findCommandReservationCandidates")
+      .mockReturnValue([4242]);
     const binding = createManagedHandoffTestBinding(f.privateTmp);
     const childEnv = writePrivateUpdateHandoffChildGuard(f.databasePath, f.privateTmp);
     const env = childEnv({
@@ -284,6 +288,7 @@ process.kill(process.pid, "SIGKILL");
         throw new Error("Missing pending reservation");
       }
       expect(f.store.releaseCommandReservation(retained.lease)).toBe(false);
+      candidates.mockReturnValue([]);
 
       holder.kill("SIGKILL");
       await closed;
@@ -294,7 +299,7 @@ process.kill(process.pid, "SIGKILL");
           expect(f.store.release(acquired.lease)).toBe(true);
         }
       }
-      expect(f.store.acquire(pendingRoot, "next", { kind: "update" }).kind).toBe("busy");
+      expect(f.store.acquire(pendingRoot, "next", { kind: "update" }).kind).toBe("acquired");
     } finally {
       holder.kill("SIGKILL");
       await closed;
@@ -451,7 +456,6 @@ test.each(["unrecognized", "foreign"] as const)("refuses %s command ownership", 
     const commands = f.readCommandChildren([f.retained.key]);
     expect(commands).toHaveLength(1);
     const key = commands[0]!.key;
-    // Corrupt only the alias owner; cancellation must preserve the foreign row.
     using db = new DatabaseSync(f.databasePath);
     db.prepare("UPDATE managed_update_handoffs SET owner=? WHERE install_root=?").run("other", key);
     expect(f.cancelUpdate(f.original, f.retained)).toBeNull();

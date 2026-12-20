@@ -21,7 +21,7 @@ function cacheRoomInfo(
   kind: NextcloudTalkRoomKind | undefined,
   ttlMs: number,
 ): NextcloudTalkRoomKind | undefined {
-  roomCache.set(key, { kind, expiresAt: Date.now() + ttlMs });
+  roomCache.set(key, { kind, expiresAt: performance.now() + ttlMs });
   pruneMapToMaxSize(roomCache, ROOM_CACHE_MAX_ENTRIES);
   return kind;
 }
@@ -61,7 +61,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
     account.config.network?.dangerouslyAllowPrivateNetwork === true,
   ]);
   const cached = roomCache.get(key);
-  if (cached && Date.now() < cached.expiresAt) {
+  if (cached && performance.now() < cached.expiresAt) {
     return cached.kind;
   }
   roomCache.delete(key);
@@ -91,8 +91,6 @@ export async function resolveNextcloudTalkRoomKind(params: {
     if (error instanceof SsrFBlockedError) {
       return fallback(error);
     }
-    // The durable ingress drain owns retries. Do not cache transport failures or
-    // turn them into the webhook's non-authoritative group placeholder.
     throw error;
   }
 

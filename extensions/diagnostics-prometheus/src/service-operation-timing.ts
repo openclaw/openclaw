@@ -1,4 +1,5 @@
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { asNonNegativeFiniteNumber as numericValue } from "openclaw/plugin-sdk/number-runtime";
 import type { DiagnosticEventMetadata, DiagnosticEventPayload } from "../api.js";
 import { seconds } from "./prometheus-format.js";
 import type { PrometheusMetricStore } from "./prometheus-metric-store.js";
@@ -8,7 +9,6 @@ const GC_DURATION_HELP =
   "Elapsed garbage collection duration in seconds by collection kind, callback flags, and isolate role.";
 
 export function reserveMainGcHistograms(store: PrometheusMetricStore): void {
-  // The first native batch can arrive after startup traffic fills the shared series cap.
   for (const kind of ["scavenge", "mark_sweep_compact", "incremental", "weak_processing"]) {
     store.reserveHistogram(GC_DURATION_NAME, GC_DURATION_HELP, {
       kind,
@@ -16,9 +16,13 @@ export function reserveMainGcHistograms(store: PrometheusMetricStore): void {
       thread: "main",
     });
   }
+  store.reserveHistogram(GC_DURATION_NAME, GC_DURATION_HELP, {
+    kind: "mark_sweep_compact",
+    reason: "all_external_memory",
+    thread: "main",
+  });
 }
 
-// Preserve existing le series while narrowing RPC quantile interpolation through 30 seconds.
 const RPC_DURATION_BUCKETS_SECONDS = [
   0.005, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1, 0.125, 0.15, 0.2,
   0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12.5, 15, 20, 25, 30, 60,
@@ -83,6 +87,8 @@ export function recordOperationTimingEvent(
     DiagnosticEventPayload,
     {
       type:
+        | "queue.lane.enqueue"
+        | "queue.lane.dequeue"
         | "gateway.rpc"
         | "sessions.list.baseline.retired"
         | "diagnostic.phase.completed"
@@ -97,6 +103,29 @@ export function recordOperationTimingEvent(
   metadata: DiagnosticEventMetadata,
 ): void {
   switch (evt.type) {
+    case "queue.lane.enqueue":
+    case "queue.lane.dequeue": {
+      const lane =
+        /^(main|system-agent|system-agent-inference|cron|cron-nested|hook-dispatch|background|restart-recovery|subagent|active-memory|nested|session|cli|context-engine-turn-maintenance|voice|talk|workboard|facetime)(?=:|$)/.exec(
+          evt.lane.trim(),
+        )?.[1] ?? "unknown";
+      const labels = { lane };
+      store.gauge(
+        "openclaw_queue_lane_size",
+        "Current diagnostic queue lane size.",
+        labels,
+        numericValue(evt.queueSize),
+      );
+      if (evt.type === "queue.lane.dequeue") {
+        store.histogram(
+          "openclaw_queue_lane_wait_seconds",
+          "Queue lane wait time in seconds.",
+          labels,
+          seconds(evt.waitMs),
+        );
+      }
+      return;
+    }
     case "sessions.list.baseline.retired":
       if (metadata.trusted) {
         store.counter(
@@ -330,7 +359,6 @@ export function recordOperationTimingEvent(
           "Authenticated Gateway WebSocket requests received.",
           labels,
         );
-        // One extra sample per observed kind/method, without multiplying histogram buckets.
         store.counter(
           "openclaw_gateway_rpc_client_requests_total",
           "Gateway RPC requests by bounded handshake client kind.",
@@ -340,14 +368,11 @@ export function recordOperationTimingEvent(
           const catalog = evt.modelsList;
           store.counter(
             "openclaw_models_list_requests_total",
-            "Model catalog requests by client kind and bounded request shape.",
+            "Model catalog requests by source, view, and scope.",
             {
-              client_kind: catalog.clientKind,
               source: catalog.source,
               view: catalog.view,
               scope: catalog.scope,
-              refresh: String(catalog.refresh),
-              prepared_only: String(catalog.preparedOnly),
             },
           );
         }
@@ -369,9 +394,8 @@ export function recordOperationTimingEvent(
           const cron = evt.cronList;
           store.counter(
             "openclaw_cron_list_requests_total",
-            "Cron list requests by client kind and bounded request shape.",
+            "Cron list requests by source and bounded request shape.",
             {
-              client_kind: cron.clientKind,
               source: cron.source,
               scope: cron.scope,
               compact: String(cron.compact),

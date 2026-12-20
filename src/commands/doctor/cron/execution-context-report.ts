@@ -1,14 +1,11 @@
-// Classifies stored automations by how the scheduled-run execution context
-// changes what they may access, and formats Doctor's read-only report. Pure.
 import { formatCliCommand } from "../../../cli/command-format.js";
 import {
   compareScheduledDecisions,
   type ScheduledDivergence,
 } from "../../../cron/execution-context-projection.js";
-import {
-  resolveScheduledPrincipal,
-  type ScheduledAdmissionFacts,
-  type ScheduledExecutionContextResult,
+import type {
+  ScheduledAdmissionFacts,
+  ScheduledExecutionContextResult,
 } from "../../../cron/execution-context.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import { countLabel as pluralize } from "../../doctor-state-integrity-format.js";
@@ -17,7 +14,6 @@ type JobRef = Readonly<{ id: string; name: string; enabled: boolean }>;
 
 type LostField = ScheduledDivergence["changes"][number];
 
-/** How the requester's current owner status was established for this report. */
 export type ScheduledOwnerCheck = "checked" | "unverified" | "not-needed";
 
 export type ScheduledContextReport = {
@@ -28,7 +24,7 @@ export type ScheduledContextReport = {
     cause: "removed" | "archived" | "worktree-missing";
     worktreePath?: string;
   }>;
-  unbound: Array<{ job: JobRef; parentSessionKey: string; cause: "key-only" | "reset" }>;
+  unbound: Array<{ job: JobRef; parentSessionKey: string }>;
   runtimeOwner: Array<{ job: JobRef; cliBackend: string }>;
   missingChatType: Array<{ job: JobRef; parentSessionKey: string }>;
   failed: Array<{ job: JobRef; reason: string }>;
@@ -45,15 +41,12 @@ export function emptyScheduledContextReport(): ScheduledContextReport {
   };
 }
 
-/** What the collector read for one job; every field is a stored or config fact. */
 export type ScheduledJobObservation = {
   job: CronStoredJob;
   facts: ScheduledAdmissionFacts;
   result: ScheduledExecutionContextResult;
   ownerCheck: ScheduledOwnerCheck;
-  /** The parent row's chat-type facts, when the job names a parent that exists. */
   parentChat?: Readonly<{ chatType?: string; spawned: boolean }>;
-  /** The CLI backend the job's model resolves to, when it runs on one. */
   cliBackend?: string;
 };
 
@@ -61,20 +54,13 @@ function jobRef(job: CronStoredJob): JobRef {
   return { id: job.id, name: job.name?.trim() || job.id, enabled: job.enabled };
 }
 
-/**
- * Adds one job's findings to the report. A job can appear in several
- * categories, for example a CLI job whose parent has no chat type.
- */
 export function classifyScheduledJob(
   report: ScheduledContextReport,
   observation: ScheduledJobObservation,
 ): void {
   const { job, facts, result } = observation;
   const ref = jobRef(job);
-  // Command payloads run host commands without the parent's access and never pause.
   const runsCommand = job.payload.kind === "command";
-  // Only a trigger script or a detached/custom-session run executes under the minted context;
-  // a main-target job runs in the agent's own session, though a missing parent still pauses it.
   const usesContext = Boolean(job.trigger) || (!runsCommand && job.sessionTarget !== "main");
   if (result.status === "pause") {
     if (!runsCommand) {
@@ -96,10 +82,7 @@ export function classifyScheduledJob(
   }
   const { principal, authority } = result.facts;
   if (principal.kind === "unbound-parent") {
-    // The builder demotes a reset parent link to unbound; the stored link tells them apart.
-    const stored = resolveScheduledPrincipal(job, facts);
-    const cause = "kind" in stored && stored.kind === "parent" ? "reset" : "key-only";
-    report.unbound.push({ job: ref, parentSessionKey: principal.parentSessionKey, cause });
+    report.unbound.push({ job: ref, parentSessionKey: principal.parent.sessionKey });
   }
   const lost = compareScheduledDecisions(job, facts, result).changes.filter(
     (change) => change.label === "loss",
@@ -107,15 +90,13 @@ export function classifyScheduledJob(
   if (lost.length > 0) {
     report.losses.push({ job: ref, fields: lost, ownerCheck: observation.ownerCheck });
   }
-  // Scheduled CLI runs used to coerce the absent owner bit to false; an owner context now
-  // gives them the owner-only tools their embedded runs already had.
   if (observation.cliBackend && authority.owner) {
     report.runtimeOwner.push({ job: ref, cliBackend: observation.cliBackend });
   }
-  // Memory lineage reads the chat type from the root row; a spawned parent is not a root.
   const parentChat = observation.parentChat;
-  if (principal.kind === "parent" && parentChat && !parentChat.spawned && !parentChat.chatType) {
-    report.missingChatType.push({ job: ref, parentSessionKey: principal.parent.sessionKey });
+  const { memory } = result.facts.resources;
+  if (memory.source === "parent" && parentChat && !parentChat.spawned && !parentChat.chatType) {
+    report.missingChatType.push({ job: ref, parentSessionKey: memory.parent.sessionKey });
   }
 }
 
@@ -148,12 +129,10 @@ const PAUSE_CAUSE: Record<ScheduledContextReport["pauses"][number]["cause"], str
   "worktree-missing": "has a missing worktree",
 };
 
-// Each section is a heading line followed by one bullet per job.
 function section(heading: string, lines: string[], footer?: string): string[] {
   return lines.length === 0 ? [] : [heading, ...lines, ...(footer ? [footer] : [])];
 }
 
-/** Doctor's note text for the report, or null when no job changes. */
 export function formatScheduledContextReport(report: ScheduledContextReport): string | null {
   const lines = [
     ...section(
@@ -180,14 +159,9 @@ export function formatScheduledContextReport(report: ScheduledContextReport): st
     ...section(
       `${pluralize(report.unbound.length, "automation")} ${report.unbound.length === 1 ? "is" : "are"} not bound to the conversation that created ${report.unbound.length === 1 ? "it" : "them"}:`,
       report.unbound.map(
-        (entry) =>
-          `- ${label(entry.job)}: \`${entry.parentSessionKey}\` ${
-            entry.cause === "reset"
-              ? "was reset after the automation was created"
-              : "is recorded by key only"
-          }`,
+        (entry) => `- ${label(entry.job)}: \`${entry.parentSessionKey}\` is recorded by key only`,
       ),
-      "  These keep their current behavior and do not use the conversation's board, memory or workspace. Recreate one from its conversation to bind it.",
+      "  Detached runs read the conversation's current memory; all runs keep their own board and workspace. Recreate one from its conversation to bind it.",
     ),
     ...section(
       `${pluralize(report.runtimeOwner.length, "automation")} ${report.runtimeOwner.length === 1 ? "runs" : "run"} on a CLI backend, where scheduled runs now get the owner-only tools embedded runs already had:`,

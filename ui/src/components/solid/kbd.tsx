@@ -8,13 +8,12 @@ import {
 import { keyboardHintsVisible } from "../../lib/reactive/keyboard-hints.ts";
 import { hasKeyboardIcon, KeyboardIcon } from "./icon.tsx";
 
-export type KbdOptions = {
+type KbdOptions = {
   class?: string;
   inline?: boolean;
   slot?: string;
   ariaHidden?: boolean;
   hidden?: boolean;
-  /** Reference surfaces (the shortcuts dialog) list keys even without a keyboard. */
   always?: boolean;
   ref?: (element: HTMLElement) => void;
 };
@@ -58,10 +57,6 @@ function Key(props: { value: string }) {
   );
 }
 
-/**
- * Literal key labels; chords use KeyboardShortcut rather than parsed display strings.
- * Every keycap renders here, so keyboard-hints.ts decides visibility for all of them.
- */
 export function Kbd(props: KbdOptions & { keys: string | number | readonly string[] }) {
   const parts = () =>
     typeof props.keys === "string" || typeof props.keys === "number"
@@ -90,22 +85,19 @@ export function KeyboardShortcut(
     applePlatform?: boolean;
   },
 ) {
-  const apple = () => props.applePlatform ?? isApplePlatform();
-  const parts = () => formatKeyboardShortcutParts(props.combo, apple());
-  const keys = () =>
-    apple() ? parts() : parts().flatMap((part, index) => (index === 0 ? [part] : ["+", part]));
+  const parts = () =>
+    formatKeyboardShortcutParts(props.combo, props.applePlatform ?? isApplePlatform());
   return (
     <>
       {props.separateKeys ? (
         <For each={parts()}>{(part) => <Kbd {...props} keys={part} />}</For>
       ) : (
-        <Kbd {...props} keys={keys()} />
+        <Kbd {...props} keys={parts()} />
       )}
     </>
   );
 }
 
-/** Label followed by a keycap chip; the separating space keeps announced text readable. */
 export function ShortcutHint(props: { label: string; combo: KeyboardShortcutCombo }) {
   return (
     <span class="shortcut-hint">
@@ -115,10 +107,6 @@ export function ShortcutHint(props: { label: string; combo: KeyboardShortcutComb
   );
 }
 
-/**
- * Each placeholder gets its own nodes, preserving translated sentence order.
- * Without a keyboard, the sentence is replaced by `fallback` (nothing when omitted).
- */
 export function ShortcutText(props: {
   text: string;
   shortcut: () => JSX.Element;

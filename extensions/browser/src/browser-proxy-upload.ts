@@ -1,7 +1,3 @@
-/**
- * Existing Browser upload paths are Gateway-owned. Proxied requests carry
- * bounded bytes to the node, which stages private copies under its upload root.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
@@ -38,8 +34,6 @@ let activeCleanup = 0;
 let activeRecovery = 0;
 
 export function hasBrowserProxyUploadWork(): boolean {
-  // Timers retain recoverable upload artifacts, not a live request. A replacement
-  // process restores them; only in-flight filesystem work must delay an update.
   return activeCleanup > 0 || activeRecovery > 0 || stagingTail !== undefined;
 }
 
@@ -66,7 +60,6 @@ function isFileChooserRequest(method: string, requestPath: string): boolean {
   );
 }
 
-/** Identify upload requests before reading files or applying transport-only limits. */
 export function isBrowserProxyUploadRequest(params: {
   method: string;
   path: string;
@@ -113,7 +106,6 @@ async function readBrowserProxyUploadFiles(
   return files;
 }
 
-/** Build a node-only upload envelope while retaining the original body for host fallback. */
 export async function prepareBrowserProxyUploadRequest(params: {
   method: string;
   path: string;
@@ -146,7 +138,6 @@ export async function prepareBrowserProxyUploadRequest(params: {
 function sanitizeUploadName(name: string): string {
   const safe = sanitizeUntrustedFileName(name, "upload").replace(/[!%]/gu, "_");
   const bounded = truncateUtf8Prefix(safe, MAX_STAGED_NAME_BYTES).replace(/[.\s]+$/u, "");
-  // Bounding can expose a Windows device name that was hidden by trailing padding.
   return sanitizeUntrustedFileName(bounded, "upload");
 }
 
@@ -185,8 +176,6 @@ async function removeStagedUpload(directory: string): Promise<void> {
     cleanupTimers.delete(directory);
   }
   try {
-    // Keep the ownership marker until every payload is gone: recursive rm can
-    // unlink the marker before a child fails, hiding the remainder after restart.
     if ((await fs.lstat(directory)).isDirectory()) {
       for (const entry of await fs.readdir(directory)) {
         if (entry !== BROWSER_PROXY_UPLOAD_MARKER_NAME) {
@@ -199,7 +188,6 @@ async function removeStagedUpload(directory: string): Promise<void> {
     if (extractErrorCode(error) === "ENOENT") {
       return;
     }
-    // Filesystem faults need operator repair; the next process recovers marked copies.
     logger.warn(`browser proxy upload cleanup failed; retained for recovery: ${String(error)}`);
   } finally {
     activeCleanup -= 1;
@@ -281,9 +269,8 @@ function scheduleCleanup(directory: string, delayMs: number): void {
       void removeStagedUpload(directory);
     },
     Math.max(0, delayMs),
-  );
+  ).unref();
   cleanupTimers.set(directory, timer);
-  timer.unref?.();
 }
 
 async function recoverStagedUploads(): Promise<void> {
@@ -298,8 +285,6 @@ async function recoverStagedUploads(): Promise<void> {
     }
   }
 
-  // A restarted node has no surviving Browser request that can still own these
-  // copies, so oldest-first eviction safely restores the bounded retention budget.
   retained.sort((left, right) => left.mtimeMs - right.mtimeMs);
   let totalBytes = retained.reduce((total, upload) => total + upload.bytes, 0);
   while (
@@ -332,7 +317,6 @@ async function runRecovery(): Promise<void> {
   }
 }
 
-/** Restores cleanup timers for staged uploads left by a previous node process. */
 export function ensureBrowserProxyUploadCleanup(): Promise<void> {
   return (recoveryPromise ??= runRecovery());
 }
@@ -345,7 +329,6 @@ async function withStagingLock<T>(task: () => Promise<T>, signal?: AbortSignal):
   });
   const tail = previous.then(() => current);
   stagingTail = tail;
-  // A cancelled waiter must keep its predecessor visible until the entire tail settles.
   void tail.then(() => {
     if (stagingTail === tail) {
       stagingTail = undefined;
@@ -397,8 +380,6 @@ export async function stageBrowserProxyUploadRequest(params: {
   const stagingRoot = path.join(DEFAULT_UPLOAD_DIR, BROWSER_PROXY_UPLOAD_ROOT_NAME);
   await fs.mkdir(stagingRoot, { recursive: true, mode: 0o700 });
   params.signal?.throwIfAborted();
-  // Ordinary browser commands do not repeat a failed scan. A new upload retries
-  // after an operator may have repaired the filesystem, before quota admission.
   if (recoveryFailed) {
     recoveryFailed = false;
     recoveryPromise = undefined;
@@ -456,7 +437,6 @@ export async function stageBrowserProxyUploadRequest(params: {
   }, params.signal);
 }
 
-/** Remove staged copies after a request fails before Browser ownership is established. */
 export async function discardStagedBrowserProxyUpload(
   staged: StagedBrowserProxyUploadRequest,
 ): Promise<void> {

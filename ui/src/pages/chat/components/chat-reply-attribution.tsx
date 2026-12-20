@@ -6,7 +6,6 @@ import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { type ReplyLine, splitReplyName } from "./chat-reply-attribution.ts";
 import { ReplyConnector, type ReplyConnectorElements } from "./chat-reply-connector.tsx";
 
-/** Inline lines live inside the bubble; other lines sit beside its avatar. */
 export function ReplyLineView(props: {
   line: ReplyLine;
   actions: {

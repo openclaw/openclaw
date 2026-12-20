@@ -8,10 +8,10 @@ import { BoardWidgetSandboxHost } from "../../lib/board/widget-sandbox-host.ts";
 import { remainingBoardWidgetTicketTtlMs } from "../../lib/board/widget-ticket-lifetime.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
-import { isLoopbackHostname } from "../../lib/gateway-locality.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { subscribeDocumentVisibility } from "../../lib/reactive/platform.ts";
 import { observeWindowMessage } from "../../lib/reactive/window-message.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { WidgetRenderTimeoutError } from "../../lib/widget-sandbox-host.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
@@ -20,12 +20,14 @@ import { McpAppConfirmation } from "../mcp-app-confirm-solid.tsx";
 import { createMcpAppConfirm } from "../mcp-app-confirm.ts";
 import { resolveGatewayHttpOrigin, resolveSandboxHostUrl } from "../sandbox-host.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
+import {
+  derivedRemoteSandboxOrigin,
+  resolveBoardFrameFailureMessage,
+} from "./board-widget-error.tsx";
 import { BoardWidgetTicketRefresh, type FrameRefresh } from "./board-widget-ticket-refresh.ts";
 
 registerEnglishCatalog(registerBoardEnglish);
 
-// Keep in sync with the identical literal in chat widget-card-view.tsx: a shared
-// module is not worth its startup-bundle cost for one string.
 const WIDGET_SIZE_MESSAGE_TYPE = "openclaw:widget-size";
 const WIDGET_BOARD_HOST_MESSAGE_TYPE = "openclaw:widget-board-host";
 const WIDGET_SCROLL_MESSAGE_TYPE = "openclaw:widget-scroll";
@@ -37,25 +39,7 @@ function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-// Without mcp.apps.sandboxOrigin the sandbox URL is the gateway origin with the
-// sandbox port substituted. On a non-loopback host that derived port often sits
-// behind a reverse proxy or tunnel that does not route it, and the browser
-// cannot distinguish that from a real authorization failure — so the terminal
-// message keeps the authorization fact but adds the deployment hint operators
-// otherwise never find.
-function resolveBoardFrameFailureMessage(
-  widget: Pick<BoardWidget, "sandboxOrigin">,
-  resolvedSandboxOrigin: string,
-): string {
-  if (
-    !widget.sandboxOrigin &&
-    resolvedSandboxOrigin &&
-    !isLoopbackHostname(new URL(resolvedSandboxOrigin).hostname)
-  ) {
-    return t("board.widget.sandboxOriginRequired");
-  }
-  return t("board.widget.frameAuthorizationFailed");
-}
+export class BoardWidgetSandboxUnavailableError extends Error {}
 
 export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
 export function createBoardWidgetFrame(host: {
@@ -74,9 +58,11 @@ export function createBoardWidgetFrame(host: {
   let initialTheme = document.documentElement.dataset.themeMode === "light" ? "light" : "dark";
   let sandboxRequestUrl = "";
   let frameError = "";
+  let linkFailureToast: AbortController | undefined;
   let frameElement: HTMLIFrameElement | undefined;
   let releaseTheme: (() => void) | undefined;
   let waiting = false;
+  let sandboxUnreachable = false;
   let renderStalled = false;
   let frameFailureKey = "";
   let frameRefreshAttempts = 0;
@@ -189,7 +175,6 @@ export function createBoardWidgetFrame(host: {
 
   function documentAvailable(): boolean {
     const snapshot = host.context()?.gateway.snapshot;
-    // A restored ticket authorizes HTTP independently of the first socket handshake.
     return (
       gatewayAvailable() ||
       (snapshot?.phase === "connecting" &&
@@ -205,6 +190,7 @@ export function createBoardWidgetFrame(host: {
 
   function stopWork(): void {
     confirmation.cancel();
+    clearLinkFailureToast();
     stopVisibility?.();
     stopVisibility = undefined;
     ticketRefresh.reset();
@@ -220,9 +206,16 @@ export function createBoardWidgetFrame(host: {
     }
   }
 
+  function clearLinkFailureToast(): void {
+    linkFailureToast?.abort();
+    linkFailureToast = undefined;
+  }
+
   function resetFailures(notify = true): void {
     confirmation.cancel();
+    clearLinkFailureToast();
     waiting = false;
+    sandboxUnreachable = false;
     renderStalled = false;
     contentVisible = false;
     initialPaint = false;
@@ -259,7 +252,6 @@ export function createBoardWidgetFrame(host: {
         frameElement.style.colorScheme = initialTheme;
       }
     }
-    // Keep the seed stable until navigation; theme messages update the mounted shell.
     url.hash = `theme=${initialTheme}`;
     sandboxOrigin = url.origin;
     return url.href;
@@ -281,7 +273,6 @@ export function createBoardWidgetFrame(host: {
       frame,
       widget,
       bridgeEnabled: host.bridgeEnabled?.() ?? true,
-      // A lifecycle pause does not retire this authenticated connection or its ticket.
       connected: !context || context.gateway.snapshot.phase === "connected",
       documentActive: documentAvailable(),
       sandboxOrigin,
@@ -317,15 +308,36 @@ export function createBoardWidgetFrame(host: {
             );
           },
         }),
+      onLinkResult: (ok) => {
+        if (ok) {
+          clearLinkFailureToast();
+          return;
+        }
+        const previous = linkFailureToast;
+        linkFailureToast = new AbortController();
+        showToast({
+          severity: "error",
+          message: t("board.widget.linkFailed"),
+          signal: linkFailureToast.signal,
+        });
+        previous?.abort();
+      },
       onFrameUrl: (url) => {
         lastFrameUrl = url;
       },
-      onLoadFailed: () => waitForConnection(),
+      onLoadFailed: () => {
+        sandboxUnreachable = false;
+        waitForConnection();
+      },
       onUnauthorized: (currentWidget) => api.refreshFailedFrame(currentWidget),
-      onReadyTimeout: () => waitForConnection(),
+      onReadyTimeout: () => {
+        sandboxUnreachable = true;
+        waitForConnection();
+      },
       onPending: () => waitForConnection(),
       onLoaded: () => {
         waiting = false;
+        sandboxUnreachable = false;
         contentVisible = false;
         frameFailureKey = "";
         frameRefreshAttempts = 0;
@@ -333,11 +345,9 @@ export function createBoardWidgetFrame(host: {
         changes.emit();
       },
       onRendered: () => {
-        // The proxy replaces its inner document after the outer load event.
-        // Bind host state to that rendered document, including saved widgets
-        // whose wrapper predates the private bridge-ready notification.
         api.postBoardHostState(frame);
         waiting = false;
+        sandboxUnreachable = false;
         renderStalled = false;
         setError("");
         initialPaint = false;
@@ -387,9 +397,6 @@ export function createBoardWidgetFrame(host: {
       return undefined;
     }
     const active = host.active() && documentAvailable();
-    // Pause before updating options, then resume only under current availability.
-    // Reuse the existing inactive lifecycle so pending work is fenced without
-    // requiring a new authorization ticket after suspension is canceled.
     if (!active) {
       sandboxHost?.setActive(false);
     }
@@ -406,6 +413,7 @@ export function createBoardWidgetFrame(host: {
     retryContent(): void {
       renderStalled = false;
       waiting = false;
+      sandboxUnreachable = false;
       sandboxHost?.reset();
       changes.emit();
     },
@@ -437,14 +445,11 @@ export function createBoardWidgetFrame(host: {
       if (host.active()) {
         api.connect();
         sandboxHost?.setActive(documentAvailable());
-        // The inner document may have finished loading while this tab was hidden.
         const frame = frameElement;
         if (frame?.isConnected) {
           api.postBoardHostState(frame);
         }
       } else {
-        // Hidden dashboard cells retain their iframe and sandbox handshake;
-        // terminal disconnect is the only lifecycle edge that disposes them.
         suspend();
       }
     },
@@ -458,8 +463,6 @@ export function createBoardWidgetFrame(host: {
       }
       const nextFrameUrl = host.resolveFrameUrl()?.(current.name, current.revision) ?? "";
       if (nextFrameUrl && nextFrameUrl !== lastFrameUrl) {
-        // A newly minted ticket gets one authorization probe, but keeps the
-        // existing remint budget until that probe proves the frame healthy.
         setError("");
       }
     },
@@ -525,8 +528,6 @@ export function createBoardWidgetFrame(host: {
         host.active() &&
         host.widget()?.name === widget.name &&
         host.widget()?.revision === widget.revision;
-      // View tickets are reusable HMAC bindings until expiry. Iframe load events
-      // hide HTTP status, so a credentialed probe is the only 401 signal.
       void fetch(src, { cache: "no-store" })
         .then((response) => {
           if (!isCurrentProbe()) {
@@ -561,7 +562,6 @@ export function createBoardWidgetFrame(host: {
         );
       }
     },
-    // Forward the widget owner's event stream to its projection subscribers.
     subscribe: (listener: () => void) => changes.subscribe(listener),
     confirmation,
     bindFrame(frame: HTMLIFrameElement) {
@@ -587,7 +587,7 @@ export function createBoardWidgetFrame(host: {
       lastFrameUrl = src;
       const sandboxSrc = resolveSandboxFrameUrl(value);
       if (!sandboxSrc && (value.sandboxUrl || value.sandboxPort || value.viewTicket)) {
-        throw new Error(t("board.widget.sandboxUnavailable"));
+        throw new BoardWidgetSandboxUnavailableError(t("board.widget.sandboxUnavailable"));
       }
       return {
         src,
@@ -595,6 +595,7 @@ export function createBoardWidgetFrame(host: {
         visible: contentVisible,
         painting: initialPaint && !waiting && !renderStalled,
         waiting,
+        sandboxUnreachable: sandboxUnreachable && derivedRemoteSandboxOrigin(value, sandboxOrigin),
         stalled: renderStalled,
         covered: host.loadingCovered?.(),
       };
@@ -631,8 +632,6 @@ export function BoardWidgetFrame(props: {
   const view = createMemo(() => props.state().prepareView(props.current()));
   function frameRef() {
     let frame!: HTMLIFrameElement;
-    // An iframe has its source window only after insertion. Keep the binding
-    // through suspension; unmount or the owner disconnect retires it.
     onSettled(() => props.state().frameConnected(frame));
     return (element: HTMLIFrameElement) => {
       frame = element;
@@ -682,8 +681,23 @@ export function BoardWidgetFrame(props: {
               </div>
             </Match>
             <Match when={view().waiting}>
-              <div class="board-widget__notice" role="status">
+              {}
+              <div
+                class="board-widget__notice"
+                style={
+                  view().sandboxUnreachable
+                    ? { "max-width": "64ch", "white-space": "normal", "overflow-y": "auto" }
+                    : undefined
+                }
+                role="status"
+              >
                 {t("board.widget.waitingForConnection")}
+                <Show when={view().sandboxUnreachable}>
+                  <details>
+                    <summary>{t("board.widget.moreInfo")}</summary>
+                    <p style={{ margin: "4px 0 0" }}>{t("board.widget.sandboxUnreachableHint")}</p>
+                  </details>
+                </Show>
               </div>
             </Match>
           </Switch>

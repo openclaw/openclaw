@@ -1,3 +1,4 @@
+import { GrammyError } from "grammy";
 import {
   collectErrorGraphCandidates,
   extractErrorCode,
@@ -41,15 +42,15 @@ export function rethrowTelegramSendError(err: unknown): never {
       retryable: false,
     });
   }
-  // These exact Bot API errors reject chat/topic validation before sending, even
-  // for albums. Other 400s can follow partial album acceptance; nested failures
-  // cannot prove that every physical request was rejected.
   if (
     isRecord(err) &&
     err.error_code === 400 &&
     (err.description === "Bad Request: chat not found" ||
       err.description === "Bad Request: message thread not found")
   ) {
+    throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), { cause: err });
+  }
+  if (isRecord(err) && err.error_code === 429) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(err), { cause: err });
   }
   throw err;
@@ -64,13 +65,7 @@ const TELEGRAM_ADDITIONAL_TRANSIENT_ERROR_CODES = new Set([
   "ERR_NETWORK",
 ]);
 
-// These exact local codes fail before request publication and are safe for
-// non-idempotent sends. Resets and timeouts can occur after delivery, so
-// retrying them could duplicate a visible message.
-const TELEGRAM_ADDITIONAL_PRE_CONNECT_ERROR_CODES = new Set([
-  "ENETDOWN", // Local network interface is down before connect completes (never sent)
-  "EHOSTUNREACH", // Host unreachable (never sent)
-]);
+const TELEGRAM_ADDITIONAL_PRE_CONNECT_ERROR_CODES = new Set(["ENETDOWN", "EHOSTUNREACH"]);
 
 const RECOVERABLE_ERROR_NAMES = new Set([
   "AbortError",
@@ -89,8 +84,8 @@ const RECOVERABLE_MESSAGE_SNIPPETS = [
   "client network socket disconnected",
   "socket hang up",
   "getaddrinfo",
-  "timeout", // catch timeout messages not covered by error codes/names
-  "timed out", // grammY getUpdates returns "timed out after X seconds" (not matched by "timeout")
+  "timeout",
+  "timed out",
 ];
 
 function collectTelegramErrorCandidates(err: unknown) {
@@ -154,10 +149,6 @@ function getNumericHttpStatus(err: unknown): number | undefined {
   return undefined;
 }
 
-// Once a basic group is upgraded, its old id answers every send with this exact Bot API
-// 400 (https://core.telegram.org/bots/api#making-requests). Matching the description
-// literally keeps every other 400 retryable; `migrate_to_chat_id` is bounded at 52
-// significant bits, so a non-safe integer is not the documented id and stays unreported.
 function describeTelegramSupergroupMigration(err: unknown): string | undefined {
   for (const candidate of collectTelegramErrorCandidates(err)) {
     if (
@@ -192,7 +183,6 @@ export function isTelegramMisdirectedRequestError(err: unknown): boolean {
   return false;
 }
 
-/** True only for channel-owned no-send proof or proven pre-connect failures. */
 export function isSafeToRetrySendError(err: unknown): boolean {
   if (!err) {
     return false;
@@ -222,7 +212,6 @@ export function isTelegramAuthenticationError(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code === 401 || code === 404);
 }
 
-/** Reads Telegram's flood-control retry_after hint (in ms) from any error nesting shape. */
 export function readTelegramRetryAfterMs(err: unknown): number | undefined {
   for (const candidate of collectTelegramErrorCandidates(err)) {
     if (!candidate || typeof candidate !== "object") {
@@ -254,7 +243,6 @@ export function readTelegramRetryAfterMs(err: unknown): number | undefined {
   return undefined;
 }
 
-/** Returns true for HTTP 5xx server errors (error may have been processed). */
 export function isTelegramServerError(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code >= 500);
 }
@@ -269,26 +257,31 @@ export function isTelegramRateLimitError(err: unknown): boolean {
 
 const MESSAGE_NOT_MODIFIED_RE =
   /400:\s*Bad Request:\s*message is not modified|MESSAGE_NOT_MODIFIED/i;
+const TOPIC_NOT_MODIFIED_RE = /\bTOPIC_NOT_MODIFIED\b/i;
 const MESSAGE_HAS_NO_TEXT_RE = /400:\s*Bad Request:\s*there is no text in the message to edit/i;
 const EDIT_TARGET_MISSING_RE =
   /400:\s*Bad Request:\s*message to edit not found|400:\s*Bad Request:\s*message can't be edited|MESSAGE_ID_INVALID/i;
 
-/** True when Telegram rejected an edit because the content is unchanged; the message already shows the requested text. */
 export function isTelegramMessageNotModifiedError(err: unknown): boolean {
   return MESSAGE_NOT_MODIFIED_RE.test(formatErrorMessage(err));
 }
 
-/** True when the edit target has no text body (e.g. media message needing a caption edit). */
+export function isTelegramTopicNotModifiedError(err: unknown): boolean {
+  return (
+    err instanceof GrammyError &&
+    err.error_code === 400 &&
+    TOPIC_NOT_MODIFIED_RE.test(err.description)
+  );
+}
+
 export function isTelegramMessageHasNoTextError(err: unknown): boolean {
   return MESSAGE_HAS_NO_TEXT_RE.test(formatErrorMessage(err));
 }
 
-/** True when the edit target is gone or locked (deleted message, invalid id); retrying the same edit cannot succeed. */
 export function isTelegramEditTargetMissingError(err: unknown): boolean {
   return EDIT_TARGET_MISSING_RE.test(formatErrorMessage(err));
 }
 
-/** Returns true for HTTP 4xx client errors (Telegram explicitly rejected, not applied). */
 export function isTelegramClientRejection(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code >= 400 && code < 500);
 }

@@ -19,7 +19,6 @@ function resolveNpmArgvForWindows(argv: string[]): string[] | null {
     return null;
   }
   const command = argv[0] ?? "";
-  // Only bare aliases opt into bundled npm; explicit paths and native executables keep their identity.
   const basename = normalizeLowercaseStringOrEmpty(command).replace(/\.(cmd|bat)$/, "");
   const entryName = basename === "npx" ? "npx" : basename === "npm" ? "npm" : null;
   if (!entryName) {
@@ -34,8 +33,6 @@ function resolveNpmArgvForWindows(argv: string[]): string[] | null {
   if (fs.existsSync(cliPath)) {
     return [process.execPath, cliPath, ...argv.slice(1)];
   }
-  // Bun-based runs don't ship npm-cli.js next to process.execPath. The .cmd
-  // fallback remains inside the trusted cmd.exe wrapper below.
   const extension = normalizeLowercaseStringOrEmpty(path.extname(command));
   return [extension ? command : `${command}.cmd`, ...argv.slice(1)];
 }
@@ -62,8 +59,6 @@ function resolveWindowsCommandFromCwdOrPath(params: {
     if (!candidate) {
       return undefined;
     }
-    // PATHEXT controls suffix probing, not whether an explicit path is executable.
-    // The supported-extension check below still rejects shell/script formats.
     if (path.extname(candidate)) {
       return isRegularFile(candidate) ? candidate : undefined;
     }
@@ -84,8 +79,6 @@ function resolveWindowsCommandFromCwdOrPath(params: {
     .map((entry) => entry.replace(/^"(.*)"$/, "$1").trim())
     .filter(Boolean)
     .map((entry) => (path.isAbsolute(entry) ? entry : path.resolve(cwd, entry)));
-  // Bare names search PATH only. Requiring an explicit relative path prevents
-  // an untrusted child cwd from shadowing installed tools such as git or node.
   return resolveExecutableFromPathEnv(params.command, pathEntries.join(";"), params.env, {
     includeExtensionless: false,
   });
@@ -108,8 +101,6 @@ function resolveSupportedWindowsCommand(params: {
     resolved = resolveWindowsCommandFromCwdOrPath({ ...params, command: shimmedCommand });
   }
   if (!resolved) {
-    // Execa delegates Windows parsing to cross-spawn, which otherwise falls
-    // through to ambient ComSpec even with shell:false.
     throw createWindowsCommandNotFoundError(params.command);
   }
   const extension = normalizeLowercaseStringOrEmpty(path.extname(resolved));
@@ -121,7 +112,6 @@ function resolveSupportedWindowsCommand(params: {
   );
 }
 
-/** Resolve one shell-free invocation before Execa can apply Windows fallbacks. */
 export function resolveSafeChildProcessInvocation(params: {
   argv: string[];
   cwd?: string | URL;
@@ -181,7 +171,6 @@ export function buildWindowsCmdExeCommandLine(command: string, args: readonly st
           "Pass an explicit shell-wrapper argv at the call site instead.",
       );
     }
-    // Quote through cmd and the CRT; consume backslash runs once to avoid quadratic scans.
     const quoted = arg
       .replace(/\\+/g, (backslashes, offset) => {
         const next = arg[offset + backslashes.length];
@@ -200,10 +189,6 @@ export function resolveTrustedWindowsCmdExe(platform: NodeJS.Platform = process.
   return getWindowsCmdExePath();
 }
 
-/**
- * Resolve package-manager commands that Windows exposes through .cmd shims.
- * Explicit extensions are preserved so callers can pass already-resolved tools.
- */
 export function resolveWindowsCommandShim(params: {
   command: string;
   cmdCommands: readonly string[];

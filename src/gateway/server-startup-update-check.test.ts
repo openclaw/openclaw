@@ -2,10 +2,12 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { applyRemoteModelCatalogUpdate } from "../agents/prepared-model-runtime.js";
+import { createMacosAppInstallOwner } from "../commands/test-runtime-config-helpers.js";
 import { currentUpdateCheckLifecycle } from "../infra/update-check-lifecycle.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -13,12 +15,12 @@ import { createDeferredGatewayUpdateCheck } from "./server-startup-update-check.
 
 const mocks = vi.hoisted(() => ({
   createGatewayUpdateCheck:
-    vi.fn<typeof import("../infra/update-startup.js").createGatewayUpdateCheck>(),
+    vi.fn<typeof import("../infra/update-startup-scheduler.js").createGatewayUpdateCheck>(),
   startUpdateRunWatcher: vi.fn<typeof import("./update-run-watcher.js").startUpdateRunWatcher>(),
 }));
 
-vi.mock("../infra/update-startup.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/update-startup.js")>()),
+vi.mock("../infra/update-startup-scheduler.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/update-startup-scheduler.js")>()),
   createGatewayUpdateCheck: mocks.createGatewayUpdateCheck,
 }));
 
@@ -33,7 +35,9 @@ vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
 }));
 
 type UpdateCheckStartupParams = Parameters<typeof createDeferredGatewayUpdateCheck>[0];
-type UpdateCheck = ReturnType<typeof import("../infra/update-startup.js").createGatewayUpdateCheck>;
+type UpdateCheck = ReturnType<
+  typeof import("../infra/update-startup-scheduler.js").createGatewayUpdateCheck
+>;
 type Initialization = Awaited<ReturnType<UpdateCheck["initialize"]>>;
 const initialized: Initialization = {
   root: null,
@@ -50,8 +54,7 @@ beforeEach(async () => {
   resetGatewayWorkAdmission();
   scheduler = createTestGatewayScheduler();
   state = await createOpenClawTestState({ label: "gateway-update-check" });
-  // Keep cold partial-mock loading outside the factory-readiness assertion window.
-  await import("../infra/update-startup.js");
+  await import("../infra/update-startup-scheduler.js");
   defaultUpdateCheck = {
     initialize: vi.fn(async () => initialized),
     start: vi.fn(),
@@ -134,11 +137,15 @@ it.each(["background", "early manual"])(
   async (source) => {
     const clients = (
       [
-        ["pairing", "operator", "operator.pairing"],
+        ["pairing", "operator", "operator.pairing", true],
         ["node", "node", "node.read"],
         ["operator-read", "operator", "operator.read"],
+        ["host-reader", "operator", "operator.read", true],
       ] as const
-    ).map(([connId, role, scope]) => ({ connId, connect: { role, scopes: [scope] } }));
+    ).map(([connId, role, scope, host]) => ({
+      connId,
+      connect: { role, scopes: [scope], caps: host ? ["update-host-install"] : [] },
+    }));
     const broadcastToConnIds = vi.fn();
     const getClientConnIds: UpdateCheckStartupParams["getClientConnIds"] = (filter) =>
       new Set(
@@ -186,6 +193,12 @@ it.each(["background", "early manual"])(
 
     updateCheckParams.onUpdateAvailableChange?.(updateAvailable);
     updateCheckParams.onUpdateScheduleChange?.(schedule);
+    const legacy = { channel: "stable" as const, autoEnabled: false };
+    const host = {
+      ...legacy,
+      install: { kind: "host" as const, owner: createMacosAppInstallOwner() },
+    };
+    updateCheckParams.onUpdateScheduleChange?.(host);
 
     const broadcast = (payload: unknown, ids: string[]) => [
       "update.available",
@@ -195,9 +208,12 @@ it.each(["background", "early manual"])(
     ];
     const publicBroadcast = broadcast({ updateAvailable: publicUpdate }, ["pairing", "node"]);
     expect(broadcastToConnIds.mock.calls).toEqual([
-      broadcast({ updateAvailable }, ["operator-read"]),
+      broadcast({ updateAvailable }, ["operator-read", "host-reader"]),
       publicBroadcast,
-      broadcast({ updateAvailable, schedule }, ["operator-read"]),
+      broadcast({ updateAvailable, schedule }, ["operator-read", "host-reader"]),
+      publicBroadcast,
+      broadcast({ updateAvailable, schedule: host }, ["host-reader"]),
+      broadcast({ updateAvailable, schedule: legacy }, ["operator-read"]),
       publicBroadcast,
     ]);
     await result.stop();
@@ -209,13 +225,24 @@ it.each(["background", "early manual"])(
   },
 );
 
+it("contains a deferred factory failure and reports it without failing startup", async () => {
+  const warn = vi.fn();
+  mocks.createGatewayUpdateCheck.mockImplementationOnce(() => {
+    throw new Error("factory unavailable");
+  });
+  const owner = await startUpdateCheck({ log: { info: vi.fn(), warn } });
+  await waitForGatewayTestState(() => expect(warn).toHaveBeenCalled());
+  expect(warn.mock.calls[0]?.[0]).toContain("factory unavailable");
+  await expect(owner.stop()).resolves.toBeUndefined();
+});
+
 it("fences and joins a pending factory on close", async () => {
   const factory = createDeferred();
   const factoryEntered = createDeferred();
-  const updateStartup = await vi.importActual<typeof import("../infra/update-startup.js")>(
-    "../infra/update-startup.js",
-  );
-  vi.doMock("../infra/update-startup.js", async () => {
+  const updateStartup = await vi.importActual<
+    typeof import("../infra/update-startup-scheduler.js")
+  >("../infra/update-startup-scheduler.js");
+  vi.doMock("../infra/update-startup-scheduler.js", async () => {
     factoryEntered.resolve();
     await factory.promise;
     return { ...updateStartup, createGatewayUpdateCheck: mocks.createGatewayUpdateCheck };
@@ -239,7 +266,7 @@ it("fences and joins a pending factory on close", async () => {
     factory.resolve();
     cleanup.resolve();
     await (stopping ?? result.stop());
-    vi.doMock("../infra/update-startup.js", () => ({
+    vi.doMock("../infra/update-startup-scheduler.js", () => ({
       ...updateStartup,
       createGatewayUpdateCheck: mocks.createGatewayUpdateCheck,
     }));
@@ -269,8 +296,7 @@ it("joins update notices before releasing the update-check shutdown owner", asyn
   }
 });
 
-it("adopts scheduled remote catalogs inside the live Gateway registry scope", async () => {
-  // Rebuilds must borrow this registry's existing plugin instances.
+it("adopts scheduled catalogs in the live registry after agent admission", async () => {
   const gatewayRegistry = createEmptyPluginRegistry();
   let adoptedIn: unknown;
   vi.mocked(applyRemoteModelCatalogUpdate).mockImplementation(async () => {
@@ -282,9 +308,24 @@ it("adopts scheduled remote catalogs inside the live Gateway registry scope", as
     applyRemoteCatalogUpdate = params.applyRemoteCatalogUpdate;
     return defaultUpdateCheck;
   });
-  await startUpdateCheck({ getPluginRegistry: () => gatewayRegistry });
-  await waitForGatewayTestState(() => expect(applyRemoteCatalogUpdate).toBeDefined());
-
-  await expect(applyRemoteCatalogUpdate!(new AbortController().signal)).resolves.toBe("published");
+  let adoption: Promise<unknown> | undefined;
+  await withAgentDatabaseStartupAdmission(async (admission) => {
+    admission.defer({
+      env: state.env,
+      reason: "pending inspection",
+      inspections: [
+        {
+          target: { agentId: "main", path: state.statePath("openclaw-agent.sqlite") },
+          result: Promise.resolve({ incompatible: [], indeterminate: [] }),
+        },
+      ],
+    });
+    await startUpdateCheck({ getPluginRegistry: () => gatewayRegistry });
+    await waitForGatewayTestState(() => expect(applyRemoteCatalogUpdate).toBeDefined());
+    adoption = applyRemoteCatalogUpdate!(new AbortController().signal);
+    await nextTurn();
+    expect(adoptedIn).toBeUndefined();
+  });
+  await expect(adoption).resolves.toBe("published");
   expect(adoptedIn).toBe(gatewayRegistry);
 });

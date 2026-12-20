@@ -4,7 +4,7 @@ import type {
   ControlUiSettingsContext,
   ControlUiSettingsSnapshot,
 } from "openclaw/plugin-sdk/control-ui";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { createSettingsComponents } from "./components.tsx";
 import { createTranslator } from "./i18n/index.ts";
 import "./overview.css";
@@ -19,15 +19,10 @@ type MemoryOverviewProps = {
   engineSelection: ControlUiSettingsSnapshot["engine"];
   engineDisabled: boolean;
   status: MemoryOverviewStatus;
-  probingEmbeddings: boolean;
+  pending?: "refresh" | "probe";
   onRefresh: () => void;
-  onProbeEmbeddings: () => void;
-  onNavigate: (tab: "memories" | "dreams" | "settings") => void;
-};
-
-type DreamingStatus = NonNullable<DoctorMemoryStatusPayload["dreaming"]>;
-type DreamingPhase = DreamingStatus["phases"][keyof DreamingStatus["phases"]] & {
-  lastRunAtMs?: number;
+  onProbeEmbeddings: (beforeResult: (payload: DoctorMemoryStatusPayload | null) => void) => void;
+  onNavigate: (tab: "settings") => void;
 };
 
 export function createMemoryOverview(
@@ -35,8 +30,7 @@ export function createMemoryOverview(
   snapshot: () => ControlUiSettingsSnapshot,
 ) {
   const t = createTranslator(() => snapshot().locale);
-  const formatRelativeTimestamp = context.formatRelativeTimestamp;
-  const { SettingsSection, SettingsRow, SettingsStatus, SettingsValue, SettingsNavRow, Lobster } =
+  const { SettingsRows, SettingsRow, SettingsStatus, SettingsValue, Lobster } =
     createSettingsComponents(context.components);
 
   function hasEmbeddingError(payload: DoctorMemoryStatusPayload): boolean {
@@ -49,8 +43,9 @@ export function createMemoryOverview(
       : t("memoryPage.overview.hero.hybridSearch");
   }
 
-  function Hero(props: MemoryOverviewProps) {
-    const engineId = () => props.engineSelection.id;
+  function Hero(props: MemoryOverviewProps & { actionRef: (button: HTMLButtonElement) => void }) {
+    const engineLabel = () =>
+      props.engineSelection.label ?? props.engineSelection.id ?? t("common.unknown");
     const off = createMemo(() => props.engineSelection.kind === "off" || props.engineDisabled);
     const readyPayload = createMemo(() =>
       props.status.kind === "ready" ? props.status.payload : null,
@@ -60,7 +55,9 @@ export function createMemoryOverview(
       const payload = readyPayload();
       return (
         props.status.kind === "error" ||
-        (!noSearchRuntime() && payload !== null && hasEmbeddingError(payload))
+        (!noSearchRuntime() &&
+          payload !== null &&
+          (payload.health ? payload.health.status !== "ready" : hasEmbeddingError(payload)))
       );
     };
     const headline = () =>
@@ -70,11 +67,16 @@ export function createMemoryOverview(
           ? t("memoryPage.overview.hero.waking")
           : noSearchRuntime()
             ? t("memoryPage.overview.hero.noSearchRuntime")
-            : error()
-              ? t("memoryPage.overview.hero.needsAttention")
-              : t("memoryPage.overview.hero.awake");
+            : readyPayload()?.health?.status === "unavailable"
+              ? t("memoryPage.overview.hero.unavailable")
+              : error()
+                ? t("memoryPage.overview.hero.needsAttention")
+                : t("memoryPage.overview.hero.awake");
     const description = () => {
       const payload = readyPayload();
+      if (!off() && payload?.health) {
+        return payload.health.message ? context.formatError(payload.health.message) : engineLabel();
+      }
       return off()
         ? t(
             props.engineDisabled
@@ -86,16 +88,15 @@ export function createMemoryOverview(
           : payload
             ? noSearchRuntime()
               ? t("memoryPage.overview.hero.noSearchRuntimeDescription", {
-                  engine: engineId() ?? t("common.unknown"),
+                  engine: engineLabel(),
                 })
-              : hasEmbeddingError(payload)
-                ? (payload.embedding.error ?? t("memoryPage.overview.health.unavailable"))
-                : t("memoryPage.overview.hero.activeDescription", {
-                    engine: engineId() ?? t("common.unknown"),
-                    mode: searchMode(payload),
-                  })
+              : t("memoryPage.overview.hero.activeDescription", {
+                  engine: engineLabel(),
+                  mode: searchMode(payload),
+                })
             : t("memoryPage.overview.hero.loadingDescription");
     };
+    const retrying = () => props.status.kind === "error";
     const pose = createMemo(() =>
       off()
         ? { sleeping: true }
@@ -106,155 +107,68 @@ export function createMemoryOverview(
             : { standalone: true },
     );
     return (
-      <section class={["memory-overview__hero", { "memory-overview__hero--sleeping": off() }]}>
+      <div class={["memory-overview__status", { "memory-overview__status--sleeping": off() }]}>
         <div class="memory-overview__lobster">
           <Lobster seed={props.agentId ?? "memory"} {...pose()} />
         </div>
-        <div class="memory-overview__hero-copy">
+        <div class="memory-overview__status-copy">
           <h2>{headline()}</h2>
-          <p class={{ "memory-overview__hero-error": error() }}>{description()}</p>
-          <div class="memory-overview__hero-actions">
-            {off() ? (
-              <button class="btn btn--sm" onClick={() => props.onNavigate("settings")}>
-                {t("memoryPage.overview.hero.openSettings")}
-              </button>
-            ) : (
-              <button class="btn btn--sm" onClick={() => props.onRefresh()}>
-                {props.status.kind === "error"
-                  ? t("memoryPage.overview.hero.retry")
-                  : t("memoryPage.overview.hero.refresh")}
-              </button>
-            )}
-          </div>
+          <p class={{ "memory-overview__status-error": props.status.kind === "error" }}>
+            {description()}
+          </p>
         </div>
-      </section>
-    );
-  }
-
-  function phaseScheduleDescription(
-    phase: DreamingPhase,
-    timezone: string | undefined,
-    scheduled: boolean,
-  ) {
-    const details = [
-      phase.cron || t("common.na"),
-      timezone,
-      scheduled && phase.nextRunAtMs
-        ? t("memoryPage.overview.schedule.nextRun", {
-            time: formatRelativeTimestamp(phase.nextRunAtMs),
-          })
-        : null,
-      phase.lastRunAtMs
-        ? t("memoryPage.overview.schedule.lastRun", {
-            time: formatRelativeTimestamp(phase.lastRunAtMs),
-          })
-        : null,
-    ].filter((entry): entry is string => Boolean(entry));
-    return details.join(" · ");
-  }
-
-  function Schedule(props: { dreaming: DreamingStatus }) {
-    const phases = createMemo(
-      () =>
-        [
-          ["light", props.dreaming.phases.light],
-          ["rem", props.dreaming.phases.rem],
-          ["deep", props.dreaming.phases.deep],
-        ] as const,
-    );
-    return (
-      <SettingsSection title={t("memoryPage.overview.schedule.title")}>
-        <>
-          <For each={phases()} keyed={(entry) => entry[0]}>
-            {(entry) => (
-              <SettingsRow
-                title={t(`memoryPage.dreaming.phases.${entry()[0]}.title`)}
-                description={
-                  <>
-                    {t(`memoryPage.overview.schedule.${entry()[0]}Description`)}
-                    <br />
-                    {phaseScheduleDescription(
-                      entry()[1],
-                      props.dreaming.timezone,
-                      props.dreaming.enabled && entry()[1].enabled && entry()[1].managedCronPresent,
-                    )}
-                  </>
-                }
-                control={
-                  <SettingsStatus
-                    kind={
-                      props.dreaming.enabled && entry()[1].enabled && entry()[1].managedCronPresent
-                        ? "ok"
-                        : "muted"
-                    }
-                    label={
-                      !props.dreaming.enabled || !entry()[1].enabled
-                        ? t("common.disabled")
-                        : entry()[1].managedCronPresent
-                          ? t("common.enabled")
-                          : t("memoryPage.overview.schedule.notScheduled")
-                    }
-                  />
-                }
-              />
-            )}
-          </For>
-          <SettingsRow
-            title={t("memoryPage.overview.schedule.learnMore")}
-            control={
-              <>
-                {" "}
-                <a
-                  class="memory-page__link"
-                  href="https://docs.openclaw.ai/concepts/dreaming"
-                  target="_blank"
-                  rel="noreferrer noopener"
+        <div class="memory-overview__status-action">
+          {off() ? (
+            <button class="btn btn--sm" onClick={() => props.onNavigate("settings")}>
+              {t("memoryPage.overview.hero.openSettings")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              ref={props.actionRef}
+              class={retrying() ? "btn btn--sm" : "btn btn--icon btn--ghost refresh-button"}
+              aria-busy={props.pending === "refresh" ? "true" : undefined}
+              aria-disabled={props.pending ? "true" : undefined}
+              aria-label={retrying() ? undefined : t("memoryPage.overview.hero.refresh")}
+              onClick={() => props.onRefresh()}
+            >
+              {retrying() ? (
+                t("memoryPage.overview.hero.retry")
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
                 >
-                  {t("memoryPage.overview.schedule.openDocs")}
-                </a>{" "}
-              </>
-            }
-          />
-        </>
-      </SettingsSection>
+                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+                  <path d="M21 3v5h-5" />
+                </svg>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
     );
   }
 
-  function Activity(props: { dreaming: DreamingStatus }) {
-    const rows = createMemo(
-      () =>
-        [
-          ["promotedToday", props.dreaming.promotedToday],
-          ["promotedTotal", props.dreaming.promotedTotal],
-          ["shortTermCount", props.dreaming.shortTermCount],
-          ["phaseHitCount", props.dreaming.phaseSignalCount],
-          ["lightPhaseHitCount", props.dreaming.lightPhaseHitCount],
-          ["remPhaseHitCount", props.dreaming.remPhaseHitCount],
-        ] as const,
-    );
-    return (
-      <SettingsSection title={t("memoryPage.overview.activity.title")}>
-        <For each={rows()} keyed={(entry) => entry[0]}>
-          {(entry) => (
-            <SettingsRow
-              title={t(`memoryPage.overview.activity.${entry()[0]}`)}
-              control={<SettingsValue value={entry()[1]} />}
-            />
-          )}
-        </For>
-      </SettingsSection>
-    );
+  function showsEngineHealth(payload: DoctorMemoryStatusPayload) {
+    return !payload.health && payload.searchRuntimeRegistered !== false;
   }
 
   function EngineHealth(props: {
     payload: DoctorMemoryStatusPayload;
     overview: MemoryOverviewProps;
+    focusRefresh: () => void;
   }) {
     const notChecked = createMemo(() => props.payload.embedding.checked === false);
     const embeddingKind = () =>
       props.payload.embedding.ok ? "ok" : notChecked() ? "muted" : "danger";
     const embeddingLabel = () =>
-      props.overview.probingEmbeddings
+      props.overview.pending === "probe"
         ? t("memoryPage.overview.health.checking")
         : props.payload.embedding.ok
           ? t("memoryPage.overview.health.healthy")
@@ -262,124 +176,110 @@ export function createMemoryOverview(
             ? t("memoryPage.overview.health.notChecked")
             : t("memoryPage.overview.health.unavailable");
     return (
-      <SettingsSection title={t("memoryPage.overview.health.title")}>
-        <>
+      <SettingsRows>
+        <SettingsRow
+          info
+          title={t("memoryPage.overview.health.provider")}
+          control={
+            <SettingsValue mono={true} value={props.payload.provider ?? t("common.unknown")} />
+          }
+        />
+        <SettingsRow
+          info
+          title={t("memoryPage.overview.health.embeddings")}
+          description={
+            props.payload.embedding.ok
+              ? undefined
+              : notChecked()
+                ? t("memoryPage.overview.health.notCheckedDescription")
+                : props.payload.embedding.error
+          }
+          control={
+            <>
+              <SettingsStatus kind={embeddingKind()} label={embeddingLabel()} />
+              {notChecked() ? (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    aria-disabled={props.overview.pending === "probe" ? "true" : undefined}
+                    onClick={({ currentTarget }) => {
+                      const focusRefresh = props.focusRefresh;
+                      props.overview.onProbeEmbeddings((payload) => {
+                        if (
+                          currentTarget.ownerDocument.activeElement === currentTarget &&
+                          (!payload ||
+                            !showsEngineHealth(payload) ||
+                            payload.embedding.checked !== false)
+                        ) {
+                          focusRefresh();
+                        }
+                      });
+                    }}
+                  >
+                    {props.overview.pending === "probe"
+                      ? t("memoryPage.overview.health.testing")
+                      : t("memoryPage.overview.health.test")}
+                  </button>{" "}
+                </>
+              ) : undefined}
+            </>
+          }
+        />
+        {props.payload.embeddingRuntime ? (
           <SettingsRow
-            title={t("memoryPage.overview.health.provider")}
+            info
+            title={t("memoryPage.overview.health.runtime")}
+            description={props.payload.embeddingRuntime.loadError}
             control={
-              <SettingsValue mono={true} value={props.payload.provider ?? t("common.unknown")} />
+              <SettingsValue
+                value={[
+                  props.payload.embeddingRuntime.engine,
+                  props.payload.embeddingRuntime.backend,
+                  props.payload.embeddingRuntime.buildInfo,
+                  props.payload.embeddingRuntime.model?.id,
+                  props.payload.embeddingRuntime.endpoints
+                    ? Object.entries(props.payload.embeddingRuntime.endpoints)
+                        .map(([name, state]) => `${name}=${state}`)
+                        .join(" ")
+                    : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
             }
           />
-          <SettingsRow
-            title={t("memoryPage.overview.health.embeddings")}
-            description={
-              props.payload.embedding.ok
-                ? undefined
-                : notChecked()
-                  ? t("memoryPage.overview.health.notCheckedDescription")
-                  : props.payload.embedding.error
-            }
-            control={
-              <>
-                <SettingsStatus kind={embeddingKind()} label={embeddingLabel()} />
-                {notChecked() ? (
-                  <>
-                    {" "}
-                    <button
-                      type="button"
-                      class="btn btn--sm"
-                      disabled={props.overview.probingEmbeddings}
-                      onClick={() => props.overview.onProbeEmbeddings()}
-                    >
-                      {props.overview.probingEmbeddings
-                        ? t("memoryPage.overview.health.testing")
-                        : t("memoryPage.overview.health.test")}
-                    </button>{" "}
-                  </>
-                ) : undefined}
-              </>
-            }
-          />
-          {props.payload.embeddingRuntime ? (
-            <SettingsRow
-              title={t("memoryPage.overview.health.runtime")}
-              description={props.payload.embeddingRuntime.loadError}
-              control={
-                <SettingsValue
-                  value={[
-                    props.payload.embeddingRuntime.engine,
-                    props.payload.embeddingRuntime.backend,
-                    props.payload.embeddingRuntime.buildInfo,
-                    props.payload.embeddingRuntime.model?.id,
-                    props.payload.embeddingRuntime.endpoints
-                      ? Object.entries(props.payload.embeddingRuntime.endpoints)
-                          .map(([name, state]) => `${name}=${state}`)
-                          .join(" ")
-                      : undefined,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                />
-              }
-            />
-          ) : undefined}
-        </>
-      </SettingsSection>
+        ) : undefined}
+      </SettingsRows>
     );
   }
 
-  function StatusCards(props: MemoryOverviewProps) {
-    const payload = createMemo(() => (props.status.kind === "ready" ? props.status.payload : null));
+  function HealthRows(props: MemoryOverviewProps & { focusRefresh: () => void }) {
+    const payload = createMemo(() => {
+      const status = props.status;
+      return status.kind === "ready" && showsEngineHealth(status.payload) ? status.payload : null;
+    });
     return (
       <Show when={payload()}>
         {(current) => (
-          <>
-            <Show when={current().dreaming}>
-              {(dreaming) => (
-                <>
-                  <Schedule dreaming={dreaming()} />
-                  <Activity dreaming={dreaming()} />
-                </>
-              )}
-            </Show>
-            {current().searchRuntimeRegistered !== false && (
-              <EngineHealth payload={current()} overview={props} />
-            )}
-          </>
+          <EngineHealth payload={current()} overview={props} focusRefresh={props.focusRefresh} />
         )}
       </Show>
     );
   }
 
-  function Shortcuts(props: MemoryOverviewProps) {
-    return (
-      <SettingsSection title={t("memoryPage.overview.shortcuts.title")}>
-        <For
-          each={
-            [
-              ["memories", "memoryPage.overview.shortcuts.memories"],
-              ["dreams", "memoryPage.overview.shortcuts.diary"],
-              ["settings", "memoryPage.overview.shortcuts.settings"],
-            ] as const
-          }
-          keyed={(entry) => entry[0]}
-        >
-          {(entry) => (
-            <SettingsNavRow title={t(entry()[1])} onClick={() => props.onNavigate(entry()[0])} />
-          )}
-        </For>
-      </SettingsSection>
-    );
-  }
-
   function MemoryOverview(props: MemoryOverviewProps) {
+    const running = () => props.engineSelection.kind !== "off" && !props.engineDisabled;
+    let refreshButton: HTMLButtonElement | undefined;
     return (
       <div class="settings-page memory-overview">
-        <Hero {...props} />{" "}
-        {props.engineSelection.kind !== "off" && !props.engineDisabled ? (
-          <StatusCards {...props} />
-        ) : undefined}{" "}
-        <Shortcuts {...props} />
+        <div class="settings-group">
+          <Hero {...props} actionRef={(button) => (refreshButton = button)} />
+          {running() ? (
+            <HealthRows {...props} focusRefresh={() => refreshButton?.focus()} />
+          ) : undefined}
+        </div>
       </div>
     );
   }

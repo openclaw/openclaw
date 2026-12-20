@@ -3,6 +3,7 @@ import type { MSTeamsCloudName, MSTeamsConfig } from "../runtime-api.js";
 const DEFAULT_MSTEAMS_CLOUD: MSTeamsCloudName = "Public";
 
 const PUBLIC_MSTEAMS_SERVICE_HOST = "smba.trafficmanager.net";
+export const PUBLIC_MSTEAMS_SERVICE_URL = `https://${PUBLIC_MSTEAMS_SERVICE_HOST}/teams`;
 const CHINA_BOT_FRAMEWORK_SERVICE_HOST = "botframework.azure.cn";
 
 export type MSTeamsSdkCloudOptions = {

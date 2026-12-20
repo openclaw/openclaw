@@ -11,7 +11,6 @@ const ensureNativeSessionParticipantsSchema = createSqliteSchemaEnsurer(
 );
 
 export function ensureSessionParticipantsSchema(database: EngineConnection): void {
-  // PostgreSQL admits the complete agent schema, including participants, at open.
   if (!isPostgresSqlConnection(database)) {
     ensureNativeSessionParticipantsSchema(database);
   }

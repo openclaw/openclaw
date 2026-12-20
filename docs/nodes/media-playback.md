@@ -7,10 +7,9 @@ read_when:
 title: "Media playback"
 ---
 
-OpenClaw chat clients play assistant audio and video attachments inline. The
-Gateway keeps those attachments behind session-scoped access, serves seekable
-byte ranges, and can prepare a portable playback rendition for recognized
-formats that are not safe across every client.
+OpenClaw chat clients play audio clips and assistant video attachments inline.
+The Gateway serves them with session-scoped access and seekable byte ranges, and
+can prepare a portable playback copy of formats that not every client plays.
 
 This page covers playback in OpenClaw clients. Channel delivery, inbound media
 understanding, and live voice conversations use separate paths; see
@@ -18,9 +17,6 @@ understanding, and live voice conversations use separate paths; see
 [Media understanding](/nodes/media-understanding), and [Talk mode](/nodes/talk).
 For oversized videos selected in the Control UI composer, see
 [pre-upload video preparation](/web/control-ui/chat#video-preparation-compatibility).
-Its browser codec requirements and qualification gaps are separate from the
-Gateway playback policy below; a playback rendition cannot fix a file that was
-refused before upload.
 
 ## Client support
 
@@ -30,6 +26,21 @@ refused before upload.
 | iOS and macOS   | `AVAudioPlayer` for audio and `AVPlayer` for video  | Inline media coordinates with Talk and Listen so two speech paths do not play over each other. For a pinned-TLS Gateway, the app performs a bounded authenticated download before video playback instead of bypassing certificate pinning.                                              |
 | Android         | Media3 ExoPlayer                                    | The app streams video through the authenticated Gateway HTTP client, requests Android audio focus, and coordinates attachment playback with Talk/TTS. Cached transcript media rows remain visible offline, but playback needs a connection to obtain a fresh media ticket.              |
 | Linux companion | Control UI inside the companion WebView             | Codec availability comes from GStreamer. Released packages include or declare the expected codec plugins; see [Linux media codecs](/platforms/linux#media-codecs).                                                                                                                      |
+
+## Audio previews and loading
+
+Audio clips show playback controls in the conversation instead of requiring an
+**Open** action. Transcripts remain in the message, separate from the player.
+
+- The Control UI loads playback metadata for the preview and draws a waveform
+  after playback starts.
+- iOS and macOS show a preview before downloading audio. Press **Play** to load
+  the clip and start playback. Leaving the attachment stops playback.
+- Android loads audio on demand. Playback controls use touch-sized targets, and
+  long filenames truncate within the available space.
+
+These players handle recorded attachments. For live voice, use
+[Talk mode](/nodes/talk).
 
 ## Portable formats
 
@@ -50,7 +61,8 @@ table above is the cross-client contract OpenClaw targets.
 Both Gateway byte routes accept `?playback=1`: the managed attachment route
 under `/api/chat/media/outgoing/.../full` and the Control UI assistant-media
 route. Attachment metadata can report `playback: "native"` or
-`playback: "transcode"` so a client can choose the rendition deliberately.
+`playback: "transcode"`. Image and document downloads always use the original
+bytes.
 
 Playback conversion is lazy:
 
@@ -68,14 +80,9 @@ player. It shows **Preparing playback** while conversion is pending and keeps
 the download action available when playback is unavailable.
 
 Transcoding accepts sources up to 20 minutes and never raises the normal audio
-or video byte cap. Cached playback renditions use a fixed seven-day retention
-that Gateway maintenance enforces at startup and hourly, independently of
-`attachments.ttlHours`.
-
-Filesystem errors while scanning or evicting cached renditions are reported in
-Gateway logs. Missing cache entries are harmless; other errors do not count as
-successful cleanup. Check the media directory's permissions and storage health
-when cleanup fails.
+or video byte cap. Cached renditions are kept for seven days, independently of
+`attachments.ttlHours`. If the Gateway logs cache cleanup errors, check the
+media directory's permissions and free space.
 
 ## Managed attachments and access
 
@@ -96,15 +103,9 @@ artifact through `artifacts.download`, which returns inline base64 bytes when
 the artifact is byte-backed or a short-lived, ticketed URL when it is
 Gateway-managed.
 
-Managed download tickets check current session access and the selected message's
-attachment reference in visible history. For indexed messages, issuing a ticket
-does not read the original file or validate unrelated transcript payloads. The
-HTTP request transfers the file separately.
-
-Managed media cleanup reads transcript history in bounded pages. If a single
-message exceeds the 8 MiB page limit, cleanup retains that session's media and
-logs a warning while continuing to clean other sessions. Incomplete history
-is never treated as proof that an attachment is unreferenced.
+Managed download tickets check current session access and that the message
+still references the attachment. If a single transcript message exceeds 8 MiB,
+media cleanup keeps that session's media and logs a warning.
 
 Download filenames preserve Unicode characters and literal percent sequences
 such as `%20`.
@@ -120,13 +121,10 @@ The ticketed byte routes support:
 - `ETag` and `If-Range` for safe resume of immutable managed originals
 - `HEAD` requests with the same content metadata and no response body
 
-For immutable originals, `If-None-Match` compares complete quoted tags using weak comparison. Commas and asterisks inside a quoted tag are literal; only a standalone `*` is a wildcard. A nonmatching tag leaves the normal full or ranged response intact.
-
-Local assistant files can change, and playback renditions can become available
-after a conversion retry. These responses revalidate without reusable validators:
-cached ETags or modification dates cannot suppress fresh bytes, and `If-Range`
-requests receive the full representation. Ordinary `Range` requests still support
-seeking. Managed playback responses remain private to the client cache.
+Local assistant files and playback renditions can change, so their responses
+carry no reusable validators: `If-Range` requests receive the full file, while
+ordinary `Range` requests still support seeking. Managed playback responses are
+private to the client cache.
 
 Do not copy a ticketed URL into durable configuration. Clients reacquire a
 ticket from the authenticated Gateway when needed.
@@ -134,22 +132,12 @@ ticket from the authenticated Gateway when needed.
 ## Metadata and limits
 
 Chat attachments may include `sizeBytes`, `durationMs`, `width`, and `height`.
-OpenClaw also uses `ffprobe`, when available, to fill audio duration and video
-duration/dimensions for media facts and the Control UI `?meta=1` availability
-check. Video dimensions account for non-square pixels and quarter-turn display
-rotation; image dimensions account for EXIF orientation. Checking is best-effort:
-a missing or failed check leaves fields absent instead of rejecting the attachment.
-The Gateway shares concurrent metadata inspections for the same local file and
-reuses successful results while that file is unchanged. Replacing or editing the
-file triggers a fresh inspection; failed checks remain retryable.
-Distinct files wait in a bounded inspection queue. If the queue is full, metadata
-reports temporary unavailability that you can retry, and playback remains
-preparing. Disconnected requests stop waiting, and queued checks with no remaining
-viewers release their queue slots immediately. Queued reads recheck current access
-before opening and checking the file. A busy inspector does not discard outgoing
-attachments; their optional playback metadata can remain absent. Outgoing reply
-creation uses immediate inspection admission and does not wait behind queued
-viewer requests.
+OpenClaw uses `ffprobe`, when available, to fill audio duration and video
+duration/dimensions, including for the Control UI `?meta=1` check. Video
+dimensions account for non-square pixels and rotation; image dimensions account
+for EXIF orientation. This is best-effort: a failed check leaves fields absent
+instead of rejecting the attachment. When the Gateway is busy, metadata can
+report temporary unavailability; retry later.
 
 Control UI managed assistant attachments use these per-file caps:
 
@@ -159,12 +147,10 @@ Control UI managed assistant attachments use these per-file caps:
 | Local audio |        4 GiB |
 | Local video |        4 GiB |
 
-These are playback/storage caps, not the separate media-understanding limits.
-The larger local-file limit does not change channel outbound limits, remote or
-data URL ingestion limits, or the limits of buffer-based remote workspace readers.
-It also does not raise the transcoding budget; large native MP4 files can play
-directly without conversion.
-For transcription and description limits, see
+These are playback/storage caps. They do not change channel outbound limits,
+remote or data URL ingestion limits, or the transcoding budget; large native MP4
+files play directly without conversion. For transcription and description
+limits, see
 [Image and media support](/nodes/images#limits-and-errors).
 
 ## Troubleshooting

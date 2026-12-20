@@ -12,8 +12,6 @@ const fixture = fileURLToPath(
 );
 afterAll(() => lifetime.cleanup());
 
-// Registration/disposal depth is owned by plugin-tools-registration.stdio.test.ts.
-// This matrix protects the real stdio boundary and both generations of SDK peer.
 describe("tools MCP stdio lifecycle", () => {
   it.for([
     ["v1", "EOF", "client"],
@@ -37,7 +35,6 @@ describe("tools MCP stdio lifecycle", () => {
             cwd: repository,
             signal,
             executable: process.execPath,
-            // Windows uses the managed native Job; the strict option is POSIX-only.
             requireProcessTreeExit: process.platform !== "win32",
             onReady: (process) => {
               child = process;

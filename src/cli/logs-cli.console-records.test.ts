@@ -50,7 +50,6 @@ it.each(["sqlite", "postgres"])(
     const configPath = path.join(stateDir, "openclaw.json");
     const logFile = path.join(home, "console.jsonl");
     await fs.mkdir(stateDir, { recursive: true });
-    // Own the unavailable endpoint so the real client cannot reach a user's Gateway.
     const { claim, releaseListener } = await reserveTestPortListener({
       offsets: [0],
       createListener: () => net.createServer((socket) => socket.destroy()),

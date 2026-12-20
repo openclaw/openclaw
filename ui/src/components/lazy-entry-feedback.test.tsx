@@ -16,7 +16,7 @@ import {
   handleMarkdownTableInteraction,
   releaseMarkdownTables,
 } from "./markdown-tables.ts";
-import { moveSessionFromMenu } from "./session-placement-action.ts";
+import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SidebarMenusRenderer } from "./sidebar-menus-render.tsx";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
@@ -59,7 +59,7 @@ it("reports a failed table dialog import and releases the open reservation", asy
   await waitForSolid(() => expect(showToast).toHaveBeenCalledOnce());
   expect(showToast).toHaveBeenLastCalledWith({
     message:
-      "Panel failed to load. Some interface files could not be downloaded. Check your connection, then reload.",
+      "Couldn’t load this panel. Some interface files could not be downloaded. Check your connection, then reload.",
     severity: "error",
   });
   expect(owner.querySelector("openclaw-modal-dialog")).toBeNull();

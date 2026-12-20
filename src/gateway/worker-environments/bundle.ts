@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { resolveStateDir } from "../../config/paths.js";
 import { sha256File } from "../../infra/directory-durability.js";
 import { FsSafeError, root } from "../../infra/fs-safe.js";
@@ -98,16 +98,6 @@ function resolvePackageRoot(packageRoot: string | undefined): string {
     throw new Error("Unable to locate the running OpenClaw package root for worker bundling");
   }
   return resolved;
-}
-
-async function isReleasedPackageInstall(packageRoot: string): Promise<boolean> {
-  const entries = new Set(await fs.readdir(packageRoot));
-  return (
-    !entries.has(".git") &&
-    !entries.has("pnpm-lock.yaml") &&
-    !entries.has("bun.lock") &&
-    !entries.has("bun.lockb")
-  );
 }
 
 type NpmPackageIdentity = {
@@ -255,7 +245,9 @@ async function verifyPublishedNpmRelease(params: {
     }
     return published.integrity;
   } finally {
-    await fs.rm(temporaryRoot, { recursive: true, force: true });
+    const { nativeWorktreeFilesystem } =
+      await import("../../agents/worktrees/filesystem-native.js");
+    await nativeWorktreeFilesystem.remove(temporaryRoot, { commitGuard: () => {} });
   }
 }
 
@@ -293,28 +285,24 @@ async function cachedTarballMatches(
 }
 
 async function writeTarball(params: {
-  stagingRoot: string;
-  entries: readonly WorkerBundleHashEntry[];
+  entries: readonly (WorkerBundleHashEntry & { buffer: Buffer })[];
   tarballPath: string;
 }): Promise<void> {
   const temporaryPath = `${params.tarballPath}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await tar.create(
       {
-        cwd: params.stagingRoot,
         file: temporaryPath,
         gzip: true,
         noDirRecurse: true,
         noMtime: true,
         portable: true,
         strict: true,
-        onWriteEntry: ({ stat }) => {
-          if (stat) {
-            stat.mode = (stat.mode & ~0o777) | WORKER_BUNDLE_ARTIFACT_MODE;
-          }
-        },
       },
-      params.entries.map((entry) => entry.path),
+      params.entries.map(
+        ({ path: archivePath, mode, buffer }) =>
+          new tar.WriteEntry({ path: archivePath, mode }, buffer),
+      ),
     );
     try {
       await fs.rename(temporaryPath, params.tarballPath);
@@ -322,10 +310,7 @@ async function writeTarball(params: {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw error;
       }
-      // Another gateway process may have published the same content-addressed artifact.
       if (!(await cachedTarballMatches(params.tarballPath, params.entries))) {
-        // Windows cannot replace an existing file with rename. The complete temp artifact
-        // remains the publication source after the corrupt cache entry is removed.
         await fs.rm(params.tarballPath, { force: true });
         try {
           await fs.rename(temporaryPath, params.tarballPath);
@@ -374,7 +359,6 @@ async function pruneWorkerBundleCache(params: {
   if (candidates.length === 0) {
     return;
   }
-  // Read current references only after this queued prune finds possible cleanup work.
   const retained = new Set(
     [params.currentBundleHash, ...(await params.readRetainedBundleHashes())].filter((hash) =>
       /^[a-f0-9]{64}$/u.test(hash),
@@ -395,7 +379,13 @@ async function pruneWorkerBundleCache(params: {
       if (entry.staging ? !stats.isDirectory() : !stats.isFile()) {
         continue;
       }
-      await fs.rm(target, { recursive: entry.staging, force: true });
+      if (entry.staging) {
+        const { nativeWorktreeFilesystem } =
+          await import("../../agents/worktrees/filesystem-native.js");
+        await nativeWorktreeFilesystem.remove(target, { commitGuard: () => {} });
+      } else {
+        await fs.rm(target, { force: true });
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         params.onError?.(error);
@@ -417,74 +407,64 @@ export async function prepareWorkerBundle(
     return packaged;
   }
   await fs.mkdir(cacheDir, { recursive: true });
-  const stagingRoot = await fs.mkdtemp(path.join(cacheDir, ".staging-"));
-  try {
-    const [source, artifacts] = await Promise.all([
-      root(packageRoot, { maxBytes: Infinity }),
-      fs.readdir(path.join(packageRoot, "dist/worker")),
-    ]).catch((error: unknown) => {
-      throw new Error(
-        `OpenClaw worker deploy artifact is missing; build the running package at ${packageRoot}`,
-        { cause: error },
-      );
-    });
-    const chunks = artifacts.filter((name) => WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name));
-    // Drain in-flight writes before cleanup can remove staging and mask the original error.
-    const { results, hasError, firstError } = await runTasksWithConcurrency({
-      tasks: [...WORKER_BUNDLE_ARTIFACT_PATHS, ...chunks].map((artifactPath) => async () => {
-        const relativeSourcePath = `dist/worker/${artifactPath}`;
-        const { buffer } = await source
-          .read(relativeSourcePath, { symlinks: "reject", hardlinks: "allow" })
-          .catch((error: unknown) => {
-            if (error instanceof FsSafeError && error.category === "policy") {
-              throw new Error(`Unsafe worker deploy artifact: ${relativeSourcePath}`, {
-                cause: error,
-              });
-            }
-            throw new Error(
-              `OpenClaw worker deploy artifact is missing; build the running package at ${packageRoot}`,
-              { cause: error },
-            );
-          });
-        // Stage exactly the hashed bytes so a concurrent rebuild cannot diverge archive and hash.
-        await fs.writeFile(path.join(stagingRoot, artifactPath), buffer, {
-          flag: "wx",
-          mode: WORKER_BUNDLE_ARTIFACT_MODE,
-        });
-        return {
-          path: artifactPath,
-          mode: WORKER_BUNDLE_ARTIFACT_MODE,
-          size: buffer.byteLength,
-          sha256: createHash("sha256").update(buffer).digest("hex"),
-        };
-      }),
-      limit: 16,
-      errorMode: "stop",
-    });
-    if (hasError) {
-      throw firstError;
-    }
-    const manifest = results.toSorted((left, right) =>
-      compareWorkerBundlePaths(left.path, right.path),
+  const [source, artifacts] = await Promise.all([
+    root(packageRoot, { maxBytes: Infinity }),
+    fs.readdir(path.join(packageRoot, "dist/worker")),
+  ]).catch((error: unknown) => {
+    throw new Error(
+      `OpenClaw worker deploy artifact is missing; build the running package at ${packageRoot}`,
+      { cause: error },
     );
-    const bundleHash = hashWorkerBundleManifest(manifest);
-    const tarballPath = path.join(cacheDir, `${bundleHash}.tgz`);
-    if (!(await cachedTarballMatches(tarballPath, manifest))) {
-      await writeTarball({ stagingRoot, entries: manifest, tarballPath });
-    }
-    await using handle = await fs.open(tarballPath, "r");
-    return {
-      install: "bundle",
-      bundleHash,
-      openclawVersion,
-      protocolFeatures,
-      tarballBytes: (await fs.stat(tarballPath)).size,
-      tarballSha256: (await sha256File(handle)).digest,
-      tarballPath,
-    };
-  } finally {
-    await fs.rm(stagingRoot, { recursive: true, force: true });
+  });
+  const chunks = artifacts.filter((name) => WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name));
+  const { results, hasError, firstError } = await runTasksWithConcurrency({
+    tasks: [...WORKER_BUNDLE_ARTIFACT_PATHS, ...chunks].map((artifactPath) => async () => {
+      const relativeSourcePath = `dist/worker/${artifactPath}`;
+      const { buffer } = await source
+        .read(relativeSourcePath, { symlinks: "reject", hardlinks: "allow" })
+        .catch((error: unknown) => {
+          if (error instanceof FsSafeError && error.category === "policy") {
+            throw new Error(`Unsafe worker deploy artifact: ${relativeSourcePath}`, {
+              cause: error,
+            });
+          }
+          throw new Error(
+            `OpenClaw worker deploy artifact is missing; build the running package at ${packageRoot}`,
+            { cause: error },
+          );
+        });
+      return {
+        path: artifactPath,
+        mode: WORKER_BUNDLE_ARTIFACT_MODE,
+        size: buffer.byteLength,
+        sha256: createHash("sha256").update(buffer).digest("hex"),
+        buffer,
+      };
+    }),
+    limit: 16,
+    errorMode: "stop",
+  });
+  if (hasError) {
+    throw firstError;
   }
+  const manifest = results.toSorted((left, right) =>
+    compareWorkerBundlePaths(left.path, right.path),
+  );
+  const bundleHash = hashWorkerBundleManifest(manifest);
+  const tarballPath = path.join(cacheDir, `${bundleHash}.tgz`);
+  if (!(await cachedTarballMatches(tarballPath, manifest))) {
+    await writeTarball({ entries: manifest, tarballPath });
+  }
+  await using handle = await fs.open(tarballPath, "r");
+  return {
+    install: "bundle",
+    bundleHash,
+    openclawVersion,
+    protocolFeatures,
+    tarballBytes: (await fs.stat(tarballPath)).size,
+    tarballSha256: (await sha256File(handle)).digest,
+    tarballPath,
+  };
 }
 
 async function resolvePackagedWorkerBundle(params: {
@@ -550,7 +530,6 @@ async function resolvePackagedWorkerBundle(params: {
   };
 }
 
-/** Creates a process-lifecycle bundle producer that scans the running build at most once. */
 export function createWorkerBundleProducer(
   options: WorkerBundleProducerOptions = {},
 ): WorkerBundleProducer {
@@ -589,10 +568,6 @@ export function createWorkerBundleProducer(
   };
 }
 
-/**
- * Selects the exact npm package only after the public tarball's canonical worker manifest proves
- * parity with the running gateway bundle.
- */
 export async function resolveWorkerNpmInstallationArtifact(params: {
   bundle: WorkerBundleArtifact;
   packageRoot?: string;
@@ -605,8 +580,10 @@ export async function resolveWorkerNpmInstallationArtifact(params: {
     );
   }
   const packageRoot = resolvePackageRoot(params.packageRoot);
-  const packageInstall = await isReleasedPackageInstall(packageRoot);
-  if (!packageInstall) {
+  const entries = await fs.readdir(packageRoot);
+  if (
+    [".git", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((marker) => entries.includes(marker))
+  ) {
     throw new Error(
       "Worker npm install requires the gateway to run from a packaged release install",
     );

@@ -1,5 +1,3 @@
-// Only inference is synthetic; file writes, publication,
-// durable history, download authorization, and the browser sandbox are production paths.
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -21,7 +19,7 @@ import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-downloa
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { clickBoardWidgetControl } from "../test-helpers/control-ui-e2e-widget.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { connectChatGateway, runGatewayCli } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture, runGatewayCli } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:html-publication-proof";
@@ -32,7 +30,7 @@ const finalHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Imple
 <body><h1>Parent revision</h1><p>Final bytes: café 雪 🦀</p><button id="count">Count</button>
 <output id="value">0</output><script>let count=0;document.querySelector('#count').onclick=()=>document.querySelector('#value').textContent=String(++count);</script></body></html>\r\n`;
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let sourcePath: string;
 
 async function startProvider() {
@@ -103,14 +101,7 @@ let provider: Awaited<ReturnType<typeof startProvider>>;
 const suite = createControlUiE2eSuite({
   name: "Explicit HTML publication through real Webchat",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
     const close = () =>
@@ -190,7 +181,7 @@ const cli = (args: string[]) => runGatewayCli(instance, args);
 
 suite.define(() => {
   it("retains final parent-edited HTML after source deletion, reload, sandbox preview and exact download", async () => {
-    await client.request("sessions.create", {
+    await getClient().request("sessions.create", {
       key: sessionKey,
       agentId: "main",
       label: "HTML publication",
@@ -221,7 +212,7 @@ suite.define(() => {
             throw error;
           });
         await page
-          .getByRole("button", { name: "Stop generating", exact: true })
+          .getByRole("button", { name: "Stop", exact: true })
           .waitFor({ state: "detached" });
         expect(provider.failures).toEqual([]);
         await rm(sourcePath);
@@ -234,11 +225,9 @@ suite.define(() => {
         const frame = panel.locator(".chat-html-preview__frame");
         const document = frame.contentFrame().frameLocator("iframe");
         await document.getByRole("heading", { name: "Parent revision", exact: true }).waitFor();
-        // The preview retires its loader after the inner document's load acknowledgment.
         await panel
           .locator("openclaw-chat-html-preview [role=status]")
           .waitFor({ state: "hidden" });
-        // Inner-frame readiness does not settle the enclosing panel's layout transition.
         await page
           .locator('[data-region="side"]')
           .filter({ has: panel })

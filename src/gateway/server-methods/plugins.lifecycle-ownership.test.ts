@@ -44,10 +44,7 @@ type ManagedMutationOptions = Pick<
 async function callHandler(
   method: string,
   params: Record<string, unknown>,
-  invocation: Pick<
-    GatewayRequestHandlerOptions,
-    "signal" | "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
-  >,
+  invocation: Pick<GatewayRequestHandlerOptions, "signal" | "sessionMutationCommitGuard">,
 ) {
   let ok: boolean | null = null;
   let error: ErrorShape | undefined;
@@ -60,7 +57,6 @@ async function callHandler(
     params,
     client: null,
     isWebchatConnect: () => false,
-    // This fixture supplies the sole Gateway capability consumed by these lifecycle handlers.
     context: context as GatewayRequestContext,
     respond: (success, _result, requestError) => {
       ok = success;
@@ -139,22 +135,17 @@ describe("plugin lifecycle invoker ownership", () => {
       await pending;
     }
   });
-  describe.each(["signal", "guard", "client"] as const)("closed %s", (fence) => {
+  describe.each(["signal", "guard"] as const)("closed %s", (fence) => {
     const createInvocation = () => {
       const controller = new AbortController();
       const failure = new Error(
-        fence === "signal"
-          ? "plugin request aborted"
-          : fence === "client"
-            ? "Plugin mutation authority is no longer active."
-            : "plugin mutation owner closed",
+        fence === "signal" ? "plugin request aborted" : "plugin mutation owner closed",
       );
       let open = true;
       return {
         failure,
         invocation: {
           signal: controller.signal,
-          hasCurrentClientAuthority: () => fence !== "client" || open,
           sessionMutationCommitGuard: () => {
             if (fence === "guard" && !open) {
               throw failure;

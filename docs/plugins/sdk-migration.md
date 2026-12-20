@@ -18,6 +18,34 @@ guide](/plugins/sdk-migration/sqlite-async). The final compatibility day is
 a Plugin SDK major version. The tables cover every affected member and its
 awaited or prepared replacement.
 
+## Audio input in provider plugins
+
+`ProviderModel["input"]` and user content in `ProviderContext` from
+`openclaw/plugin-sdk/llm` now include `"audio"` alongside `"text"`, `"image"`, and
+`"video"`. The standard `Model` and `Context` types are unchanged.
+
+If your plugin handles every content type in a `switch`, add an `audio` case.
+If it uses a lookup table keyed by input type, add an `audio` entry even if the
+transport cannot send audio. For example, a transport that only sends text and
+images can declare its limits explicitly:
+
+```ts
+import type { ProviderModel } from "openclaw/plugin-sdk/llm";
+
+const supported: Record<ProviderModel["input"][number], boolean> = {
+  text: true,
+  image: true,
+  video: false,
+  audio: false,
+};
+```
+
+An `AudioContent` block carries base64 audio in `data` and its media type in
+`mimeType` (`audio/wav` or `audio/mpeg`). Only send it when both the selected
+model and transport accept audio. Otherwise reject the turn before sending any
+accompanying text. A [recording caption](/web/control-ui/chat#send-a-recording)
+is for display, not a replacement for the audio.
+
 ## Memory flush model selection
 
 Remove `model` from plans returned by `flushPlanResolver` or
@@ -151,6 +179,16 @@ exceptions with immediate enforcement and no compatibility aliases or window.
 The category does not enable channel docking or restore retired docking commands.
 New definitions should use `"tools"`.
 
+Bundled conversation-binding adapters can use `resolveThreadBindingTargetKind` from
+`openclaw/plugin-sdk/thread-bindings-session-runtime` to select their stored
+`"subagent"`, `"session"`, or `"acp"` kind. The helper preserves explicit subagents
+and recognizes ACP session keys without loading storage. Other session targets,
+including main/global aliases, use the canonical asynchronous ACP metadata reader;
+unreadable stores reject classification rather than defaulting to ordinary sessions.
+Pass the current config, optional agent owner, channel display name, and a required
+`assertCurrent` callback covering both manager and caller authority. Adapters must
+still recheck authority at their native-create and binding-commit boundaries.
+
 Bundled ACP integrations should await `readAcpSessionEntryAsync` from the local
 `openclaw/plugin-sdk/acp-runtime` facade for session metadata reads. This facade
 remains a JavaScript compatibility export; its declarations are excluded from
@@ -262,8 +300,8 @@ method preserves synchronous completion and returns after the terminal outcome
 commits, with a migration warning, through 2026-12-31. Recorders
 without an accepted input keep their existing no-op behavior.
 
-Use `readSessionTranscriptCatalogTitleAsync` from
-`openclaw/plugin-sdk/session-transcript-runtime` for catalog titles. The
+Bundled integrations use `readSessionTranscriptCatalogTitleAsync` from the
+private-local `openclaw/plugin-sdk/session-transcript-runtime` subpath for catalog titles. The
 synchronous `readSessionTranscriptCatalogTitle` remains deprecated through
 2026-12-31.
 

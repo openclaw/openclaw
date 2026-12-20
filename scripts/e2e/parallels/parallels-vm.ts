@@ -1,4 +1,3 @@
-// Parallels Vm script supports OpenClaw repository automation.
 import { die, run, say, warn } from "./host-command.ts";
 
 const PRLCTL_STATUS_TIMEOUT_MS = 30_000;
@@ -17,7 +16,7 @@ interface EnsureVmRunningOptions extends WaitForVmStatusOptions {
   transitionTimeoutMs?: () => number | undefined;
 }
 
-function listVmNames(): string[] {
+export function listVmNames(): string[] {
   return listVms()
     .map((item) => (item.name ?? "").trim())
     .filter(Boolean);

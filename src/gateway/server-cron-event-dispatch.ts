@@ -24,7 +24,6 @@ type ResolveCronTarget = (opts?: {
   sessionKey?: string;
 };
 
-/** Admits a stored job's occurrence with the agent and config its executors resolve. */
 export async function admitGatewayCronOccurrence(
   job: CronStoredJob,
   resolveAgent: (requested?: string | null) => { agentId: string; cfg: OpenClawConfig },
@@ -42,7 +41,12 @@ export async function runGatewayCronSessionEvent(
   const sessionKey = resolveCronSessionTargetSessionKey(request.job.sessionTarget);
   const target = resolveTarget({ agentId: request.job.agentId, sessionKey });
   if (!target.agentId || !target.sessionKey) {
-    return { status: "error" as const, error: "Automation has no valid session destination" };
+    return {
+      status: "error" as const,
+      error: "Automation has no valid session destination",
+      errorClassification: { kind: "permanent" as const },
+      failureNotificationDetail: { kind: "invalid-target" as const },
+    };
   }
   const canonicalRequest = sessionKey
     ? canonicalizeMainSessionAlias({
@@ -55,6 +59,8 @@ export async function runGatewayCronSessionEvent(
   if (sessionAgentId && normalizeAgentId(sessionAgentId) !== normalizeAgentId(target.agentId)) {
     return {
       status: "error" as const,
+      errorClassification: { kind: "permanent" as const },
+      failureNotificationDetail: { kind: "invalid-target" as const },
       error:
         "Automation session target belongs to another agent; update agentId or sessionTarget before retrying",
     };
@@ -73,7 +79,6 @@ export function resolveGatewayCronOriginDeliveryContext(
   opts: Parameters<NonNullable<CronServiceDeps["resolveOriginDeliveryContext"]>>[0],
   resolveTarget: ResolveCronTarget,
 ) {
-  // Global scope removes the key's agent prefix; retain the selected store owner.
   const { runtimeConfig, agentId, sessionKey } = resolveTarget({
     ...opts,
     preserveUntargeted: true,
@@ -114,10 +119,6 @@ export function formatOnExitRunSummary(exit: CronExitResult): string {
   return output ? `${lines.join("\n")}\n\nOutput:\n${output}` : lines.join("\n");
 }
 
-/**
- * On-exit jobs share cron execution, history, notifications, and delivery.
- * The admission owner builds their payload from its authoritative job snapshot.
- */
 export async function fireOnExitJob(
   job: CronJob,
   exit: CronExitResult,
@@ -138,20 +139,15 @@ export async function fireOnExitJob(
         : undefined;
   });
   if (!result.ok || !("ran" in result && result.ran)) {
-    // Retiring a one-shot must not hide refused admission behind a fulfilled callback.
-    // Keep bounded terminal evidence in the watcher's existing failure log.
     const reason = "reason" in result ? result.reason : "run did not start";
     const evidence = truncateUtf16WithEllipsis(summary, 2_000);
     throw new Error(`cron on-exit run was not admitted: ${reason}\n\n${evidence}`);
   }
 }
 
-/** Fire one source batch through the normal trigger and payload pipeline. */
 export async function fireStreamJob(
   job: CronJob,
   deps: {
-    // No payload override: cron.run snapshots the persisted payload under its
-    // admission lock, so a batch never executes the owner's stale cache.
     run: (
       jobId: string,
       onDisposition: (disposition: Exclude<CronStreamFireDisposition, "not-run">) => void,

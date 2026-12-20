@@ -10,7 +10,11 @@ import {
   readCronRunHistoryCandidates,
   readCronRunHistoryRecords,
 } from "../../cron/store/read-only.js";
-import { cronJobMatchesCallerScope, readCronCallerScope } from "./cron-caller-scope.js";
+import {
+  type CronCallerScope,
+  cronJobMatchesCallerScope,
+  readCronCallerScope,
+} from "./cron-caller-scope.js";
 import {
   assertCronReadCurrent,
   resolveCronJobId,
@@ -20,10 +24,13 @@ import {
 } from "./cron-job-access.js";
 import { cronRunLogPageFilters, filterCronRunLogJobsByAgent } from "./cron-run-log-filters.js";
 import { createCronSessionVisibility, cronJobIsVisible } from "./cron-visibility.js";
-import type { GatewayRequestHandler } from "./types.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-export const cronRunsHandler: GatewayRequestHandler = async (options) => {
+export async function cronRunsHandler(
+  options: GatewayRequestHandlerOptions,
+  personalRunScope?: CronCallerScope,
+) {
   const { params, respond, context, client } = options;
   if (!assertValidParams(params, validateCronRunsParams, "cron.runs", respond)) {
     return;
@@ -53,14 +60,12 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         ? await context.cron.list({ includeDisabled: true })
         : [await context.cron.readJob(jobId!)].filter((job) => job !== undefined);
     const storeKey = context.cron.getStoreKey?.() ?? cronStoreKey(context.cronStorePath);
-    // The admitted job reads its own recorded outcomes, not the conversations
-    // attached to those runs. Other callers still need session visibility.
-    const initialCallerScope = readCronCallerScope(client);
+    const initialCallerScope = personalRunScope ?? readCronCallerScope(client);
     if (!jobId || initialCallerScope?.currentJobId !== jobId) {
       await visibilityRead.prepare();
     }
     const resolvePageOptions = (
-      callerScope = readCronCallerScope(client),
+      callerScope = personalRunScope ?? readCronCallerScope(client),
     ): ReadCronRunHistoryPageOptions | undefined => {
       const visibility =
         jobId && callerScope?.currentJobId === jobId ? undefined : visibilityRead.resolve();
@@ -86,7 +91,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
           entryFilter: visibility
             ? (entry) =>
                 visibleIds.has(entry.jobId) &&
-                (!entry.sessionKey || visibility(entry.sessionKey, p.agentId))
+                (!entry.sessionKey || visibility(entry.sessionKey, p.agentId, entry))
             : undefined,
         };
       }
@@ -94,11 +99,16 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       const matchedJob =
         job &&
         filterCronRunLogJobsByAgent([job], p.agentId, defaultAgentId).length > 0 &&
-        cronJobMatchesCallerScope({ job, callerScope, defaultAgentId, allowCurrentJob: true }) &&
+        cronJobMatchesCallerScope({
+          job,
+          callerScope,
+          defaultAgentId,
+          allowCurrentJob: true,
+          allowPersonalRun: true,
+        }) &&
         cronJobIsVisible(job, visibility, defaultAgentId)
           ? job
           : undefined;
-      // Operator history survives deletion; scoped reads need a live matching owner.
       if ((callerScope || p.agentId || visibility) && !matchedJob) {
         respondCronJobNotFound(respond, jobId!);
         return undefined;
@@ -112,7 +122,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
             ? { [jobId!]: matchedJob.name }
             : undefined,
         entryFilter: visibility
-          ? (entry) => !entry.sessionKey || visibility(entry.sessionKey, matchedJob?.agentId)
+          ? (entry) => !entry.sessionKey || visibility(entry.sessionKey, matchedJob?.agentId, entry)
           : undefined,
       };
     };
@@ -145,7 +155,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       initial.records.map((row) => row.id),
       p.view,
     );
-    // Hydration awaits storage; visibility and caller authority belong at disclosure.
     assertCurrent(storeKey);
     const pageOptions = resolvePageOptions();
     if (!pageOptions) {
@@ -166,7 +175,6 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         runId: undefined,
       },
     ).entries;
-    // A concurrently removed run or revoked session can shorten this page; refresh fills it.
     respond(true, { ...selection.page, entries }, undefined);
   } catch (error) {
     if (!isInvalidCronRunJobIdError(error)) {
@@ -174,4 +182,4 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
     }
     respondInvalidCronParams(respond, "cron.runs", "invalid id");
   }
-};
+}

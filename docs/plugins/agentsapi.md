@@ -99,11 +99,8 @@ for provider and per-agent model settings.
 
 ### Shared model tuning
 
-Agents API uses its own native context management. Shared OpenClaw settings
-`responsesServerCompaction` and `responsesCompactThreshold` do not prevent
-selecting it, but they do not control hosted compaction (including when
-`responsesServerCompaction` is `false`). They keep their existing behavior when
-you use the same model with the OpenClaw runtime. Model capability metadata such
+Agents API uses its own native context management; OpenClaw compaction settings
+do not control hosted compaction. Model capability metadata such
 as `supportsTemperature` and `codeMode` also does not require an exact native
 implementation.
 
@@ -138,8 +135,15 @@ generated files in [Work with files and tools](/plugins/agentsapi#work-with-file
 
 ## Continue a task
 
-Follow-up messages use the same Agents API session. Ask the agent to revise its
-answer, work with another attachment, or take the next step. A message sent while
+Follow-up messages use the same Agents API session. When switching an existing
+OpenClaw conversation to Agents API, the new native session receives bounded,
+quoted prior conversation context, including recorded tool outcomes. Returning
+to a retained Agents API session also supplies work recorded outside that native
+session since its last completed reply. This context does not replay tools or
+copy local files into the hosted workspace. If an older checkpoint is outside
+the bounded history window, some quoted reference context may repeat.
+
+Ask the agent to revise its answer, work with another attachment, or take the next step. A message sent while
 the agent is working can redirect it; stopping the task cancels its remote turn.
 
 Saved sessions from `v2026.9.9` are upgraded on their first continuation without
@@ -266,6 +270,15 @@ Start a new conversation with `/new` or `/reset` after changing MCP configuratio
 or credentials. The
 [plugin reference](https://github.com/openclaw/openclaw/blob/main/extensions/agentsapi/README.md)
 has connection settings, header references, and tool filters.
+
+### Hosted network policy
+
+`plugins.entries.agentsapi.config.openai_host.network` sets outbound access for
+`openai_hosted` sessions. `access` is `enabled`, `disabled`, or `restricted`;
+`restricted` allows only the exact hosts in `allowed_domains`. Hosted stdio MCP
+servers need `enabled`. After a change, run `/new` or `/reset`. See the
+[plugin reference](https://github.com/openclaw/openclaw/blob/main/extensions/agentsapi/README.md)
+and the [OpenAI guide](https://developers.openai.com/api/docs/guides/agents-api/environments/openai-hosted#control-network-access).
 
 ### Self-hosted execution
 

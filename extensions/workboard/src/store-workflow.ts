@@ -30,6 +30,7 @@ import {
   isWorkboardClaimReclaimable,
   MAX_CARD_ARTIFACTS,
   secondsToDurationMs,
+  workboardBoardOwnerSlotLimit,
 } from "./store-constants.js";
 import type {
   WorkboardBlockInput,
@@ -43,6 +44,7 @@ import type {
   WorkboardReassignInput,
   WorkboardReclaimInput,
   WorkboardSpecifyInput,
+  WorkboardVerifyInput,
 } from "./store-inputs.js";
 import {
   appendCompletionProof,
@@ -57,11 +59,11 @@ import {
 } from "./store-normalizers.js";
 import { WorkboardPromoteStore } from "./store-promote.js";
 import { finishRun } from "./store-status-write.js";
+import { appendVerification, buildVerification, verificationFits } from "./store-verification.js";
 
 class WorkboardClaimRefusedError extends Error {
   constructor(message: string) {
     super(message);
-    // The name lets Gateway tool invocation return the actionable message.
     this.name = "ToolInputError";
   }
 }
@@ -115,14 +117,12 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             expectedAuthority.workspaceAccess,
           ))
       ) {
-        throw new Error("card workspace authority changed before claim.");
+        throw new Error("card workspace or placement changed. Retry the claim.");
       }
       const existingClaim = guarded.metadata?.claim;
       const activeClaim =
         existingClaim &&
         (isFutureDateTimestampMs(existingClaim.expiresAt, { nowMs: now }) ||
-          // Direct claims must honor the same running-worker heartbeat grace
-          // as dispatcher recovery; otherwise they silently steal live tokens.
           (guarded.status === "running" && !isWorkboardClaimReclaimable(existingClaim, now)))
           ? existingClaim
           : undefined;
@@ -133,7 +133,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             "card is blocked; use workboard_unblock before claiming.",
           );
         }
-        // Dependency promotion skips review and running cards, so judge the parents.
         if (!(await this.parentsDone(parentIds))) {
           throw new WorkboardClaimRefusedError("card dependencies are not done.");
         }
@@ -148,6 +147,17 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         throw new WorkboardClaimRefusedError(`card already claimed by ${activeClaim.ownerId}.`);
       }
       const metadata = clearDiagnostics(guarded.metadata, ["stranded_ready"]);
+      const reusesOwnerSlot =
+        !existingClaim && guarded.status === "running" && guarded.agentId === ownerId;
+      const ownerSlot = reusesOwnerSlot
+        ? undefined
+        : {
+            ownerId,
+            now,
+            limit: workboardBoardOwnerSlotLimit(
+              (await this.boardStore.lookup(cardBoardId(guarded)))?.board,
+            ),
+          };
       const card = await this.updateCard(
         guarded,
         {
@@ -165,7 +175,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         },
         {
           expectedUpdatedAt: guarded.updatedAt,
-          ownerSlot: { ownerId, now },
+          ownerSlot,
         },
       );
       return { card, token };
@@ -298,6 +308,32 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         preserveNotificationId: notifications.at(-1)?.id,
       },
     );
+  }
+
+  async verify(
+    id: string,
+    input: WorkboardVerifyInput,
+    scope: WorkboardMutationScope,
+  ): Promise<WorkboardCard> {
+    const checkerId = normalizeOptionalString(scope.ownerId);
+    if (!checkerId) {
+      throw new Error("verification needs a caller identity.");
+    }
+    return await this.enqueueMutation(async () => {
+      const existing = await this.requireCard(id);
+      assertCanMutateClaimedCard(existing, scope);
+      const verification = buildVerification(existing, input, checkerId, Date.now());
+      if (!verificationFits(existing, verification)) {
+        throw new WorkboardClaimRefusedError(
+          "card metadata has no room for this verification; shorten scope, note, or url.",
+        );
+      }
+      return await this.updateCard(
+        existing,
+        {},
+        { automationVerifications: appendVerification(existing, verification) },
+      );
+    });
   }
 
   protected buildBlockedCardPatch(

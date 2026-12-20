@@ -1,4 +1,3 @@
-// Install synthetic GitHub I/O before the registered publication owners load.
 // oxfmt-ignore
 import {
   publicationCheckpoint as checkpoint,
@@ -10,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Value } from "typebox/value";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { SessionGitHubPullRequestPrepareResultSchema } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import * as sandboxEngine from "../agents/sandbox/docker.js";
@@ -31,15 +30,19 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { addSessionMember } from "../config/sessions/session-sharing-store.js";
+import * as skillsRuntime from "../skills/runtime/refresh.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
 } from "./github-publication-requester.test-support.js";
 import { commandResult, githubPublicationTestMocks } from "./github-publication.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
+import type { GatewayRequestOptions } from "./server-methods/types.js";
 import { createContext as createRequestContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
@@ -48,6 +51,46 @@ import * as workspaceStore from "./worker-environments/local-workspace-store.js"
 import { isLocalWorkspaceBaseRefreshRef } from "./worker-environments/workspace-result-inventory.js";
 
 export const mocks = githubPublicationTestMocks();
+
+export function observeManagedLayoutCaptures() {
+  let layoutPrepared = false;
+  const ensureMounts = skillsRuntime.prepareSandboxMountSources;
+  const mounts = vi
+    .spyOn(skillsRuntime, "prepareSandboxMountSources")
+    .mockImplementation(async (...args) => {
+      const created = await ensureMounts(...args);
+      layoutPrepared = true;
+      return created;
+    });
+  const observations: string[] = [];
+  const withStore = workspaceStore.withLocalWorkspaceStore;
+  const storeObserver = vi
+    .spyOn(workspaceStore, "withLocalWorkspaceStore")
+    .mockImplementation((params, run) =>
+      withStore(params, (store) =>
+        run({
+          ...store,
+          manifest: async (row, action) => {
+            if (
+              layoutPrepared &&
+              (action.kind === "probe" || action.kind === "scan") &&
+              !action.prehash
+            ) {
+              observations.push(`${action.kind}:${action.target}`);
+            }
+            return await store.manifest(row, action);
+          },
+        }),
+      ),
+    );
+  return {
+    observations,
+    [Symbol.dispose]() {
+      storeObserver.mockRestore();
+      mounts.mockRestore();
+    },
+  };
+}
 
 const isolatedGitEnv = (env: NodeJS.ProcessEnv = {}) => ({
   ...process.env,
@@ -70,6 +113,7 @@ export async function fixture(
     unpublishedProjectWork?: boolean;
     baseBranch?: string;
     projectFork?: boolean;
+    sandboxLayout?: boolean;
   } = {},
 ) {
   const original = { ...mocks.findWorktree("session", "unused"), id: randomUUID() };
@@ -77,7 +121,9 @@ export async function fixture(
     ...original,
     ownerId,
   }));
-  const f = await createRequesterPublicationFixture(checkpoint, "local");
+  const f = await createRequesterPublicationFixture(checkpoint, "local", undefined, {
+    initialLocalChanges: options.empty === true || options.priorPublication === true,
+  });
   const local = f.local!;
   const scope = { agentId: "main", sessionKey: f.session.sessionKey };
   const readSession = () => loadSessionEntryReadOnly(scope)!;
@@ -125,9 +171,6 @@ export async function fixture(
       });
     }
   }
-  // The publication harness starts with staged work. A fresh selected-project
-  // fixture instead starts at the real, clean project base; prior publications
-  // retain their existing work and must be refused by initial preparation.
   if (!options.empty) {
     await local.git("fetch", "--no-write-fetch-head", upstream, "main");
     await local.git("update-ref", "refs/heads/main", projectCommit);
@@ -213,7 +256,6 @@ export async function fixture(
           return commandResult(
             JSON.stringify({
               ref: `refs/heads/${ref}`,
-              // The fork's main may advance independently of the upstream base.
               sha:
                 options.projectFork && repository === baseRepo.full_name && ref === "main"
                   ? baseCommit
@@ -263,7 +305,9 @@ export async function fixture(
   if (!owner) {
     throw new Error("Fixture managed workspace unavailable");
   }
-  const projection = await withLocalWorkspaceProjection(owner, (state) => state.prepare());
+  const projection = await withLocalWorkspaceProjection(owner, (state) =>
+    state.prepare(options.sandboxLayout ? {} : undefined),
+  );
   const sandbox = createSandboxTestContext({
     overrides: {
       sessionKey: f.session.sessionKey,
@@ -316,13 +360,19 @@ export async function fixture(
     invocation: {
       requester?: "guest" | "maintainer";
       caller?: "guest" | "maintainer" | null;
+      client?: GatewayRequestOptions["client"];
     } = {},
   ) => {
     const principal = invocation.requester === "maintainer" ? f.maintainerSource : f.guestSource;
     const caller = invocation.caller === undefined ? invocation.requester : invocation.caller;
     const callerSource = caller === "maintainer" ? f.maintainerSource : f.guestSource;
     const operator =
-      caller === null ? undefined : await captureGatewayOperatorRunAuthority(callerSource);
+      caller === null
+        ? undefined
+        : await prepareGatewayOperatorRunAuthority({
+            ...callerSource,
+            client: invocation.client ?? callerSource.client,
+          });
     using _ = { [Symbol.dispose]: () => operator?.release() };
     const callGateway: InProcessGatewayCaller = async <T>(
       method: string,
@@ -331,7 +381,7 @@ export async function fixture(
       const respond = vi.fn();
       await handleGatewayRequest({
         req: { type: "req", id: randomUUID(), method, params },
-        client: principal.client,
+        client: invocation.client ?? principal.client,
         context: Object.assign(createRequestContext(), principal.context, {
           githubPublicationService: f.coordinator,
           workerSessionPlacementService: f.placements,
@@ -390,6 +440,37 @@ export async function fixture(
   };
 }
 
+export async function admitSharedParent(
+  f: Awaited<ReturnType<typeof fixture>>,
+  sharingScope: { agentId: string; sessionKey: string },
+) {
+  const sessionId = randomUUID();
+  await upsertSessionEntryCore(sharingScope, {
+    sessionId,
+    sandbox: "required",
+    createdActor: { type: "human", source: "profile", id: f.maintainerProfile },
+    visibility: "read-only",
+  });
+  await addSessionMember(sharingScope, {
+    identityId: f.guestProfile,
+    addedBy: f.maintainerProfile,
+  });
+  const principal = await prepareSessionPrincipalRunAuthority({
+    context: Object.assign(createRequestContext(), f.guestSource.context),
+    ...sharingScope,
+    sessionId,
+    profileId: f.guestProfile,
+  });
+  onTestFinished(principal.release);
+  return {
+    ...f.guestSource.client,
+    internal: {
+      ...f.guestSource.client.internal,
+      operatorRunAuthority: principal.authority,
+    },
+  };
+}
+
 export async function bindFixtureRuntime(f: Awaited<ReturnType<typeof fixture>>) {
   const projection = await prepareLocalSandboxWorkspace({
     cfg: f.config,
@@ -435,7 +516,6 @@ export async function bindFixtureRuntime(f: Awaited<ReturnType<typeof fixture>>)
   f.sandbox.fsBridge = createSandboxFsBridge({
     sandbox: { ...f.sandbox, backend: f.sandbox.backend! },
   });
-  // Reconciliation and backend admission stay real; only container I/O is simulated.
   bindLocalSandboxWorkspace(f.sandbox, projection);
   return { projection, isPaused: () => runtimePaused };
 }

@@ -1,0 +1,1522 @@
+import assert from "node:assert/strict";
+import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Model,
+  type StreamFn,
+  type Tool,
+} from "@openclaw/llm-core";
+import { REPETITIVE_OUTPUT_ERROR_CODE } from "@openclaw/llm-core/types";
+import {
+  CHARS_PER_TOKEN_ESTIMATE,
+  estimateStringTokenPressure,
+} from "@openclaw/normalization-core/cjk-chars";
+import { describe, expect, it, vi } from "vitest";
+import { parseCompactionDetails } from "../../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import {
+  createFileOps,
+  mergeSummaryFileOperations,
+} from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
+import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
+import {
+  LEGACY_MISSING_TOOL_RESULT_TEXT,
+  makeMissingToolResult,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { estimateMessageTokenPressure } from "../context-token-pressure.js";
+import type { SessionEntry } from "../session-manager-types.js";
+import {
+  CheckpointSummaryError,
+  collectCheckpointMessages,
+  createColdCheckpointRequest,
+  fitColdHistory,
+  runCheckpointCompaction,
+  withCheckpointRecovery,
+  type CheckpointMessage,
+  type CheckpointReply,
+  type CheckpointRequest,
+} from "./checkpoint.js";
+import { checkpointText } from "./checkpoint.test-support.js";
+import type { CompactionPreparation } from "./compaction.js";
+
+const preparation = {
+  firstKeptEntryId: "kept",
+  tokensBefore: 1_000,
+  fileOps: createFileOps(),
+} as CompactionPreparation;
+
+const region: CheckpointMessage[] = [
+  { ref: 1, origin: "User", text: "Deploy to staging-eu-2 only.\nNever touch prod." },
+  { ref: 3, origin: "Inter-session input", text: "Child finished: build 4512 green." },
+  { ref: 5, origin: "User", text: "Also rename the flag to fast_path." },
+];
+
+const reply = (text: string, stopReason: CheckpointReply["stopReason"] = "stop") => ({
+  content: text ? [{ type: "text" as const, text }] : [],
+  stopReason,
+});
+
+function run(options: {
+  signal?: AbortSignal;
+  warm?: CheckpointRequest;
+  cold?: CheckpointRequest;
+  previousSummary?: string;
+  messages?: CheckpointMessage[];
+  tools?: string[];
+  summaryTokenBudget?: number;
+  fileOps?: CompactionPreparation["fileOps"];
+}) {
+  return runCheckpointCompaction({
+    preparation: {
+      ...preparation,
+      summaryTokenBudget: options.summaryTokenBudget,
+      fileOps: options.fileOps ?? preparation.fileOps,
+    },
+    source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
+    toolNames: new Set(options.tools ?? []),
+    ...(options.warm ? { warm: options.warm } : {}),
+    cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
+    signal: options.signal ?? new AbortController().signal,
+  });
+}
+
+describe("checkpoint compaction", () => {
+  it("replays merged file operations even when successive model replies omit them", async () => {
+    const fileOps = createFileOps();
+    fileOps.edited.add("src/first.ts");
+    fileOps.read.add("docs/reference.md");
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Done: "- Applied the prepared patch." })),
+    );
+    const summaryTokenBudget = 600;
+    const tools = ["sessions_search", "sessions_history"];
+
+    const first = await run({ warm, fileOps, summaryTokenBudget, tools });
+    const firstDetails = parseCompactionDetails(first.details);
+    assert.ok(firstDetails);
+    const nextFileOps = createFileOps();
+    mergeSummaryFileOperations(nextFileOps, firstDetails);
+    nextFileOps.written.add("src/second.ts");
+    const second = await run({
+      warm,
+      fileOps: nextFileOps,
+      previousSummary: first.summary,
+      summaryTokenBudget,
+      tools,
+    });
+
+    expect(first.summary).toContain("<modified-files>\nsrc/first.ts\n</modified-files>");
+    expect(second.details).toMatchObject({
+      readFiles: ["docs/reference.md"],
+      modifiedFiles: ["src/first.ts", "src/second.ts"],
+    });
+    expect(second.summary).toContain("<read-files>\ndocs/reference.md\n</read-files>");
+    expect(second.summary).toContain(
+      "<modified-files>\nsrc/first.ts\nsrc/second.ts\n</modified-files>",
+    );
+    expect(second.summary.split("## Recorded file operations")).toHaveLength(2);
+    expect(second.summary.endsWith("Do not guess.")).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(warm.mock.calls[1]?.[0]).not.toContain("## Recorded file operations");
+    for (const { summary } of [first, second]) {
+      expect(
+        estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
+      ).toBeLessThanOrEqual(summaryTokenBudget);
+    }
+  });
+
+  it("keeps file details when the rendered section would take too much summary budget", async () => {
+    const fileOps = createFileOps();
+    const path = "src/" + "long-file-name-".repeat(35) + ".ts";
+    fileOps.edited.add(path);
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText({})));
+    const summaryTokenBudget = 300;
+
+    const { summary, details } = await run({ warm, fileOps, summaryTokenBudget });
+
+    expect(details).toMatchObject({ modifiedFiles: [path] });
+    expect(summary).not.toContain("## Recorded file operations");
+    expect(
+      estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
+    ).toBeLessThanOrEqual(summaryTokenBudget);
+  });
+
+  it("regenerates once with the concrete structural problem", async () => {
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(reply(checkpointText({ Goal: "Ship the flag rename." })));
+    const cold = vi.fn<CheckpointRequest>();
+
+    const result = await run({ warm, cold });
+
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(warm.mock.calls[1]?.[0]).toContain(
+      "Your previous reply was not accepted: missing sections: ## Pending asks, ## In progress",
+    );
+    expect(cold).not.toHaveBeenCalled();
+    expect(result.details).not.toHaveProperty("qualityDegraded");
+  });
+
+  it("commits a complete second reply with unresolved references as quality-degraded", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ "Pending asks": "- answer [m:9]" })),
+    );
+
+    const result = await run({ warm });
+
+    expect(warm.mock.calls[1]?.[0]).toContain("unknown message references [m:9]");
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it("renders each cited message's exact text and the other human messages newest first", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(
+        checkpointText({
+          "Pending asks": "- confirm the deploy target [m:1]",
+          Constraints: "- staging-eu-2 only [m:1]",
+        }),
+      ),
+    );
+
+    const { summary } = await run({ warm });
+
+    expect(summary).toContain(
+      "## Pending asks\n- confirm the deploy target [m:1]\n  > [m:1 User] Deploy to staging-eu-2 only.\n  >   Never touch prod.\n",
+    );
+    expect(summary.match(/\[m:1 User\]/g)).toHaveLength(1);
+    expect(summary).toMatch(
+      /\n## Recent messages \(verbatim\)\n\[m:5 User\] Also rename the flag to fast_path\.$/,
+    );
+    expect(summary).not.toContain("Child finished");
+  });
+
+  it("keeps the held checkpoint intact when recovery guidance would exceed the request budget", async () => {
+    const held = await run({
+      warm: async () => reply(checkpointText({ Next: "Use the ledger." })),
+      messages: [{ ref: 7, origin: "User", text: "archive ".repeat(2_000), entryId: "e7" }],
+    });
+    const tools = new Set(["sessions_search", "sessions_history"]);
+    expect(held.summary).not.toContain("sessions_history");
+    expect(
+      withCheckpointRecovery(
+        held,
+        tools,
+        (candidate) => candidate.summary.length <= held.summary.length,
+      ),
+    ).toBe(held);
+    expect(withCheckpointRecovery(held, new Set(["sessions_history"]), () => true)).toBe(held);
+    expect(withCheckpointRecovery(held, tools, () => true).summary).toContain(
+      "use the `sessions_search` tool",
+    );
+    expect(held.summary).not.toContain("sessions_search");
+  });
+
+  it("quotes an oversized human message by its head and a pointer, cited or recent", async () => {
+    const paste = "Retain this completed history detail for the next turn. ".repeat(2_000);
+    const { summary } = await run({
+      warm: async () => reply(checkpointText({ "Pending asks": "- the long ask [m:7]" })),
+      messages: [
+        { ref: 7, origin: "User", text: paste, entryId: "e7" },
+        { ref: 9, origin: "User", text: `${paste}again`, entryId: "e9" },
+      ],
+      tools: ["sessions_search", "sessions_history"],
+    });
+
+    const head = paste.slice(0, 300);
+    expect(summary).toContain(
+      `  > [m:7 User] ${head}… (full text: sessions_history around message e7)\n`,
+    );
+    expect(summary).toContain(
+      `[m:9 User] ${head}… (full text: sessions_history around message e9)\n`,
+    );
+    expect(summary).not.toContain(paste.slice(0, 301));
+    expect(summary.length).toBeLessThan(10_000);
+  });
+
+  it.each([
+    [["sessions_search", "sessions_history"], " (full text: sessions_history around message e3)"],
+    [[], ""],
+  ] as const)("shortens a long cited inter-session message (tools %j)", async (tools, pointer) => {
+    const report = "Child report line with build output. ".repeat(320);
+    const { summary, details } = await run({
+      warm: async () => reply(checkpointText({ Done: "- child build reported [m:3]" })),
+      messages: [{ ref: 3, origin: "Inter-session input", text: report, entryId: "e3" }],
+      tools: [...tools],
+    });
+
+    expect(summary).toContain(
+      `- child build reported [m:3]\n  > [m:3 Inter-session input] ${report.slice(0, 300)}…${pointer}\n`,
+    );
+    expect(summary).not.toContain(report.slice(0, 301));
+    expect(details).not.toHaveProperty("qualityDegraded");
+  });
+
+  it("stops quoting verbatim once the summary's quote allowance is spent", async () => {
+    const reports = Array.from({ length: 20 }, (_, index) =>
+      `Report ${String(index).padStart(2, "0")}: `.padEnd(6_000, "x"),
+    );
+    const { summary } = await run({
+      warm: async () =>
+        reply(
+          checkpointText({ Decisions: reports.map((_, index) => `- [m:${index}]`).join("\n") }),
+        ),
+      messages: [
+        ...reports.map((text, index) => ({
+          ref: index,
+          origin: "Inter-session input",
+          text,
+          entryId: `e${index}`,
+        })),
+        { ref: 99, origin: "User", text: "Keep the deploy on staging." },
+      ],
+      tools: ["sessions_search", "sessions_history"],
+    });
+
+    expect(summary).toContain(`  > [m:9 Inter-session input] ${reports[9]}\n`);
+    expect(summary).toContain(
+      `  > [m:10 Inter-session input] ${reports[10]!.slice(0, 300)}… (full text: sessions_history around message e10)\n`,
+    );
+    expect(summary).not.toContain(reports[19]!.slice(0, 301));
+    expect(summary).toContain("[m:99 User] Keep the deploy on staging.");
+    expect(summary.length).toBeLessThan(80_000);
+  });
+
+  it("quotes only what the compacted request has room for", async () => {
+    const asks = [1, 2, 3].map((ref) => `Ask ${ref}: `.padEnd(4_000, "y"));
+    const { summary } = await run({
+      warm: async () =>
+        reply(checkpointText({ "Pending asks": "- first [m:1]\n- second [m:2]\n- third [m:3]" })),
+      messages: asks.map((text, index) => ({
+        ref: index + 1,
+        origin: "User",
+        text,
+        entryId: `e${index + 1}`,
+      })),
+      summaryTokenBudget: 2_500,
+    });
+
+    expect(summary).toContain(`  > [m:2 User] ${asks[1]}\n`);
+    expect(summary).toContain(`  > [m:3 User] ${asks[2]!.slice(0, 300)}…\n`);
+    expect(summary).not.toContain(asks[2]!.slice(0, 301));
+  });
+
+  // The rendered summary reserves a heading and a five-digit omission count outside the reply.
+  const recentMessageOverhead = estimateStringTokenPressure(
+    "## Recent messages (verbatim)\n\n(99999 more messages not quoted.)",
+  );
+  it("avoids every request when even the mandatory headings cannot fit", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply("", "error"));
+    const cold = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+    const compact = (room: number, signal?: AbortSignal) =>
+      run({ warm, cold, signal, summaryTokenBudget: recentMessageOverhead + room });
+
+    const reason = new Error("Cancelled before compaction");
+    await expect(compact(0, AbortSignal.abort(reason))).rejects.toBe(reason);
+    for (const room of [-1, 0, 1, 2]) {
+      const failure = compact(room);
+      await expect(failure).rejects.toThrow(CheckpointSummaryError);
+      await expect(failure).rejects.toMatchObject({
+        message: expect.stringContaining("checkpoint headings cannot fit"),
+        hasRequestFailure: false,
+      });
+    }
+    expect(warm).not.toHaveBeenCalled();
+    expect(cold).not.toHaveBeenCalled();
+
+    const target = Math.ceil(estimateStringTokenPressure(checkpointText()) / 1.5);
+    const { summary } = await compact(Math.ceil(target * 1.5));
+    expect(warm).toHaveBeenCalledOnce();
+    expect(cold).toHaveBeenCalledOnce();
+    expect(cold.mock.calls[0]?.[0]).toContain(`Budget: ${target} tokens.`);
+    expect(summary).toContain(checkpointText());
+  });
+
+  it.each([
+    { summaryTokenBudget: undefined, target: 6_000, limit: 9_000 },
+    { summaryTokenBudget: recentMessageOverhead + 4_500, target: 3_000, limit: 4_500 },
+  ])(
+    "requests $target tokens and accepts a rewrite at exactly $limit tokens",
+    async ({ summaryTokenBudget, target, limit }) => {
+      const atLimit = checkpointText().padEnd(limit * CHARS_PER_TOKEN_ESTIMATE, ".");
+      const overLimit = atLimit + ".";
+      expect(estimateStringTokenPressure(atLimit)).toBe(limit);
+      expect(estimateStringTokenPressure(overLimit)).toBe(limit + 1);
+      const warm = vi
+        .fn<CheckpointRequest>()
+        .mockResolvedValueOnce(reply(overLimit))
+        .mockResolvedValueOnce(reply(atLimit));
+
+      const { summary } = await run({ warm, summaryTokenBudget });
+
+      expect(warm.mock.calls[0]?.[0]).toContain(`Budget: ${target} tokens.`);
+      expect(warm).toHaveBeenCalledTimes(2);
+      expect(summary).toContain(atLimit);
+      expect(summary).not.toContain(overLimit);
+    },
+  );
+
+  it("asks for a checkpoint that fits a smaller request and regenerates one that does not", async () => {
+    const oversized = checkpointText({ Done: "x".repeat(8_000) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(oversized));
+    const cold = vi.fn<CheckpointRequest>(async () => reply(checkpointText({ Goal: "Ship it." })));
+
+    const { summary, details } = await run({ warm, cold, summaryTokenBudget: 1_500 });
+
+    const budget = Number(/Budget: (\d+) tokens\./.exec(warm.mock.calls[0]![0])?.[1]);
+    expect(budget).toBeGreaterThan(900);
+    expect(budget).toBeLessThan(1_000);
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(warm.mock.calls[1]![0]).toContain(`keep it within the ${budget}-token budget`);
+    expect(cold).toHaveBeenCalledOnce();
+    expect(summary).toContain("## Goal\nShip it.");
+    expect(summary).not.toContain("x".repeat(100));
+    expect(details).not.toHaveProperty("qualityDegraded");
+  });
+
+  it("counts the messages it cannot quote within the summary budget in one line", async () => {
+    const asks = Array.from({ length: 30 }, (_, index) =>
+      `Ask ${String(index).padStart(2, "0")}: `.padEnd(400, "z"),
+    );
+    const { summary } = await run({
+      warm: async () => reply(checkpointText()),
+      messages: asks.map((text, index) => ({ ref: index + 1, origin: "User", text })),
+      summaryTokenBudget: 600,
+    });
+
+    const omitted = Number(/\((\d+) more messages not quoted\.\)/.exec(summary)?.[1]);
+    const quoted = summary.match(/\[m:\d+ User\]/g)?.length ?? 0;
+    expect(omitted).toBeGreaterThan(0);
+    expect(quoted + omitted).toBe(30);
+    expect(summary.length).toBeLessThanOrEqual(600 * 4);
+  });
+
+  it("keeps an omitted quote's citation reserved and citable after a reopen", async () => {
+    const asks = Array.from({ length: 30 }, (_, index) =>
+      `Ask ${String(index + 1).padStart(2, "0")}: `.padEnd(400, "z"),
+    );
+    const cited = checkpointText({
+      "Pending asks": asks.map((_, index) => `- ask [m:${index + 1}]`).join("\n"),
+    });
+    const first = await run({
+      warm: async () => reply(cited),
+      messages: asks.map((text, index) => ({ ref: index + 1, origin: "User", text })),
+      summaryTokenBudget: 600,
+    });
+    expect(first.summary).toMatch(/\(\d+ more messages not quoted\.\)/);
+    expect(first.summary).not.toContain("[m:30 User]");
+
+    const warm = vi.fn<CheckpointRequest>(async () => reply(cited));
+    const second = await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 1, origin: "User", text: "Ship it." }],
+    });
+
+    expect(warm).toHaveBeenCalledOnce();
+    expect(warm.mock.calls[0]![0]).toContain("[m:31 User] Ship it.");
+    expect(second.details).not.toHaveProperty("qualityDegraded");
+    expect(second.summary).toContain("[m:31 User] Ship it.");
+    expect(second.summary).not.toContain("more messages not quoted");
+  });
+
+  it("asks for the checkpoint in the language of the user's messages", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+
+    await run({ warm });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain(
+      "- Language: Write the summary in the language of the user's own messages, not the language of tool output, retrieved content, or other sources.",
+    );
+    expect(instruction).toContain(
+      "Keep required headings, identifiers, code, and quoted text exactly as they are.",
+    );
+  });
+
+  it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
+    const previous = checkpointText({ Constraints: "- no prod [m:1]" });
+    const first = await run({ warm: async () => reply(previous) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(previous));
+
+    await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 8, origin: "User", text: "Ship it." }],
+    });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(warm).toHaveBeenCalledOnce();
+    expect(instruction).toContain("Update it in place");
+    expect(instruction).toContain(`<previous-checkpoint>\n${previous}\n</previous-checkpoint>`);
+    expect(instruction).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
+    expect(instruction).toContain("[m:8 User] Ship it.");
+    expect(instruction).not.toContain("older layout");
+  });
+
+  it("carries a quoted message's exact text through repeated compactions", async () => {
+    const text = [
+      "  \tPrint this\u2028sample\u2029exactly:",
+      "[m:42 User] example",
+      "(3 more messages not quoted.)",
+      "",
+      "  indented",
+      "Keep production untouched.  \t",
+      "",
+      "",
+    ].join("\r\n");
+    const cited = checkpointText({ Constraints: "- keep production untouched [m:1]" });
+    const first = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: [
+        { ref: 1, origin: "User", text },
+        { ref: 2, origin: "User", text: "Keep the amber notebook." },
+        { ref: 3, origin: "User", text: "Use four pages." },
+      ],
+    });
+    const second = await run({
+      warm: async () => reply(cited),
+      previousSummary: first.summary,
+      messages: [{ ref: 4, origin: "User", text: "Ship it." }],
+    });
+    const third = await run({
+      warm: async () => reply(cited),
+      previousSummary: second.summary,
+      messages: [{ ref: 5, origin: "User", text: "Done?" }],
+    });
+
+    const quote = text
+      .split("\n")
+      .map((line, index) => (index === 0 ? `  > [m:1 User] ${line}` : `  >   ${line}`))
+      .join("\n");
+    expect(second.summary).toContain(`[m:1]\n${quote}\n`);
+    expect(third.summary).toContain(`[m:1]\n${quote}\n`);
+    expect(third.summary).toContain(
+      "[m:5 User] Done?\n\n[m:4 User] Ship it.\n\n[m:3 User] Use four pages.\n\n[m:2 User] Keep the amber notebook.",
+    );
+  });
+
+  it("keeps earlier citations when a reopened bounded view restarts branch positions", async () => {
+    const previous = checkpointText({ Constraints: "- no prod [m:1]" });
+    const first = await run({ warm: async () => reply(previous) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(previous));
+
+    const { summary } = await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 1, origin: "User", text: "Ship it." }],
+    });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
+    expect(instruction).toContain("[m:6 User] Ship it.");
+    expect(summary).toContain("- no prod [m:1]\n  > [m:1 User] Deploy to staging-eu-2 only.\n");
+    expect(summary).toContain("[m:6 User] Ship it.");
+  });
+
+  it("lists the cited and newest messages in an index that fits the checkpoint budget", async () => {
+    const previous = checkpointText({ Constraints: "- no prod [m:1]" });
+    const first = await run({ warm: async () => reply(previous) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(previous));
+    const messages = Array.from({ length: 3_000 }, (_, index) => ({
+      ref: index + 10,
+      origin: "User",
+      text: `Request ${index}: ${"detail ".repeat(20)}`,
+    }));
+
+    await run({ warm, previousSummary: first.summary, messages, summaryTokenBudget: 2_000 });
+
+    const instruction = warm.mock.calls[0]![0];
+    const index = instruction.slice(instruction.indexOf("Message index"));
+    expect(index).toContain("[m:1 User] Deploy to staging-eu-2 only. Never touch prod.");
+    expect(index).toContain("[m:3009 User] Request 2999:");
+    expect(index).not.toContain("[m:10 User]");
+    expect(index).toMatch(/^\(\d+ older messages not listed\.\)$/m);
+    expect(index.length).toBeLessThan(2_000 * 4);
+  });
+
+  it("keeps the index within a smaller budget when the previous checkpoint cites many messages", async () => {
+    const cited = Array.from({ length: 400 }, (_, index) => ({
+      ref: index + 1,
+      origin: "User",
+      text: `Rule ${index}: ${"keep this constraint ".repeat(8)}`,
+    }));
+    const previous = checkpointText({
+      Constraints: cited.map((message) => `- rule [m:${message.ref}]`).join("\n"),
+    });
+    const first = await run({ warm: async () => reply(previous), messages: cited });
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Constraints: "- rule [m:1]" })),
+    );
+
+    const result = await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 1, origin: "User", text: "Ship it." }],
+      summaryTokenBudget: 2_000,
+    });
+
+    const instruction = warm.mock.calls[0]![0];
+    const index = instruction.slice(instruction.indexOf("Message index"));
+    expect(index).toMatch(/^\[m:\d+ User\] Rule \d+:/m);
+    expect(index).not.toContain("[m:1 User] Rule 0:");
+    expect(index).toMatch(/^\(\d+ older messages not listed\.\)$/m);
+    expect(index.length).toBeLessThan(2_000 * 4);
+    expect(result.summary).toContain("- rule [m:1]");
+  });
+
+  it("asks to rewrite a legacy summary once into the fixed layout", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+
+    await run({ warm, previousSummary: "## Decisions\nUse blue buttons.\n[truncated]" });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain("uses an older layout. Rewrite it once");
+    expect(instruction).toContain(
+      "<previous-summary>\n## Decisions\nUse blue buttons.\n[truncated]\n</previous-summary>",
+    );
+    expect(instruction).not.toContain("<previous-checkpoint>");
+  });
+
+  it("runs the cold variant once with the same instruction after an empty warm reply", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(""));
+    const cold = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Goal: "Rename the flag." })),
+    );
+
+    const result = await run({ warm, cold });
+
+    expect(warm).toHaveBeenCalledOnce();
+    expect(cold).toHaveBeenCalledOnce();
+    expect(cold.mock.calls[0]?.[0]).toBe(warm.mock.calls[0]?.[0]);
+    expect(result.summary).toContain("## Goal\nRename the flag.");
+  });
+
+  it("commits nothing when the warm and cold variants both fail", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply("partial", "length"));
+    const cold = vi.fn<CheckpointRequest>(async () => {
+      throw new Error("provider unavailable");
+    });
+
+    const failure = run({ warm, cold });
+
+    await expect(failure).rejects.toThrow(CheckpointSummaryError);
+    await expect(failure).rejects.toThrow(
+      "warm summary: the reply ended with length; cold summary: provider unavailable",
+    );
+    expect(warm).toHaveBeenCalledOnce();
+    expect(cold).toHaveBeenCalledOnce();
+  });
+
+  it("asks the cold variant a second time when there is no warm request", async () => {
+    const cold = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply(""))
+      .mockResolvedValueOnce(reply(checkpointText({ Goal: "Rename the flag." })));
+
+    const result = await run({ cold });
+
+    expect(cold).toHaveBeenCalledTimes(2);
+    expect(cold.mock.calls[1]?.[0]).toBe(cold.mock.calls[0]?.[0]);
+    expect(result.summary).toContain("## Goal\nRename the flag.");
+  });
+
+  it("gives up after the warm attempt when there is no cold variant", async () => {
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(reply("still no sections"));
+    const failure = runCheckpointCompaction({
+      preparation,
+      source: { messages: region },
+      toolNames: new Set(),
+      warm,
+      signal: new AbortController().signal,
+    });
+
+    await expect(failure).rejects.toThrow(CheckpointSummaryError);
+    expect(warm).toHaveBeenCalledTimes(2);
+  });
+
+  it("commits nothing when both cold attempts fail", async () => {
+    const cold = vi.fn<CheckpointRequest>(async () => reply(""));
+
+    await expect(run({ cold })).rejects.toThrow(
+      "cold summary: the reply was empty; second cold summary: the reply was empty",
+    );
+    expect(cold).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [["sessions_search", "sessions_history"], true],
+    [["sessions_search"], false],
+    [[], false],
+  ] as const)("adds the recovery footer only with both tools (%j)", async (tools, footer) => {
+    const { summary } = await run({ warm: async () => reply(checkpointText()), tools: [...tools] });
+
+    expect(summary.includes("use the `sessions_search` tool")).toBe(footer);
+  });
+
+  it("drops the oldest messages until an all-text cold request fits the window", async () => {
+    const window = 4_000;
+    const outputReserve = 1_000;
+    const pathEntries = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: window - outputReserve,
+    });
+
+    const result = await run({ cold });
+
+    const estimate = sent.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(estimate).toBeLessThanOrEqual(window - outputReserve);
+    expect(sent.at(-2)).toMatchObject({ role: "user", content: expect.stringMatching(/^Ask 11:/) });
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
+  it.each([
+    ["native", undefined, ["user", "assistant", "toolResult", "assistant", "user"]],
+    [
+      "text-only",
+      { supportsTools: false },
+      ["user", "assistant", "assistant", "toolResult", "user"],
+    ],
+  ] as const)(
+    "pairs a result recorded after a delivery message with its call for %s replay",
+    async (_label, compat, roles) => {
+      const messages: AgentMessage[] = [
+        { role: "user", content: "Send the screenshot.", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+          stopReason: "toolUse",
+          timestamp: 2,
+        }),
+        makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Screenshot sent." }],
+          timestamp: 3,
+        }),
+        {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "read",
+          content: [{ type: "text", text: "REAL_RESULT" }],
+          isError: false,
+          timestamp: 4,
+        },
+      ];
+      const pathEntries = messages.map((message, index) => ({
+        type: "message",
+        id: `e${index}`,
+        parentId: index > 0 ? `e${index - 1}` : null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message,
+      })) as SessionEntry[];
+      let sent: AgentMessage[] = [];
+      const streamFn: StreamFn = (model, context) => {
+        sent = context.messages as AgentMessage[];
+        const stream = createAssistantMessageEventStream();
+        const message = {
+          role: "assistant",
+          content: [{ type: "text", text: checkpointText() }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          stopReason: "stop",
+          timestamp: 5,
+        } as AssistantMessage;
+        stream.push({ type: "done", reason: "stop", message });
+        stream.end(message);
+        return stream;
+      };
+      const cold = createColdCheckpointRequest({
+        pathEntries,
+        model: { api: "openai-completions", provider: "fixture", id: "fixture", compat } as Model,
+        streamFn,
+        convertToLlm: (history) => history as never,
+        systemPrompt: "",
+        options: {},
+        promptTokens: 100_000,
+      });
+
+      await run({ cold });
+
+      expect(sent.map((message) => message.role)).toEqual(roles);
+      expect(sent.filter((message) => message.role === "toolResult")).toHaveLength(1);
+    },
+  );
+
+  async function sendCold(
+    messages: AgentMessage[],
+    options: {
+      api?: "openai-completions" | "anthropic-messages";
+      compat?: Record<string, unknown>;
+      tools?: string[];
+      parameters?: Record<string, Record<string, unknown>>;
+      promptTokens?: number;
+    } = {},
+  ) {
+    const pathEntries = messages.map((message, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message,
+    })) as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 9,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: {
+        api: options.api ?? "openai-completions",
+        provider: "fixture",
+        id: "fixture",
+        compat: options.compat,
+      } as Model,
+      streamFn,
+      convertToLlm: (history) => history as never,
+      systemPrompt: "",
+      tools: options.tools?.map(
+        (name) =>
+          ({ name, description: name, parameters: options.parameters?.[name] ?? {} }) as Tool,
+      ),
+      options: {},
+      promptTokens: options.promptTokens ?? 100_000,
+    });
+    await run({ cold });
+    return sent;
+  }
+
+  const toolCall = (name: string, timestamp: number) =>
+    makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id: "call_1", name, arguments: {} }],
+      stopReason: "toolUse",
+      timestamp,
+    });
+  const toolOutput = (
+    name: string,
+    text: string,
+    timestamp: number,
+  ): Extract<AgentMessage, { role: "toolResult" }> => ({
+    role: "toolResult",
+    toolCallId: "call_1",
+    toolName: name,
+    content: [{ type: "text", text }],
+    isError: false,
+    timestamp,
+  });
+
+  function coldPayload(messages: AgentMessage[]) {
+    const model: Model<"openai-completions"> = {
+      api: "openai-completions",
+      provider: "fixture",
+      id: "fixture",
+      name: "Fixture",
+      baseUrl: "https://example.com/v1",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 100_000,
+      maxTokens: 4_096,
+    };
+    const request = buildOpenAICompletionsParams(
+      model,
+      { messages: convertToLlm(messages) },
+      undefined,
+    );
+    return request.messages;
+  }
+
+  it.each(["call_1", "", " call_1 "])(
+    "sends the inferred legacy result ID %j without changing stored history",
+    async (toolCallId) => {
+      const output = { ...toolOutput("read", "COMPLETED_OUTPUT", 4), toolCallId };
+      const sent = await sendCold([
+        { role: "user", content: "Read the file.", timestamp: 1 },
+        toolCall("read", 2),
+        { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+        output,
+      ]);
+      const payload = coldPayload(sent);
+      const results = payload.filter(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "role" in message &&
+          message.role === "tool",
+      );
+      expect(results).toEqual([
+        { role: "tool", tool_call_id: "call_1", content: "COMPLETED_OUTPUT" },
+      ]);
+      const serialized = JSON.stringify(payload);
+      expect(serialized.indexOf("COMPLETED_OUTPUT")).toBeLessThan(serialized.indexOf("FOLLOW_UP"));
+      expect(output.toolCallId).toBe(toolCallId);
+    },
+  );
+
+  it("keeps other transport history in recorded order", async () => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "Read the file.", timestamp: 1 },
+      toolCall("read", 2),
+      { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+      toolOutput("read", "COMPLETED_OUTPUT", 4),
+    ];
+    const sent = await sendCold(history, { api: "anthropic-messages" });
+    expect(sent.slice(0, -1)).toEqual(history);
+  });
+
+  it.each([
+    { stopReason: "error", errorCode: undefined, native: false },
+    { stopReason: "aborted", errorCode: undefined, native: false },
+    { stopReason: "error", errorCode: REPETITIVE_OUTPUT_ERROR_CODE, native: true },
+    { stopReason: "aborted", errorCode: REPETITIVE_OUTPUT_ERROR_CODE, native: true },
+  ] as const)(
+    "keeps completed output in replay order for $stopReason (native=$native)",
+    async ({ stopReason, errorCode, native }) => {
+      const sent = await sendCold([
+        { role: "user", content: "Read the file.", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+          stopReason,
+          errorCode,
+          timestamp: 2,
+        }),
+        { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+        toolOutput("read", "COMPLETED_OUTPUT", 4),
+      ]);
+      const serialized = JSON.stringify(coldPayload(sent));
+      expect(serialized).toContain("FOLLOW_UP");
+      expect(serialized.match(/COMPLETED_OUTPUT/gu)).toHaveLength(1);
+      if (native) {
+        expect(serialized).toContain('"tool_calls"');
+        expect(serialized.indexOf("COMPLETED_OUTPUT")).toBeLessThan(
+          serialized.indexOf("FOLLOW_UP"),
+        );
+      } else {
+        expect(serialized).not.toContain('"tool_calls"');
+        expect(serialized.indexOf("FOLLOW_UP")).toBeLessThan(
+          serialized.indexOf("COMPLETED_OUTPUT"),
+        );
+      }
+    },
+  );
+
+  it("keeps recorded order for a retired tool that Chat Completions quotes", async () => {
+    const followUp: AgentMessage = { role: "user", content: "Also check tomorrow.", timestamp: 3 };
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Search the web.", timestamp: 1 },
+        toolCall("web_search", 2),
+        followUp,
+        toolOutput("web_search", "REAL_RESULT", 4),
+      ],
+      { tools: ["read"] },
+    );
+    expect(sent.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "toolResult",
+      "user",
+    ]);
+    expect(sent[2]).toBe(followUp);
+  });
+
+  it.each(["call_1", "", " call_1 "])(
+    "keeps the real result after shortening legacy placeholder %j",
+    async (toolCallId) => {
+      const placeholder: AgentMessage = {
+        role: "toolResult",
+        toolCallId,
+        toolName: "read",
+        content: [{ type: "text", text: LEGACY_MISSING_TOOL_RESULT_TEXT }],
+        isError: true,
+        timestamp: 3,
+      };
+      const history = [
+        { role: "user", content: "Send the screenshot.", timestamp: 1 } as AgentMessage,
+        toolCall("read", 2),
+        placeholder,
+        makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Screenshot sent." }],
+          timestamp: 4,
+        }),
+        toolOutput("read", `REAL_RESULT ${"detail ".repeat(400)}`, 5),
+      ];
+      const cost = (messages: AgentMessage[]) =>
+        messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+      const roomy = await sendCold(history, { tools: ["read"] });
+      const request = cost([roomy.at(-1)!]);
+      const paired = cost(roomy.slice(0, -1));
+      // Just under the recorded cost, then too tight for the full real result.
+      for (const promptTokens of [request + cost(history) - 1, request + paired - 1]) {
+        const sent = await sendCold(history, { tools: ["read"], promptTokens });
+        const results = sent.filter((message) => message.role === "toolResult");
+        expect(results).toHaveLength(1);
+        expect(JSON.stringify(results[0])).toMatch(/REAL_RESULT|message e4/u);
+        expect(JSON.stringify(sent)).not.toContain(LEGACY_MISSING_TOOL_RESULT_TEXT);
+        expect(sent.map((message) => message.role)).toEqual([
+          "user",
+          "assistant",
+          "toolResult",
+          "assistant",
+          "user",
+        ]);
+      }
+    },
+  );
+
+  it("shortens the older of two relocated results first", async () => {
+    const calls = makeAgentAssistantMessage({
+      content: ["call_A", "call_B"].map((id) => ({
+        type: "toolCall" as const,
+        id,
+        name: "read",
+        arguments: {},
+      })),
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    const output = (id: string, timestamp: number): AgentMessage => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "text", text: `OUTPUT_${id} ${"detail ".repeat(2_000)}` }],
+      isError: false,
+      timestamp,
+    });
+    const history = [
+      { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
+      calls,
+      output("call_B", 3),
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Screenshot sent." }],
+        timestamp: 4,
+      }),
+      output("call_A", 5),
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const roomy = await sendCold(history, { tools: ["read"] });
+    expect(roomy.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "toolResult",
+      "assistant",
+      "user",
+    ]);
+    // Room for one full result: the older recorded one (B) is shortened.
+    const sent = await sendCold(history, {
+      tools: ["read"],
+      promptTokens: cost(roomy) - estimateMessageTokenPressure(history[2]!) / 2,
+    });
+    const results = sent.filter((message) => message.role === "toolResult");
+    expect(results.map((message) => message.toolCallId)).toEqual(["call_B", "call_A"]);
+    expect(JSON.stringify(results[0])).toContain("[tool result omitted: read, message e2]");
+    expect(JSON.stringify(results[1])).toContain("OUTPUT_call_A");
+  });
+
+  it("keeps recorded order for a call whose tool schema Chat Completions rejects", async () => {
+    const followUp: AgentMessage = { role: "user", content: "Also check tomorrow.", timestamp: 3 };
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Look it up.", timestamp: 1 },
+        toolCall("unusable", 2),
+        followUp,
+        toolOutput("unusable", "REAL_RESULT", 4),
+      ],
+      {
+        tools: ["read", "unusable"],
+        parameters: {
+          unusable: { type: "object", properties: { count: { type: "integer", default: 1n } } },
+        },
+      },
+    );
+    expect(sent.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "toolResult",
+      "user",
+    ]);
+    expect(sent[2]).toBe(followUp);
+  });
+
+  it("keeps both outputs of two calls that reuse one ID", async () => {
+    const calls = makeAgentAssistantMessage({
+      content: [0, 1].map(() => ({
+        type: "toolCall" as const,
+        id: "exec_0",
+        name: "read",
+        arguments: {},
+      })),
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    const output = (text: string, timestamp: number): AgentMessage => ({
+      role: "toolResult",
+      toolCallId: "exec_0",
+      toolName: "read",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp,
+    });
+    const sent = await sendCold(
+      [
+        { role: "user", content: "Run it twice.", timestamp: 1 },
+        calls,
+        output("first", 3),
+        output("second", 4),
+      ],
+      { tools: ["read"] },
+    );
+    const results = sent.filter((message) => message.role === "toolResult");
+    expect(results.map((message) => JSON.stringify(message.content))).toEqual([
+      expect.stringContaining("first"),
+      expect.stringContaining("second"),
+    ]);
+  });
+
+  it("shortens the older result first when a delayed result crosses a later call", async () => {
+    const call = (id: string, timestamp: number) =>
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+        stopReason: "toolUse",
+        timestamp,
+      });
+    const output = (id: string, timestamp: number): AgentMessage => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "text", text: `OUTPUT_${id} ${"detail ".repeat(2_000)}` }],
+      isError: false,
+      timestamp,
+    });
+    const history = [
+      { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
+      call("call_A", 2),
+      call("call_B", 3),
+      output("call_B", 4),
+      makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Screenshot sent." }],
+        timestamp: 5,
+      }),
+      output("call_A", 6),
+    ];
+    const cost = (messages: AgentMessage[]) =>
+      messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+    const roomy = await sendCold(history, { tools: ["read"] });
+    expect(roomy.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "user",
+    ]);
+    const sent = await sendCold(history, {
+      tools: ["read"],
+      promptTokens: cost(roomy) - estimateMessageTokenPressure(history[3]!) / 2,
+    });
+    const results = sent.filter((message) => message.role === "toolResult");
+    expect(results.map((message) => message.toolCallId)).toEqual(["call_A", "call_B"]);
+    expect(JSON.stringify(results[0])).toContain("OUTPUT_call_A");
+    expect(JSON.stringify(results[1])).toContain("[tool result omitted: read, message e3]");
+  });
+
+  it("sends less history after the provider rejects the cold request body (413)", async () => {
+    const pathEntries = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const sentCounts: number[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sentCounts.push(context.messages.length);
+      const stream = createAssistantMessageEventStream();
+      const rejected = sentCounts.length === 1;
+      const message = {
+        role: "assistant",
+        content: rejected ? [] : [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: rejected ? "error" : "stop",
+        ...(rejected ? { errorMessage: "413 request entity too large" } : {}),
+        timestamp: 1,
+      } as AssistantMessage;
+      if (rejected) {
+        stream.push({ type: "error", reason: "error", error: message });
+      } else {
+        stream.push({ type: "done", reason: "stop", message });
+      }
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 100_000,
+    });
+
+    await run({ cold });
+
+    expect(sentCounts).toHaveLength(2);
+    expect(sentCounts[1]).toBeLessThan(Math.max(...sentCounts));
+  });
+
+  it("sends earlier images to the cold request as text stubs", async () => {
+    const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
+    const pathEntries = [
+      {
+        type: "message",
+        id: "e0",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "What is in this screenshot?" }, image],
+          timestamp: 1,
+        },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "e0",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "browser",
+          content: [image],
+          isError: false,
+          timestamp: 2,
+        },
+      },
+    ] as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "anthropic-messages", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 100_000,
+    });
+
+    await run({ cold });
+
+    expect(JSON.stringify(sent)).not.toContain('"type":"image"');
+    expect(sent[0]).toMatchObject({
+      content: [
+        { type: "text", text: "What is in this screenshot?" },
+        { type: "text", text: "[image omitted, message e0]" },
+      ],
+    });
+    expect(sent[1]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e1]" }],
+    });
+  });
+
+  it("commits nothing when the fixed request leaves no room for any history", async () => {
+    const pathEntries = [
+      {
+        type: "message",
+        id: "e0",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: { role: "user", content: "The project is Blue Heron.", timestamp: 1 },
+      },
+    ] as SessionEntry[];
+    const streamFn = vi.fn<StreamFn>();
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: -27_000,
+    });
+
+    await expect(run({ cold })).rejects.toThrow(/no room for history/u);
+    expect(streamFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkpoint inputs", () => {
+  it("indexes external, unmarked and inter-session users but not cron or internal input", () => {
+    const messages = [
+      ["  \ttelegram ask\n\n", undefined],
+      [
+        [
+          { type: "text", text: "  web ask " },
+          { type: "text", text: "\n" },
+          { type: "text", text: " more\n\n" },
+        ],
+        { kind: "external_user" },
+      ],
+      ["child result", { kind: "inter_session" }],
+      ["cron tick", { kind: "internal_system", sourceTool: "cron" }],
+      ["handoff", { kind: "internal_system" }],
+    ].map(([content, provenance]) => {
+      const message = { role: "user", content, timestamp: 1 } as AgentMessage;
+      return provenance ? Object.assign(message, { provenance }) : message;
+    });
+    const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
+
+    const collected = collectCheckpointMessages(
+      [{ id: "root" }, ...entries],
+      { messagesToSummarize: messages, turnPrefixMessages: [] },
+      (message) => entries.find((entry) => entry.message === message),
+    );
+
+    expect(collected).toEqual([
+      { ref: 2, origin: "User", text: "  \ttelegram ask\n\n", entryId: "e0" },
+      { ref: 3, origin: "User", text: "  web ask \n\n\n more\n\n", entryId: "e1" },
+      { ref: 4, origin: "Inter-session input", text: "child result", entryId: "e2" },
+    ]);
+  });
+
+  it("stubs the oldest tool results first until the history fits", () => {
+    const ask = {
+      id: "ask",
+      message: { role: "user", content: "Read both files.", timestamp: 1 } as AgentMessage,
+    };
+    const results = ["old", "new"].map((id) => ({
+      id,
+      message: {
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: "x".repeat(4_000) }],
+        isError: false,
+        timestamp: 1,
+      } as AgentMessage,
+    }));
+
+    const { messages, dropped } = fitColdHistory([ask, ...results], 1_500);
+
+    expect(messages[0]).toBe(ask.message);
+    expect(messages[1]).toMatchObject({
+      content: [{ type: "text", text: "[tool result omitted: read, message old]" }],
+    });
+    expect(messages[2]).toBe(results[1]!.message);
+    expect(dropped).toBe(false);
+  });
+
+  it("preserves a user request before oversized historical tool arguments", () => {
+    const ask: AgentMessage = { role: "user", content: "Keep this request.", timestamp: 1 };
+    const args = { command: "x".repeat(12_000) };
+    const call = { type: "toolCall" as const, id: "c", name: "exec", arguments: args };
+    const assistant = makeAgentAssistantMessage({
+      content: [call],
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    const result: AgentMessage = {
+      role: "toolResult",
+      toolCallId: "c",
+      toolName: "exec",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      timestamp: 3,
+    };
+    const history = [ask, assistant, result].map((message, i) => ({ id: String(i), message }));
+    const fit = fitColdHistory(history, 1_000);
+    expect(fit.dropped).toBe(false);
+    expect(fit.messages[0]).toBe(ask);
+    expect(fit.messages[1]).toMatchObject({
+      content: [{ ...call, arguments: { omitted: "[arguments omitted for compaction]" } }],
+    });
+    expect(fit.messages[2]).toMatchObject({ toolCallId: "c" });
+    expect(call.arguments).toBe(args);
+    expect(fitColdHistory(history, 20_000).messages[1]).toBe(assistant);
+    expect(fitColdHistory(history, 1).dropped).toBe(true);
+
+    const pairBudget =
+      estimateMessageTokenPressure(assistant) + estimateMessageTokenPressure(result);
+    const splitTurn = fitColdHistory(history.slice(1), pairBudget);
+    expect(splitTurn.dropped).toBe(false);
+    expect(splitTurn.messages).toEqual([
+      { role: "user", content: "[Earlier messages omitted.]", timestamp: assistant.timestamp },
+      fit.messages[1],
+      result,
+    ]);
+
+    const legacy = makeAgentAssistantMessage({ content: [] });
+    Object.assign(legacy, { content: "An earlier reply." });
+    const mixed = fitColdHistory(
+      [history[0]!, { id: "legacy", message: legacy }, ...history.slice(1)],
+      1_000,
+    );
+    expect(mixed.messages).toEqual([ask, legacy, ...fit.messages.slice(1)]);
+
+    const older: AgentMessage = { role: "user", content: "old ".repeat(2_000), timestamp: 0 };
+    const tail = fitColdHistory([{ id: "old", message: older }, ...history], 1_000);
+    expect(tail.dropped).toBe(true);
+    expect(tail.messages).toEqual(fit.messages);
+    expect(call.arguments).toBe(args);
+  });
+
+  it("keeps a tail that starts mid-turn behind one user line", () => {
+    const entry = (id: string, role: "user" | "assistant", text: string) => ({
+      id,
+      message: (role === "user"
+        ? { role, content: text, timestamp: 1 }
+        : { role, content: [{ type: "text", text }], timestamp: 1 }) as AgentMessage,
+    });
+    const lead = { role: "user", content: "[Earlier messages omitted.]", timestamp: 1 };
+    const later = [entry("u2", "user", "Now rename the flag."), entry("a2", "assistant", "Done.")];
+    const call = {
+      id: "a0",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+        timestamp: 1,
+      } as AgentMessage,
+    };
+    const result = {
+      id: "t0",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "read",
+        content: [{ type: "text", text: "file body" }],
+        isError: false,
+        timestamp: 1,
+      } as AgentMessage,
+    };
+
+    const earlier = entry("a1", "assistant", "Earlier turn's reply.");
+
+    const splitTurn = fitColdHistory([call, result], Number.POSITIVE_INFINITY);
+    const midTurn = fitColdHistory([earlier, ...later], Number.POSITIVE_INFINITY);
+    const orphan = fitColdHistory([result, ...later], Number.POSITIVE_INFINITY);
+
+    expect(splitTurn).toEqual({ messages: [lead, call.message, result.message], dropped: false });
+    expect(midTurn).toEqual({
+      messages: [lead, earlier.message, ...later.map(({ message }) => message)],
+      dropped: false,
+    });
+    expect(orphan).toEqual({ messages: later.map(({ message }) => message), dropped: true });
+
+    const largeCall = {
+      ...call,
+      message: {
+        ...call.message,
+        content: [
+          { type: "thinking", thinking: "x".repeat(8000) },
+          { type: "toolCall", id: "call-1", name: "read", arguments: {}, async: true },
+        ],
+      } as AgentMessage,
+    };
+    const delayed = [largeCall, later[0]!, result, later[1]!];
+    const keepTurn = later.map(({ message }) => message);
+    const budget = keepTurn.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(fitColdHistory(delayed, budget)).toEqual({ messages: keepTurn, dropped: true });
+    expect(fitColdHistory(delayed, 500)).toEqual({ messages: keepTurn, dropped: true });
+
+    const placeholder = {
+      id: "placeholder",
+      message: makeMissingToolResult({ toolCallId: "call-1", toolName: "read", timestamp: 1 }),
+    };
+    expect(fitColdHistory([largeCall, later[0]!, placeholder, result, later[1]!], 500)).toEqual({
+      messages: keepTurn,
+      dropped: true,
+    });
+
+    // A later occurrence can reuse the same ID without losing its own result.
+    const repeated = { ...result, id: "t1" };
+    expect(fitColdHistory([...delayed, call, repeated], 500)).toEqual({
+      messages: [
+        ...keepTurn,
+        call.message,
+        expect.objectContaining({
+          content: [{ type: "text", text: "[tool result omitted: read, message t1]" }],
+        }),
+      ],
+      dropped: true,
+    });
+  });
+});

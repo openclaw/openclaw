@@ -6,9 +6,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectRootPackageExcludedExtensionDirs } from "../scripts/lib/bundled-plugin-build-entries.mjs";
-import { vitestWorkerRuntimeAssets } from "../scripts/lib/vitest-worker-declarations.mts";
+import { vitestWorkerRuntimeAssets } from "../scripts/lib/package-root-modules.mts";
 import { isLiveTestEnabled } from "../src/agents/live-test-helpers.js";
 import type { AgentExecEnvelope } from "../src/commands/agent-exec-result.js";
+import { isMissingPathError } from "../src/infra/errno.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const execFileAsync = promisify(execFile);
@@ -32,8 +33,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
     for (const filename of ["package.json", ...vitestWorkerRuntimeAssets]) {
       await fs.copyFile(path.join(repoRoot, filename), path.join(installedRoot, filename));
     }
-    // A source checkout discovers external plugins beside dist. Copy the built
-    // distribution with its package exclusions so discovery sees a clean install.
     await fs.cp(sourceDist, path.join(installedRoot, "dist"), {
       recursive: true,
       mode: constants.COPYFILE_FICLONE,
@@ -52,8 +51,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
     const input = `code-mode-${randomUUID()}\n`;
     await fs.writeFile(path.join(workspace, "input.txt"), input);
 
-    // Exercise production discovery: no inherited test shortcuts, authored
-    // config, installed harness, external CLI credentials, or runtime override.
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
@@ -99,8 +96,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
         },
       ));
     } catch (error) {
-      // Child-process failures retain stdout/stderr; never attach that raw
-      // error as a cause because live credentials could appear in diagnostics.
       const message = error instanceof Error ? error.message : String(error);
       // eslint-disable-next-line preserve-caught-error -- The raw cause can expose live credentials.
       throw new Error(message.replaceAll(openAiApiKey, "[REDACTED]"));
@@ -108,19 +103,40 @@ describeLive("agent exec clean-install Code Mode with environment authentication
 
     expect(stdout.includes(openAiApiKey) || stderr.includes(openAiApiKey)).toBe(false);
     const result = JSON.parse(stdout) as AgentExecEnvelope;
-    expect(result).toMatchObject({
+    const outputPath = path.join(workspace, "output.txt");
+    const outputReceipt = await fs.readFile(outputPath, "utf8").then(
+      (output) => ({ exists: true, matchesExpected: output === `${input}processed\n` }),
+      (error: unknown) => ({
+        exists: isMissingPathError(error) ? false : null,
+        matchesExpected: false,
+      }),
+    );
+    const failureReceipt = JSON.stringify({
+      assistantTurns: result.assistantTurns ?? null,
+      bridgeCalls: result.bridgeCalls
+        ? {
+            search: result.bridgeCalls.search,
+            describe: result.bridgeCalls.describe,
+            call: result.bridgeCalls.call,
+          }
+        : null,
+      toolSummary: result.toolSummary
+        ? { calls: result.toolSummary.calls, failures: result.toolSummary.failures }
+        : null,
+      output: outputReceipt,
+    });
+    expect(result, failureReceipt).toMatchObject({
       ok: true,
       status: "ok",
       provider: "openai",
       model: "gpt-5.6-luna",
-      // The clean install falls back to OpenClaw; this model prefers Code Mode.
       codeModeEngaged: true,
       final: "DONE",
     });
-    expect(result.toolSummary?.tools).toEqual(expect.arrayContaining(["read", "write"]));
-    expect(result.toolSummary?.failures).toBe(0);
-    await expect(fs.readFile(path.join(workspace, "output.txt"), "utf8")).resolves.toBe(
-      `${input}processed\n`,
+    expect(result.toolSummary?.tools, failureReceipt).toEqual(
+      expect.arrayContaining(["read", "write"]),
     );
+    expect(result.toolSummary?.failures, failureReceipt).toBe(0);
+    expect(outputReceipt, failureReceipt).toEqual({ exists: true, matchesExpected: true });
   }, 330_000);
 });

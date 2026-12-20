@@ -83,7 +83,7 @@ openclaw sandbox explain --agent mail_reader
 
 ## Sender authentication
 
-The plugin checks the parsed `From` address against `allowedSenders` before any message reaches a model. Entries can be complete email addresses or `@domain` entries. Display names and `Reply-To` do not grant access, messages with multiple `From` addresses are rejected, and an empty allowlist disables that account.
+The plugin checks the parsed `From` address against `allowedSenders` before any message reaches a model. Matching is case-insensitive for both complete email addresses (including the part before `@`) and `@domain` entries. Display names and `Reply-To` do not grant access, messages with multiple `From` addresses are rejected, and an empty allowlist disables that account.
 
 | Evidence                                                                 | Recorded strength | Accepted by default                                                |
 | ------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------ |
@@ -106,10 +106,14 @@ retries unless an explicitly trusted header satisfies the floor.
 
 The trusted-authserv override applies to ordinary authentication results as well as
 authenticator errors: at an `asserted` floor, a matching header can admit mail even
-when local DMARC verification returns `none` or `fail`. The receiving boundary MTA
-must strip or overwrite untrusted inbound `Authentication-Results` values that claim
-a configured authserv id. OpenClaw cannot establish header-hop provenance from the
-message alone.
+when local DMARC verification returns `none` or `fail`. Authserv ids are hostnames,
+so `trustedAuthservIds` matching is case-insensitive in both directions. The
+receiving boundary MTA must strip or overwrite untrusted inbound
+`Authentication-Results` values that claim a configured authserv id. OpenClaw cannot
+establish header-hop provenance from the message alone. RFC-style comments around the
+authserv id, including nested or escaped comments, are treated as whitespace; their
+contents never supply an id or an authentication result. Malformed comments do not
+provide trusted evidence.
 
 ### Sender-bound tokens and freshness
 
@@ -159,7 +163,11 @@ The watcher reconciles new mail every `pollSeconds` seconds in both polling and 
 
 IMAP uses its own cursor and deduplication state, not the channel ingress dead-letter queue. Skipped messages are not available through `openclaw channels dead-letters resubmit`; the original email remains in the mailbox. A process crash while admission is unresolved can leave a deduplication claim, so this path does not promise exactly-once processing.
 
-Existing messages are baselined without dispatch when the plugin first starts. New messages are deduplicated across gateway restarts; a mailbox UIDVALIDITY change records a fresh baseline instead of replaying old mail. Email bodies are capped by `maxBytes`, and oversized content carries a recorded truncation marker.
+Existing messages are baselined without dispatch when the plugin first starts. New messages are deduplicated across gateway restarts; a mailbox UIDVALIDITY change records a fresh baseline instead of replaying old mail. Before downloading message bodies, the watcher checks each message's reported size. Messages larger than 1 MiB are skipped with a `message-too-large` warning naming the account, UID, size, and limit; the original remains in the mailbox, and later messages continue. This also applies when the server supports partial downloads. Accepted email content is capped by `maxBytes` and carries a truncation marker when shortened.
+
+Admitted messages are fetched in full under the existing parser memory limits, so a false size cannot hide an oversized message behind a requested partial prefix. The complete response's byte count decides its source limit; a repeated server size counter cannot cause an in-limit body to be skipped. A complete response over the source limit is skipped with a warning. Missing or conflicting preflight size information lets earlier settled messages advance, then reconnects without skipping or advancing past the unresolved message. A reported zero still requires a complete, bounded body before processing.
+
+Connection failures use increasing reconnect delays. Opening the mailbox alone does not reset the delay; a completed sweep on the active connection does. Parser memory limits remain enforced if the server sends more data than it reported.
 
 If the server does not provide a usable UIDNEXT, a new baseline uses the last existing message's UID through a read-only metadata fetch, or zero when the mailbox is empty. Messages arriving before that fetch can be included in the initial baseline. If the fetch fails or its result cannot establish a valid UID, the watcher retries through reconnection without replacing the saved cursor. An existing valid cursor with the same UIDVALIDITY resumes directly, preserving mail received while the watcher was offline.
 

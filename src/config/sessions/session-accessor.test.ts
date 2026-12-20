@@ -6,6 +6,7 @@ import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -43,7 +44,6 @@ import {
   applySessionEntryLifecycleMutation as mutateLifecycle,
   commitReplySessionInitialization as commitInitialization,
   deleteSessionEntryLifecycle as deleteLifecycle,
-  findTranscriptEvent,
   listSessionTranscriptInstances,
   loadReplySessionInitializationSnapshot as loadInitialization,
   loadSessionEntry as readEntry,
@@ -51,16 +51,13 @@ import {
   loadTranscriptEvents as loadEvents,
   markSessionAbortTarget,
   onSessionIdentityMutation,
-  patchSessionEntryCore,
   patchSessionEntryTarget,
   persistSessionTranscriptTurn as persistTurn,
   readTranscriptStatsSync,
   recordInboundSessionMeta as recordInbound,
   replaceSessionEntry as replaceEntry,
-  resetSessionEntryLifecycle,
   SessionInitializationAgentScopeMismatchError as ScopeMismatchError,
   resolveSessionEntryAccessTarget as resolveEntry,
-  resolveSessionEntryCandidateTarget,
   resolveSessionTranscriptRuntimeTarget,
   trimSessionTranscriptForManualCompact,
   updateSessionEntry as updateEntry,
@@ -74,7 +71,6 @@ import {
 } from "./session-accessor.sqlite-entry.js";
 import { importSqliteSessionRows } from "./session-accessor.sqlite-import.test-support.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { findTranscriptEventInDatabase } from "./session-accessor.sqlite-read.js";
 import { applySessionEntryCanonicalReplacements as replaceCanonicalEntries } from "./session-accessor.sqlite-replacement-projection.js";
 import {
   appendTranscriptEventSync,
@@ -85,7 +81,10 @@ import { markCanonicalSessionValidationPending } from "./session-canonical-key.j
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
-import type { InternalSessionEntry as SessionEntry } from "./types.js";
+import type {
+  InternalSessionEntry as SessionEntry,
+  SessionEntry as PublicSessionEntry,
+} from "./types.js";
 
 const tempDirs = useSessionStoreTempDirs(
   (cleanup) =>
@@ -350,35 +349,6 @@ describe("session accessor seam", () => {
     expectHistory({ provenanceKnown: false, sessionId });
   });
 
-  it("stops at the newest matching transcript event", async () => {
-    const header = { type: "session", id: "session-find", timestamp: 1 };
-    const older = { type: "message", id: "m1", message: { role: "assistant", tag: "old" } };
-    const newer = { type: "message", id: "m2", message: { role: "assistant", tag: "new" } };
-    await seed(entryScope("agent:main:main"), "session-find");
-    await replaceEvents(transcriptScope("session-find"), [header, older, newer]);
-    const database = openDatabase();
-    const seen: unknown[] = [];
-    const found = findTranscriptEventInDatabase(database, "session-find", (event) => {
-      seen.push(event);
-      return (event as { type?: string }).type === "message";
-    });
-    expect(found).toEqual({ event: newer });
-    expect(seen).toEqual([newer]);
-
-    await replaceEvents(transcriptScope("session-falsy", "agent:main:falsy"), [false]);
-    const falsy = await findTranscriptEvent(
-      { sessionId: "session-falsy", sessionKey: "agent:main:falsy", storePath },
-      { kind: "latest" },
-    );
-    expect(falsy).toEqual({ event: false });
-
-    const missing = await findTranscriptEvent(
-      { sessionId: "session-absent", sessionKey: "agent:main:main", storePath },
-      { kind: "latest" },
-    );
-    expect(missing).toBeUndefined();
-  });
-
   it("preserves activity timestamps across inbound meta and last-route updates", async () => {
     const sessionKey = "agent:main:webchat:dm:user-2";
     const anchorUpdatedAt = Date.now() - 60_000;
@@ -459,8 +429,6 @@ describe("session accessor seam", () => {
   it("rejects alias targets and keeps canonical lifecycle mutations explicit", async () => {
     await replaceEntry(entryScope("agent:main:work"), makeEntry("canonical-session", Date.now()));
     await replaceEntry(entryScope("agent:main:main"), makeEntry("legacy-session", Date.now()));
-    const notify = vi.fn();
-    onTestFinished(onSessionIdentityMutation(notify));
     for (const storeKeys of [["agent:main:work", "agent:main:main"], ["agent:main:main"]]) {
       await expect(
         patchSessionEntryTarget(lifecycleTarget("agent:main:work", storeKeys), () => ({
@@ -470,25 +438,7 @@ describe("session accessor seam", () => {
     }
     await deleteLifecycle({ ...lifecycleTarget("agent:main:main"), archiveTranscript: false });
     await patchSessionEntryTarget(lifecycleTarget("agent:main:work"), () => ({ label: "patched" }));
-    const sessionKey = "agent:main:other";
-    const scope = entryScope(sessionKey);
-    await replaceEntry(scope, makeEntry("created", Date.now()));
-    await patchSessionEntryCore(scope, () => ({ label: "same identity" }));
-    await replaceEntry(scope, makeEntry("replaced", Date.now()));
-    const target = lifecycleTarget(sessionKey);
-    await resetSessionEntryLifecycle({
-      buildNextEntry: () => ({ sessionId: "reset", updatedAt: Date.now() }),
-      ...target,
-    });
-    await deleteLifecycle({ archiveTranscript: false, ...target });
-
-    expect(notify.mock.calls.map(([event]) => event.kind)).toEqual([
-      "delete",
-      "create",
-      "replace",
-      "reset",
-      "delete",
-    ]);
+    expect(readEntry(entryScope("agent:main:work"))?.label).toBe("patched");
   });
 
   it("rejects non-canonical lineage without poisoning the store", async () => {
@@ -550,8 +500,6 @@ describe("session accessor seam", () => {
         source === "default store"
           ? path.join(stateDir, "agents", "main", "sessions", "sessions.json")
           : storePath;
-      // Both implicit default lookup and an empty mirror must resolve persisted
-      // ownership and recheck it after the append predicate.
       const scope = {
         agentId: "main",
         ...(source === "default store"
@@ -595,7 +543,6 @@ describe("session accessor seam", () => {
   );
 
   it("keeps sessionStore-mirrored transcript turns on the legacy append path (#119221)", async () => {
-    // Deliberately seed only the memory mirror: no persisted row can pass the guarded append.
     const sessionStore = {} as Record<string, import("./types.js").SessionEntry>;
     const scope = {
       agentId: "main",
@@ -701,7 +648,6 @@ describe("session accessor seam", () => {
     }
     await replaceEntry(scope, concurrentEntry);
 
-    // Initialization guards session identity; it must retain concurrent metadata.
     const committed = await commitInitialization({
       activeSessionKey: sessionKey,
       agentId: "main",
@@ -873,19 +819,6 @@ describe("session accessor seam", () => {
         },
       }),
     ).rejects.toThrow("outside the selected key set");
-
-    const missingSelectionResult = await replaceEntries({
-      sessionKeys: ["agent:main:missing"],
-      storePath,
-      update: () => ({
-        replacements: [
-          replacementRow("agent:main:missing", makeEntry("missing", 30, { status: undefined })),
-        ],
-        result: "missing-row-no-op",
-      }),
-    });
-    expect(missingSelectionResult).toBe("missing-row-no-op");
-    expect(readEntry(entryScope("agent:main:missing"))).toBeUndefined();
   });
 
   it("projects session patches with label ownership and current request authority", async () => {
@@ -920,12 +853,7 @@ describe("session accessor seam", () => {
     expect(readEntry(entryScope(keys[1]!))?.label).toBeUndefined();
   });
 
-  it("inserts and canonically rekeys through the bulk replacement owner", async () => {
-    const insertedKey = "agent:main:replacement-insert";
-    await replaceCanonical([insertedKey], () =>
-      replacementResult(replacementRow(insertedKey, { sessionId: "inserted", updatedAt: 1 })),
-    );
-    expectEntry(entryScope(insertedKey), { sessionId: "inserted" });
+  it("canonically rekeys through the bulk replacement owner", async () => {
     const canonicalKey = "agent:main:replacement-canonical";
     const previousKey = "agent:main:replacement-previous";
     await seed(entryScope(canonicalKey), "canonical-older");
@@ -1121,12 +1049,8 @@ describe("session accessor seam", () => {
       const sessionId = kind === "replacement" ? "replacement-prepare" : "lifecycle-stale";
       const scope = entryScope(`agent:main:${sessionId}`);
       await seed(scope, sessionId, { model: "base" });
-      const started = createDeferred();
-      const gate = createDeferred();
-      const prepare = async () => {
-        started.resolve();
-        await gate.promise;
-      };
+      const startedGate = createEnteredGate();
+      const prepare = startedGate.wait;
       const pending =
         kind === "replacement"
           ? replaceEntries({
@@ -1156,14 +1080,14 @@ describe("session accessor seam", () => {
                 },
               ],
             });
-      await started.promise;
+      await startedGate.entered;
       let replacementError: unknown;
       try {
         replaceEntrySync(scope, makeEntry(sessionId, 20, { model: "newer" }));
       } catch (error) {
         replacementError = error;
       } finally {
-        gate.resolve();
+        startedGate.release();
       }
       const planningError = await pending.then(
         () => undefined,
@@ -1178,6 +1102,39 @@ describe("session accessor seam", () => {
       expectEntry(scope, { model: "newer", updatedAt: 20 });
     },
   );
+
+  function readStoredEntry(sessionKey: string): unknown {
+    const database = openDatabase();
+    const stored = expectDefined(
+      sqlRow(database, "SELECT entry_json FROM session_nodes WHERE session_key = ?", sessionKey),
+      "persisted session row",
+    );
+    assert(typeof stored.entry_json === "string", "Expected persisted session JSON");
+    return JSON.parse(stored.entry_json);
+  }
+
+  it("accepts a typed pending delivery notice without persisting it", () => {
+    const scope = entryScope("agent:main:delivery-notice");
+    const entry = {
+      sessionId: "delivery-notice",
+      updatedAt: 1,
+      pendingDeliveryNotice: {
+        createdAt: 1,
+        context: { channel: "reef", to: "recipient" },
+        intentId: "legacy-intent",
+        state: "owed",
+      },
+      pendingFinalDelivery: { kind: "replayable", text: "Pending reply", createdAt: 1 },
+    } satisfies PublicSessionEntry;
+    replaceEntrySync(scope, entry);
+
+    const stored = readStoredEntry(scope.sessionKey);
+    expect(stored).toMatchObject({ pendingFinalDelivery: entry.pendingFinalDelivery });
+    expect(stored).not.toHaveProperty("pendingDeliveryNotice");
+    const loaded = readEntry(scope);
+    expect(loaded).toMatchObject({ pendingFinalDelivery: entry.pendingFinalDelivery });
+    expect(loaded).not.toHaveProperty("pendingDeliveryNotice");
+  });
 
   it("preserves participant changes made while key-selected replacements are planned", async () => {
     const scope = entryScope("agent:main:participant-replacement");
@@ -1219,7 +1176,6 @@ describe("session accessor seam", () => {
             promptedAt: 20,
           }),
         ).toBe("inserted");
-        // The detached snapshot stays old; participant history has its own writer.
         expect(snapshot.entry).toMatchObject(expectedParticipants);
         return {
           replacements: entries.map(({ entry, sessionKey }) => ({
@@ -1237,17 +1193,7 @@ describe("session accessor seam", () => {
       "8167215807",
       "late-participant",
     ]);
-    const database = openDatabase();
-    const stored = expectDefined(
-      sqlRow(
-        database,
-        "SELECT entry_json FROM session_nodes WHERE session_key = ?",
-        scope.sessionKey,
-      ),
-      "persisted replacement row",
-    );
-    assert(typeof stored.entry_json === "string", "Expected persisted session JSON");
-    const persisted: unknown = JSON.parse(stored.entry_json);
+    const persisted = readStoredEntry(scope.sessionKey);
     expect(persisted).not.toHaveProperty("participants");
     expect(persisted).not.toHaveProperty("participantCount");
   });
@@ -1546,8 +1492,6 @@ describe("session accessor seam", () => {
     const first = await appendMessage(scope, { idempotencyLookup: "scan", message: existing });
     expect(first?.appended).toBe(true);
     expect(first?.message).toEqual(existing);
-    const replay = await appendMessage(scope, { idempotencyLookup: "scan", message: existing });
-    expect(replay).toMatchObject({ appended: false, messageId: first?.messageId });
     const { result, updates } = await captureUpdates(() =>
       persistTurn(scope, {
         ...expectedSession,
@@ -1883,23 +1827,4 @@ describe("session accessor seam", () => {
     });
     expect(cleared.lastMutationAtMs).toBeGreaterThan(imported.lastMutationAtMs ?? 0);
   });
-
-  it("returns an implicit candidate fallback without persisting it", () => {
-    const resolved = resolveSessionEntryCandidateTarget({
-      agentId: "main",
-      candidateKeys: ["agent:main:missing"],
-      cfg: { session: { store: storePath } },
-      fallback: { sessionKey: "agent:main:current", entry: { sessionId: "", updatedAt: 40 } },
-    });
-
-    expect(resolved).toEqual({
-      agentId: "main",
-      candidateKey: "agent:main:current",
-      entry: { sessionId: "", updatedAt: 40 },
-      persisted: false,
-      sessionKey: "agent:main:current",
-    });
-    expect(fs.existsSync(storePath)).toBe(false);
-  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

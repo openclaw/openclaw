@@ -16,7 +16,6 @@ export type NativeControlUiPluginFixture = {
 
 const builds = new Map<string, Promise<PluginManifestControlUi>>();
 
-/** Browser proofs load the same self-contained assets the plugin authoring command produces. */
 export async function prepareNativeControlUiPluginFixtures(
   fixtures: readonly NativeControlUiPluginFixture[],
 ) {
@@ -45,12 +44,16 @@ export async function prepareNativeControlUiPluginFixtures(
     for (const [name, asset] of generation.assets) {
       assets.set(`${prefix}${name}`, asset);
     }
+    if (declaration.activation === "settings-only") {
+      continue;
+    }
     plugins.push({
       pluginId: fixture.pluginId,
       name: fixture.pluginId,
       revision,
       entryUrl: `${prefix}${path.basename(declaration.entry)}`,
       styles: (declaration.styles ?? []).map((file) => `${prefix}${path.basename(file)}`),
+      ...(generation.panelIcon ? { panelIcon: generation.panelIcon.dataUrl } : {}),
     });
   }
   return {
