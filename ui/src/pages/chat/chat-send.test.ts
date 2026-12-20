@@ -36,6 +36,7 @@ import {
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
@@ -3863,9 +3864,7 @@ describe("handleSendChat", () => {
           "chat.startup": { ...opened, sessionInfo: session },
           "chat.history": () => {
             if (unavailable) {
-              throw new GatewayRequestError({
-                code: "UNAVAILABLE",
-                message: "Temporary history failure",
+              throw gatewayRequestError("UNAVAILABLE", "Temporary history failure", {
                 retryable: true,
               });
             }
@@ -4373,11 +4372,7 @@ describe("handleSendChat", () => {
       } finally {
         if (outage) {
           history.reject(
-            new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: "Temporary history failure",
-              retryable: true,
-            }),
+            gatewayRequestError("UNAVAILABLE", "Temporary history failure", { retryable: true }),
           );
           await vi.advanceTimersByTimeAsync(CHAT_HISTORY_RETRY_WINDOW_MS + 1);
           vi.useRealTimers();
@@ -4976,9 +4971,7 @@ describe("handleSendChat", () => {
       const uncertain = cause === "lost acknowledgment";
       const rejection =
         cause === "restart"
-          ? new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: "Gateway is restarting",
+          ? gatewayRequestError("UNAVAILABLE", "Gateway is restarting", {
               retryable: true,
               details: { reason: "gateway-restarting" },
             })
@@ -5045,19 +5038,13 @@ describe("handleSendChat", () => {
         "sessions.messages.subscribe": { key: "agent:main" },
         "chat.startup": () => {
           if (startupFails && sends.length) {
-            throw new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: "Startup unavailable",
-            });
+            throw gatewayRequestError("UNAVAILABLE", "Startup unavailable");
           }
           return opened;
         },
         "chat.history": () => {
           if (rejectRefresh) {
-            throw new GatewayRequestError({
-              code: "UNAVAILABLE",
-              message: "History unavailable",
-            });
+            throw gatewayRequestError("UNAVAILABLE", "History unavailable");
           }
           return history.promise;
         },
@@ -5129,11 +5116,11 @@ describe("handleSendChat", () => {
           "chat.send": (params: unknown) => {
             const payload = requireRecord(params, "retried physical-session send");
             if (payload.sessionId !== "replacement-session") {
-              throw new GatewayRequestError({
-                code: "INVALID_REQUEST",
-                message: "active branch changed; review and resend",
-                details: { reason: "active-leaf-changed" },
-              });
+              throw gatewayRequestError(
+                "INVALID_REQUEST",
+                "active branch changed; review and resend",
+                { details: { reason: "active-leaf-changed" } },
+              );
             }
             return { runId: payload.idempotencyKey, status: "started" };
           },
@@ -5442,9 +5429,7 @@ describe("handleSendChat", () => {
           "chat.history": () => {
             historyCalls += 1;
             if (sendAttempts || historyCalls === 1) {
-              throw new GatewayRequestError({
-                code: "UNAUTHORIZED",
-                message: "gateway auth failed",
+              throw gatewayRequestError("UNAUTHORIZED", "gateway auth failed", {
                 retryable: false,
               });
             }
@@ -5452,9 +5437,7 @@ describe("handleSendChat", () => {
           },
           "chat.send": (params: unknown) => {
             if (sendAttempts) {
-              throw new GatewayRequestError({
-                code: "UNAUTHORIZED",
-                message: "gateway auth failed",
+              throw gatewayRequestError("UNAUTHORIZED", "gateway auth failed", {
                 retryable: false,
               });
             }
@@ -5551,11 +5534,7 @@ describe("handleSendChat", () => {
       requestHandlers: {
         "chat.history": idleChatHistory("global"),
         "chat.send": () => {
-          throw new GatewayRequestError({
-            code: "UNAUTHORIZED",
-            message: "gateway auth failed",
-            retryable: false,
-          });
+          throw gatewayRequestError("UNAUTHORIZED", "gateway auth failed", { retryable: false });
         },
       },
       chatQueue: [

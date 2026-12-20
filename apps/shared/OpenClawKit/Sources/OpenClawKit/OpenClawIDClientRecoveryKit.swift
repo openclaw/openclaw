@@ -3,7 +3,7 @@ import Foundation
 
 struct OpenClawIDClientRecoveryContext: Sendable {
     enum Role: String, Sendable {
-        case owner, member
+        case owner, member, node
     }
 
     let role: Role
@@ -40,7 +40,7 @@ struct OpenClawIDClientRecoveryContext: Sendable {
 
     private func kitSecret(from text: String) throws -> SymmetricKey {
         let fields = [self.clawID, self.generation, self.rootPin, self.accountID]
-        guard fields.allSatisfy(Self.validField), text.utf16.count <= 8192 else {
+        guard self.role != .node, fields.allSatisfy(Self.validField), text.utf16.count <= 8192 else {
             throw OpenClawIDNodeEnrollmentError.malformed
         }
         let data = Data(text.utf8)

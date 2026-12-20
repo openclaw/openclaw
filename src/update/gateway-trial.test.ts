@@ -404,7 +404,7 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
-it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
+it.each(["queued", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
@@ -435,14 +435,12 @@ it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
     if (outcome !== "uncertain") {
       retainGatewayResponsePayload(refusal, undefined);
     }
-    const reload = vi
-      .fn(async () => ({
-        operationId: "reload",
-        generation: 2,
-        pluginIds: outcome === "partial" ? ["other"] : ["example"],
-      }))
-      .mockRejectedValueOnce(refusal);
-    if (outcome === "still draining") {
+    const reload = vi.fn(async () => ({
+      operationId: "reload",
+      generation: 2,
+      pluginIds: outcome === "partial" ? ["other"] : ["example"],
+    }));
+    if (outcome !== "partial") {
       reload.mockRejectedValueOnce(refusal);
     }
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
@@ -456,24 +454,21 @@ it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
       steps: expect.arrayContaining([
         expect.objectContaining({
           step: "plugins",
-          status: outcome === "recovers" || outcome === "partial" ? "completed" : "failed",
+          status: outcome === "uncertain" ? "failed" : "completed",
+          ...(outcome === "queued"
+            ? { detail: expect.stringContaining("example replacement waits for running turns") }
+            : {}),
         }),
       ]),
     });
-    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
-      outcome === "recovers"
-        ? []
-        : [
-            expect.objectContaining({
-              id: "plugin-convergence",
-              runId: outcome === "partial" ? prior.runId : run.runId,
-            }),
-          ],
-    );
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual([
+      expect.objectContaining({
+        id: "plugin-convergence",
+        runId: outcome === "uncertain" ? run.runId : prior.runId,
+      }),
+    ]);
     expect(runCommandWithTimeout).toHaveBeenCalledOnce();
-    expect(reload.mock.calls).toEqual(
-      outcome === "uncertain" ? [[targets]] : [[targets], [targets]],
-    );
+    expect(reload.mock.calls).toEqual([[targets]]);
     expect(notices).toEqual([]);
   },
 );

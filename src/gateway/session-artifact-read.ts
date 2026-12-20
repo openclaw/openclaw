@@ -381,9 +381,7 @@ function createArtifactListCollector(
   };
 }
 
-// Keep the original 32 × 256 KiB total while allowing individual lists up to 512 KiB.
 const ARTIFACT_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
-const MAX_CACHED_SUMMARY_BYTES = 512 * 1024;
 
 type ArtifactSummaryCacheEntry = {
   resultBytes: number;
@@ -513,7 +511,7 @@ export function readArtifactSummariesFromProjection(
     const message = asOptionalRecord(entry.event)?.message;
     if (message !== undefined) {
       visit(message, entry.seq, entry);
-      if (roles && artifacts.length > MAX_CACHED_SUMMARY_BYTES) {
+      if (roles && artifacts.length > ARTIFACT_SUMMARY_CACHE_BYTES) {
         roles = undefined;
       } else if (roles && roles.length < artifacts.length) {
         const role = asOptionalRecord(message)?.role === "assistant" ? 1 : 0;
@@ -526,10 +524,10 @@ export function readArtifactSummariesFromProjection(
   const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
   if (cacheable && cache) {
     const resultBytes = Buffer.byteLength(JSON.stringify(result));
-    if (resultBytes <= MAX_CACHED_SUMMARY_BYTES) {
+    if (resultBytes <= ARTIFACT_SUMMARY_CACHE_BYTES) {
       const { artifactCount, metadataBytes } = getState();
       const assistantMask =
-        roles && resultBytes + roles.length <= MAX_CACHED_SUMMARY_BYTES
+        roles && resultBytes + roles.length <= ARTIFACT_SUMMARY_CACHE_BYTES
           ? Uint8Array.from(roles)
           : undefined;
       cache.set(key, {

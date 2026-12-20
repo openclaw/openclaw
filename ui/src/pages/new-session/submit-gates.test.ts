@@ -5,6 +5,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
@@ -509,9 +510,7 @@ describe("DraftSubmissionFlow submit gates", () => {
             : undefined;
       if (missingScope) {
         discovery.reject(
-          new GatewayRequestError({
-            code: "FORBIDDEN",
-            message: `missing scope: ${missingScope}`,
+          gatewayRequestError("FORBIDDEN", `missing scope: ${missingScope}`, {
             details: { code: "MISSING_SCOPE", missingScope, requiredScopes: [missingScope] },
           }),
         );
@@ -594,9 +593,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       fixture.context.gateway.snapshot.hello!.auth!.scopes = ["operator.read", "operator.write"];
       discovery.reject(
         result === "forbidden"
-          ? new GatewayRequestError({
-              code: "FORBIDDEN",
-              message: "missing scope: operator.admin",
+          ? gatewayRequestError("FORBIDDEN", "missing scope: operator.admin", {
               details: {
                 code: "MISSING_SCOPE",
                 missingScope: "operator.admin",
