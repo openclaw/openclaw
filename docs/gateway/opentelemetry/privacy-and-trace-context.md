@@ -74,9 +74,11 @@ while `diagnostics.otel.captureContent` is unset (see
 session keys (for example starting with
 `agent:`) are replaced with `unknown` on low-cardinality attributes. OTLP log
 records keep severity, logger, available code locations, trusted trace context, and
-sanitized attributes by default; the raw log message body is exported only
-when `diagnostics.otel.captureContent` is `true`. Subsystem `info` records omit code
-locations to avoid capturing a stack for each routine message. Talk metrics export only
+sanitized attributes by default. Sender-id and session-key log attributes, including
+child session keys, are omitted while content capture is off. When
+`diagnostics.otel.captureContent` is `true`, log bodies and structured attributes
+can include channel sender ids and raw session keys.
+Subsystem `info` records omit code locations to avoid capturing a stack for each routine message. Talk metrics export only
 bounded event metadata (mode, transport, provider, event type) - no
 transcripts, audio payloads, session ids, turn ids, call ids, room ids, or
 handoff tokens.
@@ -98,9 +100,9 @@ session creation, not the session key — so backends group every turn of a
 session into one conversation. A `/new` reset clears history but preserves the
 durable session id, so reset continuations stay grouped in the same backend
 conversation; a fresh conversation id arises when a session is first created.
-The raw session key (which can embed channel
-peer ids and collides across Gateways that share a collector) is never
-exported. Session ids are still stable identifiers of a conversation; the
+These two conversation attributes never use the raw session key (which can embed
+channel peer ids and collides across Gateways that share a collector). Session ids
+are still stable identifiers of a conversation; the
 shared `captureContent` gate exists so identity travels only to a collector
 already trusted with raw prompt and tool content. Metric attributes never
 carry session identifiers.

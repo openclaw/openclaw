@@ -245,6 +245,7 @@ export function buildChatItems(
     /** A selection names the selected origin; the view records the model that last answered. */
     selected?: true;
   };
+  let turnStart: number | undefined;
   let transitions: Transition[] = [];
   // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
@@ -279,8 +280,9 @@ export function buildChatItems(
     const to = handoff.route;
     if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
       const change = { from: handoff.previousModel, to };
-      transitions.push({ index: items.length, timestamp, ...change, added: true });
-      items.push({
+      const index = transitions.length === 0 && turnStart !== undefined ? turnStart : items.length;
+      transitions.push({ index, timestamp, ...change, added: true });
+      items.splice(index, 0, {
         kind: "notice",
         key,
         timestamp,
@@ -297,6 +299,7 @@ export function buildChatItems(
       // Late media and input steered into the running request stay within its turn.
       if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
         settleHandoff();
+        turnStart = items.length;
       }
     } else {
       // Every reply of the request records its view, failed attempts included.

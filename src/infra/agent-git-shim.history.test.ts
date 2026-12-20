@@ -487,6 +487,10 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       { args: [...sorted, "refs/heads/"], paced: false },
       { args: [...sorted, "--stdin"], input: "refs/heads/\n", paced: false },
       { args: ["for-each-ref", "--sort=refname"], paced: false },
+      { args: ["fetch", "origin", remoteHead, "--negotiation-tip=" + tip], paced: true },
+      { args: ["fetch", "--", "origin", "+" + remoteHead + ":"], paced: true },
+      { args: ["fetch", "--negotiation-tip", tip, "origin", "main"], paced: false },
+      { args: ["fetch", "--stdin", "origin"], input: remoteHead + "\n", paced: false },
       { args: ["fetch", "--no-tags", "origin", update], paced: true },
       { args: ["fetch", "origin", "tag", "probe-tag"], paced: true },
       { args: ["fetch", "--", "origin", "-topic:refs/remotes/probe/dash"], paced: true },
@@ -515,6 +519,9 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       });
       expect(result.status, result.stderr).toBe(0);
       expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      if (args.includes(remoteHead)) {
+        expect(git(linked, ["rev-parse", "FETCH_HEAD"]).trim()).toBe(remoteHead);
+      }
       const destination = args.includes("tag")
         ? "refs/tags/probe-tag"
         : args.find((arg) => arg.includes(":refs/remotes/probe/"))?.split(":")[1];

@@ -92,24 +92,7 @@ function enrollment(expected: ClientRecoveryEnrollment, keys: BrowserDeviceKeys)
     throw new Error("Invalid client recovery enrollment");
   }
   const publicKey = base64urlToBytes(recoveryKey);
-  const { clawId, generation, role, accountId, rootPin } = identity;
-  const context: BrowserDeviceContext = {
-    clawId,
-    generation,
-    role,
-    purpose: "enroll",
-    payload: utf8(
-      canonicalize({
-        kind: "client-recovery-enrollment",
-        profile: "ML-DSA-87",
-        accountId,
-        rootPin,
-        recoveryKey,
-        challenge,
-        requestDigest,
-      }),
-    ),
-  };
+  const context = approvalContext(expected);
   const message = concatBytes(
     utf8("openclaw/client-recovery/enroll/v2\0"),
     browserDeviceSigningBytes(keys, context),
@@ -172,6 +155,28 @@ export async function verifyClientRecoveryEnrollment(
   }
 }
 
+function approvalContext(expected: ClientRecoveryEnrollment): BrowserDeviceContext {
+  const { clawId, generation, role, accountId, rootPin, recoveryKey, challenge, requestDigest } =
+    expected;
+  return {
+    clawId,
+    generation,
+    role,
+    purpose: "enroll",
+    payload: utf8(
+      canonicalize({
+        kind: "client-recovery-enrollment",
+        profile: "ML-DSA-87",
+        accountId,
+        rootPin,
+        recoveryKey,
+        challenge,
+        requestDigest,
+      }),
+    ),
+  };
+}
+
 export async function proveDeviceEnrollment(
   request: ClientRecoveryRequest,
   signer: Parameters<typeof proveClientRecoveryEnrollment>[2],
@@ -180,7 +185,7 @@ export async function proveDeviceEnrollment(
     throw new Error("Unexpected enrollment method or device");
   }
   const expected = await clientRecoveryEnrollmentForRequest(request);
-  return { device: await signer.sign(enrollment(expected, signer.keys).context) };
+  return { device: await signer.sign(approvalContext(expected)) };
 }
 
 export async function verifyDeviceEnrollment(
@@ -202,7 +207,7 @@ export async function verifyDeviceEnrollment(
     const expected = await clientRecoveryEnrollmentForRequest(request);
     return await verifyBrowserDeviceProof(
       request.keys,
-      enrollment(expected, request.keys).context,
+      approvalContext(expected),
       proof.device,
       verifier,
     );

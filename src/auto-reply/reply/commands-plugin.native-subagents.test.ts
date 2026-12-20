@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import {
@@ -536,23 +537,19 @@ describe("command-scoped native subagent boundary", () => {
 
   it("rejects registry changes during real command preparation before entering the handler", async () => {
     await withCommandPlugin(async (fixture) => {
-      const prepared = createDeferredCore();
-      const release = createDeferredCore();
+      const preparedGate = createEnteredGate();
       const invocation = commandInvocation(fixture);
-      invocation.state.assertCurrentBindingRoute = async () => {
-        prepared.resolve();
-        await release.promise;
-      };
+      invocation.state.assertCurrentBindingRoute = preparedGate.wait;
       const pending = invocation.run();
       try {
         expect(
           await Promise.race([
-            prepared.promise.then(() => "prepared"),
+            preparedGate.entered.then(() => "prepared"),
             pending.then(() => "finished"),
           ]),
         ).toBe("prepared");
         setActivePluginRegistry(createEmptyPluginRegistry());
-        release.resolve();
+        preparedGate.release();
         expect(await pending).toEqual({
           shouldContinue: false,
           reply: { text: "⚠️ Command failed. Please try again later." },
@@ -561,7 +558,7 @@ describe("command-scoped native subagent boundary", () => {
         expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
         expect(await fixture.userInputs()).toEqual([]);
       } finally {
-        release.resolve();
+        preparedGate.release();
         await pending;
       }
     });

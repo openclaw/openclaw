@@ -8,6 +8,76 @@ function row(fields: Partial<GatewaySessionRow>): GatewaySessionRow {
 }
 
 describe("session row provenance", () => {
+  it("reuses a row identity within one read and rebuilds it on the next", () => {
+    const provenance = createSessionRowProvenance();
+    let reads = 0;
+    const observed = {
+      ...row({}),
+      get sessionId() {
+        reads += 1;
+        return "preview";
+      },
+    };
+    provenance.observeReadRow(observed, 1);
+    const identity = provenance.identity(observed);
+    expect(identity).toBeTruthy();
+    reads = 0;
+    provenance.observeReadRow(observed, 1);
+    expect(provenance.identity(observed)).toBe(identity);
+    expect(reads).toBe(0);
+    provenance.observeReadRow(observed, 2);
+    expect(provenance.identity(observed)).toBe(identity);
+    expect(reads).toBeGreaterThan(0);
+    expect(provenance.rowRevision(observed)).toBe(2);
+  });
+
+  it("skips copying the current row when the offer adds nothing", () => {
+    const provenance = createSessionRowProvenance();
+    const offered = row({ snapshotAt: 10, label: "Earlier" });
+    let reads = 0;
+    const current = Object.freeze({
+      ...row({ snapshotAt: 20, rowMode: "sidebar" }),
+      get label() {
+        reads += 1;
+        return "Current";
+      },
+    });
+    provenance.observeReadRow(offered, 1, undefined, false);
+    provenance.observeReadRow(current, 2, undefined, false);
+    const merged = provenance.mergeRow(current, offered);
+    expect(reads).toBe(0);
+    expect(merged).toBe(current);
+    expect(provenance.rowRevision(merged)).toBe(2);
+  });
+
+  it("copies the current row when only the offered child links are fresher", () => {
+    const provenance = createSessionRowProvenance();
+    const current = Object.freeze(row({ label: "Current", childSessions: ["first"] }));
+    const offered = row({ label: "Earlier", childSessions: ["second"] });
+    provenance.observeReadRow(current, 1, undefined, false);
+    provenance.observeReadRow(offered, 2, undefined, false);
+    provenance.observeReadRow(current, 3, undefined, false);
+    const merged = provenance.mergeRow(current, offered);
+    expect(merged).toEqual({ ...current, childSessions: ["second"] });
+    expect(provenance.rowRevision(merged)).toBe(3);
+    expect(current.childSessions).toEqual(["first"]);
+  });
+
+  it("retains swarm children without changing the current summary", () => {
+    const provenance = createSessionRowProvenance();
+    const group = { groupId: "g", createdAt: 1, queued: 0, running: 1, done: 0, failed: 0 };
+    const children = [{ sessionKey: "agent:main:child", status: "running" as const }];
+    const summary = { groups: [group], otherActiveGroups: 0 };
+    const current = Object.freeze(row({ snapshotAt: 20, swarm: summary }));
+    const offered = row({
+      snapshotAt: 10,
+      swarm: { ...summary, groups: [{ ...group, children }] },
+    });
+    const merged = provenance.mergeRow(current, offered);
+    expect(merged.swarm?.groups[0]?.children).toEqual(children);
+    expect(current.swarm).toBe(summary);
+  });
+
   it("checks only available values when filling a compact row", () => {
     const provenance = createSessionRowProvenance();
     const held = row({ snapshotAt: 10, derivedTitle: "Earlier", lastMessagePreview: "Preview" });
@@ -29,7 +99,7 @@ describe("session row provenance", () => {
       lastAssistantMessage: { text: "Earlier reply", timestamp: 9 },
     });
     provenance.observeReadRow(initial, 1);
-    const compact = row({ rowMode: "compact", snapshotAt: 20 });
+    const compact = Object.freeze(row({ rowMode: "compact", snapshotAt: 20 }));
     provenance.observeReadRow(compact, 2);
     const merged = provenance.mergeRow(initial, compact);
     expect(merged.lastAssistantMessage).toEqual({ text: "Earlier reply", timestamp: 9 });

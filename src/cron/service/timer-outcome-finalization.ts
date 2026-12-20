@@ -98,7 +98,7 @@ export async function finalizeCompletedCronRunOutcomes(
       outcomes.push(outcome);
       continue;
     }
-    const { executionSettlement, ...result } = outcome;
+    const { executionSettlement, restartEffect, ...result } = outcome;
     if (outcome.request && outcome.isolatedAgentSetupTimeout && canPublish(outcome)) {
       maybeNotifyManualIsolatedSetupTimeout(state, {
         jobId: outcome.jobId,
@@ -107,20 +107,33 @@ export async function finalizeCompletedCronRunOutcomes(
       });
     }
     const settlement = trackAsyncWork(async () => {
-      const settled = await waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
+      const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
+      const settled = restartEffect
+        ? await Promise.race([cleanup, restartEffect.then(() => "effect" as const)])
+        : await cleanup;
+      let receipt: Promise<void> | undefined;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
             ...result,
             runReceiptContext: result.runReceiptContext ?? context,
-            sessionId: settledRestartSessionId(result, settled),
-            hadPotentialSideEffects:
-              result.hadPotentialSideEffects || settled?.hadPotentialSideEffects === true,
+            ...(settled === "effect"
+              ? { hadPotentialSideEffects: true, executionSettlement: cleanup }
+              : {
+                  sessionId: settledRestartSessionId(result, settled),
+                  hadPotentialSideEffects: settled?.hadPotentialSideEffects === true,
+                }),
           },
         ],
-        opts,
+        {
+          ...opts,
+          onReceiptSettlement: (pending) => {
+            receipt = pending;
+          },
+        },
       );
+      await receipt;
       wakeCronRunQueues(state);
     }).catch((error: unknown) => {
       state.deps.log.warn(

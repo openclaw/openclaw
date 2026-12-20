@@ -5,6 +5,7 @@ import {
 } from "../../../../src/chat/work-context.js";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -93,6 +94,7 @@ import {
 } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
+registerChatComposerEnglish();
 registerChatGoalsEnglish();
 registerMcpEnglish();
 
@@ -291,6 +293,10 @@ export async function handleSendChat(
 
     const parsed = rawParsedCommand;
     if (parsed?.command.key === "btw") {
+      if (attachments?.some((item) => item.recordedAudio)) {
+        setChatError(host, t("chat.composer.recordingMainChatOnly"));
+        return undefined;
+      }
       host.chatRunError = null;
       const question = extractCompanionCommandQuestion(userMessage);
       const submitKey = chatSubmitKey(host, "local", message, []);
@@ -363,11 +369,21 @@ export async function handleSendChat(
     ) {
       const submitKey = chatSubmitKey(host, "detached", message, attachmentsToSend);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
-        if (
-          !(await waitForSubmittedRoute(host, submittedSessionKey)) ||
-          rejectOversizedAttachments()
-        ) {
-          return;
+        const request = chatOutboxOwner(host).admissions.beginRequest(
+          host,
+          submitGuardOptions.scope,
+          generateUUID(),
+        );
+        try {
+          if (
+            !(await waitForSubmittedRoute(host, submittedSessionKey)) ||
+            request.signal.aborted ||
+            rejectOversizedAttachments()
+          ) {
+            return;
+          }
+        } finally {
+          request.release();
         }
         const cleared = clearComposer("annotations");
         recordHistory();

@@ -826,9 +826,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
-        ...(params.cachePrewarm && params.sourceTarget
-          ? { sourceTarget: params.sourceTarget }
-          : {}),
+        ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),

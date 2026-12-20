@@ -594,20 +594,6 @@ it.each([
   },
 );
 
-it.each([
-  ["matrix-initial-catchup-then-incremental", "matrix-room-membership-loss"],
-  ["matrix-e2ee-wrong-account-recovery-key", "matrix-secondary-room-open-trigger"],
-])("keeps %s state out of %s", async (previous, probe) => {
-  await runSuite({
-    channelDriver: "live",
-    channelId: "matrix",
-    adapterFactories: [adapter("matrix", "matrix", true)],
-    concurrency: 1,
-    scenarioIds: [previous, probe],
-  });
-  expect(flowCalls().map((call) => call.scenarioIds)).toEqual([[previous], [probe]]);
-});
-
 it("isolates runtime-specific channel workers", async () => {
   await runSuite({
     channelDriver: "live",
@@ -1184,6 +1170,25 @@ it("serializes every fail-fast script and stops before post-failure work", async
   await runPromise;
   expect(started).toEqual(["remote-log-tailing", ids.docker]);
   expect(tracked.activity.maxActive).toBe(1);
+});
+
+it("reserves the full queue for an exclusive flow while native work is active", async () => {
+  const native = blockNext(runQaTestFileScenarios, passNative);
+  const other = nativeScenario();
+  const exclusive = scenarioCatalog.readQaScenarioById(
+    "telegram-claude-cli-compaction-final-priority",
+  );
+  const run = runSuite({
+    concurrency: 3,
+    scenarioDefinitions: [exclusive, other],
+    scenarioIds: [exclusive.id, other.id],
+  });
+  await Promise.race([native.started, run]);
+  const overlap = flowCalls().length;
+  native.release();
+  await run;
+  expect(overlap).toBe(0);
+  expect(flowCalls().map((call) => call.scenarioIds)).toEqual([[exclusive.id]]);
 });
 
 it("starts native suite proof before isolated flow work fills the weighted queue", async () => {

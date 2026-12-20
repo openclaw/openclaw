@@ -99,6 +99,7 @@ const qaFlowScenarioExecutionSchema = z
       .optional(),
     expectedUpdateOutcome: z.enum(["activation", "preparation", "rollback"]).optional(),
     suiteIsolation: z.literal("isolated").optional(),
+    parallelSafe: z.boolean().optional(),
     isolationReason: z.string().trim().min(1).optional(),
     transportPolicy: qaScenarioTransportPolicySchema.optional(),
     config: qaScenarioConfigSchema.optional(),

@@ -7,6 +7,7 @@ import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-f
 import {
   type ContextHandoffRecord,
   mayUseSwitchView,
+  nextRequestView,
   resolveHandoffMaxBytes,
   selectNativeSwitchHistory,
   selectSwitchView as selectView,
@@ -208,6 +209,16 @@ it("keeps one bounded, byte-stable prefix on the switched model's later turns", 
   expect(later.switched).toBe(false);
   expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(later.messages.slice(first.messages.length)).toEqual(next.slice(history.length));
+  // Keep-warm reads this as another model's history, which it only pings.
+  expect(
+    nextRequestView({
+      messages: next,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    })?.kind,
+  ).toBe("switch");
 });
 
 it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
@@ -683,6 +694,16 @@ describe("idle return", () => {
     ]);
     expect(mayUseSwitchView(next, A)).toBe(true);
     expect(mayUseSwitchView(history, A)).toBe(false);
+    // Keep-warm reads the continued view as this route's own, which its idle summary compacts.
+    expect(
+      nextRequestView({
+        messages: next,
+        route: A,
+        maxBytes: 20_000,
+        now: cold + MINUTE,
+        cacheLifetimeMs: lifetime,
+      })?.kind,
+    ).toBe("idle");
   });
 
   it("keeps the full history on a warm return", () => {
@@ -807,6 +828,105 @@ describe("idle return", () => {
     expect(next.idle).toBe(true);
     expect(next.messages).toEqual([...first.messages, ...round]);
   });
+
+  // The open view and the turns since it, after another large reply and a cold cache.
+  const returnTo = (growth: number, size = 3_000) => {
+    const history = session();
+    const returning = userTurn("back after a day");
+    const cold = clock + 24 * 60 * MINUTE;
+    const first = idleView([...history, returning], history.length, cold)!;
+    const grown = [
+      ...history,
+      returning,
+      withContextHandoff(reply(A, "welcome back"), first.record!),
+      ...Array.from({ length: growth }, (_, index) => exchange(A, 200 + index, size)).flat(),
+    ];
+    large(grown.at(-1)!);
+    const again = idleView([...grown, userTurn("back again")], grown.length, cold + 60 * MINUTE);
+    return { first, again };
+  };
+
+  it("replays the open view when a new one would save only the growth since it", () => {
+    const { first, again } = returnTo(1, 500);
+    expect(again?.idle).toBeUndefined();
+    expect(again?.record).toBeUndefined();
+    expect(again?.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  });
+
+  it("opens a new view once the growth since the last one is worth cutting", () => {
+    const { first, again } = returnTo(12);
+    expect(again).toMatchObject({ idle: true, switched: false });
+    expect(again?.messages[0]).not.toEqual(first.messages[0]);
+  });
+
+  it("keeps the whole history when a view would cut little of it", () => {
+    // Just over the cap: the view would drop only the old exchange, about 9% of the history.
+    const history = [
+      userTurn("GOAL: keep the session cheap"),
+      ...exchange(A, 0, 1_500),
+      ...Array.from({ length: 23 }, (_, index) => exchange(A, 1 + index, 500)).flat(),
+    ];
+    large(history.at(-1)!);
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...history, userTurn("back")], history.length, later)).toBeUndefined();
+  });
+
+  it.each([128_000, 200_000, 1_000_000, 2_000_000])(
+    "never opens a view that saves less than 15% of the replayed history (%i-token window)",
+    (contextTokens) => {
+      const maxBytes = resolveHandoffMaxBytes({ contextTokens });
+      const exchangeBytes = Math.ceil(maxBytes / 40);
+      const bytes = (sent: readonly AgentMessage[]) => JSON.stringify(sent).length;
+      for (const growthShare of [0.05, 0.2, 0.6]) {
+        let now = clock + 24 * 60 * MINUTE;
+        const history: AgentMessage[] = [
+          userTurn("GOAL: keep the session cheap"),
+          ...Array.from({ length: 120 }, (_, index) => exchange(A, index, exchangeBytes)).flat(),
+        ];
+        let opened = 0;
+        let lastOpened = -2;
+        for (let cycle = 0; cycle < 8; cycle++) {
+          large(history.at(-1)!);
+          const returning = userTurn(`return ${cycle}`);
+          const params = {
+            messages: [...history, returning],
+            pendingStart: history.length,
+            route: A,
+            maxBytes,
+            now,
+            cacheLifetimeMs: lifetime,
+            pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+            entryId: (message: AgentMessage) => `id-${Reflect.get(message, "timestamp")}`,
+          };
+          const view = selectView({ ...params, idleReturn: { minPromptTokens: 150_000 } });
+          if (view?.idle) {
+            const replay = selectView(params)?.messages ?? params.messages;
+            expect(bytes(view.messages) * 100).toBeLessThanOrEqual(
+              bytes(replay) * 85 + 100 * 4_096,
+            );
+            // Growth well below the 15% bar between two cold returns never pays for a new view.
+            if (growthShare < 0.1) {
+              expect(cycle - lastOpened).toBeGreaterThan(1);
+            }
+            opened++;
+            lastOpened = cycle;
+          }
+          history.push(
+            returning,
+            view?.record
+              ? withContextHandoff(reply(A, `answer ${cycle}`), view.record)
+              : reply(A, `answer ${cycle}`),
+          );
+          const growth = Math.ceil((growthShare * maxBytes) / exchangeBytes);
+          for (let index = 0; index < growth; index++) {
+            history.push(...exchange(A, 1_000 + cycle * 100 + index, exchangeBytes));
+          }
+          now += 24 * 60 * MINUTE;
+        }
+        expect(opened).toBeGreaterThan(0);
+      }
+    },
+  );
 });
 
 it("never gives a quoted scheduler notice the latest user pin under a tight cap", () => {

@@ -243,7 +243,7 @@ function resolveSuggestedEnvSecretId(candidate: ConfigureCandidate): string | un
 
 function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: string): string {
   const knownAgentIds = new Set(listAgentIds(config));
-  if (!explicitAgentId) {
+  if (explicitAgentId === undefined) {
     return resolveDefaultAgentId(config);
   }
   const normalized = normalizeAgentIdSelectorStrict(explicitAgentId);

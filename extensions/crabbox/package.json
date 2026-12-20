@@ -40,6 +40,7 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.5",
-    "solid-js": "2.0.5"
+    "solid-js": "2.0.5",
+    "yaml": "2.9.1"
   }
 }

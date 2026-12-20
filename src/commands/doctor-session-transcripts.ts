@@ -252,6 +252,15 @@ export async function noteSessionTranscriptHealth(options?: {
       apply:
         params.shouldRepair && (!legacyMainSessionResult.armed || legacyMainSessionResult.complete),
     });
+    const { planLegacyWorkerPrompts } = await import("./doctor-session-legacy-worker-prompts.js");
+    const plan = await planLegacyWorkerPrompts(rowRepairParams);
+    const prompts = params.shouldRepair
+      ? await plan.apply()
+      : { changes: plan.notices, warnings: plan.warnings };
+    if (prompts.changes.length || prompts.warnings.length) {
+      params.onWarnings?.(prompts.warnings);
+      note([...prompts.changes, ...prompts.warnings].join("\n"), "Saved worker instructions");
+    }
     return {
       legacyMainSessionResult,
       canonicalKeyReport,

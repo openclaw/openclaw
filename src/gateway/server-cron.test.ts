@@ -199,6 +199,7 @@ vi.mock("../cron/trigger-script.js", () => ({
 }));
 
 import { listenLoopback } from "../../test/helpers/gateway-integration-fixtures.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   abortActiveCronTaskRuns,
   registerActiveCronTaskRun,
@@ -1174,12 +1175,8 @@ describe("buildGatewayCronService", () => {
     async (sessionTarget) => {
       const watched = createWatchedRun(false);
       const commandExit = watched.exit;
-      const predecessorStarted = createDeferred();
-      const predecessorRelease = createDeferred();
-      const holdPredecessor = async () => {
-        predecessorStarted.resolve();
-        await predecessorRelease.promise;
-      };
+      const predecessorStartedGate = createEnteredGate();
+      const holdPredecessor = predecessorStartedGate.wait;
       const runSessionEvent = vi
         .fn<NonNullable<CronServiceState["deps"]["runSessionEvent"]>>()
         .mockResolvedValue({ status: "ok" });
@@ -1219,12 +1216,12 @@ describe("buildGatewayCronService", () => {
         );
         await state.reconcileExitWatchers();
         predecessor = state.cron.run(job.id, "force");
-        await predecessorStarted.promise;
+        await predecessorStartedGate.entered;
         commandExit.resolve(runExit({ reason: "exit", exitCode: 3, stdout: "watched result" }));
 
         await waitForImmediate();
         expect(state.cron.getJob(job.id)?.enabled).toBe(true);
-        predecessorRelease.resolve();
+        predecessorStartedGate.release();
         await expect(predecessor).resolves.toEqual({ ok: true, ran: true });
         await clock.advanceBy(2_000);
         const completion = watcherRuns.mock.results[0];
@@ -1238,7 +1235,7 @@ describe("buildGatewayCronService", () => {
         expect(state.cron.getJob(job.id)?.enabled).toBe(false);
         expect(spawn).toHaveBeenCalledOnce();
       } finally {
-        predecessorRelease.resolve();
+        predecessorStartedGate.release();
         commandExit.resolve(runExit());
         await predecessor;
         await state.cron.stopAndDrain?.();
@@ -2312,8 +2309,7 @@ describe("buildGatewayCronService", () => {
       agents: { ...cfg.agents, entries: { main: {} } },
     } as OpenClawConfig;
     const state = loadCronService(cfg);
-    const commitStarted = createDeferred();
-    const releaseCommit = createDeferred();
+    const commitStartedGate = createEnteredGate();
     try {
       await addAgentTurnJob(state, "old-job", "old", {
         schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
@@ -2323,18 +2319,15 @@ describe("buildGatewayCronService", () => {
         schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
         agentId: "main",
       });
-      const removal = state.cron.removeAgentJobsTransactional("yinze", async () => {
-        commitStarted.resolve();
-        await releaseCommit.promise;
-      });
-      await commitStarted.promise;
+      const removal = state.cron.removeAgentJobsTransactional("yinze", commitStartedGate.wait);
+      await commitStartedGate.entered;
       mocks.config.mockReturnValue(deletedCfg);
       const lateAdd = addAgentTurnJob(state, "late-job", "late", {
         schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
         agentId: "yinze",
       });
       const lateUpdate = state.cron.update(retained.id, { agentId: "yinze" });
-      releaseCommit.resolve();
+      commitStartedGate.release();
 
       await removal;
       await expect(lateAdd).rejects.toThrow("cron job agent is unavailable: yinze");
@@ -2343,7 +2336,7 @@ describe("buildGatewayCronService", () => {
         "retained-job",
       ]);
     } finally {
-      releaseCommit.resolve();
+      commitStartedGate.release();
       state.cron.stop();
     }
   });
