@@ -247,7 +247,9 @@ export function projectVibeTurn(
       const offset = emitted.get(id) ?? 0;
       if (text.length > offset) {
         emitted.set(id, text.length);
-        await params.onReasoningStream?.({ text: text.slice(offset) });
+        const delta = text.slice(offset);
+        await emit({ stream: "thinking", data: { itemId: id, text, delta } });
+        await params.onReasoningStream?.({ text: delta });
       }
       if (status === "completed" && !settled.has(id)) {
         settled.add(id);

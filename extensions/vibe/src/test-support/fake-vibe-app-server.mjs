@@ -105,6 +105,19 @@ async function runTurn(state, sessionId, turnId, text) {
     return;
   }
   let reply = `echo: ${text.split("\n").at(-1)}`;
+  if (text.includes("think-first")) {
+    const entryId = "thought";
+    notify(state, "history/entryAdded", {
+      sessionId,
+      entry: historyEntry(sessionId, turnId, entryId, { type: "reasoning", text: "Check" }),
+    });
+    for (const patch of [
+      { op: "append", path: "/text", value: " sources" },
+      { op: "replace", path: "/generationStatus", value: "completed" },
+    ]) {
+      notify(state, "history/entryUpdated", { sessionId, turnId, entryId, patch: [patch] });
+    }
+  }
   if (text.includes("read-retry")) {
     for (const status of ["failed", "completed"]) {
       notify(state, "history/entryAdded", {

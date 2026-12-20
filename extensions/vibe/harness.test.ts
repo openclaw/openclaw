@@ -742,6 +742,20 @@ describe("Vibe app-server harness", () => {
     expect((await requests()).some((r) => r.method === "session/resume")).toBe(true);
   });
 
+  it("streams thinking before the first tool without repeating the completed text", async () => {
+    const { run, events } = setup({ nativeTools: true });
+    await run({ prompt: "think-first read-retry" });
+    const activity = events.filter((e) => e.stream === "thinking" || e.stream === "item");
+    expect(activity.slice(0, 3)).toEqual([
+      { stream: "thinking", data: { itemId: "thought", text: "Check", delta: "Check" } },
+      { stream: "thinking", data: { itemId: "thought", text: "Check sources", delta: " sources" } },
+      expect.objectContaining({
+        stream: "item",
+        data: expect.objectContaining({ phase: "start" }),
+      }),
+    ]);
+  });
+
   it("streams the reply, records it, and reuses the open Vibe session on the next turn", async () => {
     const { run, requests, events } = setup();
     const first = await run({ prompt: "hello" });
