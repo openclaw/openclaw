@@ -1,9 +1,12 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { formatUiExternalText } from "../lib/format-error.ts";
-import { fetchControlUiResource } from "./browser-http.ts";
+import {
+  rejectedGatewayHttpAuthorization,
+  fetchControlUiResource,
+  reportBrowserAccessDenied,
+} from "./browser-http.ts";
 
-/** Decode a Gateway JSON response once, preserving validation details and HTTP status. */
 export async function readControlUiJsonResponse(response: Response, signal: AbortSignal) {
   let data: Record<string, unknown> | null = null;
   try {
@@ -30,13 +33,14 @@ export async function readControlUiJsonResponse(response: Response, signal: Abor
 }
 
 export type ControlUiAuthSource = {
-  hello?: { auth?: { deviceToken?: string | null } | null } | null;
+  hello?: {
+    features?: { capabilities?: string[] } | null;
+    auth?: { deviceToken?: string | null } | null;
+  } | null;
   settings?: { token?: string | null } | null;
   password?: string | null;
 };
 
-// Saved tokens and passwords are Bearer credentials too. Keep them after the
-// live device token so callers can recover from a rejected credential.
 export function resolveControlUiAuthCandidates(source: ControlUiAuthSource): string[] {
   return normalizeUniqueTrimmedStringList([
     source.hello?.auth?.deviceToken,
@@ -52,7 +56,6 @@ export function resolveControlUiAuthToken(source: ControlUiAuthSource): string |
 export function resolveControlUiAvatarAuth(source: ControlUiAuthSource) {
   return {
     authTokens: resolveControlUiAuthCandidates(source),
-    // A completed hello admits avatar reads even without a Bearer token.
     authReady: Boolean(source.hello || source.settings?.token?.trim() || source.password?.trim()),
   };
 }
@@ -74,16 +77,23 @@ export async function fetchWithControlUiAuth(
       throw new DOMException("Gateway request is no longer current", "AbortError");
     }
     const token = candidates[index];
-    const response = await fetchControlUiResource(url, {
-      ...init,
-      ...(token ? { headers: { ...init.headers, Authorization: `Bearer ${token}` } } : {}),
-    });
+    const response = await fetchControlUiResource(
+      url,
+      {
+        ...init,
+        ...(token ? { headers: { ...init.headers, Authorization: `Bearer ${token}` } } : {}),
+      },
+      false,
+    );
     init.signal.throwIfAborted();
-    // A mutation's 403 is a scope/origin rejection, not a rejected credential.
     if (
       index === candidates.length - 1 ||
+      (!readOnly && !rejectedGatewayHttpAuthorization(response)) ||
       (response.status !== 401 && !(readOnly && response.status === 403))
     ) {
+      if (response.status === 401) {
+        reportBrowserAccessDenied(url);
+      }
       return response;
     }
     void response.body?.cancel().catch(() => undefined);

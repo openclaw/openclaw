@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { installTitleTooltips } from "../../../components/tooltip-title.ts";
 import { i18n, t } from "../../../i18n/index.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
-import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat/startup-layout.css";
 import "../../../styles/chat/layout.css";
@@ -24,10 +25,8 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
   () => {
     const containers: HTMLElement[] = [];
     let dispose: () => void;
-    let page: (typeof import("vitest/browser"))["page"];
 
     beforeEach(async () => {
-      ({ page } = await import("vitest/browser"));
       await page.viewport(1200, 800);
       await i18n.setLocale("en");
       dispose = installTitleTooltips(document);
@@ -142,7 +141,6 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
 
     const click = (target: HTMLElement) => page.elementLocator(target).click();
 
-    // Compact and catalog panes intentionally keep the fallback Panels menu.
     async function openFallbackPanels(container: ParentNode) {
       const menu = findElement(container, ".chat-pane__layout-menu");
       const trigger = findElement(menu, ".chat-pane__layout-trigger");
@@ -176,7 +174,6 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
     ] as const)(
       "keeps agent identity and keyboard context usable at %sx%s with %s inset",
       async (width, height, inset, value) => {
-        const { userEvent } = await import("vitest/browser");
         await page.viewport(width, height);
         const { container, props } = mountChatPaneHeader(containers, {
           mergedChrome: width <= 768,
@@ -239,7 +236,6 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
     );
 
     it("keeps the project icon click inside its own target in a narrow desktop pane", async () => {
-      const { userEvent } = await import("vitest/browser");
       await page.viewport(1100, 900);
       const { container, props } = mountChatPaneHeader(containers, {
         title: "Prepare the autumn release",
@@ -404,7 +400,6 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
         expect(trigger.getAttribute("aria-label")).toBe(t("chat.sessionHeader.panels"));
         expect(trigger.textContent?.trim()).toBe("");
         const surface = findElement(menu, ":scope > .oc-menu");
-        // The surface opens before the lazy action list finishes loading.
         await expect
           .element(
             page
@@ -412,11 +407,9 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
               .getByRole("menuitem", { name: "Terminal", exact: true }),
           )
           .toBeVisible();
-        // Measure the settled surface, not its opening scale transition.
         await Promise.all(surface.getAnimations().map((animation) => animation.finished));
         const bounds = surface.getBoundingClientRect();
         expect(bounds.width).toBeCloseTo(264, 0);
-        // The phone menu opens from its header trigger, not a viewport corner.
         const anchor = trigger.getBoundingClientRect();
         expect(direction === "ltr" ? bounds.right : bounds.left).toBeCloseTo(
           direction === "ltr" ? anchor.right : anchor.left,
@@ -509,3 +502,38 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
     });
   },
 );
+
+it("positions desktop Details on opening even when the pane width just changed", () => {
+  const pane = document.createElement("div");
+  const frame = document.createElement("div");
+  pane.style.cssText = "width: 900px; --desktop-side-reserve: 0px; --desktop-divider-reserve: 0px";
+  frame.style.cssText = "position: relative; width: 900px; height: 500px";
+  pane.append(frame);
+  document.body.append(pane);
+  onTestFinished(() => pane.remove());
+  const { container } = mountChatPaneHeader([], {
+    detailsControl: {
+      chat: {
+        sessionKey: "agent:main:test",
+        currentAgentId: "main",
+        messages: [],
+        progressCardError: "access-denied",
+        selectedSession: undefined,
+      },
+      elements: { pane, frame },
+      mobile: false,
+      nativePresentation: "desktop",
+      presentation: true,
+      setRef() {},
+    },
+  });
+  pane.style.setProperty("--desktop-side-reserve", "300px");
+  container.querySelector<HTMLButtonElement>(".chat-details-toggle")!.click();
+  flush();
+  const panel = frame.querySelector<HTMLElement>(".chat-details")!;
+  expect(panel.hidden).toBe(false);
+  expect(frame.style.getPropertyValue("--chat-details-frame-width")).toBe("600px");
+  expect(panel.style.top).toBe("8px");
+  expect(panel.style.left).not.toBe("");
+  expect(panel.style.maxHeight).not.toBe("");
+});

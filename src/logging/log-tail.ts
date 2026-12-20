@@ -16,8 +16,6 @@ const DEFAULT_MAX_BYTES = 250_000;
 const MAX_LIMIT = 5000;
 const MAX_BYTES = 1_000_000;
 
-// Logs append and rotate by file. An in-place rewrite retaining this inode and
-// size >= offset can reuse stale state; accepting that keeps polling window-sized.
 let redactionAnchor:
   | {
       file: string;
@@ -57,7 +55,6 @@ export type LogTailPayload = {
   skippedBytes?: number;
 };
 
-/** Resolves a rolling daily log path to the newest existing rolling log when needed. */
 async function resolveLogFile(file: string, rolling: boolean) {
   const stat = await fs.stat(file).catch(missingPathToNull);
   const source = { file, stat };
@@ -91,12 +88,20 @@ export async function readConfiguredLogTail(
   filter?: (line: string) => boolean,
 ): Promise<LogTailPayload> {
   const target = await getResolvedLoggerFileTarget();
+  return readLogTail(target, params, resolveLogTailRedactOptions(), filter);
+}
+
+export async function readLogTail(
+  target: { file: string; rolling: boolean },
+  params: { cursor?: number; limit?: number; maxBytes?: number } | undefined,
+  redaction: ReturnType<typeof resolveLogTailRedactOptions>,
+  filter?: (line: string) => boolean,
+): Promise<LogTailPayload> {
   const { file, stat } = await resolveLogFile(target.file, target.rolling);
   invalidateRedactionAnchor(file, stat);
   const requestedCursor = params?.cursor;
   const requestedLimit = params?.limit ?? DEFAULT_LIMIT;
   const requestedMaxBytes = params?.maxBytes ?? DEFAULT_MAX_BYTES;
-  const redaction = resolveLogTailRedactOptions();
   if (stat && !stat.isFile()) {
     throw new Error(`Log path is not a regular file: ${file}`);
   }
@@ -114,15 +119,12 @@ export async function readConfiguredLogTail(
 
   if (cursor != null) {
     if (cursor > size) {
-      // File rotated or shrank since the previous cursor; restart near the end.
       reset = true;
       start = Math.max(0, size - maxBytes);
       truncated = start > 0;
     } else {
       start = cursor;
       if (size - start > maxBytes) {
-        // Keep reset as the re-anchor signal for existing clients. The skipped byte count
-        // lets current clients distinguish this valid-cursor fast-forward from file shrink.
         reset = true;
         truncated = true;
         const boundedStart = Math.max(0, size - maxBytes);
@@ -149,7 +151,6 @@ export async function readConfiguredLogTail(
 
   const handle = await fs.open(file, "r").catch(missingPathToNull);
   if (!handle) {
-    // Rotation can remove the path after stat; retain the existing missing-file contract.
     return {
       file,
       cursor: 0,
@@ -175,7 +176,6 @@ export async function readConfiguredLogTail(
     lines.pop();
     let lineOffset = 0;
     if (start > 0 && prefix !== "\n") {
-      // Drop the first partial line when starting in the middle of a file.
       lines.shift();
       lineOffset = buffer.subarray(0, bytesRead).indexOf(0x0a) + 1;
     }
@@ -203,7 +203,6 @@ export async function readConfiguredLogTail(
       pattern instanceof RegExp ? undefined : pattern.createContext?.(),
     );
     let pending = contexts.filter((context) => context !== undefined);
-    // Validate the opened inode too: rotation can replace the path after stat.
     const contextStat = pending.length > 0 ? await handle.stat() : undefined;
     if (contextStat) {
       invalidateRedactionAnchor(file, contextStat);
@@ -218,7 +217,6 @@ export async function readConfiguredLogTail(
       )
         ? cachedAnchor
         : undefined;
-    // Byte zero is the default anchor. A cold file may still require one full scan.
     const floor = anchor?.offset ?? 0;
     let contextEnd = contextStart;
     const lastNewline = buffer.subarray(0, bytesRead).lastIndexOf(0x0a);
@@ -251,7 +249,6 @@ export async function readConfiguredLogTail(
         let chunk = await readPrefix(search, contextEnd - search);
         let newline = chunk.indexOf(0x0a);
         let blockStart = search === floor ? floor : search + newline + 1;
-        // Locate a whole-line boundary without retaining an arbitrarily long line.
         while (search > floor && (newline < 0 || blockStart === contextEnd)) {
           const end = search;
           blockBytes = Math.min(prefixBuffer.length, blockBytes * 2);
@@ -290,8 +287,6 @@ export async function readConfiguredLogTail(
           states.set(pattern, context.advance(windowText));
         }
       }
-      // Publish only complete records actually read: a partial line or concurrent
-      // truncation must not move the next poll past bytes whose state is unknown.
       redactionAnchor = {
         file,
         dev: contextStat.dev,
@@ -327,17 +322,25 @@ export async function readConfiguredLogTail(
   }
 }
 
-/** Reads the canonical configured tail and parses its already-redacted lines. */
-export async function readConfiguredParsedLogTail(params?: {
+type ParsedLogTailOptions = {
   limit?: number;
   maxBytes?: number;
   filter?: (line: Pick<ParsedLogLine, "subsystem" | "module" | "plugin">) => boolean;
-}): Promise<
-  Omit<LogTailPayload, "lines"> & {
-    lines: ParsedLogLine[];
-  }
-> {
-  const tail = await readConfiguredLogTail(params, (raw) => {
+};
+
+type ParsedLogTail = Omit<LogTailPayload, "lines"> & { lines: ParsedLogLine[] };
+
+export async function readConfiguredParsedLogTail(
+  params?: ParsedLogTailOptions,
+): Promise<ParsedLogTail> {
+  return readParsedLogTail(await getResolvedLoggerFileTarget(), params);
+}
+
+async function readParsedLogTail(
+  target: Parameters<typeof readLogTail>[0],
+  params?: ParsedLogTailOptions,
+): Promise<ParsedLogTail> {
+  const tail = await readLogTail(target, params, resolveLogTailRedactOptions(), (raw) => {
     const parsed = parseLogLine(raw);
     return parsed !== null && (params?.filter?.(parsed) ?? true);
   });

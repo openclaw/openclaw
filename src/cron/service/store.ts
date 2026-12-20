@@ -1,7 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Loads, normalizes, quarantines, and persists cron service store state. */
-import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { withPluginStatePublication } from "../../plugin-state/plugin-state-publication.js";
+import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
@@ -32,7 +33,10 @@ import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
-import { prepareCronStreamMutationAdmission } from "./config-mutation.js";
+import {
+  createCronStandingGrantAdmission,
+  prepareCronStreamMutationAdmission,
+} from "./config-mutation.js";
 import { assertTimeScheduleSatisfiable } from "./jobs-validation.js";
 import { dispatchCronNotification } from "./notification-dispatch.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
@@ -47,9 +51,6 @@ import {
   type DeferredCronNotifications,
 } from "./state.js";
 
-const jobLoadDiagnosticsStarted = new WeakSet<CronServiceState>();
-const JOB_LOAD_DIAGNOSTICS_BUDGET_MS = 5_000;
-
 function warnJobLoadOnce(state: CronServiceState, job: CronStoredJob, warning: string | undefined) {
   const key = `host:${job.id}`;
   if (warning && !state.warnedInvalidPersistedJobKeys.has(key)) {
@@ -58,99 +59,13 @@ function warnJobLoadOnce(state: CronServiceState, job: CronStoredJob, warning: s
   }
 }
 
-/** The initial inventory gets one bounded inspection, never part of cron's operation queue. */
-function scheduleJobLoadDiagnostics(state: CronServiceState, inventory: CronStoredJob[]) {
-  const describe = state.deps.describeJobLoadWarning;
-  if (!describe || inventory.length === 0 || jobLoadDiagnosticsStarted.has(state)) {
-    return;
-  }
-  jobLoadDiagnosticsStarted.add(state);
-  const jobs = inventory.filter(
-    (job) => !state.warnedInvalidPersistedJobKeys.has(`host:${job.id}`),
-  );
-  const scope = state.schedulerScope;
-  scope.schedule({
-    id: `cron:load-diagnostics:${state.deps.storeKey}`,
-    delayMs: 0,
-    run: async () => {
-      let checked = 0;
-      let closed = false;
-      const ended = createDeferredCore();
-      const controller = new AbortController();
-      const finish = () => {
-        closed = true;
-        controller.abort();
-        ended.resolve();
-      };
-      const expire = () => {
-        if (closed) {
-          return;
-        }
-        finish();
-        const uncheckedJobs = jobs.length - checked;
-        if (uncheckedJobs > 0) {
-          state.deps.log.warn(
-            { uncheckedJobs },
-            `cron: startup inference diagnostics reached their time budget; ${uncheckedJobs} jobs were not checked. Run openclaw doctor --lint for a complete check.`,
-          );
-        }
-      };
-      const deadlineAt = scope.now() + JOB_LOAD_DIAGNOSTICS_BUDGET_MS;
-      const budget = scope.schedule({
-        id: `cron:load-diagnostics-budget:${state.deps.storeKey}`,
-        delayMs: JOB_LOAD_DIAGNOSTICS_BUDGET_MS,
-        run: expire,
-      });
-      scope.signal.addEventListener("abort", finish, { once: true });
-      try {
-        // A read already in flight may finish later; it cannot retain readiness/shutdown,
-        // emit a late warning, or start another read after the aggregate budget expires.
-        const scan = runOutsideAsyncWorkScope(async () => {
-          for (const job of jobs) {
-            if (closed) {
-              return;
-            }
-            if (scope.now() >= deadlineAt) {
-              expire();
-              return;
-            }
-            let warning: string | undefined;
-            try {
-              warning = await describe(job, controller.signal);
-            } catch {
-              warning =
-                "cron: inference account readiness could not be checked; run openclaw doctor --lint.";
-            }
-            if (closed) {
-              return;
-            }
-            if (scope.now() >= deadlineAt) {
-              expire();
-              return;
-            }
-            checked += 1;
-            warnJobLoadOnce(state, job, warning);
-          }
-        });
-        await Promise.race([scan, ended.promise]);
-      } finally {
-        finish();
-        budget.cancel();
-        scope.signal.removeEventListener("abort", finish);
-      }
-    },
-  });
-}
-
 const loadedCronStoreRevisions = new WeakMap<CronServiceState, { revision: number }>();
 
-/** Advance a complete resident store after its committed row postimages are installed. */
 export function noteLoadedCronStoreCommit(state: CronServiceState, observedRevision: number): void {
   const storeKey = state.deps.storeKey;
   const current = getCronJobsStoreRevision(storeKey);
   const loaded = loadedCronStoreRevisions.get(state)?.revision;
   noteCronJobsStoreCommit(storeKey);
-  // A sibling publication during the worker await still requires a full reload.
   if (loaded === observedRevision && current === observedRevision) {
     loadedCronStoreRevisions.set(state, { revision: getCronJobsStoreRevision(storeKey) });
   }
@@ -185,18 +100,19 @@ function isValidatedCronJob(
   return getInvalidPersistedCronJobReason(value) === null;
 }
 
-/** Loads and normalizes the cron store, quarantining invalid persisted rows before runtime use. */
+export function hasCurrentCronStore(state: CronServiceState): boolean {
+  return (
+    loadedCronStoreRevisions.get(state)?.revision === getCronJobsStoreRevision(state.deps.storeKey)
+  );
+}
+
 export async function ensureLoaded(
   state: CronServiceState,
   opts?: {
     forceReload?: boolean;
-    /** A disabled writer commits only its changed rows, so quarantine cleanup
-     *  must not turn its fresh read back into a full-store replacement. */
     deferQuarantinePersist?: boolean;
   },
 ) {
-  // Keep scheduler-local pacing/catch-up mutations while the publication fact
-  // still matches; evicted partitions conservatively use the global sequence.
   if (state.store && !opts?.forceReload) {
     const loadedRevision = loadedCronStoreRevisions.get(state)?.revision;
     if (
@@ -211,8 +127,6 @@ export async function ensureLoaded(
     includeConfigRevisions: Boolean(state.deps.onDefinitionChange),
   });
   const loadNowMs = state.deps.nowMs();
-  // Persisted cron rows are validated lazily, so treat them as raw records at the
-  // store boundary and only trust the CronJob shape after validation below.
   const loadedJobs = (loaded.store.jobs ?? []).filter(isRecord);
   const jobs: CronJob[] = [];
   const durableNextRunAtMsByJobId = new Map<string, number | undefined>();
@@ -251,7 +165,6 @@ export async function ensureLoaded(
     const hydratedRaw = normalized ?? raw;
     let invalidReason = rawInvalidReason ?? getInvalidPersistedCronJobReason(hydratedRaw);
     const hydratedSchedule = isRecord(hydratedRaw.schedule) ? hydratedRaw.schedule : {};
-    // The satisfiability probe below does not mutate this row, so its typed validation stays valid.
     const hydratedIsValid = !invalidReason && isValidatedCronJob(hydratedRaw);
     if (hydratedIsValid && hydratedRaw.enabled && hydratedSchedule.kind === "every") {
       try {
@@ -268,8 +181,6 @@ export async function ensureLoaded(
       };
       const runtimeState = runtimeEntry?.state ?? raw.state;
       if (runtimeState && typeof runtimeState === "object" && !Array.isArray(runtimeState)) {
-        // Preserve runtime state with the quarantined config so doctor can
-        // repair shape without losing last/next run information.
         quarantineEntry.state = runtimeState as Record<string, unknown>;
       }
       const updatedAtMs = runtimeEntry?.updatedAtMs ?? raw.updatedAtMs;
@@ -283,7 +194,6 @@ export async function ensureLoaded(
       warnInvalidPersistedCronJob({ state, raw, index: sourceIndex, reason: invalidReason });
       continue;
     }
-    // Validated above, so the raw record is now a trusted CronJob.
     if (!hydratedIsValid) {
       continue;
     }
@@ -303,15 +213,12 @@ export async function ensureLoaded(
   };
   state.durableNextRunAtMsByJobId = durableNextRunAtMsByJobId;
   state.storeLoadedAtMs = loadNowMs;
-  // A writer or load repair during the await leaves this snapshot conservatively stale.
   loadedCronStoreRevisions.set(state, {
     revision: loadedRevision,
   });
   emitCronDefinitionChanges(state, previousJobs, jobs, loaded.configRevisions);
 
   if (quarantinedConfigJobs.length > 0 && !opts?.deferQuarantinePersist) {
-    // Config decoding and runtime validation reject rows in separate passes;
-    // restore their original durable order before writing operator-visible quarantine.
     quarantinedConfigJobs.sort((left, right) => left.sourceIndex - right.sourceIndex);
     state.pendingQuarantineConfigJobs = quarantinedConfigJobs;
     try {
@@ -334,24 +241,19 @@ export async function ensureLoaded(
       );
     }
   }
-  scheduleJobLoadDiagnostics(state, jobs);
 }
 
-/** Loads authoritative passive state without discarding enabled-scheduler transients. */
 export async function ensureLoadedForOperation(state: CronServiceState): Promise<void> {
   await ensureLoaded(state, {
     forceReload: !state.deps.cronEnabled,
     deferQuarantinePersist: !state.deps.cronEnabled,
   });
   if (!state.deps.cronEnabled) {
-    // A passive writer cannot sanitize the whole store without racing its scheduler owner.
-    // Leave malformed rows for an enabled owner or doctor instead of carrying a full rewrite.
     state.pendingQuarantineConfigJobs = [];
     state.lastQuarantineFailureWarnKey = null;
   }
 }
 
-/** Emits the cron-disabled warning once per service state. */
 export function warnIfDisabled(state: CronServiceState, action: string) {
   if (state.deps.cronEnabled) {
     return;
@@ -366,7 +268,6 @@ export function warnIfDisabled(state: CronServiceState, action: string) {
   );
 }
 
-/** Persists quarantine and the surviving rows in one SQLite transaction. */
 async function persistQuarantinedJobs(
   state: CronServiceState,
   store: CronStoreFile,
@@ -401,12 +302,6 @@ async function persistQuarantinedJobs(
   return true;
 }
 
-/**
- * Notifications run after the durable commit; one throwing notify (e.g. an
- * auto-disable notice for a removed agent) must not drop its siblings or
- * masquerade as a store-write failure — at startup that keeps the whole
- * scheduler down.
- */
 export async function runPostPersistCronNotifications(
   state: CronServiceState,
   notifications: DeferredCronNotifications | undefined,
@@ -423,7 +318,6 @@ export async function runPostPersistCronNotifications(
   }
 }
 
-/** Retain the service and physical store before asynchronous mutation planning. */
 export function captureCronServiceMutationSource(
   state: CronServiceState,
   context = captureOpenClawStateWorkerContext(),
@@ -476,21 +370,54 @@ export function captureCronJobMutationSource(state: CronServiceState) {
   };
 }
 
-/** Prepare from the resident store; the committing worker replans against durable rows. */
 export async function prepareCronJobMutation(
   state: CronServiceState,
   source: ReturnType<typeof captureCronJobMutationSource>,
   mutation: CronJobMutation,
   snapshot: CronJobMutationSnapshot,
+  prepareDelivery?: Parameters<typeof planCronJobMutation>[3],
 ): Promise<CronJobMutationPlan> {
-  // Config validation can await a write publication after the operation's initial load.
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
   source.assertCurrent();
-  const plan = planCronJobMutation(state.store!, mutation, {
-    ...snapshot.scheduler?.config,
-    nowMs: snapshot.nowMs,
-  });
-  // Operators may pause an existing blocked job without changing what it runs.
+  const plan = planCronJobMutation(
+    state.store!,
+    mutation,
+    {
+      ...snapshot.scheduler?.config,
+      nowMs: snapshot.nowMs,
+    },
+    prepareDelivery,
+  );
+  const schedule =
+    mutation.kind === "add"
+      ? mutation.input.schedule
+      : mutation.kind === "update"
+        ? mutation.patch.schedule
+        : undefined;
+  if (schedule?.kind === "event" && (plan.created || plan.updated)) {
+    const registrations =
+      getPluginRegistryForContext()?.services.filter(
+        ({ pluginId }) => pluginId === schedule.source,
+      ) ?? [];
+    if (registrations.length === 0) {
+      throw new TypeError(
+        `Unknown cron event source "${schedule.source}". Enable its plugin or choose a source from the event catalog.`,
+      );
+    }
+    for (const { service } of registrations) {
+      if (typeof service.validateCronEventOptions !== "function") {
+        continue;
+      }
+      try {
+        service.validateCronEventOptions(schedule.options);
+      } catch (error) {
+        throw new TypeError(
+          `Invalid options for cron event source "${schedule.source}". ${formatErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
+    }
+  }
   const disablesOnly =
     mutation.kind === "update" &&
     mutation.patch.enabled === false &&
@@ -501,7 +428,6 @@ export async function prepareCronJobMutation(
   return plan;
 }
 
-/** Publish a private CRUD draft only after its job and receipt transaction is known committed. */
 export async function persistCronJobMutation(params: {
   state: CronServiceState;
   source: ReturnType<typeof captureCronServiceMutationSource>;
@@ -516,7 +442,7 @@ export async function persistCronJobMutation(params: {
   expectedJob?: { id: string; configRevision: string };
   receiptMutation?: CronRuntimeMutationInputs["cron.mutateJobs"]["receiptMutation"];
   afterCommit?: () => void;
-  afterPublish?: () => void;
+  afterPublish?: (reauthorization?: CronJobMutationPlan["reauthorization"]) => void;
   suppressScheduledJobId?: string;
   jobMutation: CronJobMutation;
   jobMutationSnapshot: CronJobMutationSnapshot;
@@ -556,12 +482,29 @@ export async function persistCronJobMutation(params: {
         assertCurrent,
       })
     : undefined;
+  const baseAdmission =
+    jobMutation.kind === "suspend-openclaw-id"
+      ? createCronStandingGrantAdmission(source.context, assertCurrent)
+      : jobMutation.kind === "reauthorize-openclaw-id"
+        ? createSqliteWorkerWriteAdmission(assertCurrent, [source.context.admission.databasePath])
+        : streamAdmission?.createAdmission;
   let settlement: "committed" | "not-committed" | "unknown" = "not-committed";
   try {
     await runCronRuntimeMutation({
       context: source.context,
       type: "cron.mutateJobs",
-      createAdmission: streamAdmission?.createAdmission,
+      createAdmission: params.receiptMutation?.deferredNotices
+        ? withPluginStatePublication(
+            baseAdmission ??
+              createSqliteWorkerWriteAdmission(assertCurrent, [
+                source.context.admission.databasePath,
+              ]),
+            source.context,
+            undefined,
+            undefined,
+            params.receiptMutation.deferredNotices,
+          )
+        : baseAdmission,
       input: structuredClone({
         storeKey: source.storeKey,
         includeConfigRevisions: Boolean(state.deps.onDefinitionChange),
@@ -587,13 +530,13 @@ export async function persistCronJobMutation(params: {
         jobMutation: params.jobMutation,
       }),
       assertCurrent,
-      // Config availability may change after dispatch; deletion is checked against worker rows.
       snapshot: params.jobMutationSnapshot,
       publish({
         store,
         configRevisions,
         names,
         changed,
+        reauthorization,
         notifications: committedNotifications,
         logs,
       }) {
@@ -606,8 +549,6 @@ export async function persistCronJobMutation(params: {
         if (changed) {
           markCommitted?.();
           noteCronJobsStoreCommit(source.storeKey);
-          // Mutations can cancel queued requests even when every execution slot is occupied.
-          // Wake their transient owners only after this store operation releases its lock.
           void state.op.then(() => {
             wakeCronRunQueues(state);
           });
@@ -632,7 +573,7 @@ export async function persistCronJobMutation(params: {
               suppressScheduledJobId: params.suppressScheduledJobId,
             });
           } finally {
-            params.afterPublish?.();
+            params.afterPublish?.(reauthorization);
           }
         }
       },
@@ -644,7 +585,6 @@ export async function persistCronJobMutation(params: {
         }
       },
       onRolledBackMutation() {
-        // Refresh after a refused write before preparing another mutation.
         loadedCronStoreRevisions.set(state, { revision: -1 });
         throw new CronJobsStoreChangedError(source.storeKey);
       },

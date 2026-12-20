@@ -1,6 +1,11 @@
+import { isMainThread } from "node:worker_threads";
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
-import { sql } from "kysely";
-import { iterateSessionContextMessages } from "../../../packages/agent-core/src/harness/session/session.js";
+import { sql, type Compilable, type Expression } from "kysely";
+import {
+  iterateSessionContextEntries,
+  iterateSessionContextMessages,
+  projectSessionContextMessage,
+} from "../../../packages/agent-core/src/harness/session/session.js";
 import {
   isSyntheticMissingToolResult,
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
@@ -8,14 +13,16 @@ import {
 import {
   jsonNativeFieldsValid,
   jsonLastStringValue,
+  jsonObjectTextLookup,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQuerySync,
+  sqliteNumberSet,
 } from "../../infra/kysely-sync.js";
-import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -26,6 +33,11 @@ import type {
   SessionTranscriptReadScope,
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
+import {
+  MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
+  readCompactedModelContextNavigation,
+} from "./session-accessor.sqlite-model-context-navigation.js";
+import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { getSessionKysely, toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import {
@@ -40,7 +52,11 @@ import type {
   SessionTranscriptContextSnapshot,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
-import { readModelContextNavigationPages } from "./session-model-context-pages.js";
+import {
+  readModelContextNavigationPages,
+  readModelContextNavigationRevision,
+  type ModelContextNavigationRow,
+} from "./session-model-context-pages.js";
 import {
   projectModelContextEventSql,
   projectModelContextJson,
@@ -52,6 +68,7 @@ import type {
   ModelContextRequest,
   ModelContextPrefix,
 } from "./session-model-context-window.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
@@ -63,10 +80,13 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
+  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 import {
+  isCanonicalSessionTranscriptEntry,
+  parseSessionTranscriptTreeEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
@@ -78,20 +98,155 @@ type TranscriptContextSnapshot = {
   entries: ContextEntry[];
   version: SessionTranscriptContextVersion;
   readEntry: (entry: ContextEntry) => SessionTreeEntry;
+  readMessages: () => Generator<AgentMessage>;
   readModelEntrySizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>;
   readModelEntries: (
     requests: readonly ModelContextRequest[],
   ) => Map<ContextEntry, SessionTreeEntry>;
 };
 
-const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
-
-/** Unadmitted context retains the prefix captured by its original read snapshot. */
 export function validateSessionTranscriptContextVersion(
   scope: SessionTranscriptReadScope,
   version: SessionTranscriptContextVersion | undefined,
 ): void {
   validateDetachedSessionTranscriptContext(scope, { version });
+}
+
+const MAX_FAST_PREFIX_SUFFIX_ROWS = 64;
+const PREFIX_DISQUALIFYING_TYPES = new Set(["compaction", "reset", "leaf", "branch_summary"]);
+
+function tryValidateLinearActiveSuffix(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  iterateRows: <Row>(query: Compilable<Row>) => IterableIterator<Row>,
+  sessionId: string,
+  headSeq: number,
+  currentRawSeq: number,
+): "valid" | "changed" | "fallback" {
+  const activeDb = getActiveTranscriptKysely(database);
+  const suffixRows = Array.from(
+    iterateRows(
+      activeDb
+        .selectFrom("transcript_events as event")
+        .leftJoin("session_transcript_index_state as state", (join) =>
+          join.onRef("state.session_id", "=", "event.session_id"),
+        )
+        .leftJoin("session_transcript_active_events as active", (join) =>
+          join
+            .onRef("active.session_id", "=", "event.session_id")
+            .onRef("active.event_seq", "=", "event.seq"),
+        )
+        .leftJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "event.session_id")
+            .onRef("identity.seq", "=", "event.seq"),
+        )
+        .select((eb) => [
+          "event.seq",
+          transcriptEventModelNavigationSql(database.db, "event").as("navigation_json"),
+          "state.indexed_seq",
+          "state.needs_rebuild",
+          "state.leaf_event_id",
+          "state.active_event_count",
+          "active.active_position",
+          "identity.event_id",
+          "identity.parent_id",
+          eb
+            .selectFrom("session_transcript_active_events as pred")
+            .innerJoin("transcript_event_identities as pred_id", (join) =>
+              join
+                .onRef("pred_id.session_id", "=", "pred.session_id")
+                .onRef("pred_id.seq", "=", "pred.event_seq"),
+            )
+            .select("pred_id.event_id")
+            .where("pred.session_id", "=", sessionId)
+            .where(
+              "pred.active_position",
+              "=",
+              /* kysely-allow-raw: look up the active predecessor immediately before the first suffix row. */
+              sql<number>`"active"."active_position" - 1`,
+            )
+            .where("pred.event_seq", "=", headSeq)
+            .limit(1)
+            .as("pred_event_id"),
+          eb
+            .exists(
+              eb
+                .selectFrom("session_transcript_active_events as extra")
+                .select("extra.active_position")
+                .where("extra.session_id", "=", sessionId)
+                .whereRef("extra.active_position", ">=", "state.active_event_count"),
+            )
+            .as("has_extra_active"),
+        ])
+        .where("event.session_id", "=", sessionId)
+        .where("event.seq", ">", headSeq)
+        .orderBy("event.seq", "asc")
+        .limit(MAX_FAST_PREFIX_SUFFIX_ROWS + 1),
+    ),
+  );
+  if (suffixRows.length === 0) {
+    return "changed";
+  }
+  if (suffixRows.length > MAX_FAST_PREFIX_SUFFIX_ROWS) {
+    return "fallback";
+  }
+  if (suffixRows.at(-1)?.seq !== currentRawSeq) {
+    return "changed";
+  }
+  const suffixParsed: Array<{ seq: number; id: string; parentId: string | null }> = [];
+  const seenIds = new Set<string>();
+  for (const row of suffixRows) {
+    // SAFETY: The codec owns the navigation object; sequence comes from the same row.
+    const entry = JSON.parse(row.navigation_json) as ContextEntry;
+    const parsed = parseSessionTranscriptTreeEntry(entry);
+    if (!parsed) {
+      return "fallback";
+    }
+    if (PREFIX_DISQUALIFYING_TYPES.has(entry.type)) {
+      return "changed";
+    }
+    if (
+      !isCanonicalSessionTranscriptEntry(entry) ||
+      parsed.appendMode === "side" ||
+      parsed.leafId !== parsed.id ||
+      parsed.id === parsed.parentId ||
+      seenIds.has(parsed.id)
+    ) {
+      return "fallback";
+    }
+    if (suffixParsed.length > 0 && parsed.parentId !== suffixParsed.at(-1)!.id) {
+      return "fallback";
+    }
+    seenIds.add(parsed.id);
+    suffixParsed.push({ seq: row.seq, id: parsed.id, parentId: parsed.parentId });
+  }
+  const first = suffixRows[0]!;
+  if (
+    first.needs_rebuild !== 0 ||
+    first.indexed_seq !== currentRawSeq ||
+    first.leaf_event_id !== suffixParsed.at(-1)!.id ||
+    first.active_event_count === null ||
+    first.active_event_count <= suffixParsed.length ||
+    Boolean(first.has_extra_active)
+  ) {
+    return "fallback";
+  }
+  const firstSuffixPos = first.active_event_count - suffixParsed.length;
+  if (first.pred_event_id !== suffixParsed[0]!.parentId) {
+    return "fallback";
+  }
+  for (let i = 0; i < suffixParsed.length; i++) {
+    const row = suffixRows[i]!;
+    const expected = suffixParsed[i]!;
+    if (
+      row.active_position !== firstSuffixPos + i ||
+      row.event_id !== expected.id ||
+      row.parent_id !== expected.parentId
+    ) {
+      return "fallback";
+    }
+  }
+  return "valid";
 }
 
 function validateContextVersion(
@@ -101,11 +256,7 @@ function validateContextVersion(
   consistency: "exact" | "prefix",
 ): void {
   const current = readTranscriptContextVersionInTransaction(database, sessionId);
-  if (
-    current.generation === version?.generation &&
-    current.rawSeq === version?.rawSeq &&
-    current.updatedAt === version?.updatedAt
-  ) {
+  if (sameSessionTranscriptContextVersion(current, version)) {
     return;
   }
   const changed = () =>
@@ -120,10 +271,22 @@ function validateContextVersion(
   ) {
     throw changed();
   }
-  // Generation preserves prefix bytes; navigation must also preserve the original path.
+  const iterateRows = <Row>(query: Compilable<Row>) => iterateSqliteQuerySync(database.db, query);
+  const fastResult = tryValidateLinearActiveSuffix(
+    database,
+    iterateRows,
+    sessionId,
+    version.rawSeq,
+    current.rawSeq,
+  );
+  if (fastResult === "valid") {
+    return;
+  }
+  if (fastResult === "changed") {
+    throw changed();
+  }
   const entries = Array.from(
-    iterateSqliteQuerySync(
-      database.db,
+    iterateRows(
       getSessionKysely(database.db)
         .selectFrom("transcript_events")
         .select(["seq", transcriptEventModelNavigationSql(database.db).as("navigation_json")])
@@ -145,9 +308,7 @@ function validateContextVersion(
   const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
   if (
     entries.at(-1)?.seq !== current.rawSeq ||
-    suffix.some(({ entry }) =>
-      ["compaction", "reset", "leaf", "branch_summary"].includes(entry.type),
-    ) ||
+    suffix.some(({ entry }) => PREFIX_DISQUALIFYING_TYPES.has(entry.type)) ||
     expected.length !== path.length ||
     expected.some(
       (node, index) => node.id !== path[index]?.id || node.parentId !== path[index]?.parentId,
@@ -157,7 +318,6 @@ function validateContextVersion(
   }
 }
 
-/** Revalidate admission after an asynchronous read before accepting its detached result. */
 export function validateSessionTranscriptContextAdmission(
   scope: SessionTranscriptReadScope,
   admission: UserTurnTranscriptAdmissionReceipt | undefined,
@@ -175,7 +335,6 @@ type TranscriptContextValidation = {
   expectedAuthority?: TranscriptSourceAuthority;
 };
 
-/** Released validators share admission; only multi-statement version reads need a snapshot. */
 function validateDetachedSessionTranscriptContext(
   scope: SessionTranscriptReadScope,
   validation: Pick<TranscriptContextValidation, "version" | "admission">,
@@ -196,7 +355,6 @@ function validateDetachedSessionTranscriptContext(
   }
 }
 
-/** Validate detached context using the final reader's transaction-local facts. */
 export function validateSessionTranscriptContextInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
@@ -227,26 +385,26 @@ export function validateSessionTranscriptContextInDatabase(
   }
 }
 
-function modelContextBatchSql(requests: readonly ModelContextRequest[]) {
-  const bySeq = new Map(requests.map(({ entry }) => [entry.seq, entry]));
+function modelContextBatchSql(
+  db: EngineConnection,
+  requests: readonly ModelContextRequest[],
+  seq: Expression<number>,
+) {
   const omitted = requests.flatMap(({ entry, omitCheckpoint }) =>
     omitCheckpoint ? [entry.seq] : [],
   );
   const omitCheckpoint = omitted.length
-    ? /* kysely-allow-raw: checkpoint omission is scoped to bound row identities in this payload batch. */ sql<number>`CASE WHEN seq IN (${sql.join(omitted)}) THEN 1 ELSE 0 END`
+    ? /* kysely-allow-raw: checkpoint omission is scoped to bound row identities in this payload batch. */ sql<number>`CASE WHEN ${seq} IN ${sqliteNumberSet(omitted)} THEN 1 ELSE 0 END`
     : sql.lit(0);
-  const omissions = requests.flatMap(({ entry, toolResultOmission }) =>
-    toolResultOmission ? [sql`WHEN ${entry.seq} THEN ${toolResultOmission}`] : [],
+  const omissionEntries = requests.flatMap(({ entry, toolResultOmission }) =>
+    toolResultOmission ? ([[String(entry.seq), toolResultOmission]] as const) : [],
   );
-  const omission = omissions.length
-    ? /* kysely-allow-raw: owned row identities and omission notices are bound values, not SQL text. */ sql<
-        string | null
-      >`CASE seq ${sql.join(omissions, sql` `)} ELSE NULL END`
+  const omission = omissionEntries.length
+    ? jsonObjectTextLookup(db, JSON.stringify(Object.fromEntries(omissionEntries)), seq)
     : undefined;
-  return { bySeq, omitCheckpoint, omission };
+  return { omitCheckpoint, omission };
 }
 
-/** Read a transient context without opening the writer lifecycle or copying native evidence. */
 export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
@@ -269,13 +427,11 @@ export function readSessionTranscriptModelContext(
         limits,
       );
     },
-    through,
-    limits,
+    { kind: "model", through, limits },
   );
   return result.found ? result.value : { events: [] };
 }
 
-/** Consume full-fidelity context lazily inside one read snapshot, never retaining raw history. */
 export function readSessionTranscriptContextMessages<T>(
   scope: SessionTranscriptReadScope,
   read: (
@@ -284,19 +440,21 @@ export function readSessionTranscriptContextMessages<T>(
     version?: SessionTranscriptContextVersion,
   ) => T,
 ): T {
-  const result = withTranscriptContextSnapshot(scope, ({ header, entries, readEntry, version }) => {
-    const messages = iterateSessionContextMessages(entries, readEntry);
-    try {
-      return read(messages, header, version);
-    } finally {
-      // Retained iterators cannot read after the snapshot closes, including early rejection.
-      messages.return(undefined);
-    }
-  });
+  const result = withTranscriptContextSnapshot(
+    scope,
+    ({ header, readMessages, version }) => {
+      const messages = readMessages();
+      try {
+        return read(messages, header, version);
+      } finally {
+        messages.return(undefined);
+      }
+    },
+    { kind: "messages" },
+  );
   return result.found ? result.value : read([], undefined);
 }
 
-/** Select native history in its original snapshot before full payloads cross the worker. */
 export function readSessionTranscriptContextSeed(
   scope: SessionTranscriptReadScope,
   seed: SessionContextSeedRequest,
@@ -308,28 +466,46 @@ export function readSessionTranscriptContextSeed(
       header,
       version,
     }),
-    undefined,
-    undefined,
-    seed,
+    { kind: "messages", seed },
   );
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
+}
+
+function withTranscriptNavigationSnapshot<T>(
+  db: OpenClawAgentDatabase["db"],
+  sessionId: string | undefined,
+  read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
+): T {
+  // A nested read may already be pinned to rows older than the live cache receipts.
+  const revision =
+    sessionId !== undefined && !db.isTransaction
+      ? readModelContextNavigationRevision(db, sessionId)
+      : undefined;
+  return runSqliteReadSnapshotSync(db, () => read(revision), {
+    operationLabel: "session context snapshot read",
+  });
 }
 
 function withTranscriptContextSnapshot<T>(
   scope: SessionTranscriptReadScope,
   read: (snapshot: TranscriptContextSnapshot) => T,
-  through?: TranscriptEntryAnchor,
-  limits?: SessionModelContextLimits,
-  seed?: SessionContextSeedRequest,
+  selection:
+    | { kind: "model"; through?: TranscriptEntryAnchor; limits?: SessionModelContextLimits }
+    | { kind: "messages"; seed?: SessionContextSeedRequest },
 ): { found: true; value: T } | { found: false } {
+  const { through, limits } = selection.kind === "model" ? selection : {};
+  const seed = selection.kind === "messages" ? selection.seed : undefined;
+  const compactedReader = !isMainThread && (selection.kind === "messages" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
-      runSqliteReadSnapshotSync(
+      withTranscriptNavigationSnapshot(
         database.db,
-        () => {
+        limits !== undefined || (compactedReader && !isPostgresSqlConnection(database.db))
+          ? resolved.sessionId
+          : undefined,
+        (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
-          // Compressed rows were validated before encoding; inspect raw identity only.
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
           const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
           const version = readTranscriptContextVersionInTransaction(database, resolved.sessionId);
@@ -358,6 +534,61 @@ function withTranscriptContextSnapshot<T>(
               .limit(1),
           );
           assertTranscriptNavigationValid(header?.navigation_valid);
+          function* readRows(
+            after: number,
+            end: number,
+            sequences?: number[],
+          ): Generator<ModelContextNavigationRow> {
+            const page = base
+              .where("seq", ">", after)
+              .where("seq", "<=", end)
+              .$if(sequences !== undefined, (query) =>
+                query.where("seq", "in", sqliteNumberSet(sequences!)),
+              );
+            const query = isPostgresSqlConnection(database.db)
+              ? db
+                  .selectFrom(
+                    projectPostgresModelContextRowsSql(
+                      page.select(["seq", "event_json", "navigation_json"]),
+                    ).as("context"),
+                  )
+                  .selectAll()
+              : page
+                  .select([
+                    "seq",
+                    transcriptEventModelNavigationSql(database.db).as("navigation_json"),
+                    (selection.kind === "model"
+                      ? transcriptEventModelBytesSql(database.db)
+                      : sql.lit(0)
+                    ).as("model_bytes"),
+                    (selection.kind === "model"
+                      ? transcriptEventRetainedModelBytesSql(database.db)
+                      : sql.lit(null)
+                    ).as("retained_bytes"),
+                  ])
+                  .orderBy("seq", "asc");
+            for (const row of iterateSqliteQuerySync(database.db, query)) {
+              const raw =
+                "exceptional_json" in row && typeof row.exceptional_json === "string"
+                  ? row.exceptional_json
+                  : null;
+              const bytes = (native: number, omitCheckpoint: boolean) =>
+                raw === null
+                  ? native
+                  : Buffer.byteLength(projectModelContextJson(raw, false, omitCheckpoint), "utf8");
+              const navigationJson =
+                raw === null ? row.navigation_json : projectModelContextJson(raw, true);
+              // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
+              const entry = JSON.parse(navigationJson) as ContextEntry;
+              entry.seq = row.seq;
+              yield {
+                entry,
+                bytes: bytes(row.model_bytes, false),
+                withoutCheckpointBytes: bytes(row.retained_bytes ?? row.model_bytes, true),
+                ...(raw === null ? {} : { exceptional: true as const }),
+              };
+            }
+          }
           const {
             rows: navigation,
             entries,
@@ -365,8 +596,9 @@ function withTranscriptContextSnapshot<T>(
             prepared,
           } = readModelContextNavigationPages({
             database: database.db,
+            navigationWriteRevision,
             sessionId: resolved.sessionId,
-            generation: version.generation,
+            version,
             anchorId: through?.entryId,
             maxEvents: limits?.maxEvents,
             through: Math.min(
@@ -374,50 +606,22 @@ function withTranscriptContextSnapshot<T>(
               fence ? fence.beforeRawSeq - 1 : Infinity,
               through?.rawSeq ?? Infinity,
             ),
-            *readRows(after, end) {
-              const page = base.where("seq", ">", after).where("seq", "<=", end);
-              const query = isPostgresSqlConnection(database.db)
-                ? db
-                    .selectFrom(
-                      projectPostgresModelContextRowsSql(
-                        page.select(["seq", "event_json", "navigation_json"]),
-                      ).as("context"),
-                    )
-                    .selectAll()
-                : page
-                    .select([
-                      "seq",
-                      transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                      transcriptEventModelBytesSql(database.db, sql.lit(0)).as("model_bytes"),
-                      transcriptEventModelBytesSql(database.db, sql.lit(1)).as("retained_bytes"),
-                    ])
-                    .orderBy("seq", "asc");
-              for (const row of iterateSqliteQuerySync(database.db, query)) {
-                const raw =
-                  "exceptional_json" in row && typeof row.exceptional_json === "string"
-                    ? row.exceptional_json
-                    : null;
-                const bytes = (native: number, omitCheckpoint: boolean) =>
-                  raw === null
-                    ? native
-                    : Buffer.byteLength(
-                        projectModelContextJson(raw, false, omitCheckpoint),
-                        "utf8",
-                      );
-                const navigationJson =
-                  raw === null ? row.navigation_json : projectModelContextJson(raw, true);
-                // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
-                const entry = JSON.parse(navigationJson) as ContextEntry;
-                entry.seq = row.seq;
-                yield {
-                  entry,
-                  bytes: bytes(row.model_bytes, false),
-                  withoutCheckpointBytes: bytes(row.retained_bytes, true),
-                  // PostgreSQL rows JSONB cannot decode use the JavaScript projection owner.
-                  ...(raw === null ? {} : { exceptional: true as const }),
-                };
-              }
-            },
+            readRows,
+            readCompacted:
+              compactedReader &&
+              (!fence || (selection.kind === "model" && !through)) &&
+              !isPostgresSqlConnection(database.db)
+                ? () =>
+                    readCompactedModelContextNavigation(database, resolved, readRows, {
+                      kind: selection.kind,
+                      prefixToken:
+                        typeof navigationWriteRevision === "string"
+                          ? navigationWriteRevision
+                          : undefined,
+                      through,
+                      fence,
+                    })
+                : undefined,
           });
           if (!anchorFound) {
             throw new SessionTranscriptReadFenceError(
@@ -434,43 +638,44 @@ function withTranscriptContextSnapshot<T>(
               ),
           );
           if (seed) {
-            // Full-fidelity seed policy needs two scalar facts absent from model navigation.
-            // Read them inside this same snapshot. Only exceptional JSON needs a full payload
-            // fallback, matching the model reader when native field decoding is unavailable.
             if (seed.admittedKey) {
               const source = transcriptEventNavigationSql(database.db);
               const native = jsonNativeFieldsValid(database.db, source);
               const key = jsonLastStringValue(database.db, source, ["message", "idempotencyKey"]);
               const role = jsonLastStringValue(database.db, source, ["message", "role"]);
               const bySeq = new Map(entries.map((entry) => [entry.seq, entry]));
-              for (const row of iterateSqliteQuerySync(
-                database.db,
-                base
-                  .select(["seq", native.as("native")])
-                  // General role predicates and SQLite model navigation can select the first
-                  // outer message. Admission instead follows the full reader's final members.
-                  .where((eb) =>
-                    eb.or([
-                      eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
-                      eb.not(native),
-                    ]),
-                  ),
+              for (const batch of chunkItems(
+                entries.filter((entry) => entry.type === "message"),
+                MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
-                const entry = bySeq.get(row.seq);
-                if (entry?.type === "message") {
-                  const full = row.native
-                    ? undefined
-                    : hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
-                  if (
-                    row.native ||
-                    (full?.type === "message" &&
-                      full.message.role === "user" &&
-                      Reflect.get(full.message, "idempotencyKey") === seed.admittedKey)
-                  ) {
-                    Object.assign(entry.message, {
-                      role: "user",
-                      idempotencyKey: seed.admittedKey,
-                    });
+                for (const row of iterateSqliteQuerySync(
+                  database.db,
+                  base
+                    .select(["seq", native.as("native")])
+                    .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
+                    .where((eb) =>
+                      eb.or([
+                        eb.and([eb(key, "=", seed.admittedKey!), eb(role, "=", "user")]),
+                        eb.not(native),
+                      ]),
+                    ),
+                )) {
+                  const entry = bySeq.get(row.seq);
+                  if (entry?.type === "message") {
+                    const full = row.native
+                      ? undefined
+                      : hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
+                    if (
+                      row.native ||
+                      (full?.type === "message" &&
+                        full.message.role === "user" &&
+                        Reflect.get(full.message, "idempotencyKey") === seed.admittedKey)
+                    ) {
+                      Object.assign(entry.message, {
+                        role: "user",
+                        idempotencyKey: seed.admittedKey,
+                      });
+                    }
                   }
                 }
               }
@@ -479,8 +684,6 @@ function withTranscriptContextSnapshot<T>(
             const native = jsonNativeFieldsValid(database.db, source);
             const summary = jsonLastStringValue(database.db, source, ["summary"]);
             const summaries = new Set<number>();
-            // Predicate discriminators intentionally omit branch_summary. Select the
-            // canonical path's identities instead of losing those entries before hydration.
             for (const batch of chunkItems(
               entries.filter((entry) => entry.type === "branch_summary"),
               MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
@@ -489,11 +692,7 @@ function withTranscriptContextSnapshot<T>(
                 database.db,
                 base
                   .select(["seq", native.as("native")])
-                  .where(
-                    "seq",
-                    "in",
-                    batch.map((entry) => entry.seq),
-                  )
+                  .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                   .where((eb) => eb.or([eb(summary, "!=", ""), eb.not(native)])),
               )) {
                 const entry = batch.find((candidate) => candidate.seq === row.seq)!;
@@ -511,7 +710,6 @@ function withTranscriptContextSnapshot<T>(
               }
             }
           }
-          // Cached navigation rows keep the classification when warm reads skip readRows.
           const exceptional = (request: ModelContextRequest) =>
             navigation.get(request.entry.seq)?.exceptional === true;
           const projectExceptional = (request: ModelContextRequest) =>
@@ -521,14 +719,62 @@ function withTranscriptContextSnapshot<T>(
               request.omitCheckpoint,
               request.toolResultOmission,
             );
+          const readEntry = (entry: ContextEntry) =>
+            hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
           return read({
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,
             entries,
             version,
-            readEntry: (entry) => {
-              const row = readPayload(entry).rows[0];
-              return hydrateContextEntry(row!.event_json, entry);
+            readEntry,
+            *readMessages() {
+              if (isPostgresSqlConnection(database.db)) {
+                yield* iterateSessionContextMessages(entries, readEntry);
+                return;
+              }
+              const selections = iterateSessionContextEntries(entries);
+              let next = selections.next();
+              while (!next.done) {
+                const batch: Array<
+                  Parameters<typeof projectSessionContextMessage<ContextEntry>>[0]
+                > = [];
+                let failure: { error: unknown } | undefined;
+                while (
+                  !next.done &&
+                  batch.length < MODEL_CONTEXT_PAYLOAD_BATCH_SIZE &&
+                  (batch.length === 0 || next.value.entry.seq > batch.at(-1)!.entry.seq)
+                ) {
+                  if (next.value.entry.type !== "reset") {
+                    batch.push(next.value);
+                  }
+                  try {
+                    next = selections.next();
+                  } catch (error) {
+                    failure = { error };
+                    break;
+                  }
+                }
+                let index = 0;
+                for (const row of batch.length === 0
+                  ? []
+                  : iterateSqliteQuerySync(
+                      database.db,
+                      base
+                        .select(transcriptEventJsonSql(database.db).as("event_json"))
+                        .where("seq", "in", sqliteNumberSet(batch.map(({ entry }) => entry.seq)))
+                        .orderBy("seq", "asc"),
+                    )) {
+                  const message = projectSessionContextMessage(batch[index++]!, (entry) =>
+                    hydrateContextEntry(row.event_json, entry),
+                  );
+                  if (message) {
+                    yield message;
+                  }
+                }
+                if (failure) {
+                  throw failure.error;
+                }
+              }
             },
             readModelEntrySizes: (requests) => {
               const sizes = new Map<ContextEntry, number>();
@@ -547,24 +793,31 @@ function withTranscriptContextSnapshot<T>(
                 requests.filter((request) => request.toolResultOmission && !exceptional(request)),
                 MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
-                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
+                const bySeq = new Map(batch.map(({ entry }) => [entry.seq, entry]));
                 const query = base
-                  .select((eb) => [
-                    "seq",
-                    eb
-                      .fn<number>("octet_length", [
-                        projectModelContextEventSql(
-                          database.db,
-                          transcriptEventJsonSql(database.db),
-                          omitCheckpoint,
-                          omission,
-                          transcriptPredicateSql(database.db, "message_role"),
-                          nativeJsonValid,
-                        ),
-                      ])
-                      .as("bytes"),
-                  ])
-                  .where("seq", "in", [...bySeq.keys()]);
+                  .select((eb) => {
+                    const { omitCheckpoint, omission } = modelContextBatchSql(
+                      database.db,
+                      batch,
+                      eb.ref("seq"),
+                    );
+                    return [
+                      "seq",
+                      eb
+                        .fn<number>("octet_length", [
+                          projectModelContextEventSql(
+                            database.db,
+                            transcriptEventJsonSql(database.db),
+                            omitCheckpoint,
+                            omission,
+                            transcriptPredicateSql(database.db, "message_role"),
+                            nativeJsonValid,
+                          ),
+                        ])
+                        .as("bytes"),
+                    ];
+                  })
+                  .where("seq", "in", sqliteNumberSet([...bySeq.keys()]));
                 for (const row of iterateSqliteQuerySync(database.db, query)) {
                   sizes.set(bySeq.get(row.seq)!, row.bytes);
                 }
@@ -582,7 +835,6 @@ function withTranscriptContextSnapshot<T>(
                   hydrated.type === "message" &&
                   hydrated.message.role === "toolResult"
                 ) {
-                  // Retain pairing provenance after SQL removes opaque tool details.
                   hydrated.message.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
                 }
                 payloads.set(entry, hydrated);
@@ -595,22 +847,27 @@ function withTranscriptContextSnapshot<T>(
                 return false;
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
-                const { bySeq, omitCheckpoint, omission } = modelContextBatchSql(batch);
-                // Bound both IN lists while keeping payload selection inside the navigation snapshot.
-                // SQL removes obsolete replay/private fields before they enter JavaScript.
+                const bySeq = new Map(batch.map(({ entry }) => [entry.seq, entry]));
                 const query = base
-                  .select([
-                    "seq",
-                    projectModelContextEventSql(
+                  .select((eb) => {
+                    const { omitCheckpoint, omission } = modelContextBatchSql(
                       database.db,
-                      transcriptEventJsonSql(database.db),
-                      omitCheckpoint,
-                      omission,
-                      transcriptPredicateSql(database.db, "message_role"),
-                      nativeJsonValid,
-                    ).as("event_json"),
-                  ])
-                  .where("seq", "in", [...bySeq.keys()]);
+                      batch,
+                      eb.ref("seq"),
+                    );
+                    return [
+                      "seq",
+                      projectModelContextEventSql(
+                        database.db,
+                        transcriptEventJsonSql(database.db),
+                        omitCheckpoint,
+                        omission,
+                        transcriptPredicateSql(database.db, "message_role"),
+                        nativeJsonValid,
+                      ).as("event_json"),
+                    ];
+                  })
+                  .where("seq", "in", sqliteNumberSet([...bySeq.keys()]));
                 for (const row of iterateSqliteQuerySync(database.db, query)) {
                   hydrate(bySeq.get(row.seq)!, row.event_json);
                 }
@@ -619,7 +876,6 @@ function withTranscriptContextSnapshot<T>(
             },
           });
         },
-        { operationLabel: "session context snapshot read" },
       ),
     toDatabaseOptions(resolved),
   );

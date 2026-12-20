@@ -90,7 +90,6 @@ it("persists audio capture through finalization and closes the rejected upstream
         } else {
           request.socket.once("close", closed);
           response.writeHead(200, { "Content-Type": "image/png" }).write("not the requested media");
-          // Leave the body open: capture must not own the caller's completion.
         }
       },
       async (baseUrl) => {

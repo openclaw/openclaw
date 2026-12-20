@@ -81,11 +81,47 @@ it("commits lifecycle in one request while preserving a queued goal update", () 
     );
   }));
 
+it("does not finish a replacement session while the terminal write is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const f = createSessionCompoundWorkerFixture();
+    const entry = { ...f.read()!, lifecycleRunId: "original-run", startedAt: 100 };
+    replaceSessionEntrySync(f.scope, entry);
+    routing.load.mockReturnValue({ ...f.scope, ...f.target, entry });
+    const replacement = { sessionId: "replacement", updatedAt: 300, lifecycleRunId: "next-run" };
+    const delivery = getSessionEntryPatchDelivery();
+    delivery.beforeCommit = () => {
+      delivery.beforeCommit = undefined;
+      replaceSessionEntrySync(f.scope, replacement);
+    };
+    await persistGatewaySessionLifecycleEvent({
+      sessionKey: f.scope.sessionKey,
+      event: {
+        ts: 200,
+        sessionId: entry.sessionId,
+        runId: entry.lifecycleRunId,
+        data: { phase: "end", startedAt: 100, endedAt: 200, stopReason: "stop" },
+      },
+    });
+    expect(f.read()).toMatchObject(replacement);
+    expect(f.read()?.status).toBeUndefined();
+    expect(f.read()?.lastRunId).toBeUndefined();
+  }));
+
 it("retains missed shutdown markers in terminal writes without marking resets or other owners", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const f = createSessionCompoundWorkerFixture();
-    const retained = { queuedInputIds: ["accepted-input"], hadBackgroundExec: true as const };
+    const savedSource = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
+    const retained = {
+      sourceRunId: "previous",
+      operatorSource: savedSource,
+      directChat: true,
+    } as const;
+    const sameRun = { ...retained, sourceRunId: "running" };
     const cases: Array<{
       name: string;
       key?: string;
@@ -97,8 +133,27 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       entry?: Partial<SessionEntry>;
       marker?: SessionEntry["resumeAfterRestart"];
     }> = [
-      { name: "missing", shutdown: true, marker: { queuedInputIds: [] } },
-      { name: "queued", shutdown: true, entry: { resumeAfterRestart: retained }, marker: retained },
+      { name: "missing", shutdown: true, marker: { sourceRunId: "running" } },
+      {
+        name: "replaced-execution",
+        shutdown: true,
+        entry: { resumeAfterRestart: retained },
+        marker: { sourceRunId: "running" },
+      },
+      {
+        name: "same-execution",
+        shutdown: true,
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
+      },
+      {
+        name: "same-execution-cancellation",
+        shutdown: true,
+        unstarted: true,
+        unstartedRunId: "running",
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
+      },
       { name: "reset" },
       { name: "stop", shutdown: true, stopReason: "aborted" },
       { name: "stale", shutdown: true, stale: true },
@@ -108,7 +163,14 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         shutdown: true,
         unstarted: true,
         unstartedRunId: "running",
-        marker: { queuedInputIds: [] },
+        marker: {},
+      },
+      {
+        name: "pending-continuation",
+        shutdown: true,
+        unstarted: true,
+        entry: { lifecycleRunId: undefined, resumeAfterRestart: retained },
+        marker: retained,
       },
       { name: "cron", shutdown: true, key: "agent:main:cron:scheduled" },
       { name: "child", shutdown: true, key: "agent:main:subagent:child" },
@@ -129,7 +191,9 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         replaceSessionEntrySync(scope, initial);
         if (test.entry?.resumeAfterRestart) {
           replaceSessionEntrySync(scope, initial);
-          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(retained);
+          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
+            test.entry.resumeAfterRestart,
+          );
         }
         routing.load.mockReturnValue({
           ...scope,
@@ -150,7 +214,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
               phase: "end",
               aborted: true,
               stopReason: test.stopReason ?? "restart",
-              ...(test.unstarted ? { executionStarted: false } : {}),
+              executionStarted: !test.unstarted,
             },
           },
         });

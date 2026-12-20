@@ -2,35 +2,43 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
+import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
+import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
-import {
-  captureModelCostPricing,
-  estimateAggregateUsageCostAsync,
-} from "../../utils/usage-format.js";
+import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
-import type { ReplyPayload } from "../types.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
-import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
+import type {
+  AgentTurnCompaction,
+  AgentTurnExecutionResult,
+} from "./agent-runner-execution.types.js";
 import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { buildReplyUsageState, recordReplyUsageState } from "./reply-usage-state.js";
 import { incrementCompactionCount } from "./session-updates.js";
 import { prepareSessionUsageUpdate } from "./session-usage.js";
@@ -40,6 +48,7 @@ const modelFallbackLog = createSubsystemLogger("model-fallback");
 type AgentTurnAccountingContext = Pick<
   FinalizeReplyAgentRunInput,
   | "activeSessionEntry"
+  | "admittedGoalBudget"
   | "activeSessionStore"
   | "blockReplyPipeline"
   | "cfg"
@@ -60,7 +69,6 @@ type AgentTurnAccountingContext = Pick<
   completion?: AgentTurnCompletion;
 };
 
-/** Persists only host-bound facts while the exact logical turn still owns accounting. */
 export async function accountAgentTurnCompaction(params: {
   compaction?: AgentTurnCompaction;
   sessionStore: FinalizeReplyAgentRunInput["activeSessionStore"];
@@ -92,6 +100,28 @@ export async function accountAgentTurnCompaction(params: {
   return count;
 }
 
+export function prepareRejectedGoalUsage(params: {
+  outcome: AgentTurnExecutionResult["outcome"];
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
+  followupRun: AgentTurnAccountingContext["followupRun"];
+}): SessionActorReducer | undefined {
+  if (
+    params.outcome.kind !== "rejected" ||
+    !hasRunEntryGoalUsage(params.outcome) ||
+    !params.admittedGoalBudget ||
+    params.followupRun.run.scheduledAutomation ||
+    shouldPreserveUserFacingSessionStateForInputProvenance(params.followupRun.run.inputProvenance)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "goal-usage",
+    admitted: params.admittedGoalBudget,
+    tokens: params.outcome.goalUsageUnavailable ? undefined : params.outcome.goalTokens,
+    updatedAt: Date.now(),
+  };
+}
+
 export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   const {
     activeSessionStore,
@@ -119,7 +149,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       }
       return completion.current();
     }
-    // Entry-only callers keep their transient projection, without a second durable writer.
     if (entry && !context.storePath) {
       Object.assign(entry, reduceSessionActorEntry(entry, reducers));
       if (activeSessionStore && sessionKey) {
@@ -179,7 +208,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   const providerUsed =
     runResult.meta?.agentMeta?.provider ?? fallbackProvider ?? followupRun.run.provider;
   const runtimeModelSelection = runResult.meta?.agentMeta?.runtimeModelSelection;
-  // A tool-free finalizer owns its response usage, not the session's next model.
   const sessionModel = runtimeModelSelection ?? { provider: providerUsed, model: modelUsed };
 
   const winnerProvider = fallbackExhausted
@@ -206,13 +234,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     winnerProvider,
     winnerModel,
     reasoningEffort: followupRun.run.thinkLevel,
-    fastMode: resolveFastModeState({
-      cfg,
-      provider: providerUsed ?? "",
-      model: modelUsed ?? "",
-      agentId: followupRun.run.agentId,
-      sessionEntry: activeSessionEntry,
-    }).enabled,
+    fastMode:
+      runResult.meta.agentMeta?.requestedFastMode !== undefined
+        ? runResult.meta.agentMeta.requestedFastMode !== false
+        : resolveFastModeState({
+            cfg,
+            provider: providerUsed ?? "",
+            model: modelUsed ?? "",
+            agentId: followupRun.run.agentId,
+            sessionEntry: activeSessionEntry,
+            sessionModel: resolveSessionSpeedModelRef(
+              cfg,
+              activeSessionEntry,
+              followupRun.run.agentId,
+            ),
+          }).enabled,
     fallbackUsed: runResult.meta?.executionTrace?.fallbackUsed === true,
     agentId: followupRun.run.agentId,
     sessionId: followupRun.run.sessionId,
@@ -244,6 +280,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   });
   const selectedProvider = configuredFallbackModel.provider;
   const selectedModel = configuredFallbackModel.model;
+  const chatType = normalizeChatType(sessionCtx.ChatType);
   const fallbackTransition = resolveFallbackTransition({
     selectedProvider,
     selectedModel,
@@ -252,6 +289,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     attempts: fallbackAttempts,
     state: fallbackStateEntry,
     cfg,
+    includeErrorDetails: isProviderErrorDetailsEnabled(
+      cfg,
+      chatType === "group" || chatType === "channel" ? "group" : "direct",
+    ),
   });
   if (fallbackTransition.fallbackCleared) {
     const agentMeta = runResult.meta?.agentMeta;
@@ -291,19 +332,19 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       );
     };
     if (!selectedRunSucceeded) {
-      // A failed primary attempt is not recovery. Keep its prior fallback for the next success.
       fallbackTransition.fallbackCleared = false;
       fallbackTransition.stateChanged = false;
     } else if (!fallbackStateEntry || !selectionUnchanged(fallbackStateEntry)) {
-      // A new user selection can retire stale notice state, but cannot restore the old primary.
       fallbackTransition.fallbackCleared = false;
     } else if (completion && sessionKey && context.storePath && !preserveUserFacingSessionState) {
       const fromModel = fallbackTransition.previousState.activeModel!;
       const agentId = followupRun.run.agentId;
       const storePath = context.storePath;
       const toModel = fallbackTransition.selectedModelRef;
-      let recorded = false;
+      let recorded =
+        toModel !== undefined && runResult.meta.modelFallbackTranscriptToModel === toModel;
       if (
+        !recorded &&
         runId &&
         runId.length <= 4096 &&
         fromModel &&
@@ -340,6 +381,9 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
               runId,
               fromModel,
               toModel,
+              ...(agentMeta.requestedFastMode !== undefined
+                ? { requestedFastMode: agentMeta.requestedFastMode }
+                : {}),
             },
           });
           recorded = result.ok;
@@ -347,7 +391,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
             modelFallbackLog.warn("Model restoration transcript notice was not persisted.");
           }
         } catch {
-          // Keep the successful reply usable; retain fallback state so a later success can record it.
           modelFallbackLog.warn("Model restoration transcript notice was not persisted.");
         }
       }
@@ -401,7 +444,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
         ? "resolved-v1"
         : undefined);
 
-  // Count first: terminal usage restores billing buckets without guessing context chronology.
   const compactionCount = await accountAgentTurnCompaction({
     compaction: execution.compaction,
     sessionStore: activeSessionStore,
@@ -415,6 +457,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     estimatedCostUsd: turnUsd,
     usage,
     lastCallUsage,
+    promptCacheExpiresAt: runResult.meta?.agentMeta?.promptCacheExpiresAt,
     currentContextSnapshot,
     promptTokens,
     preserveRuntimeModel:
@@ -436,6 +479,35 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
   if (completion) {
+    const { admittedGoalBudget } = context;
+    if (
+      admittedGoalBudget &&
+      hasRunEntryGoalUsage(execution) &&
+      !preserveUserFacingSessionState &&
+      !followupRun.run.scheduledAutomation
+    ) {
+      completion.patch({
+        kind: "goal-usage",
+        admitted: admittedGoalBudget,
+        tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
+        updatedAt: Date.now(),
+      });
+    }
+    if (
+      !usageParams.preserveRuntimeModel &&
+      !preserveUserFacingSessionState &&
+      followupRun.run.scheduledAutomation?.job.cyberAccessProgram === undefined
+    ) {
+      const repair = prepareSessionAccessProgramRepair({
+        config: cfg,
+        agentId: followupRun.run.agentId,
+        entry: context.activeSessionEntry,
+        meta: runResult.meta?.agentMeta,
+      });
+      if (repair) {
+        completion.patch(repair);
+      }
+    }
     completion.patch((entry) => {
       try {
         const prepared = prepareSessionUsageUpdate(usageParams);
@@ -453,9 +525,6 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     });
   }
   if (!preserveUserFacingSessionState && !fallbackExhausted) {
-    // A completed run that executed the persisted selection consumes the
-    // pending live-switch flag; CLI harness runs never hit the embedded
-    // attempt-recovery clear, so /status would report the switch forever.
     if (completion && sessionKey && hadPendingLiveModelSwitch) {
       const reducer = prepareLiveModelSwitchAfterRun({
         cfg,
@@ -476,10 +545,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   }
   activeSessionEntry = completion?.current() ?? activeSessionEntry;
 
+  let compactionNotice;
+  if (verboseEnabled && autoCompactionCount > 0) {
+    const suffix = compactionCount !== undefined ? ` (count ${compactionCount})` : "";
+    compactionNotice = setReplyPayloadMetadata(
+      { text: `🧹 Auto-compaction complete${suffix}.` },
+      { hostNotice: true },
+    );
+  }
   return {
     activeSessionEntry,
     autoCompactionCount,
-    compactionCount,
+    compactionNotice,
     expectedSession,
     configuredFallbackModel,
     contextTokensUsed,
@@ -508,27 +585,33 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
 
 export type AccountedAgentTurn = Awaited<ReturnType<typeof accountAgentTurn>>;
 
-/** Applies common accounting plus the queue/session projection owned by follow-up turns. */
 export async function accountFollowupTurn(params: {
   turn: AdmittedFollowupTurn;
   defaults: FollowupRunnerParams;
   execution: FollowupExecutionResult;
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
   completion?: AgentTurnCompletion;
 }) {
   const { turn, defaults, execution, completion } = params;
   const settled = execution.execution.outcome;
   const sessionKey = turn.session.kind === "session" ? turn.session.key : undefined;
   if (settled.kind !== "settled") {
-    // Cancellation is not rollback. The captured target permits bookkeeping, never recovery.
     await accountAgentTurnCompaction({
       compaction: settled.compaction,
       sessionStore: turn.sessionStore,
       replyOperation: turn.operation,
     });
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: settled,
+      admittedGoalBudget: params.admittedGoalBudget,
+      followupRun: turn.queued,
+    });
+    if (goalUsage) {
+      completion?.patch(goalUsage);
+    }
     return undefined;
   }
   if (turn.queued.goalContinuation) {
-    // Queue settlement, not enqueue or native provider subruns, counts one automatic turn.
     completion?.patch({ kind: "goal-continuation", goalId: turn.queued.goalContinuation.goalId });
   }
   const resolvedVerboseLevel =
@@ -539,6 +622,7 @@ export async function accountFollowupTurn(params: {
     ) ?? "off";
   const accounting = await accountAgentTurn({
     activeSessionEntry: turn.session.current(),
+    admittedGoalBudget: params.admittedGoalBudget,
     activeSessionStore: turn.sessionStore,
     blockReplyPipeline: null,
     cfg: turn.config,
@@ -558,43 +642,33 @@ export async function accountFollowupTurn(params: {
     storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
   });
   const queueKey = turn.queued.run.sessionKey ?? defaults.sessionKey ?? sessionKey;
-  if (
-    queueKey &&
+  const entry = accounting.activeSessionEntry;
+  const refreshModel =
     accounting.fallbackTransition.stateChanged &&
     !accounting.fallbackExhausted &&
-    !accounting.preserveUserFacingSessionState
-  ) {
-    const entry = accounting.activeSessionEntry;
+    !accounting.preserveUserFacingSessionState;
+  if (queueKey?.trim() && (refreshModel || (accounting.autoCompactionCount > 0 && entry))) {
     refreshQueuedFollowupSession({
-      key: queueKey,
+      target: resolveFollowupSessionTarget(
+        queueKey,
+        turn.queued.run,
+        turn.session.kind === "session" ? turn.session.storePath : undefined,
+        turn.operation,
+      ),
       previousSessionId: turn.queued.run.sessionId,
       nextSessionId: entry?.sessionId ?? turn.queued.run.sessionId,
       nextSessionFile: queueKey,
-      nextProvider: accounting.sessionModel.provider,
-      nextModel: accounting.sessionModel.model,
-      nextModelOverrideSource:
-        entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-      nextAuthProfileId: entry?.authProfileOverride,
-      nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
+      ...(refreshModel
+        ? {
+            nextProvider: accounting.sessionModel.provider,
+            nextModel: accounting.sessionModel.model,
+            nextModelOverrideSource:
+              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
+            nextAuthProfileId: entry?.authProfileOverride,
+            nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
+          }
+        : {}),
     });
-  }
-  let compactionNotice: ReplyPayload | undefined;
-  if (accounting.autoCompactionCount > 0) {
-    const previousSessionId = turn.queued.run.sessionId;
-    const count = accounting.compactionCount;
-    const refreshed = accounting.activeSessionEntry;
-    if (refreshed) {
-      refreshQueuedFollowupSession({
-        key: queueKey ?? "",
-        previousSessionId,
-        nextSessionId: refreshed.sessionId,
-        nextSessionFile: queueKey ?? sessionKey,
-      });
-    }
-    if (accounting.verboseEnabled) {
-      const suffix = count !== undefined ? ` (count ${count})` : "";
-      compactionNotice = { text: `🧹 Auto-compaction complete${suffix}.` };
-    }
   }
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({
     activeSessionEntry: accounting.activeSessionEntry,
@@ -607,5 +681,5 @@ export async function accountFollowupTurn(params: {
     resolvedBlockStreamingBreak: turn.queued.run.blockReplyBreak,
     preflightCompactionApplied: turn.preflightCompactionApplied,
   });
-  return { ...accounting, compactionNotice, diagnosticsPayload };
+  return { ...accounting, diagnosticsPayload };
 }

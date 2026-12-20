@@ -1,8 +1,7 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { getSession, waitForExecSession } from "./bash-process-registry.js";
+import { getFinishedSession, getSession, waitForExecSession } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { nodeCommand } from "./bash-tools.lifecycle.test-support.js";
@@ -13,6 +12,7 @@ import {
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
 
@@ -42,16 +42,14 @@ it("keeps the suspension limit while required observers collect existing process
   const observer = createProcessTool({ scopeKey });
   const launched = vi.spyOn(shell, "execute");
   const observed = vi.spyOn(observer, "execute");
-  const entered = createDeferred();
-  const release = createDeferred();
+  const enteredGate = createEnteredGate();
   const aborted = vi.fn();
   const gate = pluginToolWithExecute(
     "capacity_gate",
     "Hold a resumed slot",
     async (_id, _args, signal) => {
       signal?.addEventListener("abort", aborted, { once: true });
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return jsonResult(true);
     },
   );
@@ -72,10 +70,9 @@ it("keeps the suspension limit while required observers collect existing process
     assert(value && typeof value === "object" && "sessionId" in value);
     assert(typeof value.sessionId === "string");
     const sessionId = value.sessionId;
-    const session = getSession(sessionId);
+    const session = getSession(sessionId) ?? getFinishedSession(sessionId);
     assert(session);
     await waitForExecSession(session);
-    // Bound concurrent VM starts without fabricating capacity slots.
     for (let offset = 0; offset < owners.length; offset += 4) {
       const batch = await Promise.all(
         owners.slice(offset, offset + 4).map(async (h, index) => {
@@ -120,7 +117,7 @@ it("keeps the suspension limit while required observers collect existing process
     expect(repark.status).toBe("waiting");
     ids[0] = repark.runId;
     active = first.resume({ runId: ids[0] }, "active-at-capacity");
-    await entered.promise;
+    await enteredGate.entered;
     expect(testing.activeRuns.size).toBe(63);
     await rejectSuspension();
     clearToolSearchCatalog(first.ctx);
@@ -135,7 +132,7 @@ it("keeps the suspension limit while required observers collect existing process
       value: "healthy",
     });
   } finally {
-    release.resolve();
+    enteredGate.release();
     [...owners, extra].forEach((h) => clearToolSearchCatalog(h.ctx));
     await active;
   }

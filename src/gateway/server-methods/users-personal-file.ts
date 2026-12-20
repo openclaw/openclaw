@@ -10,7 +10,6 @@ import {
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
-  captureGatewayToolCallerAssertion,
   getGatewayToolCallerIdentity,
   resolveGatewayPersonalToolParticipant,
 } from "../../agents/tools/gateway-caller-context.js";
@@ -28,6 +27,7 @@ import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
 } from "../openclaw-id/tunnel-principal.js";
+import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../operator-role-policy.js";
 import { isGatewayClientProfilePending } from "./gateway-client-identity.js";
 import { isIneligiblePersonalGatewayCaller } from "./gateway-personal-caller.js";
@@ -49,7 +49,6 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
   const workspaceDir = resolveAgentWorkspaceDir(context.getRuntimeConfig(), agentId);
   const operatorAuthority = client?.internal?.operatorRunAuthority;
   const toolCaller = getGatewayToolCallerIdentity();
-  const assertToolCurrent = captureGatewayToolCallerAssertion();
   const currentProfile = () => {
     try {
       resolveGatewayPersonalToolParticipant(client?.internal?.agentRuntimeIdentity, {
@@ -57,7 +56,7 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
       })?.assertCurrent();
     } catch (error) {
       throw new PersonalFileAccessError(
-        "Personal instructions are unavailable in this turn. Ask in your own Control UI turn with a new message.",
+        "Personal instructions are unavailable in this turn. Ask again yourself with a new message in the OpenClaw app.",
         { cause: error },
       );
     }
@@ -80,9 +79,6 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
     }
     let id: string | undefined;
     if (operatorAuthority) {
-      // This is the original requesting person, not the session owner or a profile
-      // copied onto a synthetic client. Only an exact live, host-admitted tool run
-      // may use this narrow self-service exception. Other personal APIs stay unchanged.
       assertAdmittedRunOperatorAuthority(operatorAuthority);
       const requesterAuthority = toolCaller?.operatorAuthority;
       if (
@@ -90,15 +86,11 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
         !requesterAuthority?.source ||
         requesterAuthority.source !== operatorAuthority.source ||
         requesterAuthority.profileId !== operatorAuthority.profileId ||
-        !assertToolCurrent
+        !toolCaller?.operationalRunInstance
       ) {
         throw new PersonalFileAccessError("Personal instructions require an admitted user turn.");
       }
-      // Dispatch may issue a narrower grant. Bind by the opaque original source
-      // and subject, while retaining both the run and narrowed grant lifetimes.
       assertAdmittedRunOperatorAuthority(requesterAuthority);
-      assertToolCurrent();
-      operatorAuthority.assertCurrent();
       id = operatorAuthority.profileId;
     } else {
       if (
@@ -113,7 +105,6 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
       }
       id = client.authenticatedUserProfile?.profileId;
     }
-    // Gateway projection owns this resident catalog; never create identities from request input.
     const canonicalId = id ? readResidentUserProfileId(id) : undefined;
     if (!canonicalId || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(canonicalId)) {
       throw new PersonalFileAccessError(
@@ -122,7 +113,6 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
     }
     const cfg = context.getRuntimeConfig();
     const profile = readResidentUserProfileIdentity(canonicalId);
-    // An owner device attributed to its linked profile keeps owner authority (OCF-510).
     const principal = (operatorAuthority ?? client.internal)?.openclawIdPrincipal;
     const policy = openclawIdSubjectRolePolicy(
       principal?.kind === "owner" && !isOpenClawIdTunnelPrincipalCurrent(principal)
@@ -134,6 +124,7 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
           profile?.role ?? null,
           cfg,
           profile?.githubLogin ?? null,
+          operatorRoleSubject(profile),
         ),
     );
     if (
@@ -172,8 +163,6 @@ function preparePersonalFile(options: GatewayRequestHandlerOptions, requestedAge
         "Profile or agent workspace changed; reload before saving.",
       );
     }
-    // The remote document bridge does not expose no-alias writes or a pre-commit authority hook.
-    // Never fall back to a same-spelled Gateway path for a remotely owned workspace.
     if (getAgentWorkspaceAccess(workspaceDir)) {
       throw new PersonalFileAccessError(
         "Personal instructions editing requires a local agent workspace.",
@@ -229,7 +218,6 @@ async function runPersonalFile(
       options.respond(true, result);
       return;
     }
-    // JS UTF-16 length matches the bootstrap cap, including astral characters.
     if (write.content.length > 4_000) {
       respondError(
         options.respond,
@@ -253,8 +241,6 @@ async function runPersonalFile(
         );
         return;
       }
-      // Serializes Gateway saves, including create-if-missing. Independent shell writers
-      // keep the existing workspace editor's best-effort conflict contract.
       await fsRoot.write(target.name, write.content, { mkdir: true, overwrite: !previous.missing });
       target.assertCurrent();
       options.respond(true, {

@@ -1,14 +1,3 @@
-/**
- * Sandbox guard owner benchmark: existing, missing, and aliased roots; the last
- * of 1/4/16 roots admits an absolute candidate. Run prepared owners alternately:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-paths-measure.ts \
- *   --owner src/agents/sandbox-paths.ts --iterations 2000
- * Add --allocations for a separate collected-object allocation sampling pass.
- * --shape alias or missing exercises the retained physical prefix traversal.
- * Reports per-check main-thread CPU, allocation, stat counts, GC, RSS and heap.
- * This measures the owner, not whole-Gateway latency. Setup/warmup/forced GC are
- * outside the measured interval; timed passes do not enable heap sampling.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +8,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -132,12 +122,7 @@ try {
   const inspector = new Session();
   let allocatedBytes: number | undefined;
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const cpuBefore = process.threadCpuUsage();
   started = performance.now();

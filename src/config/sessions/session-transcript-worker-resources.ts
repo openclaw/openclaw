@@ -1,7 +1,6 @@
 import { addAbortListener } from "node:events";
 import path from "node:path";
-import type { Result } from "@openclaw/normalization-core/result";
-import { joinOwnedWorkerTasks } from "@openclaw/worker-runtime";
+import { isWorkerIdleForPressure, joinOwnedWorkerTasks } from "@openclaw/worker-runtime";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { encodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
 import type { UsageCostWorkerDatabase } from "../../infra/session-cost-usage-worker.types.js";
@@ -19,6 +18,7 @@ import {
   registerOpenClawAgentDatabaseAsyncResource,
   registerOpenClawAgentDatabaseReadCandidateResource,
 } from "../../state/openclaw-agent-db-resources.js";
+import type { captureOpenClawAgentDatabaseReadValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { getPendingOpenClawAgentDatabasePreparation } from "../../state/openclaw-agent-execution.js";
 import {
@@ -27,24 +27,16 @@ import {
 } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { createStateWorkerMemoryPressureSubscription } from "../../state/openclaw-state-worker-memory-pressure.js";
-import type {
-  CombinedSessionStoreTopologyRequest,
-  CombinedSessionStoreTopologyResult,
-} from "./combined-store.types.js";
 import { unwrapSessionTranscriptWorkerReply } from "./session-history-worker-errors.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
   captureSessionStoreReadCandidate,
   type SessionStoreReadCandidate,
+  type SessionStoreReadCustody,
 } from "./session-store-read-candidates.js";
-import type {
-  SessionStoreTargetPreparationRequest,
-  SessionStoreTargetInventoryRequest,
-  SessionStoreTargetReadRequest,
-  SessionStoreTargetReadResult,
-  SessionStoreTargetInventoryResult,
-} from "./session-store-target-inventory.js";
+import type { SessionStoreTargetPreparationRequest } from "./session-store-target-inventory.js";
 import {
+  createSessionHistoryLanePool,
   createSessionTranscriptHistoryPool,
   createUsageCostPool,
   type SessionCostWorkerLane,
@@ -53,7 +45,7 @@ import {
 } from "./session-transcript-read-pools.js";
 import {
   createSessionStoreTargetReaders,
-  sessionDiscoveryConfig,
+  prepareSessionStoreTargetDiscovery,
 } from "./session-transcript-worker-readers.js";
 import type {
   SessionHistoryWorkerInput,
@@ -64,13 +56,14 @@ export type { SessionHistoryWorkerLane } from "./session-transcript-read-pools.j
 
 export type SessionDatabaseCleanup = { run: () => Promise<void> };
 
-/** Physical path for work; callers' lexical paths select the same owner for cleanup. */
 export type SessionHistoryDatabaseTarget = OpenClawAgentDatabaseOptions & {
   requestedPaths?: readonly string[];
   readIdentity?: DatabasePathIdentity;
   readSourcePath?: string;
-  /** Capture a cold physical source after admission and before the row request. */
-  prepareRead?: () => void;
+  readCustody?: readonly SessionStoreReadCustody[];
+  prepareRead?: (
+    validation: Awaited<ReturnType<typeof captureOpenClawAgentDatabaseReadValidation>>,
+  ) => void | Promise<void>;
 };
 
 export type HistoryDatabaseResource = {
@@ -91,7 +84,6 @@ export type HistoryDatabaseResource = {
 };
 
 const historyDatabases = new Map<string, HistoryDatabaseResource>();
-// An exact lexical lookup derives from the physical owner; it owns no separate lifecycle.
 const historyReadCandidates = new Map<string, HistoryDatabaseResource>();
 const historySetTimeout = setTimeout;
 const historyClearTimeout = clearTimeout;
@@ -117,21 +109,18 @@ function createHistoryLane(name: string, maxWorkers?: number) {
   );
 }
 
-export const historyLane = registerSessionTranscriptReaderLane("Session history", (closed) =>
-  createSessionTranscriptHistoryPool(SESSION_TRANSCRIPT_FOREGROUND_WORKERS, closed, {
-    prewarmHistory: true,
-  }),
+export const historyLane = registerSessionTranscriptReaderLane(
+  "Session history",
+  createSessionHistoryLanePool,
 );
-// Search readiness can await a host writer; it cannot occupy committed-history workers.
 export const transcriptSearchLane = createHistoryLane(
   "Session transcript search",
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
 );
-// List materialization and full-store snapshots keep independent readers.
-export const projectionLane = createHistoryLane("Session projection");
-export const maintenanceLane = createHistoryLane("Session maintenance");
-// Cold discovery retains writer FIFO without waiting behind history's host writes.
-export const targetDiscoveryLane = createHistoryLane("Session target discovery");
+export const sessionStoreLane = createHistoryLane(
+  "Session store",
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+);
 function createCostLane(name: string, kind: "read" | "refresh"): SessionCostWorkerLane {
   const lane: SessionCostWorkerLane = registerSessionTranscriptReaderLane(name, (closed) =>
     createUsageCostPool(kind, closed, (databases) => clearClosedDatabaseCustody(lane, databases)),
@@ -141,13 +130,7 @@ function createCostLane(name: string, kind: "read" | "refresh"): SessionCostWork
 
 export const costReadLane = createCostLane("Session usage read", "read");
 export const costRefreshLane = createCostLane("Session usage refresh", "refresh");
-const historyWorkerLanes = [
-  historyLane,
-  transcriptSearchLane,
-  projectionLane,
-  maintenanceLane,
-  targetDiscoveryLane,
-];
+const historyWorkerLanes = [historyLane, transcriptSearchLane, sessionStoreLane];
 
 export const refreshDatabaseWorkerPressureSubscription =
   createStateWorkerMemoryPressureSubscription(
@@ -155,7 +138,7 @@ export const refreshDatabaseWorkerPressureSubscription =
       databaseWorkerLanes.some(
         (lane) => lane.pending > 0 || lane.rotation !== undefined || lane.native,
       ),
-    retireIdleDatabaseWorkers,
+    (critical) => retireIdleDatabaseWorkers(true, critical),
   );
 
 registerOpenClawStateDatabaseAsyncResource({
@@ -164,7 +147,6 @@ registerOpenClawStateDatabaseAsyncResource({
     if (identity) {
       return;
     }
-    // Per-database closes retain execution; whole-runtime close owns its final retirement.
     await joinOwnedWorkerTasks(
       databaseWorkerLanes.map(async (lane) => {
         clearDatabaseWorkerIdleRetirement(lane);
@@ -174,9 +156,14 @@ registerOpenClawStateDatabaseAsyncResource({
   },
 });
 
-function retireIdleDatabaseWorkers(): void {
+function retireIdleDatabaseWorkers(pressure = false, critical = false): void {
   for (const lane of databaseWorkerLanes) {
-    if (lane.pending > 0 || lane.rotation || !lane.native) {
+    if (
+      lane.pending > 0 ||
+      lane.rotation ||
+      !lane.native ||
+      (pressure && !isWorkerIdleForPressure(lane.idleSince, critical))
+    ) {
       continue;
     }
     clearDatabaseWorkerIdleRetirement(lane);
@@ -226,14 +213,13 @@ export function rotateDatabaseWorkers(lane: SessionDatabaseWorkerLane): Promise<
 }
 
 export function clearDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLane): void {
+  lane.idleSince = undefined;
   lane.idleCleanupListener?.[Symbol.dispose]();
   lane.idleCleanupListener = undefined;
   historyClearTimeout(lane.idleTimer);
   lane.idleTimer = undefined;
 }
 
-// Keep interactive readers warm; background lanes span minute-spaced bursts before retiring.
-// Only new work cancels the idle deadline, never unrelated database cleanup.
 export function armDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLane): void {
   refreshDatabaseWorkerPressureSubscription();
   if (!lane.native || lane.pending > 0) {
@@ -243,13 +229,13 @@ export function armDatabaseWorkerIdleRetirement(lane: SessionDatabaseWorkerLane)
   if (lane.idleTimer) {
     return;
   }
+  lane.idleSince = performance.now();
   const cleanupSignal = getGatewayShutdownCleanupSignal();
-  // Accepted reads keep their lane until settlement; then shutdown needs no warm retention.
   if (cleanupSignal.aborted) {
     retireIdleDatabaseWorkers();
     return;
   }
-  lane.idleCleanupListener = addAbortListener(cleanupSignal, retireIdleDatabaseWorkers);
+  lane.idleCleanupListener = addAbortListener(cleanupSignal, () => retireIdleDatabaseWorkers());
   const idleMs = lane === historyLane || lane === transcriptSearchLane ? 5 * 60_000 : 90_000;
   lane.idleTimer = runInDetachedAsyncContext(() =>
     historySetTimeout(() => {
@@ -268,13 +254,10 @@ async function closeDatabaseWorkerResource(
   idle: boolean,
 ): Promise<void> {
   const pool = historyWorkerLanes.find((candidate) => candidate === lane)?.pool;
-  // Active or unqualified readers keep native-exit custody. Proven idle readers
-  // release the exact database while retaining this worker's loaded code.
   if (!idle || !pool?.canCloseNativeResources()) {
     await rotateDatabaseWorkers(lane);
     return;
   }
-  // Clear this fact before yielding: a later dispatch publishes its own native reader.
   resource.nativeLanes.delete(lane);
   try {
     await pool.closeResources(JSON.stringify([{ path: resource.database.path }]));
@@ -284,29 +267,28 @@ async function closeDatabaseWorkerResource(
   }
 }
 
-/** Usage replies are accepted before the singleton lane can dispatch its successor. */
 function clearClosedDatabaseCustody(
   lane: SessionCostWorkerLane,
   databases: readonly UsageCostWorkerDatabase[],
 ): void {
+  if (lane.pool.getSnapshot().maxWorkers > 1) {
+    return;
+  }
   for (const database of databases) {
     historyDatabases.get(JSON.stringify(database))?.nativeLanes.delete(lane);
   }
 }
 
-/** One worker's eviction requests pool-wide cleanup before releasing database custody. */
 export async function settleSessionHistoryWorkerEviction(
   lane: SessionHistoryWorkerLane,
   database: SessionHistoryDatabaseTarget,
 ): Promise<void> {
   const resource = historyDatabases.get(JSON.stringify(database));
   if (resource) {
-    // Preparing tasks can own input before a worker exists to receive a native close.
-    await closeDatabaseWorkerResource(resource, lane, lane.pool.getSnapshot().activeTasks === 0);
+    await closeDatabaseWorkerResource(resource, lane, !lane.pool.hasActiveDatabaseReads());
   }
 }
 
-/** Finish admitted usage cleanup while deletion still permits its retained writers to settle. */
 export async function retireSessionHistoryWorkerDatabases(options: {
   agentId: string;
   paths: readonly string[];
@@ -334,9 +316,8 @@ export function acquireHistoryDatabaseResource(
   };
   const key = JSON.stringify(database);
   let resource = historyDatabases.get(key);
-  let created = false;
+  const created = !resource;
   if (resource?.revoked) {
-    // Failed retirement keeps cleanup custody until the existing close/prune owner settles it.
     assertAgentDatabaseResourceAdmission(resource.database);
     throw new WorkerTaskError("Session database work is still draining", "unavailable");
   }
@@ -381,7 +362,6 @@ export function acquireHistoryDatabaseResource(
         }
       },
       retainCandidate(candidate) {
-        // The physical registration owns maintenance; aliases only select its cleanup.
         for (const pathname of new Set([candidate.path, candidate.physicalPath])) {
           const aliasKey = JSON.stringify([pathname, candidate.scope]);
           if (!aliases.has(aliasKey)) {
@@ -437,7 +417,6 @@ export function acquireHistoryDatabaseResource(
       revoke,
       close,
     });
-    // A revoked close and a later prune can both retire this owner; release custody once.
     owned.unregister = () => {
       unregister?.();
       unregister = undefined;
@@ -452,7 +431,6 @@ export function acquireHistoryDatabaseResource(
       aliases.clear();
     };
     resource = owned;
-    created = true;
   }
   try {
     resource.observeMaintenance();
@@ -498,23 +476,106 @@ export function acquireSessionTranscriptReadResource(storePath: string): History
   return resource;
 }
 
-/** Qualification has no database open or content read and precedes physical FIFO admission. */
+export const SESSION_READ_CAPACITY_WAIT_MS = 2_000;
+
+export async function runSessionReadWithCapacityWait<T>(
+  run: () => Promise<T>,
+  waitMs = SESSION_READ_CAPACITY_WAIT_MS,
+  signal?: AbortSignal,
+): Promise<T> {
+  const deadline = performance.now() + Math.max(0, waitMs);
+  for (;;) {
+    try {
+      return await run();
+    } catch (error) {
+      if (
+        !(error instanceof WorkerTaskError) ||
+        error.code !== "overloaded" ||
+        !error.capacityAvailable ||
+        getGatewayShutdownCleanupSignal().aborted
+      ) {
+        throw error;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        throw error;
+      }
+      await waitForCapacityOrDeadline(error.capacityAvailable, remaining, signal);
+      if (deadline - performance.now() <= 0) {
+        throw error;
+      }
+    }
+  }
+}
+
+function waitForCapacityOrDeadline(
+  available: Promise<void>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const finish = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  };
+  const abort = () => {
+    finish();
+    const reason = signal?.reason;
+    reject(
+      reason instanceof Error ? reason : new WorkerTaskError("session read aborted", "unavailable"),
+    );
+  };
+  const timer = setTimeout(() => {
+    finish();
+    resolve();
+  }, timeoutMs);
+  timer.unref?.();
+  if (signal?.aborted) {
+    abort();
+    return promise;
+  }
+  signal?.addEventListener("abort", abort, { once: true });
+  void available.then(
+    () => {
+      finish();
+      resolve();
+    },
+    (error: unknown) => {
+      finish();
+      reject(error);
+    },
+  );
+  return promise;
+}
+
 export async function prepareSessionStoreCandidatesInWorker(
   request: SessionStoreTargetPreparationRequest,
+  pointRead?: true,
+  signal?: AbortSignal,
 ) {
-  const prepared =
-    "config" in request ? { ...request, config: sessionDiscoveryConfig(request.config) } : request;
-  const lane = targetDiscoveryLane;
+  signal?.throwIfAborted();
+  const { request: prepared, inputBytes } = prepareSessionStoreTargetDiscovery(request);
+  const lane = sessionStoreLane;
   clearDatabaseWorkerIdleRetirement(lane);
   lane.pending++;
   try {
-    const reply = await lane.pool.run(
-      () => ({ kind: "session-target-prepare", request: prepared }),
-      {
-        diagnosticOperation: "session-target-prepare",
-        inputBytes: JSON.stringify(prepared).length * 2,
-        timeoutMs: 60_000,
-      },
+    const reply = await runSessionReadWithCapacityWait(
+      () =>
+        lane.pool.run(
+          () => {
+            lane.native = true;
+            return { kind: "session-target-prepare", request: prepared };
+          },
+          {
+            diagnosticOperation: "session-target-prepare",
+            pointRead,
+            inputBytes,
+            timeoutMs: 60_000,
+            signal,
+          },
+        ),
+      SESSION_READ_CAPACITY_WAIT_MS,
+      signal,
     );
     const result = unwrapSessionTranscriptWorkerReply(reply);
     if (
@@ -532,26 +593,21 @@ export async function prepareSessionStoreCandidatesInWorker(
   }
 }
 
-/** Keep captured discovery aliases until the existing history worker retires its readers. */
+export class SessionTargetDiscoveryRevokedError extends WorkerTaskError {
+  constructor() {
+    super("Session target discovery was revoked", "unavailable");
+    this.name = "SessionTargetDiscoveryRevokedError";
+  }
+}
+
 export async function withSessionHistoryWorkerReadCandidates<T>(
   candidates: readonly SessionStoreReadCandidate[],
-  operation: (scope: {
-    assertCurrent: () => void;
-    readStoreTarget: (
-      request: Omit<SessionStoreTargetReadRequest, "candidates">,
-    ) => Promise<SessionStoreTargetReadResult>;
-    readStoreTargetResult: (
-      request: Omit<SessionStoreTargetReadRequest, "candidates">,
-    ) => Promise<Result<SessionStoreTargetReadResult, unknown>>;
-    readTargetInventory: (
-      request: Omit<SessionStoreTargetInventoryRequest, "candidates">,
-    ) => Promise<SessionStoreTargetInventoryResult>;
-    readCombinedTopology: (
-      request: Omit<CombinedSessionStoreTopologyRequest, "candidates">,
-    ) => Promise<CombinedSessionStoreTopologyResult>;
-  }) => Promise<T>,
+  operation: (
+    scope: ReturnType<typeof createSessionStoreTargetReaders> & { assertCurrent: () => void },
+  ) => Promise<T>,
   lane: SessionHistoryWorkerLane = historyLane,
   signal?: AbortSignal,
+  pointRead?: true,
 ): Promise<T> {
   const capturedCandidates = candidates.map(
     ({ path: requestedPath, physicalPath, scope, identity }) => ({
@@ -580,7 +636,7 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
     const assertCurrent = () => {
       signal?.throwIfAborted();
       if (revoked) {
-        throw new WorkerTaskError("Session target discovery was revoked", "unavailable");
+        throw new SessionTargetDiscoveryRevokedError();
       }
     };
     const releases: Array<() => void> = [];
@@ -599,18 +655,25 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
         return;
       }
       const retained = new Set<string>();
+      const revokedResources: HistoryDatabaseResource[] = [];
       for (const resource of historyDatabases.values()) {
-        if (resource.revoked || !resource.nativeLanes.has(lane)) {
+        if (!resource.nativeLanes.has(lane)) {
           continue;
         }
         for (const candidate of capturedCandidates) {
           if (
-            !matchesAgentDatabaseReadCandidatePath(
-              { ...candidate, path: candidate.physicalPath },
-              resource.database.path,
-            )
+            candidate.scope
+              ? !matchesAgentDatabaseReadCandidatePath(
+                  { path: candidate.physicalPath, scope: candidate.scope },
+                  resource.database.path,
+                )
+              : candidate.physicalPath !== resource.database.path
           ) {
             continue;
+          }
+          if (resource.revoked) {
+            revokedResources.push(resource);
+            break;
           }
           const alias = candidate.scope
             ? path.join(path.dirname(candidate.path), path.basename(resource.database.path))
@@ -621,25 +684,22 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
           retained.add(resource.database.path);
         }
       }
-      const closing: HistoryDatabaseResource[] = [];
-      for (const resource of historyDatabases.values()) {
-        if (
-          resource.nativeLanes.has(lane) &&
-          !retained.has(resource.database.path) &&
-          selected.some((candidate) =>
-            matchesAgentDatabaseReadCandidatePath(candidate, resource.database.path),
-          )
-        ) {
-          resource.nativeLanes.delete(lane);
-          closing.push(resource);
-        }
+      const closing = revokedResources.filter((resource) => !retained.has(resource.database.path));
+      for (const resource of closing) {
+        resource.nativeLanes.delete(lane);
       }
-      // Discovery uses its captured paths; changing aliases mid-read is best effort.
+      const unretained = selected.filter(
+        (candidate) => candidate.scope || !retained.has(candidate.path),
+      );
+      if (!unretained.length) {
+        pruneHistoryDatabases();
+        return;
+      }
       try {
         await lane.pool.closeResources(
           encodeAgentDatabaseReaderRequest({
             kind: "close",
-            candidates: selected,
+            candidates: unretained,
             retainedPaths: [...retained],
             deleted: false,
           }),
@@ -686,7 +746,6 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
         input: Input,
         inputBytes: number,
       ): Promise<SessionTranscriptWorkerValues[Input["kind"]]> => {
-        // An admitted empty catalog can still belong to the agent's first schema birth.
         for (const physicalPath of admissionPaths) {
           const preparation = getPendingOpenClawAgentDatabasePreparation(physicalPath, "read");
           if (preparation) {
@@ -696,14 +755,25 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
         const reply = await runWithAgentDatabaseReadAdmissionTurn(
           admissionPaths,
           () =>
-            lane.pool.run(
-              () => {
-                assertCurrent();
-                dispatched = true;
-                lane.native = true;
-                return input;
-              },
-              { inputBytes, timeoutMs: 60_000, signal, diagnosticOperation: input.kind },
+            runSessionReadWithCapacityWait(
+              () =>
+                lane.pool.run(
+                  () => {
+                    assertCurrent();
+                    dispatched = true;
+                    lane.native = true;
+                    return input;
+                  },
+                  {
+                    timeoutMs: 60_000,
+                    signal,
+                    pointRead,
+                    inputBytes,
+                    diagnosticOperation: input.kind,
+                  },
+                ),
+              SESSION_READ_CAPACITY_WAIT_MS,
+              signal,
             ),
           admissionFamilies,
           signal,
@@ -713,11 +783,9 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
                 candidate.identity ? [[candidate.physicalPath, candidate.identity] as const] : [],
               ),
             ),
-            physicalFamilies: capturedCandidates.every(
-              (candidate) => candidate.scope || candidate.identity,
-            )
-              ? true
-              : undefined,
+            physicalFamilies:
+              capturedCandidates.every((candidate) => candidate.scope || candidate.identity) ||
+              undefined,
             env:
               input.kind === "combined-store-topology"
                 ? input.request.options.discovery.env

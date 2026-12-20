@@ -8,6 +8,7 @@ import {
   errorShape,
   validateModelsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
@@ -23,6 +24,7 @@ import { sessionModelRevision } from "../session-model-revision.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { resolveChatMetadataReadParams } from "./chat-metadata-handler.js";
 import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
 import { UnknownModelCatalogProviderError } from "./models-list-capabilities.js";
@@ -33,7 +35,6 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
-// Ordinary reads serve published rows while the catalog owner acquires native inventory.
 export const modelsHandlers: GatewayRequestHandlers = {
   "models.list": createPreparedReadHandler(
     async (options) => {
@@ -108,24 +109,29 @@ export const modelsHandlers: GatewayRequestHandlers = {
         const { ensureGatewayPreparedModelRuntimeReady } =
           await import("../../agents/prepared-model-runtime.js");
         assertCurrent();
-        await ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
-        assertCurrent();
-        if (params.refresh !== true) {
-          const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
-            agentId: resolved.agentId,
-            config: cfg,
-          });
-          void owner?.recheckNativeLogin?.();
-          if (!params.preparedOnly && params.view !== "provider-config") {
-            void owner
-              ?.loadFullModelCatalog?.({
-                changedOnly: true,
-                ...(params.provider ? { providerIds: [params.provider] } : {}),
-              })
-              .catch(() => undefined);
-            void owner?.loadNativeModelCatalog?.().catch(() => undefined);
-          }
-        }
+        const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
+        void recovery
+          .then(() => {
+            if (params.refresh === true) {
+              return;
+            }
+            const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
+              agentId: resolved.agentId,
+              config: cfg,
+            });
+            void owner?.recheckNativeLogin?.();
+            if (!params.preparedOnly && params.view !== "provider-config") {
+              owner?.refreshExpiredModelCatalog?.();
+              void owner
+                ?.loadFullModelCatalog?.({
+                  changedOnly: true,
+                  ...(params.provider ? { providerIds: [params.provider] } : {}),
+                })
+                .catch(() => undefined);
+              void owner?.loadNativeModelCatalog?.().catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
         return {
           assertCurrent,
           release: preparedScope.release,
@@ -141,10 +147,17 @@ export const modelsHandlers: GatewayRequestHandlers = {
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
             });
-            const prepared =
+            let prepared =
               params.refresh !== true
-                ? await context.readPreparedModelsList?.(listParams())
+                ? await context.readPreparedModelsList?.(listParams(), { retainedOnly: true })
                 : undefined;
+            if (!prepared) {
+              await recovery;
+              assertCurrent();
+              if (params.refresh !== true) {
+                prepared = await context.readPreparedModelsList?.(listParams());
+              }
+            }
             const result =
               prepared ??
               (await buildModelsListResult({
@@ -197,8 +210,6 @@ export const modelsHandlers: GatewayRequestHandlers = {
                     client,
                   ),
                   currentConfig,
-                  // Settings reads the configured catalog; only unrestricted whole-catalog
-                  // reads may also disclose configured providers with no model rows.
                   params.view !== "all" && !params.provider && !scope && !policy,
                 ),
                 undefined,
@@ -225,7 +236,7 @@ export const modelsHandlers: GatewayRequestHandlers = {
         throw error;
       }
     },
-    (error, { respond }) => {
+    (error, { req, respond }) => {
       let failure: ErrorShape;
       if (error instanceof UnknownModelCatalogProviderError) {
         failure = errorShape(ErrorCodes.INVALID_REQUEST, error.message);
@@ -235,6 +246,9 @@ export const modelsHandlers: GatewayRequestHandlers = {
         failure = errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
+          ...(error instanceof ChatMetadataStartingError
+            ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
+            : {}),
         });
       } else if (error instanceof ModelAccountConnectAuthorityError) {
         failure = errorShape(ErrorCodes.FORBIDDEN, error.message);

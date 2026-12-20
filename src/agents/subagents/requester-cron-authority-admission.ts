@@ -7,7 +7,6 @@ export type RequesterAdmissionTarget = {
   inputProvenance: InputProvenance | undefined;
 };
 
-/** Match an admitted continuation to its exact requester authority source. */
 export function matchesRequesterCronAuthorityAdmission(
   dispatch: {
     runId: string;

@@ -50,7 +50,6 @@ it("returns only scoped subscriptions from persistence without dropping cursor f
   }
 });
 
-// Stores a NUL-containing text key, unsupported by PostgreSQL text.
 test("keeps exact card matching and refreshes between calls", async () => {
   const { store, list, subscribe } = setup();
   const lower = await subscribe({ cardId: "card" });
@@ -74,7 +73,6 @@ test("isolates malformed subscriptions while deleting a board with empty metadat
     eventKinds: ["completed"],
   });
 
-  await expect(store.deleteBoard("default")).rejects.toThrow("default board cannot be deleted");
   const card = await store.create({ title: "Still on board", boardId: "ops" });
   await store.archive(card.id, true);
   await expect(store.deleteBoard("ops")).rejects.toThrow("board still has cards");

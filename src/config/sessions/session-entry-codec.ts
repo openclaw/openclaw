@@ -39,10 +39,10 @@ const opaqueLeafEntrySchema = z.object({
   targetId: z.union([z.string(), z.null()]),
   appendParentId: z.union([z.string(), z.null()]).optional(),
   appendMode: z.literal("side").optional(),
+  billsDisplaced: z.literal(true).optional(),
 });
 const sessionHeaderSchema = z.object({ type: z.literal("session"), id: z.string() });
 
-/** Legacy writers could repeat the same header with a different timestamp. */
 export function equivalentLegacySessionHeaders(
   first: Record<string, unknown>,
   next: Record<string, unknown>,
@@ -98,7 +98,6 @@ export function isReadableSessionMessage(
 }
 
 export function isIndexedSessionEntry(entry: unknown): entry is SessionEntry {
-  // Stored/imported rows can be opaque even under a current header. Classify without parsed copies.
   if (
     !isRecord(entry) ||
     !isNonemptyString(entry.id) ||
@@ -210,6 +209,7 @@ export function parseOpaqueLeafEntry(record: unknown):
       targetId: string | null;
       appendParentId?: string | null;
       appendMode?: "side";
+      billsDisplaced?: true;
     }
   | undefined {
   const parsed = opaqueLeafEntrySchema.safeParse(record);
@@ -223,12 +223,12 @@ export function parseOpaqueLeafEntry(record: unknown):
     targetId: leaf.targetId,
     ...(leaf.appendParentId !== undefined ? { appendParentId: leaf.appendParentId } : {}),
     ...(leaf.appendMode === "side" ? { appendMode: leaf.appendMode } : {}),
+    ...(leaf.billsDisplaced ? { billsDisplaced: true as const } : {}),
   };
 }
 
 export function classifySessionFileEntry(rawEntry: unknown, sourceVersion: number) {
   const entry = normalizePersistedLegacyHookMessage(rawEntry);
-  // Legacy rows can lack modern IDs; avoid constructing a discarded validation error for each one.
   if (
     (sourceVersion < MIN_READABLE_SESSION_VERSION && isReadableLegacySessionEntry(entry)) ||
     isIndexedSessionEntry(entry)

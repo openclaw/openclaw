@@ -418,8 +418,7 @@ struct GatewayConnectionControlUIAuthTests {
 
     @Test(arguments: ["bootstrap-token", "tailscale", "trusted-proxy", "none"], [true, false])
     func `nonshared accepted native auth needs a scoped issued grant`(method: String, hasGrant: Bool) async throws {
-        let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let stateDir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: stateDir) }
         try await DeviceIdentityStore.withStateDirectory(stateDir) {
             let endpoint = try GatewayConnection.EndpointSnapshot(
@@ -447,6 +446,72 @@ struct GatewayConnectionControlUIAuthTests {
                         try await connection.controlUiNativeAuth(endpoint: endpoint, nonce: "nonce", signedAt: 123)
                     }
                 }
+            }
+        }
+    }
+
+    @Test func `remote ingress signs the dashboard proof without a credential`() async throws {
+        let stateDir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        try await DeviceIdentityStore.withStateDirectory(stateDir) {
+            let endpoint = try GatewayConnection.EndpointSnapshot(
+                config: controlUIRoute("ws://ingress.invalid"), routeAuthority: 1, deviceAuthGatewayID: "ingress")
+            let connection = GatewayConnection(
+                endpointProvider: { endpoint },
+                supportsSharedEndpointRecovery: false,
+                activationBindingKeyProvider: { nil },
+                sessionBox: WebSocketSessionBox(session: makeControlUIAuthSession(
+                    scopes: ["operator.read"], method: "remote-ingress")))
+            try await withControlUIConnection(connection) {
+                _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+                let signed = try await connection.controlUiNativeAuth(endpoint: endpoint, nonce: "nonce", signedAt: 123)
+                let value = try #require(JSONSerialization.jsonObject(with: signed.json) as? [String: Any])
+                #expect(value["auth"] as? [String: String] == [:])
+                #expect((value["device"] as? [String: Any])?["nonce"] as? String == "nonce")
+                #expect(try await connection.controlUiLegacyCredentials(endpoint: endpoint).credentials.isEmpty)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `OpenClaw ID tunnel signs the dashboard proof without exporting a stored grant`(hasGrant: Bool) async throws {
+        let stateDir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+        try await DeviceIdentityStore.withStateDirectory(stateDir) {
+            let identity = DeviceIdentityStore.loadOrCreate()
+            let gatewayID = "openclaw-id-tunnel"
+            if hasGrant {
+                _ = DeviceAuthStore.storeToken(
+                    deviceId: identity.deviceId,
+                    role: "operator",
+                    token: "owner-device-grant",
+                    scopes: GatewayChannelActor.defaultOperatorConnectScopes,
+                    gatewayID: gatewayID)
+            }
+            let session = WebSocketSessionBox(session: makeControlUIAuthSession(
+                scopes: ["operator.read"], method: "trusted-proxy"))
+            let endpoint = try GatewayConnection.EndpointSnapshot(
+                config: controlUIRoute("wss://claw.invalid"),
+                routeAuthority: 1,
+                deviceAuthGatewayID: gatewayID,
+                openClawIDTransport: .native(session))
+            let connection = GatewayConnection(
+                endpointProvider: { endpoint },
+                supportsSharedEndpointRecovery: false,
+                activationBindingKeyProvider: { nil })
+            let dashboardEndpoint = GatewayConnection.EndpointSnapshot(config: endpoint.config, routeAuthority: nil)
+            try await withControlUIConnection(connection) {
+                _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+                let signed = try await connection.controlUiNativeAuth(
+                    endpoint: dashboardEndpoint, nonce: "nonce", signedAt: 123)
+                let value = try #require(JSONSerialization.jsonObject(with: signed.json) as? [String: Any])
+                #expect(value["auth"] as? [String: String] == [:])
+                #expect(value["scopes"] as? [String] == ["operator.read"])
+                let device = try #require(value["device"] as? [String: Any])
+                #expect(device["id"] as? String == identity.deviceId)
+                #expect(device["nonce"] as? String == "nonce")
+                #expect(signed.isCurrent())
+                #expect(try await connection.controlUiLegacyCredentials(endpoint: endpoint).credentials.isEmpty)
             }
         }
     }

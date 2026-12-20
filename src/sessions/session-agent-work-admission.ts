@@ -3,7 +3,8 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getAgentDeletionDatabaseCleanup } from "../state/agent-deletion-cleanup.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
-import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 
 export type AgentWorkAdmissionTarget = {
   agentId: string;
@@ -33,15 +34,17 @@ export const sessionWorkAdmissionClosures = resolveGlobalSingleton(
 export function agentWorkAdmissionIdentity(
   target: AgentWorkAdmissionTarget,
 ): AgentWorkAdmissionIdentity {
+  const pathname = resolveDatabasePath({ path: target.statePath, env: target.env });
+  const known = openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity(pathname);
   return {
     agentId: normalizeAgentId(target.agentId),
-    statePath: readDatabasePathIdentitySync(
-      target.statePath ?? resolveOpenClawStateSqlitePath(target.env ?? process.env),
-    ).canonicalPath,
+    statePath:
+      known?.canonicalPath === pathname
+        ? known.canonicalPath
+        : readDatabasePathIdentitySync(pathname).canonicalPath,
   };
 }
 
-/** Journal publication, not an individual attempt, owns the pending-deletion fence. */
 export function publishAgentDeletionWorkAdmission(
   target: AgentWorkAdmissionTarget,
   operationId: string,
@@ -76,7 +79,6 @@ export function publishAgentDeletionWorkAdmission(
   }
 }
 
-/** The deletion fence retains terminal outcomes independently of the run's drain. */
 export function retainAgentDeletionTerminalWrite(
   target: AgentWorkAdmissionTarget,
   write: AgentDeletionTerminalWrite,
@@ -93,7 +95,6 @@ export function retainAgentDeletionTerminalWrite(
   return true;
 }
 
-/** Replay before rollback removes the journal fence; failures leave custody intact. */
 export async function replayAgentDeletionTerminalWrites(
   target: AgentWorkAdmissionTarget,
   replay: (write: AgentDeletionTerminalWrite) => Promise<void>,
@@ -110,7 +111,6 @@ export async function replayAgentDeletionTerminalWrites(
   }
 }
 
-/** Deletion's existing ingress fence also owns admission of new session writes. */
 export function assertAgentSessionWriteAdmission(
   options: OpenClawAgentDatabaseOptions,
   logicalAgentId = options.agentId,

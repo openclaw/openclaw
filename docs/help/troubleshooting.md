@@ -40,6 +40,12 @@ Good output, one line each:
   config-only summaries when it is not.
 - `openclaw logs --follow` shows steady activity, no repeating fatal errors.
 
+## A reply stopped under the AI provider's cybersecurity policy
+
+The AI provider ended the reply. If tools ran before the stop, check their
+results and any changes they made before continuing. The notice does not mean
+those actions were undone or tell you what triggered the provider's decision.
+
 ## Assistant feels limited or missing tools
 
 Check the effective tool profile:
@@ -436,7 +442,7 @@ Each branch is the title of an accordion below.
     - `Browser attachOnly is enabled ... not reachable` → attach-only profile has no live CDP target.
     - Stale viewport/dark-mode/locale/offline overrides on attach-only or remote CDP profiles → run `openclaw browser stop --browser-profile <name>` to close the control session and release emulation state without restarting the gateway.
 
-    Deep pages: [Browser tool fails](/gateway/troubleshooting#browser-tool-fails), [Missing browser command or tool](/tools/browser/setup#missing-browser-command-or-tool), [Browser: Linux troubleshooting](/tools/browser-linux-troubleshooting), [Browser: WSL2/Windows remote CDP troubleshooting](/tools/browser-wsl2-windows-remote-cdp-troubleshooting)
+    Deep pages: [Browser tool fails](/gateway/troubleshooting#browser-tool-fails), [Missing browser command or tool](/tools/browser/setup#missing-browser-command-or-tool), [Browser: Linux troubleshooting](/tools/browser/troubleshooting#linux), [Browser: WSL2/Windows remote CDP troubleshooting](/tools/browser/troubleshooting#wsl2-gateway-with-windows-chrome)
 
   </Accordion>
 

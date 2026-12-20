@@ -37,7 +37,6 @@ describe("Workboard SQLite policy", () => {
     configureSqliteConnectionPragmas.mockReset();
   });
 
-  // Injects rejection through the SQLite filesystem-policy and open boundary.
   test("closes a newly opened database when filesystem policy refuses it", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-workboard-policy-"));
     const dbPath = path.join(dir, "workboard.sqlite");

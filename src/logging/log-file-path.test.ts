@@ -1,5 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   isLegacyRollingLogFilePath,
   isSameRollingLogFileFamily,
@@ -14,10 +16,7 @@ describe("resolveConfiguredLogFilePath", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(date);
   });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   const resolveForProfile = (profile?: string) => {
     vi.stubEnv("OPENCLAW_PROFILE", profile);
@@ -58,6 +57,22 @@ describe("resolveConfiguredLogFilePath", () => {
     expect(
       await resolveConfiguredLogFilePath({ logging: { file: "/var/log/openclaw/custom.log" } }),
     ).toBe("/var/log/openclaw/custom.log");
+  });
+
+  it("isolates default logs with the state directory even without a named profile", async () => {
+    await withTempDir("openclaw-log-isolation-", async (root) => {
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      const files: string[] = [];
+      for (const name of ["production", "test-harness"]) {
+        const stateDir = path.join(root, name);
+        vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+        const file = await resolveConfiguredLogFilePath();
+        expect(file.startsWith(`${stateDir}${path.sep}`)).toBe(true);
+        expect(await resolveConfiguredLogFilePath()).toBe(file);
+        files.push(file);
+      }
+      expect(files[0]).not.toBe(files[1]);
+    });
   });
 });
 

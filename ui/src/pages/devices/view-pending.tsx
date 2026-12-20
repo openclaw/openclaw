@@ -13,7 +13,13 @@ import type { PairedDevice, PendingDevice } from "../../lib/nodes/index.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { PendingDecisions } from "./entry-actions.tsx";
-import { CommandFact, DeviceFact, DeviceIdentityFacts, MetaLine } from "./view-shared.tsx";
+import {
+  CommandFact,
+  DeviceFact,
+  DeviceIdentityFacts,
+  MetaLine,
+  PermissionFact,
+} from "./view-shared.tsx";
 import type { DevicesProps } from "./view.types.ts";
 
 registerEnglishCatalog(registerDevicesEnglish);
@@ -33,7 +39,7 @@ export function PendingDeviceRows(props: DevicesProps) {
         <PendingDevice
           req={req()}
           devices={props}
-          paired={lookupPairedDevice(pairedByDeviceId(), req())}
+          match={lookupPairedDevice(pairedByDeviceId(), req())}
         />
       )}
     </For>
@@ -43,7 +49,7 @@ export function PendingDeviceRows(props: DevicesProps) {
 function lookupPairedDevice(
   pairedByDeviceId: ReadonlyMap<string, PairedDevice>,
   request: Pick<PendingDevice, "deviceId" | "publicKey">,
-): PairedDevice | undefined {
+) {
   const paired = pairedByDeviceId.get(normalizeOptionalString(request.deviceId) ?? "");
   if (!paired) {
     return undefined;
@@ -53,7 +59,13 @@ function lookupPairedDevice(
   if (requestPublicKey && pairedPublicKey && requestPublicKey !== pairedPublicKey) {
     return undefined;
   }
-  return paired;
+  return {
+    paired,
+    alias:
+      requestPublicKey && pairedPublicKey
+        ? normalizeOptionalString(paired.operatorLabel)
+        : undefined,
+  };
 }
 
 function AccessSummary(props: { access: DevicePairingAccessSummary | null }) {
@@ -80,7 +92,6 @@ const PENDING_APPROVAL_LABELS: Record<PendingDeviceApprovalKind, string> = {
   "new-pairing": "devices.inventory.newPairing",
 };
 
-/** A decision shows what it needs in the open: who asks, why, and for what. */
 function PendingRow(props: {
   name: string;
   note: readonly string[];
@@ -88,7 +99,7 @@ function PendingRow(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class="settings-row device-entry device-entry--pending">
+    <div class="settings-row device-entry device-entry--pending" data-settings-info>
       <div class="settings-row__text">
         <span class="settings-row__title">{props.name}</span>
         <MetaLine parts={props.note} />
@@ -102,13 +113,16 @@ function PendingRow(props: {
 function PendingDevice(props: {
   req: PendingDevice;
   devices: DevicesProps;
-  paired?: PairedDevice;
+  match: ReturnType<typeof lookupPairedDevice>;
 }) {
-  const name = () => normalizeOptionalString(props.req.displayName) || props.req.deviceId;
+  const name = () =>
+    normalizeOptionalString(props.req.displayName) ?? props.match?.alias ?? props.req.deviceId;
   const age = createMemo(() =>
     props.req.ts === undefined ? t("common.na") : formatRelativeTimestamp(props.req.ts),
   );
-  const approval = createMemo(() => resolvePendingDeviceApprovalState(props.req, props.paired));
+  const approval = createMemo(() =>
+    resolvePendingDeviceApprovalState(props.req, props.match?.paired),
+  );
   return (
     <PendingRow
       name={name()}
@@ -141,7 +155,6 @@ function PendingDevice(props: {
   );
 }
 
-/** Node approvals are the same decision as device requests, so they sit beside them. */
 export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }) {
   const name = () => normalizeOptionalString(props.node.displayName) || props.node.nodeId;
   return (
@@ -171,6 +184,7 @@ export function PendingNode(props: { node: NodeListNode; devices: DevicesProps }
         </DeviceFact>
       </Show>
       <CommandFact values={props.node.pendingDeclaredCommands ?? []} />
+      <PermissionFact permissions={props.node.pendingDeclaredPermissions} />
       <DeviceIdentityFacts id={props.node.nodeId} />
     </PendingRow>
   );

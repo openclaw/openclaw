@@ -1,18 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AssistantMessage } from "../../llm/types.js";
+import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { getCliHistoryWriter } from "./cli-history-boundary.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
 } from "./session-accessor.sqlite-contract.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
+import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
   consumeSessionPendingInput,
   resolveSessionPendingInputAppend,
+  type SessionPendingInputAppend,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -46,6 +48,16 @@ import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.type
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import {
+  pendingInputWithStoredProjection,
+  resolvePendingInputRelocation,
+  withPendingInputContextExclusion,
+} from "./session-pending-input-value.js";
+import { createRestartResumeMarker } from "./session-restart-resume-scope.js";
+import {
+  derivePersistedSessionLifecyclePatch,
+  restartResumeSkipReason,
+} from "./session-run-lifecycle-projection.js";
 import type {
   SessionMentionInvitationCommit,
   PreparedSessionMentionInvitation,
@@ -88,7 +100,6 @@ type TranscriptMessageEnvelope = {
   id: string;
   parentId: string | null;
   appendMode?: "side";
-  /** Entry id this branch-rewrite copy replaces; absent on ordinary appends. */
   supersedesEntryId?: string;
   timestamp: string;
 };
@@ -97,18 +108,61 @@ function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, mess
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
 }
 
-/** The append owner retains its canonical message and storage bytes across retries. */
+function persistRequesterSettleRecovery(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  recovery: NonNullable<SessionPendingInputAppend["requesterSettleRecovery"]>,
+): void {
+  const { runId, originSourceJson } = recovery;
+  const selected = readSessionEntryRow(database, scope.sessionKey);
+  const entry = selected?.entry;
+  if (
+    entry?.sessionId !== scope.sessionId ||
+    entry.activeWriterRunId !== runId ||
+    entry.lastRunId === runId ||
+    restartResumeSkipReason(scope.sessionKey, entry)
+  ) {
+    return;
+  }
+  let admittedSource;
+  try {
+    admittedSource = decodeQueuedOperatorRecoverySource(JSON.parse(originSourceJson));
+  } catch {
+    return;
+  }
+  if (admittedSource.kind === "unavailable") {
+    return;
+  }
+  const now = Date.now();
+  const lifecycle =
+    entry.lifecycleRunId === runId
+      ? undefined
+      : derivePersistedSessionLifecyclePatch({
+          entry,
+          event: { runId, ts: now, data: { phase: "start", startedAt: now } },
+          currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+        });
+  writeSessionEntry(
+    database,
+    scope.sessionKey,
+    {
+      ...entry,
+      ...lifecycle,
+      resumeAfterRestart: createRestartResumeMarker({ sourceRunId: runId, admittedSource }),
+    },
+    { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
+  );
+}
+
 export function prepareTranscriptMessageAppend<TMessage extends object>(
   options: Pick<TranscriptMessageAppendOptions<TMessage>, "message" | "config">,
 ): PreparedTranscriptMessageAppend<TMessage> | undefined {
   if (!isRecord(options.message) || options.message.role === "user") {
-    // Pending user custody retains its transaction-owned preparation.
     return undefined;
   }
   return prepareTranscriptMessageAppendForWorker(options);
 }
 
-/** Transcript normalization stays on the host; physical payload preparation belongs to the writer. */
 export function prepareTranscriptMessageAppendForWorker<TMessage extends object>(
   options: Pick<TranscriptMessageAppendOptions<TMessage>, "message" | "config">,
 ): PreparedTranscriptMessageAppend<TMessage> {
@@ -139,11 +193,10 @@ function createTranscriptMessageEvent<TMessage>(params: {
   };
 }
 
-/** A new session commits these prepared bytes with its row through the creation owner. */
 export function prepareInitialAssistantTranscript(params: {
   sessionId: string;
   cwd?: string;
-  message: AssistantMessage;
+  message: AssistantHistoryMessage;
   idempotencyKey?: string;
 }) {
   const prepared = prepareTranscriptMessageAppendForWorker({
@@ -168,7 +221,6 @@ export function prepareInitialAssistantTranscript(params: {
   ];
 }
 
-/** Fresh linear turns share writes; callbacks, custody, branches, and replay retain their path. */
 export function appendFreshLinearTranscriptMessagesInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -185,7 +237,6 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
   if (
     messages.length < 2 ||
     readSessionActorTransactionState(database, resolved) ||
-    getCliHistoryWriter({ ...resolved, storePath: database.path }) ||
     messages.some(
       (append) =>
         !isRecord(append.message) ||
@@ -214,7 +265,6 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
   if (new Set(eventIds).size !== eventIds.length) {
     return undefined;
   }
-  // Only caller-supplied identities need probing; this call just minted the other UUIDs.
   const batch = createTranscriptAppendBatch(
     database,
     resolved,
@@ -268,8 +318,6 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         positions.push({ seq, messagePosition: postimage.state.activeMessageCount - 1 });
       }
       const assistant = context.cursor.rowTranscript?.lastAssistantMessage;
-      // Disk rows keep the per-message sentinel; the one publication carries
-      // the assistant fact from earlier messages in this same transaction.
       if (assistant !== "unchanged" || commits.length === 1) {
         publicationAssistant = assistant;
       } else if (publicationAssistant === undefined) {
@@ -347,8 +395,12 @@ export function appendTranscriptMessageInTransaction<TMessage>(
   deferMentionInvitations?: (commit: SessionMentionInvitationCommit) => void,
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
-  // Accepted input already owns its hook and normalization decision. A host-prepared
-  // candidate must never replace those bytes during promotion or terminal replay.
+  const consumePending = (input: SessionPendingInputAppend) => {
+    if (input.requesterSettleRecovery) {
+      persistRequesterSettleRecovery(database, resolved, input.requesterSettleRecovery);
+    }
+    consumeSessionPendingInput(database, input);
+  };
   const storagePreparation = pending ? undefined : preparedMessage;
   if (
     pending &&
@@ -373,19 +425,20 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (pending) {
       if (
         found.messageId !== pending.inputId ||
-        !messagesMatchForIdempotentReplay(found.message, pending.message)
+        !messagesMatchForIdempotentReplay(
+          found.message,
+          pendingInputWithStoredProjection(pending.message, found.message),
+        )
       ) {
         throw new TranscriptTurnAdmissionConflictError(pending.inputId);
       }
-      // A consumed receipt permits terminal mirroring only while its exact user
-      // remains on the active path; it cannot revive a replaced transcript branch.
       if (
         !anchor &&
         !isTranscriptEntryOnActivePathInTransaction(database, resolved.sessionId, found.messageId)
       ) {
         throw new Error("Pending input is no longer active in its admitted transcript");
       }
-      consumeSessionPendingInput(database, pending);
+      consumePending(pending);
     }
     return {
       result: {
@@ -411,11 +464,9 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     );
     if (existing) {
       if (
+        !pending &&
         !options.prepareMessageAfterIdempotencyCheck &&
-        !messagesMatchForIdempotentReplay(
-          existing.message,
-          pending?.message ?? serializeForStorage(options.message),
-        )
+        !messagesMatchForIdempotentReplay(existing.message, serializeForStorage(options.message))
       ) {
         throw new TranscriptTurnAdmissionConflictError(idempotencyKey);
       }
@@ -430,7 +481,17 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
     return existingAppendResult(committed);
   }
-  // Pending input already passed the hook and normalization before acknowledgment.
+  if (pending?.stageRelocation) {
+    const source = readTranscriptMessageByEventId(database, resolved, pending.inputId);
+    pending.message = resolvePendingInputRelocation(
+      pending.message,
+      source?.message,
+      options.message,
+    );
+  }
+  if (pending && !pending.alreadyPromoted) {
+    pending.message = withPendingInputContextExclusion(pending.message, options.message);
+  }
   const prepared = pending
     ? (pending.message as TMessage) // SAFETY: exact private custody supplies this keyed user's approved storage bytes.
     : options.prepareMessageAfterIdempotencyCheck
@@ -461,8 +522,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     : undefined;
   preparedInvitation?.assertCurrent();
   if (!pending) {
-    // Accepted custody and replay retain their original decision. Fresh input
-    // must still belong to its captured owner before any transcript write.
     options.beforeFreshMessageCommit?.();
   }
   const cursor: TranscriptAppendCursor | undefined =
@@ -502,7 +561,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
   });
   let eventJson: string | undefined;
   if (storagePreparation) {
-    // The parent is authoritative only after BEGIN; serialize just its small envelope here.
     const { message: _message, ...envelope } = event;
     eventJson = serializePreparedMessageEvent(envelope, storagePreparation.messageJson);
   }
@@ -558,8 +616,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         : undefined;
   let membershipChanged = false;
   if (invitations?.length) {
-    // Capture this append before a first-session batch advances its raw tail.
-    // Raw identity remains available while the display projection is dirty.
     const { generation, rawSeq } = readTranscriptContextVersionInTransaction(
       database,
       resolved.sessionId,
@@ -569,7 +625,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
     const commit = { message: persistedMessage, invitations, source: { generation, rawSeq } };
     if (deferMentionInvitations) {
-      // The first-turn owner creates the session row later in this same transaction.
       deferMentionInvitations(commit);
     } else {
       membershipChanged = applySessionMentionInvitationsInTransaction(database, resolved, commit);
@@ -591,7 +646,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);
     } else {
-      consumeSessionPendingInput(database, pending);
+      consumePending(pending);
     }
   }
   return retainTranscriptAppendPostimage(

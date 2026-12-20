@@ -18,6 +18,44 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("accepts up to 100 ordinary children per parent", () => {
+    const subagents = { maxChildrenPerAgent: 100 };
+    expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);
+    expectSchemaFailurePath(
+      AgentDefaultsSchema.safeParse({ subagents: { maxChildrenPerAgent: 101 } }),
+      "subagents.maxChildrenPerAgent",
+    );
+  });
+
+  it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
+    for (const cliLiveSessionMinFreeMiB of [0, 512]) {
+      expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
+        cliLiveSessionMinFreeMiB,
+      });
+    }
+    for (const cliLiveSessionMinFreeMiB of [-1, 0.5, "512"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMinFreeMiB }),
+        "cliLiveSessionMinFreeMiB",
+      );
+    }
+  });
+
+  it("accepts only a Boolean opt-in for the usage-ranked tool index without adding defaults", () => {
+    expect(AgentDefaultsSchema.parse({})?.experimental).toBeUndefined();
+    for (const usageRankedToolIndex of [true, false]) {
+      expect(AgentDefaultsSchema.parse({ experimental: { usageRankedToolIndex } })).toMatchObject({
+        experimental: { usageRankedToolIndex },
+      });
+    }
+    for (const usageRankedToolIndex of ["true", { enabled: true }, null]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ experimental: { usageRankedToolIndex } }),
+        "experimental.usageRankedToolIndex",
+      );
+    }
+  });
+
   it("accepts bounded explicit picker runtimes only on exact model refs", () => {
     const models = {
       "openai/gpt-5.6-sol": { agentRuntime: { id: "openclaw" }, pickerRuntimes: ["codex"] },
@@ -91,25 +129,32 @@ describe("agent defaults schema", () => {
     );
   });
 
-  it("accepts bounded summary limits at both scopes without adding defaults", () => {
-    for (const [schema, entry] of [
-      [AgentDefaultsSchema, {}],
-      [AgentEntrySchema, { id: "ops" }],
-    ] as const) {
-      for (const maxSummaryChars of [1_000, 48_000, 200_000]) {
-        expect(schema.parse({ ...entry, compaction: { maxSummaryChars } })).toMatchObject({
-          compaction: { maxSummaryChars },
-        });
-      }
-      for (const maxSummaryChars of [0, 999, 200_001, 16_000.5]) {
-        expectSchemaFailurePath(
-          schema.safeParse({ ...entry, compaction: { maxSummaryChars } }),
-          "compaction.maxSummaryChars",
-        );
-      }
-    }
-    expect(AgentDefaultsSchema.parse({})?.compaction).toBeUndefined();
-    expect(AgentEntrySchema.parse({ id: "ops" }).compaction).toBeUndefined();
+  it("validates contextHandoff byte-size and windowShare defaults", () => {
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: "256kb", windowShare: 0.25 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: 0 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: String(Number.MAX_SAFE_INTEGER + 1) },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 0 },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 1.1 },
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects unsafe byte-size strings in compaction defaults", () => {

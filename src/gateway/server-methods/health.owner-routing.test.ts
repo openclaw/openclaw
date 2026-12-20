@@ -11,10 +11,12 @@ import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.
 import { recordStartupMigrationWarnings } from "../../infra/state-migrations.messages.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { beginAgentDeletionJournal } from "../../test-utils/agent-deletion-journal.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import type { HealthSummary } from "../health/types.js";
+import type { HealthSummary, ReadinessChecker } from "../health/types.js";
 import type { GatewayHostLifecycle } from "../server-public.js";
 import * as processVitals from "../server/process-vitals.js";
+import { createReadinessChecker } from "../server/readiness.js";
 import { healthHandlers } from "./health.js";
 
 afterEach(() => {
@@ -73,7 +75,7 @@ function healthSnapshot(stateDir: string, overrides: Partial<HealthSummary> = {}
 function createHealthReader(
   snapshot: HealthSummary,
   getEventLoopHealth?: () => HealthSummary["eventLoop"],
-  getReadiness?: import("../server/readiness.js").ReadinessChecker,
+  getReadiness?: ReadinessChecker,
   scopes: string[] | null = ["operator.read"],
 ) {
   const context = {
@@ -99,6 +101,41 @@ function createHealthReader(
 }
 
 describe("Gateway status owner routing", () => {
+  it("reports the recorded child runtime refusal through cached health", async () => {
+    await withStateDirEnv("health-runtime-observation-", async ({ stateDir }) => {
+      const snapshot = healthSnapshot(stateDir);
+      const getReadiness = createReadinessChecker({
+        startedAt: Date.now(),
+        channelManager: {
+          getRuntimeSnapshot: () => {
+            throw new Error("core readiness must not inspect channel accounts");
+          },
+          getAutostartSuppression: () => null,
+          isAmbientAutostartSuppressed: () => false,
+        },
+      });
+      const readHealth = createHealthReader(snapshot, undefined, getReadiness);
+      using filesystem = observeMainThreadFs();
+      using runtime = vi
+        .spyOn(childRuntime, "getRecordedChildRuntimeViability")
+        .mockReturnValue({ execPath: "/fixture/removed-node", available: false });
+      expect((await readHealth()).mock.calls[0]?.[1]).toMatchObject({
+        ok: true,
+        coreReady: false,
+        childRuntime: { execPath: "[redacted]", available: false },
+      });
+      runtime.mockReturnValue({ execPath: process.execPath, available: true });
+      expect((await readHealth()).mock.calls[0]?.[1]).toMatchObject({
+        ok: true,
+        coreReady: true,
+        childRuntime: { execPath: "[redacted]", available: true },
+      });
+      expect(
+        filesystem.stacks().filter(({ stack }) => stack.includes("child-runtime-viability.")),
+      ).toEqual([]);
+    });
+  });
+
   it.each([false, true])("publishes live core readiness with probe=%s", async (probe) => {
     await withStateDirEnv("health-core-readiness-", async ({ stateDir }) => {
       let coreReady = false;
@@ -239,7 +276,10 @@ describe("Gateway status owner routing", () => {
     async (surface) => {
       await withStateDirEnv("openclaw-gateway-runtime-visibility-", async ({ stateDir }) => {
         const removed = { execPath: "/fixture/private-runtime/node", available: false };
-        vi.spyOn(childRuntime, "readChildRuntimeViability").mockReturnValue(removed);
+        vi.spyOn(childRuntime, "prepareChildRuntimeViability").mockResolvedValue({
+          publish: () => removed,
+        });
+        vi.spyOn(childRuntime, "getRecordedChildRuntimeViability").mockReturnValue(removed);
         const config = statusConfig(stateDir, { entries: { main: {} } });
         const snapshot = healthSnapshot(stateDir);
         const read = async (scopes: string[] | null) => {
@@ -271,7 +311,7 @@ describe("Gateway status owner routing", () => {
   );
 
   it.each([false, true])(
-    "keeps live diagnostics out of cached health (reset=%s)",
+    "uses live event-loop diagnostics without changing the published sample (reset=%s)",
     async (reset) => {
       await withStateDirEnv("openclaw-gateway-health-diagnostics-", async ({ stateDir }) => {
         const initial = {
@@ -289,12 +329,9 @@ describe("Gateway status owner routing", () => {
           execPath: "/opt/homebrew/Cellar/node@24/24.20.0/bin/node",
           available: false,
         };
-        vi.spyOn(childRuntime, "readChildRuntimeViability").mockReturnValue(removed);
-        let current: HealthSummary["eventLoop"] = initial;
+        vi.spyOn(childRuntime, "getRecordedChildRuntimeViability").mockReturnValue(removed);
         const next = reset ? undefined : { ...initial, cpuCoreRatio: 1.2 };
-        const request = createHealthReader(cached, () => current)();
-        current = next;
-        const respond = await request;
+        const respond = await createHealthReader(cached, () => next)();
         expect(respond).toHaveBeenCalledOnce();
         expect(respond.mock.calls[0]?.[1].eventLoop).toBe(next);
         expect(respond.mock.calls[0]?.[3]).toEqual({ cached: true });

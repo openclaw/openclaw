@@ -1,7 +1,9 @@
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, afterEach, vi } from "vitest";
+import { feishuGroupNameCache } from "./bot-group-name-state.js";
 
 afterEach(async () => {
+  feishuGroupNameCache.clear();
   await closeOpenClawStateDatabaseAsync();
 });
 

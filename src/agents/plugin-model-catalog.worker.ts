@@ -42,7 +42,6 @@ export type PluginModelCatalogCredentialOperations = {
   };
 };
 
-/** Apply removal-time endpoint facts to the current rows inside the writer transaction. */
 function pruneRemovedProviderCatalogEntriesInDatabase(params: {
   database: EngineConnection;
   removedProviderBaseUrls: Readonly<Record<string, string>>;
@@ -105,7 +104,6 @@ function pruneRemovedProviderCatalogEntriesInDatabase(params: {
   return changed;
 }
 
-/** Reread authorization inside the admitted publication, including outside discovery snapshots. */
 function findRemovedPluginModelCatalogCredentials(
   snapshot: PluginModelCatalogAuthSnapshot,
   database: EngineConnection,
@@ -144,7 +142,6 @@ function findRemovedPluginModelCatalogCredentials(
   return captured;
 }
 
-/** The canonical executor lends the connection and owns transaction admission. */
 export function bindSqliteWorkerBackend(
   _input: unknown,
   context: SqliteWorkerDatabaseContext,

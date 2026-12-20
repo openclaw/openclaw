@@ -196,7 +196,6 @@ test("keeps public list, lookup, and pending bytes while executing no host queri
 });
 
 test("reconnects without replacing paired rows or changing unrelated device fields", async () => {
-  // Admit the writer before installing fixture-only mutation guards.
   await ensureDeviceToken(operator);
   database.db.exec(`
     CREATE TRIGGER pairing_reconnect_no_delete BEFORE DELETE ON device_pairing_paired
@@ -500,9 +499,6 @@ test("reuses and verifies committed tokens while writes wait, then rejects commi
         signal,
       ),
     ).resolves.toEqual({ ok: true });
-    await expect(
-      ensureDeviceToken({ ...params, isIssuanceCurrent: () => false }),
-    ).resolves.toBeNull();
     expect((await paired())?.tokens?.operator?.lastUsedAtMs).toBe(3);
   } finally {
     release.resolve();

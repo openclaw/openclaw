@@ -26,7 +26,14 @@ struct GatewayProcessManagerTests {
         #expect(!GatewayProcessManager.profileAllowsExistingGatewayAttachment(
             profile: second,
             listenerPID: 1402,
-            managedServicePID: 2380))
+            managedServicePID: 2380,
+            parentPID: { _ in 1 }))
+        // The release launcher is the service process; its Gateway child listens.
+        #expect(GatewayProcessManager.profileAllowsExistingGatewayAttachment(
+            profile: second,
+            listenerPID: 2381,
+            managedServicePID: 2380,
+            parentPID: { $0 == 2381 ? 2380 : nil }))
         #expect(!GatewayProcessManager.profileAllowsExistingGatewayAttachment(
             profile: second,
             listenerPID: 1402,
@@ -35,6 +42,9 @@ struct GatewayProcessManagerTests {
             profile: AppProfile(environment: [:]),
             listenerPID: 1402,
             managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(listenerPID: 1402, managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(
+            listenerPID: 1402, managedServicePID: 2380, parentPID: { _ in 1 }))
     }
 
     @Test(arguments: [(false, false), (false, true), (true, true)])
@@ -130,7 +140,7 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: ["ready", "paused", "quit", "generation"])
+    @Test(arguments: ["ready", "paused", "resumed", "quit", "generation"])
     func `joined runtime preparation never publishes readiness from a retired lifecycle`(
         scenario: String) async throws
     {
@@ -141,19 +151,23 @@ struct GatewayProcessManagerTests {
             let manager = GatewayProcessManager()
             let appState = AppStateStore.shared
             let priorPause = appState.isPaused
-            appState.isPaused = false
+            appState.isPaused = scenario == "resumed"
             defer { appState.isPaused = priorPause }
             manager.desiredActive = true
             let generation = manager.gatewayStartGeneration
             manager.bundledUpdateTask = Task {
                 entered.open()
                 await finish.wait()
-                return .init(activation: .ready, generation: generation, source: .request)
+                return .init(
+                    activation: scenario == "resumed" ? .deferred : .ready, generation: generation, source: .request)
             }
             let request = Task { try await manager.prepareBundledRuntimeAfterUpdate() }
             await entered.wait()
             switch scenario {
             case "paused": appState.isPaused = true
+            case "resumed":
+                appState.isPaused = false
+                manager.gatewayStartGeneration &+= 1
             case "quit": manager.isTerminating = true
             case "generation":
                 manager.stop()
@@ -165,7 +179,7 @@ struct GatewayProcessManagerTests {
                 await #expect(throws: CancellationError.self) { try await request.value }
             } else {
                 let activation = try await request.value
-                #expect(activation == (scenario == "paused" ? .deferred : .ready))
+                #expect(activation == (["paused", "resumed"].contains(scenario) ? .deferred : .ready))
             }
             manager.bundledUpdateTask = nil
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "install" })
@@ -810,6 +824,9 @@ struct GatewayProcessManagerTests {
                 if arguments.first == "uninstall" { try? FileManager.default.removeItem(at: plist) }
             })
 
+            if definition == "outside-entrypoint" {
+                #expect(manager.installation == .external)
+            }
             manager.stop()
             await manager.waitForStartupAttempt()
 
@@ -823,6 +840,10 @@ struct GatewayProcessManagerTests {
             #expect((try? Data(contentsOf: plist)) == original)
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "uninstall" })
             #expect(AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) == nil)
+            if definition == "outside-entrypoint" {
+                #expect(manager.status == .stopped)
+                return
+            }
             guard case .failed = manager.status else { Issue.record("Pause must explain why the service was preserved")
                 return
             }
@@ -1373,33 +1394,35 @@ struct GatewayProcessManagerTests {
             let serviceDirectoryContents = try FileManager.default.contentsOfDirectory(
                 atPath: runtime.serviceBun.deletingLastPathComponent().path)
             #expect(serviceDirectoryContents == ["bun"])
-            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map { $0.first } ==
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map(\.first) ==
                 ["status", "install"])
         }
     }
 
-    @Test(arguments: [false, true])
-    func `stale service replacement keeps the custody captured at detection`(operatorReplaced: Bool) async throws {
+    @Test func `stale service replacement keeps the custody captured at detection`() async throws {
         try await self.withLaunchAgentEnvironment {
             try self.writeManagedLaunchAgent()
             let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
             let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
-            let replacement = try #require(StaleGatewayServiceReplacement.replacing(
-                previous, with: runtime, allowUnconfigured: false))
-            if operatorReplaced {
-                // The operator reassigns the service while this build seeds its runtime.
-                let plist = try #require(previous.serviceAuthority?.plist)
-                try Data("operator-owned replacement".utf8).write(to: plist)
+            let replacement = try #require(StaleGatewayServiceReplacement.replacing(previous, with: runtime))
+            // The operator reassigns the service while this build seeds its runtime.
+            let plist = try #require(previous.serviceAuthority?.plist)
+            try Data("operator-owned replacement".utf8).write(to: plist)
+            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) {
+                try await replacement.run()
             }
-            let error = await replacement.stop()
-            if operatorReplaced {
-                #expect(error == "The Gateway service changed before dispatch; retry.")
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
-            } else {
-                #expect(error == nil)
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["stop", "--force"]])
-            }
+            #expect(error?.message == "The Gateway service changed before dispatch; retry.")
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
         }
+    }
+
+    @Test func `a launcher service names its selected release through the slot`() {
+        let state = AppProfile.current.stateDirectoryURL()
+        let launcher = state.appendingPathComponent("git-install/openclaw-launcher.mjs").path
+        #expect(GatewayLaunchAgentManager.launcherSelectedPrefix(["/fixture/bun", "--no-install", launcher]) ==
+            ["/fixture/bun", "--no-install", state.appendingPathComponent("git-install/openclaw/openclaw.mjs").path])
+        let direct = ["/fixture/bun", "/fixture/runtime/build/lib/node_modules/openclaw/dist/index.js"]
+        #expect(GatewayLaunchAgentManager.launcherSelectedPrefix(direct) == direct)
     }
 
     @Test(arguments: ["healthy", "operator-replacement", "install-failure"])
@@ -2698,13 +2721,18 @@ struct GatewayProcessManagerTests {
         try await self.withLaunchAgentEnvironment {
             let port = GatewayEnvironment.gatewayPort()
             let url = try #require(URL(string: "ws://example.invalid"))
-            let session = GatewayTestWebSocketSession { self.gatewayTask(healthSucceedsAfter: 0) }
+            let session = GatewayTestWebSocketSession { self.gatewayTask(healthSucceedsAfter: 1) }
             let probes = Mutex(0)
+            let clock = ManualTestClock()
+            let deadline = clock.now.advanced(by: .seconds(1))
+            // The budget admits probes at 0, 300, 600, and 900 milliseconds.
+            let probeGates = (0..<4).map { _ in AsyncTestGate() }
             let connection = GatewayConnection(
                 endpointProvider: {
                     let probe = probes.withLock { $0 += 1
                         return $0
                     }
+                    await probeGates[probe - 1].wait()
                     if probe == 2 {
                         // The first real handshake could not read or create an identity.
                         #expect(session.latestTask()?.snapshotSendCount() == 0)
@@ -2717,7 +2745,6 @@ struct GatewayProcessManagerTests {
                 supportsSharedEndpointRecovery: false,
                 activationBindingKeyProvider: { nil },
                 sessionBox: WebSocketSessionBox(session: session))
-            let clock = ManualTestClock()
             let manager = GatewayProcessManager(readinessClock: clock)
             manager.setTestingConnection(connection)
             manager.setTestingSkipControlChannelRefresh(true)
@@ -2732,13 +2759,23 @@ struct GatewayProcessManagerTests {
                     await manager.waitForGatewayReady(timeout: 1)
                 }
             }
-            await clock.waitForSleep(until: clock.now.advanced(by: .milliseconds(300)))
-            clock.advance(by: .milliseconds(300))
-            if !maintenanceFinishes {
-                await clock.waitForSleep(until: clock.now.advanced(by: .milliseconds(300)))
-                clock.advance(by: .milliseconds(700))
+            let clockDriver = Task {
+                for gate in probeGates {
+                    await clock.waitForSleep(until: deadline)
+                    guard !Task.isCancelled else { return }
+                    let probeRegistration = clock.sleepRegistrations
+                    gate.open()
+                    let retryAt = min(clock.now.advanced(by: .milliseconds(300)), deadline)
+                    // The final retry shares the probe deadline, but owns a later timer.
+                    await clock.waitForSleep(until: retryAt, after: probeRegistration)
+                    guard !Task.isCancelled else { return }
+                    clock.advance(by: clock.now.duration(to: retryAt))
+                }
             }
             let ready = await readiness.value
+            clockDriver.cancel()
+            probeGates.forEach { $0.open() }
+            await clockDriver.value
             #expect(probes.withLock { $0 } >= 2)
             #expect(ready == maintenanceFinishes)
             #expect(!manager._testHasLaunchAgentReadinessFailure())

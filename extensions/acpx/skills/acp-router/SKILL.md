@@ -111,7 +111,7 @@ Required behavior when ACP backend is unavailable:
 2. First attempt automatic local repair:
    - check that plugin-local pinned acpx is installed in the ACPX plugin package
    - verify `${ACPX_CMD} --version`
-3. After reinstall/repair, restart the gateway and explicitly offer to run that restart for the user.
+3. If repair changed ACPX artifacts, use the authorized Gateway restart workflow before retrying. If the restart is not authorized, offer it rather than performing it.
 4. Retry ACP thread spawn once after repair.
 5. Only if repair+retry fails, report the concrete error and then offer fallback options.
 
@@ -134,7 +134,7 @@ For this repo, direct `acpx` calls must follow the same pinned policy as the `@o
    - `cd "$ACPX_PLUGIN_ROOT" && npm install --omit=dev --no-save acpx@<pinnedVersion>`
 4. Verify before use:
    - `${ACPX_PLUGIN_ROOT}/node_modules/.bin/acpx --version`
-5. If install/repair changed ACPX artifacts, restart the gateway and offer to run the restart.
+5. If install/repair changed ACPX artifacts, use the restart boundary above.
 6. Do not run `npm install -g acpx` unless the user explicitly asks for global install.
 
 Set and reuse:
@@ -236,12 +236,12 @@ If your local Cursor install still exposes ACP as `agent acp`, set that as the `
 
 - `acpx: command not found`:
   - for thread-spawn ACP requests, install plugin-local pinned acpx in the ACPX plugin package immediately
-  - restart gateway after install and offer to run the restart automatically
+  - use the authorized restart workflow above after install
   - then retry once
   - do not ask for install permission first unless policy explicitly requires it
   - do not install global `acpx` unless explicitly requested
 - adapter command missing (for example `claude-agent-acp` not found):
-  - for thread-spawn ACP requests, first restore built-in defaults by removing broken `~/.acpx/config.json` agent overrides
+  - for thread-spawn ACP requests, identify the specific failing override in `~/.acpx/config.json`; preserve unrelated overrides and change the affected entry only within authorized repair scope
   - then retry once before offering fallback
   - if user wants binary-based overrides, install exactly the configured adapter binary
 - `NO_SESSION`: run `${ACPX_CMD} <agent> sessions new --name <sessionName>` then retry prompt.

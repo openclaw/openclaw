@@ -45,7 +45,7 @@ suite.define(() => {
       label: "slack-inline-identity",
       env: {
         ...deviceGatewayEnv,
-        OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
+        OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("dist/extensions"),
         OPENCLAW_GATEWAY_PASSWORD: undefined,
         OPENCLAW_GATEWAY_TOKEN: undefined,
       },
@@ -72,7 +72,6 @@ suite.define(() => {
           },
         });
         await captureRuntimeConfigAsyncReader()();
-        // Synthetic identities are seeded before this task-owned Gateway starts.
         const sender = ensureProfileForEmail(authenticatedUser);
         const person = ensureProfileForEmail("slack-proof-alice@example.test");
         setDisplayName(sender.id, "Patrick Erichsen");
@@ -131,7 +130,6 @@ suite.define(() => {
           expectDefined(proxy.resolvedUrls?.local[0], "Slack proof proxy URL"),
         );
         gatewayUrl.protocol = "ws:";
-        // Warm the real history projection before the browser assertion deadline.
         const historyClient = await connectGatewayClient({
           url: gatewayUrl.href,
           origin: new URL(suite.server.baseUrl).origin,

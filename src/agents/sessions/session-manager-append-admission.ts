@@ -6,6 +6,7 @@ import {
   SessionTranscriptWriterClaimReboundError,
 } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
+import type { RunToolUsageRecorder } from "../tool-usage-recorder.js";
 import type { SessionManagerCore } from "./session-manager-core.js";
 import {
   captureSessionManagerWriteAssertion,
@@ -16,6 +17,7 @@ import {
 
 type SessionManagerActorAppendAdmission = {
   actor: SessionActor;
+  toolUsageRecorder?: RunToolUsageRecorder;
   options: OpenClawAgentDatabaseOptions;
   assertCurrent(): void;
 };
@@ -24,7 +26,6 @@ export type SessionManagerAppendAdmission =
   | SessionManagerActorAppendAdmission
   | SessionManagerWriteAdmission;
 
-/** The manager owns preparation and view adoption; the actor owns each database command. */
 export async function withSessionManagerAppend<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   append: (admission?: SessionManagerAppendAdmission) => T | Promise<T>,
@@ -33,7 +34,6 @@ export async function withSessionManagerAppend<T>(
   const target = manager.getSessionTarget();
   const binding = !nativeMaintenance && target ? getOwnedSessionTranscriptActor(target) : undefined;
   if (!binding || !target || binding.actor.target.database.kind === "memory") {
-    // Released unbound SDK managers and the dedicated compaction transaction keep their owner.
     return withSessionManagerWrite(manager, append);
   }
   const { actor } = binding;
@@ -55,7 +55,8 @@ export async function withSessionManagerAppend<T>(
     return actor.withPhase(
       "session-manager.append",
       { assertCurrent, authorize: assertCurrent },
-      async () => append({ actor, options, assertCurrent }),
+      async () =>
+        append({ actor, options, assertCurrent, toolUsageRecorder: binding.toolUsageRecorder }),
     );
   });
 }

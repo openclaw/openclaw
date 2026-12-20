@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, expect, it } from "vitest";
 import { pnpmLockfileDocuments } from "../scripts/lib/pnpm-lockfile-documents.mjs";
 import { restorePrepackArtifacts } from "../scripts/openclaw-postpack.mjs";
@@ -145,6 +145,7 @@ function createPreparedPrepackFixture(entrySource: string) {
     "docs/page.md": "# Package docs\n",
     "dist/index.js": "export {};\n",
     "dist/control-ui/index.html": "<!doctype html>\n",
+    "dist/control-ui/assets/gzip.list": "assets/fixture.js",
     "dist/control-ui/assets/fixture.js.br": "prepared asset fixture\n",
     "dist/control-ui/assets/fixture.js.gz": "prepared asset fixture\n",
     ...workerSourceFiles,
@@ -168,7 +169,6 @@ function runPreparedPrepack() {
   });
   sourceFiles["package.json"] = `${JSON.stringify(packageJson, null, 2)}\n`;
   sourceFiles["CHANGELOG.md"] += "\n## 2026.7.1\n- Previous release notes with enough detail.\n";
-  // Without the toolchain lock, pnpm 12 resolves registry metadata before running prepack.
   writeFiles(rootDir, {
     "package.json": sourceFiles["package.json"],
     "pnpm-lock.yaml": `---\n${rootPnpmEnvironment}\n---\nlockfileVersion: '9.0'\nimporters: {}\n`,
@@ -202,7 +202,6 @@ process.exit(result.status ?? 1);
     },
     timeout: 30_000,
   });
-  // pnpm may suppress lifecycle output; observe the actual hook before its reporter.
   const lifecycle = JSON.parse(read(rootDir, "prepack-result.json")) as {
     status: number | null;
     signal: NodeJS.Signals | null;
@@ -303,7 +302,6 @@ it.each([false, true])(
         timeout: 30_000,
         env: {
           ...process.env,
-          // The source smoke fixture retains the package's standalone loader contract.
           TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
         },
       },
@@ -361,7 +359,7 @@ it("rejects the plain source pack that pnpm rewrites without bundling @openclaw/
   const filename = Array.isArray(packResult) ? packResult[0]?.filename : packResult.filename;
   expect(filename).toBeTruthy();
   const tarballPath = path.resolve(packDir, path.basename(filename ?? ""));
-  tar.x({ cwd: extractDir, file: tarballPath, sync: true });
+  tar.extractSync({ cwd: extractDir, file: tarballPath });
 
   const packedPackageJson = JSON.parse(read(extractDir, "package/package.json")) as {
     bundleDependencies?: string[];

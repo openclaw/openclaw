@@ -25,8 +25,10 @@ import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-
 
 const MAX_VALUE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
+const MAX_LISTED_KEYS = 10;
 type StoredValue = { json: string; bytes: number; networkContent: boolean };
 type Projection = Map<string, StoredValue>;
+type StoreWrites = ReadonlyMap<string, StoredValue | null>;
 type WithOwnedTranscriptWrite = <T>(operation: () => T | Promise<T>) => Promise<T>;
 type SessionStore = {
   manager: SessionManager;
@@ -38,7 +40,6 @@ type SessionStore = {
   commitTail: Promise<void>;
 };
 
-// The catalog owns the projection, while the transcript alone owns durable state.
 const stores = new WeakMap<ToolSearchCatalogRef, SessionStore>();
 
 type ReplaySnapshot = {
@@ -148,8 +149,6 @@ export function disposeCodeModeSessionStore(owner: ToolSearchCatalogRef): void {
   const store = stores.get(owner);
   stores.delete(owner);
   store?.controller.abort();
-  // Restriction/replacement retires accesses, but the session binding belongs to
-  // the enclosing attempt. Actual teardown clears current before disposal.
   if (store && owner.current) {
     stores.set(owner, {
       manager: store.manager,
@@ -188,7 +187,7 @@ function encode(value: unknown, networkContent: boolean): StoredValue {
   return { json, bytes, networkContent };
 }
 
-function applyWrites(projection: Projection, writes: ReadonlyMap<string, StoredValue | null>) {
+function mergeWrites(projection: Projection, writes: StoreWrites) {
   if (writes.size === 0) {
     return projection;
   }
@@ -200,16 +199,59 @@ function applyWrites(projection: Projection, writes: ReadonlyMap<string, StoredV
       next.set(key, value);
     }
   }
+  return next;
+}
+
+function applyWrites(projection: Projection, writes: StoreWrites, priorWrites?: StoreWrites) {
+  const next = mergeWrites(projection, writes);
+  if (next === projection) {
+    return projection;
+  }
   let bytes = 0;
   for (const value of next.values()) {
     bytes += value.bytes;
   }
   if (bytes > MAX_TOTAL_BYTES) {
-    throw new RangeError(
-      "Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys or save a summary before retrying the write.",
+    throw new CodeModeStoreCapacityError(
+      priorWrites ? mergeWrites(projection, priorWrites) : undefined,
     );
   }
   return next;
+}
+
+export class CodeModeStoreCapacityError extends RangeError {
+  readonly networkContent: boolean;
+
+  constructor(visible?: Projection) {
+    const hint = visible?.size ? describeStoredKeys(visible) : undefined;
+    super(
+      `Code Mode store exceeds 1 MiB of serialized JSON. Store unchanged; catch RangeError and delete unneeded keys with store(key, undefined) or save a summary before retrying the write.${hint?.text ?? ""}`,
+    );
+    this.networkContent = hint?.networkContent ?? false;
+  }
+}
+
+function describeStoredKeys(projection: Projection) {
+  const largest: [string, StoredValue][] = [];
+  for (const entry of projection) {
+    const index = largest.findIndex(([, value]) => value.bytes < entry[1].bytes);
+    if (index >= 0) {
+      largest.splice(index, 0, entry);
+      if (largest.length > MAX_LISTED_KEYS) {
+        largest.pop();
+      }
+    } else if (largest.length < MAX_LISTED_KEYS) {
+      largest.push(entry);
+    }
+  }
+  const names = largest.map(
+    ([key, value]) => `${JSON.stringify(key)} (${Math.ceil(value.bytes / 1024)} KiB)`,
+  );
+  const more = projection.size - largest.length;
+  return {
+    text: ` Stored keys, largest first: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`,
+    networkContent: largest.some(([, value]) => value.networkContent),
+  };
 }
 
 function replay(entries: readonly unknown[]): Projection {
@@ -217,8 +259,6 @@ function replay(entries: readonly unknown[]): Projection {
 }
 
 function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): Projection {
-  // Commit admission checks historical budgets. Encode only surviving writes;
-  // applyWrites checks the final budget and leaves earlier readers' maps intact.
   return applyWrites(
     initial ?? new Map(),
     new Map(
@@ -232,7 +272,6 @@ function applyReplayWrites(writes: CodeModeStoreWrites, initial?: Projection): P
 
 export type CodeModeSessionStoreAccess = ReturnType<typeof createCodeModeSessionStoreAccess>;
 
-/** store/load reuse the results bridge methods with a "session" selector (see the controller shim). */
 export function isCodeModeSessionStoreRequest(request: PendingBridgeRequest): boolean {
   return (
     (request.method === "resultSave" ||
@@ -242,7 +281,6 @@ export function isCodeModeSessionStoreRequest(request: PendingBridgeRequest): bo
   );
 }
 
-/** Commits a completed cell's writes; returns a warning when persistence is unconfirmed. */
 export async function commitCodeModeSessionStore(
   access: CodeModeSessionStoreAccess | undefined,
 ): Promise<string | undefined> {
@@ -254,7 +292,6 @@ export async function commitCodeModeSessionStore(
   }
 }
 
-/** Each cell retains a private write buffer and the exact admitted run projection. */
 export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, signal: AbortSignal) {
   const owner = ctx.catalogRef;
   const store = owner ? stores.get(owner) : undefined;
@@ -353,7 +390,7 @@ export function createCodeModeSessionStoreAccess(ctx: ToolSearchToolContext, sig
       throw new Error("Code Mode store/load is unavailable while the cell is committing.");
     }
     const proposed = new Map(writes).set(name, value);
-    applyWrites(current, proposed);
+    applyWrites(current, proposed, writes);
     writes.set(name, value);
   };
   return {

@@ -1,6 +1,3 @@
-/**
- * Builds model visibility policies while retaining configured automatic fallbacks.
- */
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -19,8 +16,7 @@ export const RUNTIME_MODEL_VISIBILITY_NORMALIZATION = {
   allowPluginNormalization: true,
 } as const;
 
-/** Model refs agent settings select; the per-model metadata map is not a visibility source. */
-function resolveAdditionalConfiguredModelRefs(params: {
+export function resolveAdditionalConfiguredModelRefs(params: {
   cfg: OpenClawConfig;
   agentId?: string;
 }): string[] {
@@ -51,9 +47,6 @@ export function createModelVisibilityPolicy(
     ...params,
     fallbackModels: resolveConfiguredModelFallbacks(params),
     additionalConfiguredModelRefs: resolveAdditionalConfiguredModelRefs(params),
-    // Model visibility is used by lightweight status/list paths. Keep plugin
-    // manifest normalization opt-in so those paths do not load plugin runtime
-    // metadata unless a caller explicitly needs it.
     allowManifestNormalization: params.allowManifestNormalization ?? false,
     allowPluginNormalization: params.allowPluginNormalization ?? false,
   });

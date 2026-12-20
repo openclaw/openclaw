@@ -1,6 +1,7 @@
 import {
   ed25519SignerFromSeed,
   parseNodeJoinLink,
+  sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
@@ -9,9 +10,12 @@ import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { normalizeNodeHostCommands } from "./config-shared.js";
 import { loadNodeHostConfig, refreshNodeHostOpenClawIdTarget } from "./config.js";
+import { OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 import { enrollNode } from "./openclaw-id-enrollment.js";
 import { parseNodeDiscoveryOrigin } from "./openclaw-id-target.js";
 import { loadNodeTunnelKey } from "./openclaw-id-transport.js";
+import { enrollNodeV2, refreshNodeV2Route } from "./openclaw-id-v2-enrollment.js";
+import { parseNodeV2Link } from "./openclaw-id-v2-target.js";
 import { runNodeHost } from "./runner.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
@@ -24,9 +28,12 @@ export type NodeJoinOptions = {
   allCommands?: boolean;
 };
 
-/** Enrollment switches targets only after admission; stronger facts for the saved claw are retained. */
 export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Promise<void> {
-  const link = parseNodeJoinLink(linkText);
+  const url = URL.parse(linkText);
+  const link =
+    url?.host === "join" && !url.pathname && !new URLSearchParams(url.hash.slice(1)).has("v")
+      ? parseNodeJoinLink(linkText)
+      : parseNodeV2Link(linkText);
   if (!link) {
     throw new Error("Invalid OpenClaw ID node join link; copy a fresh link from the owner.");
   }
@@ -37,13 +44,16 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
     throw new Error("Labs OpenClaw ID node transport currently requires Unix sockets");
   }
   const saved = await loadNodeHostConfig();
-  const discovery = opts.discoveryUrl ?? saved?.gateway?.openclawId?.discoveryUrl;
-  if (!discovery) {
+  const previous = saved?.gateway?.openclawId;
+  const discovery =
+    opts.discoveryUrl ??
+    ("claw_id" in link ? (link.discovery_url ?? previous?.discoveryUrl) : undefined);
+  if ("claw_id" in link && !discovery) {
     throw new Error(
       "Discovery API origin is not configured; pass --discovery-url <https-origin> from the claw owner.",
     );
   }
-  const discoveryUrl = parseNodeDiscoveryOrigin(discovery);
+  const discoveryUrl = discovery ? parseNodeDiscoveryOrigin(discovery) : undefined;
   const cfg = await captureRuntimeConfigAsyncReader()();
   if (cfg.nodeHost?.workerRuns?.isolation === "container") {
     throw new Error("Labs OpenClaw ID node transport supports native-process workers only");
@@ -57,8 +67,6 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
   const fallbackDisplayName = await getMachineDisplayName();
   const displayName = opts.displayName?.trim() || saved?.displayName || fallbackDisplayName;
   await ensureNodeHostStateReady();
-  // Use the real prepared manifest, not a guessed command list. Passing it to the runner
-  // keeps the first connection identical to the surface the owner compared and approved.
   const preparedRuntime = await prepareNodeHostRuntime({
     config: cfg,
     env: process.env,
@@ -67,26 +75,7 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
     installedAppsSharingEnabled: saved?.installedAppsSharing,
     commands,
   });
-  const key = loadNodeTunnelKey();
-  const signer = await ed25519SignerFromSeed(key).finally(() => key.fill(0));
-  const previous = saved?.gateway?.openclawId;
-  const target = await enrollNode({
-    link,
-    discoveryUrl,
-    signer,
-    previous:
-      previous && saved
-        ? {
-            target: previous,
-            persist: (next) =>
-              refreshNodeHostOpenClawIdTarget({
-                nodeId: saved.nodeId,
-                expected: previous,
-                // Retain trust without switching routing before enrollment succeeds.
-                target: { ...next, discoveryUrl: previous.discoveryUrl },
-              }),
-          }
-        : undefined,
+  const enrollment = {
     description: {
       display_name: displayName,
       platform: process.platform,
@@ -94,8 +83,61 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
       caps: preparedRuntime.manifest.caps,
     },
     signal: getAsyncWorkSignal(),
-    log: (message) => defaultRuntime.log(message),
-  });
+    log: (message: string) => defaultRuntime.log(message),
+  };
+  let target;
+  if ("claw_id" in link) {
+    if (previous?.v === 2) {
+      throw new Error("A v2 node target requires a v2 invitation");
+    }
+    const key = await loadNodeTunnelKey();
+    const signer = await ed25519SignerFromSeed(key).finally(() => key.fill(0));
+    target = await enrollNode({
+      ...enrollment,
+      link,
+      discoveryUrl: parseNodeDiscoveryOrigin(discoveryUrl),
+      signer,
+      previous:
+        previous && saved
+          ? {
+              target: previous,
+              persist: (next) =>
+                refreshNodeHostOpenClawIdTarget({
+                  nodeId: saved.nodeId,
+                  expected: previous,
+                  target: { ...next, discoveryUrl: previous.discoveryUrl },
+                }),
+            }
+          : undefined,
+    });
+  } else {
+    if (previous?.v === 2 && previous.clawId === link.clawId && sameGeneration(previous, link)) {
+      const admitted = await refreshNodeV2Route(
+        previous,
+        enrollment.signal ?? new AbortController().signal,
+      ).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof OpenClawIdNodeRemovedError) {
+            return false;
+          }
+          throw error;
+        },
+      );
+      if (admitted) {
+        throw new Error(
+          `This node is already admitted to ${link.hostname}; run \`openclaw node run\` to reconnect. To change its commands, ask the owner to remove it on the Access page, then join with a new link.`,
+        );
+      }
+    }
+    const settings = cfg.gateway?.openclawId;
+    target = await enrollNodeV2({
+      ...enrollment,
+      link,
+      discoveryUrl: discoveryUrl ?? settings?.discoveryUrl,
+      relayUrl: settings?.relayUrls?.[0] ?? settings?.relayUrl,
+    });
+  }
   getAsyncWorkSignal()?.throwIfAborted();
   const gateway = { kind: "openclaw-id" as const, openclawId: target };
   const result = await runNodeHost({

@@ -354,7 +354,6 @@ export async function withMatrixQaE2eeDriverAndObserver<T>(
       return await run({ driver, observer });
     })(),
   ]);
-  // Join every acquired client before the next scenario can reuse its device and crypto state.
   const cleanup = await Promise.allSettled(
     [driver, observer].map(async (client) => client?.stop()),
   );

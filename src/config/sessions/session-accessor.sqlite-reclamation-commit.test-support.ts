@@ -31,7 +31,6 @@ try {
     port.postMessage({ type: "commit-request", operationId: 1 }),
   );
   if (fixture.holdAfterApproval) {
-    // Failure watchdog: a blocking parent cannot release this gate. Passing tests never time out.
     Atomics.wait(progress, 0, 0, 1_500);
   }
   if (fixture.outcome === "exit-before-commit") {

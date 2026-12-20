@@ -1,9 +1,3 @@
-/**
- * Lazy public entrypoint for the gateway server implementation.
- *
- * Keeping `server-start` behind dynamic import lets light-weight callers import
- * server types and helpers without paying the full startup dependency graph.
- */
 import { performance } from "node:perf_hooks";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
@@ -69,7 +63,6 @@ async function closeWithRuntimeCleanup(
   }
 }
 
-/** Starts the gateway server after lazily loading the full server implementation. */
 export function startGatewayServer(
   port = 18789,
   opts: GatewayServerOptions = {},
@@ -102,7 +95,8 @@ async function startGatewayServerLive(
     const log = createSubsystemLogger("gateway");
     const databasePath = resolveOpenClawStateSqlitePath();
     gatewayStateOwner?.assertDatabaseAccess(databasePath);
-    const signal = captureGatewayStateOwner(databasePath)?.signal;
+    const stateOwner = captureGatewayStateOwner(databasePath);
+    const signal = stateOwner?.signal;
     const onOwnerLost = () => {
       const reason = String(signal?.reason);
       const restart = close ? opts.hotReloadRecovery?.(reason) : undefined;
@@ -115,13 +109,17 @@ async function startGatewayServerLive(
     signal?.addEventListener("abort", onOwnerLost, { once: true });
     detachOwner = () => signal?.removeEventListener("abort", onOwnerLost);
     signal?.throwIfAborted();
-    const server = await startGatewayServerWithRuntime(port, { ...opts, gatewayStateOwner });
+    const server = await startGatewayServerWithRuntime(port, {
+      ...opts,
+      gatewayStateOwner,
+      getSecretsStoreOwnerId:
+        stateOwner?.role === "gateway" ? stateOwner.currentOwnerId : undefined,
+    });
     let closing: Promise<void> | undefined;
     const closeServer: GatewayServer["close"] = (closeOptions) => {
       detachOwner?.();
       return (closing ??= (async () => {
         await server.close(closeOptions);
-        // A failed join retains ownership: another starter must not enter over live work.
         await ownedLock?.release();
       })());
     };
@@ -176,11 +174,24 @@ async function startGatewayServerWithRuntime(
         return withAgentDatabaseStartupAdmission(
           async (admission) => {
             stopDatabaseAdmission = () => admission.stop();
+            await using stateSchemaReader = admission.hasPreparedStateSchema()
+              ? undefined
+              : (
+                  await import("../state/openclaw-agent-schema-inspection-worker.js")
+                ).prestartGatewayStateSchemaReader(process.env);
             const mod = await loadServerStart();
             opts.gatewayStateOwner?.assertDatabaseAccess(resolveOpenClawStateSqlitePath());
-            return mod.startGatewayServerCore(port, { ...opts, startupStartedAt });
+            return await mod.startGatewayServerCore(port, {
+              ...opts,
+              startupStartedAt,
+              stateSchemaReader,
+            });
           },
-          { deferInspections: !opts.updateCanary },
+          {
+            deferInspections: !opts.updateCanary,
+            requiredAgentId: opts.dangerouslyAllowWorkerMessagesAsUser,
+            updateCanary: opts.updateCanary,
+          },
         );
       });
       return {
@@ -203,14 +214,23 @@ async function startGatewayServerWithRuntime(
       );
     }
   };
-  // Gateway brokerage targets Linux's page-table copy cost.
   if (process.platform !== "linux" || !supportsSpawnBrokerCommandTransport()) {
     return await start();
   }
-  const { startGatewaySpawnBroker, runWithSpawnBroker } =
-    await import("../process/spawn-broker/context.js");
+  const [
+    { startGatewaySpawnBroker, runWithSpawnBroker },
+    { shutdownProcessSupervisor },
+    { closeSqliteReadOnlyWorkersForBroker },
+    { predictGatewayStartupResourceProfile },
+  ] = await Promise.all([
+    import("../process/spawn-broker/context.js"),
+    import("../process/supervisor/index.js"),
+    import("../infra/sqlite-readonly-worker.js"),
+    import("./server-startup-resource-profile.js"),
+  ]);
   let logger: { info: (message: string) => void } | undefined;
   const broker = await startGatewaySpawnBroker({
+    profile: await predictGatewayStartupResourceProfile(opts.startupConfigSnapshotRead),
     onReady(pid, restarted) {
       if (restarted) {
         logger?.info(`spawn broker restarted pid=${pid}`);
@@ -225,28 +245,11 @@ async function startGatewayServerWithRuntime(
     return await start();
   }
   const closeBroker = async () => {
-    // Core can retain connection work before reaching its process join. Keep the
-    // broker alive until command results, output, and service-child cleanup settle.
     const errors: unknown[] = [];
     const steps = [
-      [
-        "process-supervisor",
-        async () => {
-          const { shutdownProcessSupervisor } = await import("../process/supervisor/index.js");
-          await shutdownProcessSupervisor();
-        },
-      ],
-      // A failed required core join can stop before the admission sidecar runs.
+      ["process-supervisor", () => shutdownProcessSupervisor()],
       ["database-admission", () => stopDatabaseAdmission?.()],
-      [
-        "broker-read-only-workers",
-        async () => {
-          const { closeSqliteReadOnlyWorkersForBroker } =
-            await import("../infra/sqlite-readonly-worker.js");
-          await closeSqliteReadOnlyWorkersForBroker(broker);
-        },
-      ],
-      // Readers that did not close remain attached children for broker termination.
+      ["broker-read-only-workers", () => closeSqliteReadOnlyWorkersForBroker(broker)],
       ["spawn-broker", () => broker.close()],
     ] as const;
     for (const [name, close] of steps) {
@@ -272,7 +275,6 @@ async function startGatewayServerWithRuntime(
       ...server,
       close: (closeOptions) =>
         runWithSpawnBroker(broker, () =>
-          // The tail keeps joining in order even when its process owner must proceed to exit.
           closeWithRuntimeCleanup(
             "spawn-broker-runtime",
             () => server.close(closeOptions),

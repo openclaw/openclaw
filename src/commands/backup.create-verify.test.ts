@@ -1,21 +1,21 @@
-// Backup create/verify tests cover archive creation, runtime output, and verification failure handling.
-import fsSync, { existsSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createInertRuntime } from "../cli/test-runtime-mock.js";
 import { makeBackupResult } from "../infra/backup-create.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { backupCreateCommand } from "./backup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, existsSync: vi.fn(actual.existsSync) };
-});
-
-const createBackupArchiveMock = vi.hoisted(() => vi.fn());
-const verifyBackupArchiveMock = vi.hoisted(() => vi.fn());
-const writeRuntimeJsonMock = vi.hoisted(() => vi.fn());
-const recordBackupRunOutcomeMock = vi.hoisted(() => vi.fn());
+const { createBackupArchiveMock, verifyBackupArchiveMock, recordBackupRunOutcomeMock } = vi.hoisted(
+  () => ({
+    createBackupArchiveMock: vi.fn(),
+    verifyBackupArchiveMock: vi.fn(),
+    recordBackupRunOutcomeMock: vi.fn(),
+  }),
+);
 
 vi.mock("../infra/backup-create.js", () => ({
   createBackupArchive: createBackupArchiveMock,
@@ -25,14 +25,6 @@ vi.mock("./backup-verify.js", () => ({
   verifyBackupArchive: verifyBackupArchiveMock,
 }));
 
-vi.mock("../runtime.js", async () => {
-  const actual = await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
-  return {
-    ...actual,
-    writeRuntimeJson: writeRuntimeJsonMock,
-  };
-});
-
 // mock-isolation: Archive settlement uses a controlled outcome; routing has real-ledger coverage.
 vi.mock("../cli/local-state-owner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/local-state-owner.js")>()),
@@ -40,18 +32,17 @@ vi.mock("../cli/local-state-owner.js", async (importOriginal) => ({
 }));
 
 describe("backupCreateCommand verification", () => {
+  const roots = useAutoCleanupTempDirTracker(afterEach);
   beforeEach(() => {
     createBackupArchiveMock.mockReset();
     verifyBackupArchiveMock.mockReset();
-    writeRuntimeJsonMock.mockReset();
     recordBackupRunOutcomeMock.mockReset();
+    vi.stubEnv("OPENCLAW_STATE_DIR", roots.make("backup-verify-"));
     const databasePath = resolveOpenClawStateSqlitePath();
-    vi.mocked(existsSync)
-      .mockReset()
-      .mockImplementation((value) => value === databasePath || fsSync.existsSync(value));
+    mkdirSync(path.dirname(databasePath), { recursive: true });
+    writeFileSync(databasePath, "", { flag: "wx" });
   });
-
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("formats created archives with included and skipped paths", async () => {
     createBackupArchiveMock.mockResolvedValue(
@@ -117,7 +108,26 @@ describe("backupCreateCommand verification", () => {
     );
 
     expect(result.verified).toBe(true);
-    expect(verifyBackupArchiveMock).toHaveBeenCalledExactlyOnceWith("/tmp/openclaw-backup.tar.gz");
+    expect(verifyBackupArchiveMock).toHaveBeenCalledExactlyOnceWith(
+      "/tmp/openclaw-backup.tar.gz",
+      [],
+      expect.any(Function),
+    );
+  });
+
+  it("keeps progress on stderr for JSON backups without exposing source paths", async () => {
+    createBackupArchiveMock.mockImplementation(async (options) => {
+      options.onProgress({ stage: "sqlite-source-integrity", phase: "start", bytes: 4096 });
+      return makeBackupResult({ verified: true });
+    });
+    const runtime = createInertRuntime(vi);
+    await backupCreateCommand(runtime, { json: true });
+
+    expect(runtime.error).toHaveBeenCalledWith(
+      "Backup progress: stage=sqlite-source-integrity phase=start bytes=4096",
+    );
+    expect(runtime.log).not.toHaveBeenCalled();
+    expect(runtime.writeJson).toHaveBeenCalledOnce();
   });
 
   it("does not claim completion when both backup and outcome recording fail", async () => {

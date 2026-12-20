@@ -140,8 +140,6 @@ async function handle(method, params) {
           return;
         }
         state.pendingElicitationRequestId = null;
-        // Empty tool answers do not finish this held fixture turn. Its matching
-        // interrupt still owns cancellation and the terminal notification.
         if (Object.keys(answers.answers).length === 0) {
           return;
         }
@@ -175,7 +173,6 @@ async function handle(method, params) {
     const pendingElicitationRequestId = state.pendingElicitationRequestId;
     const interruptedTurn = { ...state.turn, items: [], status: "interrupted" };
 
-    // Fence the elicitation continuation before settling it or admitting a successor turn.
     state.terminalStatus = "interrupted";
     state.turn = interruptedTurn;
     state.pendingElicitationRequestId = null;
@@ -198,7 +195,6 @@ async function handle(method, params) {
   throw new Error(`unsupported fixture method: ${method}`);
 }
 
-// Finish each response and its cleanup before admitting the next request.
 for await (const line of readline.createInterface({ input: process.stdin })) {
   let message;
   try {

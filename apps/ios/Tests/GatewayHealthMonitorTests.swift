@@ -50,8 +50,53 @@ private final class HealthMonitorFailureLifetime: Sendable {
 @MainActor
 struct GatewayHealthMonitorTests {
     @Test(arguments: [false, true])
-    func `retiring an in-flight final health check cannot fail its replacement`(replace: Bool) async
-    {
+    func `only a current initial success delays the first scheduled health request`(isCurrent: Bool) async {
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+        let checked = AsyncStream<Void>.makeStream()
+        let monitor = GatewayHealthMonitor(
+            config: .init(intervalSeconds: 15, maxFailures: 1),
+            sleep: { nanos in
+                #expect(nanos == 15_000_000_000)
+                events.withLock { $0.append("interval") }
+            })
+        monitor.start(
+            initialSuccessIsCurrent: { isCurrent },
+            check: {
+                events.withLock { $0.append("health") }
+                await monitor.stop()
+                checked.continuation.finish()
+                return true
+            },
+            onFailure: { _ in Issue.record("A positive check cannot fail the monitor") })
+        for await _ in checked.stream {}
+        #expect(events.withLock { $0 } == (isCurrent ? ["interval", "health"] : ["health"]))
+    }
+
+    @Test func `stopping while validating the previous success does not start another check`() async {
+        let gate = HealthMonitorCheckGate()
+        let stopped = AsyncStream<Void>.makeStream()
+        let failures = OSAllocatedUnfairLock(initialState: [Int]())
+        let monitor = GatewayHealthMonitor(sleep: { _ in Issue.record("Stopped monitor must not sleep") })
+        monitor.start(
+            initialSuccessIsCurrent: { await gate.check() },
+            check: {
+                Issue.record("Stopped monitor must not check")
+                return false
+            },
+            onFailure: { [lifetime = HealthMonitorFailureLifetime(
+                failures: failures,
+                finished: stopped.continuation)] in
+                lifetime.record($0)
+            })
+        await gate.waitUntilStarted()
+        monitor.stop()
+        gate.release(true)
+        for await _ in stopped.stream {}
+        #expect(failures.withLock { $0 }.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func `retiring an in-flight final health check cannot fail its replacement`(replace: Bool) async {
         let monitor = GatewayHealthMonitor(
             config: .init(intervalSeconds: 1, maxFailures: 1),
             sleep: { _ in Issue.record("A retired monitor must not schedule another check") })
@@ -71,8 +116,8 @@ struct GatewayHealthMonitorTests {
             check: { await retiredCheck.check() },
             onFailure: { [lifetime = HealthMonitorFailureLifetime(
                 failures: retiredFailures,
-                finished: retired.continuation)] count in
-                lifetime.record(count)
+                finished: retired.continuation)] in
+                lifetime.record($0)
             })
         await retiredCheck.waitUntilStarted()
 
@@ -81,8 +126,8 @@ struct GatewayHealthMonitorTests {
                 check: { await replacementCheck.check() },
                 onFailure: { [lifetime = HealthMonitorFailureLifetime(
                     failures: replacementFailures,
-                    finished: replacement.continuation)] count in
-                    lifetime.record(count)
+                    finished: replacement.continuation)] in
+                    lifetime.record($0)
                     await monitor.stop()
                 })
             await replacementCheck.waitUntilStarted()

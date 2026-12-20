@@ -307,11 +307,37 @@ describe("runMessageAction media behavior", () => {
         });
       }
     });
+
+    it("denies configured blockedHostnames before fetching host and sandbox attachment URLs", async () => {
+      await restoreRealMediaLoader();
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setTestPlugin(
+        mediaPlugin("attachmentchat", ["sendAttachment"], handleAction),
+        "attachmentchat",
+      );
+      const fetchMock = vi.fn(async () => new Response(onePixelPng));
+      vi.stubGlobal("fetch", fetchMock);
+      const cfg = {
+        channels: { attachmentchat: { enabled: true } },
+        tools: { web: { fetch: { ssrfPolicy: { blockedHostnames: ["blocked.example"] } } } },
+      };
+      const media = "https://blocked.example/pic.png";
+      try {
+        await expect(runAttachment({ media }, { cfg })).rejects.toThrow(/configured blocklist/);
+        await withSandbox(async (sandboxRoot) => {
+          await expect(runAttachment({ media }, { cfg, sandboxRoot })).rejects.toThrow(
+            /configured blocklist/,
+          );
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(handleAction).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 
   describe("reply hydration", () => {
-    // Regression #79864: hydrate reply paths before plugin dispatch, enforcing
-    // media policy without synthesizing attachment captions from reply text.
     const handleActionMock = vi.fn();
     const replyPlugin = mediaPlugin("replychat", ["reply"], async ({ params }) => {
       handleActionMock(params);
@@ -366,7 +392,6 @@ describe("runMessageAction media behavior", () => {
             throw new Error("Reply settled before the media loader started");
           }),
         ]);
-        // Observe the held loader after a scheduler turn, without a wall-clock delay.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -389,7 +414,6 @@ describe("runMessageAction media behavior", () => {
         });
         expect(payload.caption).toBeUndefined();
       } finally {
-        // Release and join even when an ordering assertion fails before resolution.
         loaded.resolve(remoteMedia);
         await settled;
       }

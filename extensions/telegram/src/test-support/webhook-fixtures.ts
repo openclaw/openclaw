@@ -26,7 +26,6 @@ export function telegramMessageUpdate(updateId: number, text: string): TestTeleg
 }
 
 export function createNearLimitTelegramPayload(): { payload: string; sizeBytes: number } {
-  // Just under 1 MiB, including the message envelope.
   const text = "the quick brown fox jumps over the lazy dog ".repeat(23_730);
   const payload = JSON.stringify(telegramMessageUpdate(77_777, text));
   return { payload, sizeBytes: Buffer.byteLength(payload, "utf-8") };

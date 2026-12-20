@@ -47,7 +47,6 @@ function desktopFixture(readiness: Readiness) {
     '#!/bin/bash\nprintf "launch\\n" >> "$FIXTURE_ROOT/launches"\nprintf "%s\\n" "$FIXTURE_EFFECTIVE_UID" "$FIXTURE_GUI_CONTEXT" "$HOME" "$TMPDIR" "$PATH" "$PWD" "${INHERITED_CANARY-unset}" > "$FIXTURE_ROOT/browser-context"\ntouch "$FIXTURE_ROOT/cdp-ready"\nexec /bin/sleep 30\n',
   );
   const commands: Record<string, string> = {
-    // A tail larger than a pipe buffer exposes signature readers that close before printf finishes.
     codesign: `if [ "$1" = --verify ]; then [ "$FIXTURE_READINESS" != invalid-signature ]; exit; fi
 case "$FIXTURE_READINESS" in
   ad-hoc) echo Signature=adhoc ;;
@@ -120,7 +119,6 @@ printf '%s --user-data-dir=%s --remote-debugging-port=9222 about:blank\\n' "$FIX
       .replaceAll("/var/db/crabbox", provider)
       .replaceAll("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", browser),
   );
-  // Execute the generated setup and launchers; only the OS commands and roots are fixtures.
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     HOME: home,

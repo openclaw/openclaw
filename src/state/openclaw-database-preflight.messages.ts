@@ -1,4 +1,5 @@
 import { SqliteReadOnlyInspectionContentionError } from "../infra/sqlite-readonly-worker-protocol.js";
+import { isSqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
 import {
   describeRunningOpenClawBuild,
   isNewerSqliteWriterVersion,
@@ -14,7 +15,6 @@ import type {
 import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "./openclaw-state-db-contract.js";
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 
-/** Fatal refusal when persisted schemas were written by a newer build. */
 export class OpenClawDatabaseSchemaPreflightError extends SqliteSchemaVersionError {
   constructor(
     readonly incompatibleDatabases: readonly IncompatibleOpenClawDatabase[],
@@ -26,12 +26,19 @@ export class OpenClawDatabaseSchemaPreflightError extends SqliteSchemaVersionErr
   }
 }
 
+function isReadableByThisBuild(database: IncompatibleOpenClawDatabase): boolean {
+  return database.readerFloor !== undefined && database.readerFloor <= database.supportedVersion;
+}
+
 function formatIncompatibleDatabase(database: IncompatibleOpenClawDatabase): string {
   const agent = database.agentId ? ` for agent ${database.agentId}` : "";
   const writer = isNewerSqliteWriterVersion(database.writerAppVersion)
     ? `It was written by OpenClaw ${database.writerAppVersion}; it is newer than this Gateway (${VERSION}).`
     : `writer build ${database.writerAppVersion ?? "unknown"}.`;
-  return `${database.kind} database${agent} ${database.path} uses schema ${database.foundVersion}; this build supports ${database.supportedVersion}; ${writer}`;
+  const floor = isReadableByThisBuild(database)
+    ? ` Its reader floor is schema ${database.readerFloor}, which this build can read.`
+    : "";
+  return `${database.kind} database${agent} ${database.path} uses schema ${database.foundVersion}; this build supports ${database.supportedVersion}; ${writer}${floor}`;
 }
 
 function formatIncompatibleDatabaseSchemas(
@@ -48,9 +55,13 @@ function formatIncompatibleDatabaseSchemas(
     `${prefix} because ${incompatibleDatabases.length} OpenClaw database schema(s) are newer than this build. ` +
     `${incompatibleDatabases.map(formatIncompatibleDatabase).join(" ")} ` +
     `Refused by ${describeRunningOpenClawBuild()}. ` +
-    (incompatibleDatabases.some((database) => isNewerSqliteWriterVersion(database.writerAppVersion))
-      ? "Use the newer install that supports these schemas, or run openclaw update to update this Gateway service before restarting. To use an older build, stop the service and restore your pre-upgrade backup created with openclaw backup create. "
-      : "Run a build at least as new as the writer that supports these schemas, or stop the service and restore your pre-upgrade backup created with openclaw backup create. ") +
+    (operation === "doctor" && incompatibleDatabases.every(isReadableByThisBuild)
+      ? "Doctor maintenance needs a build that supports these schemas. No backup restore is needed: use the newer install, or run openclaw update, then run Doctor again. "
+      : incompatibleDatabases.some((database) =>
+            isNewerSqliteWriterVersion(database.writerAppVersion),
+          )
+        ? "Use the newer install that supports these schemas, or run openclaw update to update this Gateway service before restarting. To use an older build, stop the service and restore your pre-upgrade backup created with openclaw backup create. "
+        : "Run a build at least as new as the writer that supports these schemas, or stop the service and restore your pre-upgrade backup created with openclaw backup create. ") +
     `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`
   );
 }
@@ -61,7 +72,6 @@ export function createIndeterminateDatabaseReadinessError(
   causes: WeakMap<IndeterminateOpenClawDatabase, unknown>,
 ): unknown {
   const failures = indeterminate.flatMap((row) => (causes.has(row) ? [causes.get(row)] : []));
-  // Preserve a single strict inspection's typed refusal; multiple rows keep the complete report.
   if (operation === "gateway-startup" && indeterminate.length === 1 && failures.length === 1) {
     return failures[0];
   }
@@ -73,7 +83,9 @@ export function createIndeterminateDatabaseReadinessError(
           ? ""
           : causes.get(database) instanceof SqliteReadOnlyInspectionContentionError
             ? " Wait a moment for write activity to settle, then retry the inspection."
-            : " Stop OpenClaw processes, then restore the affected database from a verified backup.";
+            : isSqliteSnapshotCapacityError(causes.get(database))
+              ? " Free snapshot disk space or quota, then retry the inspection."
+              : " Stop OpenClaw processes, then restore the affected database from a verified backup.";
       return `${database.kind}${database.agentId ? ` ${database.agentId}` : ""} ${database.path}: ${database.reason}${guidance}`;
     });
   const action =

@@ -12,6 +12,7 @@ import {
   SettingsRow,
   SettingsSegmented,
   SettingsToggleRow,
+  type SettingIdentifier,
 } from "../../components/solid/settings-ui.tsx";
 import { SUPPORTED_LOCALES, type Locale } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -47,10 +48,6 @@ function serverUiPrefProvenanceHint(provenance: ServerUiPrefProvenance): string 
   }
   return t("configView.syncedHint");
 }
-/**
- * One sentence for a group of synced preferences. Every key in a group normally
- * shares a scope; the least-settled one wins so the group never over-promises.
- */
 export function serverUiPrefsScopeHint(provenances: readonly ServerUiPrefProvenance[]): string {
   for (const provenance of ["pending", "device-local", "profile"] as const) {
     if (provenances.includes(provenance)) {
@@ -63,6 +60,7 @@ export function LanguageRow(props: ConfigProps) {
   return (
     <div id={APPEARANCE_SETTINGS_TARGET_IDS.language}>
       <SettingsRow
+        setting="local.locale"
         title={t("quickSettings.language")}
         control={
           <Picker
@@ -86,7 +84,11 @@ export function LanguageRow(props: ConfigProps) {
     </div>
   );
 }
-function MediaDeviceField(props: { config: ConfigProps; kind: "microphone" | "camera" }) {
+function MediaDeviceField(props: {
+  config: ConfigProps;
+  kind: "microphone" | "camera";
+  setting: SettingIdentifier;
+}) {
   const state = createMemo(() => props.config[props.kind]);
   const title = createMemo(() => t(`chat.composer.${props.kind}Input`));
   const onSelect = () =>
@@ -98,7 +100,6 @@ function MediaDeviceField(props: { config: ConfigProps; kind: "microphone" | "ca
   const selectCamera = action(function* (deviceId: string, completion: Promise<void> | undefined) {
     setSelectedDeviceId(deviceId);
     setSelectingCamera(true);
-    // The retained owner receipt reports errors through the status boundary.
     yield completion?.catch(() => {});
   });
   const selectOptions = createMemo(() => {
@@ -116,7 +117,6 @@ function MediaDeviceField(props: { config: ConfigProps; kind: "microphone" | "ca
         label: device.label,
         value: device.deviceId,
       })),
-      // Preserve a selected unplugged device until the operator chooses another.
       ...(selectedDeviceId() && !devices.some((device) => device.deviceId === selectedDeviceId())
         ? [
             {
@@ -150,6 +150,7 @@ function MediaDeviceField(props: { config: ConfigProps; kind: "microphone" | "ca
   return (
     <Show when={state() && onSelect()}>
       <SettingsRow
+        setting={props.setting}
         title={title()}
         description={
           <>
@@ -232,7 +233,6 @@ export function ChatPreferencesSection(props: ConfigProps) {
           mode: serverQueueMode(),
         })
       : undefined;
-  // Isolate committed values from unrelated settings and translation refreshes.
   const messageWidth = createMemo(() => props.chatMessageMaxWidth ?? "");
   const sendShortcutProvenance = () => serverUiPrefProvenanceHint(props.chatSendShortcutProvenance);
   const followUpProvenance = () => serverUiPrefProvenanceHint(props.chatFollowUpModeProvenance);
@@ -242,6 +242,7 @@ export function ChatPreferencesSection(props: ConfigProps) {
       <SettingsSectionHeader title={t("configView.chatPrefs.title")} />
       <div class="settings-group">
         <SettingsRow
+          setting="local.chatSendShortcut"
           title={t("chat.sendShortcut")}
           description={
             <>
@@ -276,6 +277,7 @@ export function ChatPreferencesSection(props: ConfigProps) {
           }
         />
         <SettingsRow
+          setting="local.chatFollowUpMode"
           title={t("chat.followUpMode")}
           description={
             <span class="settings-follow-up-status">
@@ -319,48 +321,62 @@ export function ChatPreferencesSection(props: ConfigProps) {
           }
         />
         <SettingsRow
+          setting="local.chatMessageMaxWidth"
           title={t("configView.chatPrefs.messageWidth")}
           description={t("configView.chatPrefs.messageWidthHint")}
+          stackedOnNarrow={true}
           control={
-            <input
-              class="settings-input"
-              data-settings-chat-message-width
-              aria-label={t("configView.chatPrefs.messageWidth")}
-              type="text"
-              spellcheck="false"
-              placeholder="48rem"
-              ref={liveValue(messageWidth)}
-              onChange={(event) => {
-                const input = event.currentTarget;
-                const normalized = normalizeChatMessageMaxWidth(input.value);
-                if (input.value.trim() && !normalized) {
-                  input.setCustomValidity(t("configView.chatPrefs.messageWidthInvalid"));
-                  input.reportValidity();
-                  return;
-                }
-                input.setCustomValidity("");
-                input.value = normalized ?? "";
-                props.onAppearanceChange({
-                  chatMessageMaxWidth: normalized,
-                });
-              }}
-            />
+            <>
+              <input
+                class="settings-input"
+                data-settings-chat-message-width
+                aria-label={t("configView.chatPrefs.messageWidth")}
+                type="text"
+                spellcheck="false"
+                placeholder="48rem"
+                ref={liveValue(messageWidth, (input) => input.setCustomValidity(""))}
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const normalized = normalizeChatMessageMaxWidth(input.value);
+                  if (input.value.trim() && !normalized) {
+                    input.setCustomValidity(t("configView.chatPrefs.messageWidthInvalid"));
+                    input.reportValidity();
+                    return;
+                  }
+                  input.setCustomValidity("");
+                  input.value = normalized ?? "";
+                  props.onAppearanceChange({
+                    chatMessageMaxWidth: normalized,
+                  });
+                }}
+              />
+              <button
+                type="button"
+                class="btn btn--sm"
+                aria-describedby="local.chatMessageMaxWidth-title"
+                disabled={!messageWidth()}
+                onClick={() => props.onAppearanceChange({ chatMessageMaxWidth: undefined })}
+              >
+                {t("common.reset")}
+              </button>
+            </>
           }
         />
         <LocalToggleRow
           config={props}
-          setting="chatShowTaskProgress"
+          preference="chatShowTaskProgress"
           title={t("configView.chatPrefs.showTaskProgress")}
           hint={t("configView.chatPrefs.showTaskProgressHint")}
         />
         <LocalToggleRow
           config={props}
-          setting="chatCollapseTaskProgress"
+          preference="chatCollapseTaskProgress"
           title={t("configView.chatPrefs.collapseTaskProgress")}
           hint={t("configView.chatPrefs.collapseTaskProgressHint")}
           disabled={!props.chatShowTaskProgress}
         />
         <SettingsRow
+          setting="local.catalogOpenTarget"
           title={t("chat.catalogOpenTarget")}
           stackedOnNarrow={true}
           control={
@@ -380,6 +396,7 @@ export function ChatPreferencesSection(props: ConfigProps) {
           }
         />
         <SettingsToggleRow
+          setting="local.openLinksExternally"
           title={t("configView.chatPrefs.openLinksExternally")}
           description={t("configView.chatPrefs.openLinksExternallyHint")}
           checked={props.openLinksExternally}
@@ -398,14 +415,12 @@ export function MediaDevicesSection(props: ConfigProps) {
     <section id={APPEARANCE_SETTINGS_TARGET_IDS.devices} class="settings-section">
       <SettingsSectionHeader title={t("configView.chatPrefs.devices")} />
       <div class="settings-group">
-        <MediaDeviceField config={props} kind="microphone" />
-        <MediaDeviceField config={props} kind="camera" />
-        <LocalToggleRow
+        <MediaDeviceField
           config={props}
-          setting="composerHoldToRecord"
-          title={t("chat.composer.holdToRecordSetting")}
-          hint={t("chat.composer.holdToRecordSettingDescription")}
+          kind="microphone"
+          setting="local.realtimeTalkInputDeviceId"
         />
+        <MediaDeviceField config={props} kind="camera" setting="local.realtimeTalkVideoDeviceId" />
       </div>
     </section>
   );
@@ -415,8 +430,6 @@ export function SidebarPreferencesSection(
 ) {
   const catalogLabelsScope = createMemo(() => props.hiddenSessionCatalogLabels.scope);
   const hiddenCatalogIds = createMemo(() => [...props.hiddenSessionCatalogIds].toSorted());
-  // The delete dialog's "Don't ask me again" writes this off; this row is where
-  // the operator turns it back on, so it has to stay next to the session prefs.
 
   return (
     <section
@@ -429,13 +442,13 @@ export function SidebarPreferencesSection(
       <div class="settings-group">
         <LocalToggleRow
           config={props}
-          setting="sidebarLiveActivity"
+          preference="sidebarLiveActivity"
           title={t("configView.sidebarPrefs.liveActivity")}
           hint={t("configView.sidebarPrefs.liveActivityHint")}
         />
         <LocalToggleRow
           config={props}
-          setting="sessionDeleteConfirm"
+          preference="sessionDeleteConfirm"
           title={t("configView.sidebarPrefs.deleteConfirm")}
           hint={t("configView.sidebarPrefs.deleteConfirmHint")}
         />
@@ -450,6 +463,7 @@ export function SidebarPreferencesSection(
             <For each={hiddenCatalogIds()}>
               {(catalogId) => (
                 <SettingsRow
+                  setting={`appearance.hiddenSessionSections.${catalogId}`}
                   title={
                     <Errored fallback={(_error) => <>{catalogId}</>}>
                       <Loading on={catalogLabelsScope()} fallback={catalogId}>

@@ -37,8 +37,6 @@ export function useSessionMessageCutFixtures() {
   const tempDirs = createTempDirTracker();
   beforeEach(() => setRuntimeConfigSnapshot({}));
   afterEach(async () => {
-    // Keep drains and resets together: consumer afterEach hooks run before this hook.
-    // A synchronous reset there would retire native handles before workers finish.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawAgentDatabasesForTest();
@@ -77,6 +75,12 @@ export function useSessionMessageCutFixtures() {
     const entry: InternalSessionEntry = {
       agentHarnessId: "embedded",
       claudeCliSessionId: "claude-conversation",
+      cliHistoryBoundary: {
+        version: 1,
+        sessionId,
+        state: "known",
+        authFingerprint: "a".repeat(64),
+      },
       cliSessionBindings: { "claude-cli": { sessionId: "claude-conversation" } },
       cliSessionIds: { "claude-cli": "claude-conversation" },
       compactionCount: 2,
@@ -131,7 +135,6 @@ export function useSessionMessageCutFixtures() {
       timestamp: new Date(startedAt + 6_000).toISOString(),
       targetId: options.activeLeafTarget ?? "assistant-2",
     });
-    // Leaf selection schedules projection writes; read/close tests need setup ownership settled.
     await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
     return {
       env,

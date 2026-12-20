@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  runCommandWithTimeout,
+  withCommandProcessScope,
+} from "openclaw/plugin-sdk/process-runtime";
+import { createFixtureLifetime } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaEvidenceInvocation } from "./evidence-invocation.js";
 import {
@@ -249,22 +254,32 @@ describe("producer coverage claims", () => {
 });
 
 describe.skipIf(process.platform === "win32")("onboarding assertion attribution", () => {
-  it("fulfills only the passing boundary through producer, importer and persisted scorecard", async () => {
+  it("fulfills only the passing boundary through producer, importer and persisted scorecard", (context) => {
+    const fixture = createFixtureLifetime();
+    context.onTestFinished(() => fixture.cleanup());
+    return fixture.run(() =>
+      withCommandProcessScope(
+        () => checkAttribution(fixture.createTempDir("qa-onboarding-attribution-")),
+        context.signal,
+      ),
+    );
+  }, 60_000);
+
+  async function checkAttribution(tempRoot: string) {
     const evidenceMode = "full";
     const repoRoot = process.cwd();
-    const tempRoot = await harness.makeTempDir("qa-onboarding-attribution-");
     const outputDir = path.join(tempRoot, "evidence");
     const binDir = path.join(tempRoot, "bin");
     await fs.mkdir(binDir);
-    // Exercise the real producer and marker parser without invoking Docker.
-    // The child reports exactly one completed boundary before failing.
     await fs.writeFile(
       path.join(binDir, "bash"),
       [
         "#!/bin/sh",
         '[ "$1" = "scripts/e2e/onboard-docker.sh" ] || exit 91',
-        '[ "$OPENCLAW_ONBOARD_E2E_CASES" = "guided-skip-ui,local-auth-refs,local-password,remote-non-interactive,reset,skills" ] || exit 92',
+        '[ "$OPENCLAW_ONBOARD_E2E_CASES" = "guided-skip-ui,guided-health-success,guided-health-failure,local-auth-refs,local-password,remote-non-interactive,reset,skills" ] || exit 92',
         "echo 'QA_ASSERT cli.guided-onboarding pass'",
+        "echo 'QA_ASSERT cli.guided-onboarding.health-success pass'",
+        "echo 'QA_ASSERT cli.guided-onboarding.health-failure pass'",
         "exit 7",
       ].join("\n"),
       { mode: 0o755 },
@@ -316,6 +331,16 @@ describe.skipIf(process.platform === "win32")("onboarding assertion attribution"
       ...QA_TEST_RUNNER_DEFAULTS,
       evidenceMode,
       scenarios: [scenario],
+      runCommand: async ({ command, args, cwd, env, timeoutMs }) => {
+        const child = await runCommandWithTimeout([command, ...args], {
+          cwd,
+          env,
+          timeoutMs,
+          killProcessTree: true,
+          requireProcessTreeExtinction: true,
+        });
+        return { ...child, exitCode: child.code ?? 1 };
+      },
       env: { PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
     });
     expect(result.results[0]).toMatchObject({
@@ -381,5 +406,5 @@ describe.skipIf(process.platform === "win32")("onboarding assertion attribution"
     expect(written.entries).toEqual(result.evidence.entries);
     expect(written.evidenceMode).toBe(evidenceMode);
     expect(written.profilePlan).toEqual(profilePlan);
-  }, 60_000);
+  }
 });

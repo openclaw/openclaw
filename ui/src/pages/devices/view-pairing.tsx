@@ -1,13 +1,17 @@
 import "../../styles/device-pair-setup.css";
-import { action, createOptimistic, For, Show, until } from "solid-js";
-import { handleCopyButton } from "../../components/copy-button-state.ts";
+import { action, createSignal, createOptimistic, For, Show, until } from "solid-js";
+import { isDevicePairGatewayLoopbackOnlyError } from "../../../../packages/gateway-protocol/src/device-pair-error-details.ts";
 import "../../components/modal-dialog.tsx";
+import { handleCopyButton } from "../../components/copy-button-state.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Radio } from "../../components/solid/radio.tsx";
+import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
+import { registerDevicePairSecureAccessEnglish } from "../../i18n/locales/en-device-pair-secure-access.ts";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
+import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import type {
   DevicePairSetupAccess,
   DevicePairSetupLifecycle,
@@ -15,14 +19,22 @@ import type {
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatCountdown } from "../../lib/format.ts";
+import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { savedDeviceConfig } from "./devices-policy-reads.ts";
+import { SshMachineForm, SSH_HELP } from "./ssh-machines.tsx";
 
 registerEnglishCatalog(registerDevicesEnglish);
+registerEnglishCatalog(registerDevicePairSecureAccessEnglish);
 
 const MOBILE_PAIRING_DOCS_URL =
   "https://docs.openclaw.ai/channels/pairing#pair-from-the-control-ui-recommended";
 const NODE_PAIRING_DOCS_URL = "https://docs.openclaw.ai/gateway/pairing#one-paste-node-pairing";
+const TAILSCALE_DOCS_URL = "https://docs.openclaw.ai/gateway/tailscale";
+const TAILSCALE_SERVE_COMMAND = "openclaw config set gateway.tailscale.mode serve";
+const LAN_BIND_COMMAND = "openclaw config set gateway.bind lan";
+const LOOPBACK_BIND_COMMAND = "openclaw config set gateway.bind loopback";
 const PAIRING_ACCESS_OPTIONS = [
   ["full", "devices.pairing.fullAccess", "devices.pairing.fullAccessHint"],
   ["limited", "devices.pairing.limitedAccess", "devices.pairing.limitedAccessHint"],
@@ -31,6 +43,8 @@ const PAIRING_ACCESS_OPTIONS = [
 
 export type DevicePairSetupProps = {
   open: boolean;
+  disconnected?: boolean;
+  sshConfig?: RuntimeConfigCapability;
   lifecycle: DevicePairSetupLifecycle;
   nowMs: number;
   pendingCount: number;
@@ -45,6 +59,50 @@ type PairingOutcomeLifecycle = Extract<
   DevicePairSetupLifecycle,
   { phase: "success" | "delivery-uncertain" | "expired" }
 >;
+
+function SecureAccessInstructions() {
+  return (
+    <>
+      <p>{t("devices.pairing.secureAccess.intro")}</p>
+      <section class="device-pair-setup__command">
+        <strong>{t("devices.pairing.secureAccess.tailscaleTitle")}</strong>
+        <p>{t("devices.pairing.secureAccess.tailscaleSteps")}</p>
+        <div class="login-gate__command">
+          <code>{TAILSCALE_SERVE_COMMAND}</code>
+          <CopyButton text={TAILSCALE_SERVE_COMMAND} idleLabel={t("connection.help.copyCommand")} />
+        </div>
+        <a
+          class="device-pair-setup__link"
+          href={TAILSCALE_DOCS_URL}
+          target={EXTERNAL_LINK_TARGET}
+          rel={buildExternalLinkRel()}
+        >
+          {t("devices.pairing.secureAccess.tailscaleGuide")}
+        </a>
+      </section>
+      <details class="device-pair-setup__fallback">
+        <summary>
+          <Icon name="chevronRight" />
+          {t("devices.pairing.secureAccess.lanTitle")}
+        </summary>
+        <p>{t("devices.pairing.secureAccess.lanWarning")}</p>
+        <div class="login-gate__command">
+          <code>{LAN_BIND_COMMAND}</code>
+          <CopyButton text={LAN_BIND_COMMAND} idleLabel={t("connection.help.copyCommand")} />
+        </div>
+        <p>{t("devices.pairing.secureAccess.lanUndo", { command: LOOPBACK_BIND_COMMAND })}</p>
+      </details>
+      <details class="device-pair-setup__fallback">
+        <summary>
+          <Icon name="chevronRight" />
+          {t("devices.pairing.secureAccess.publicTitle")}
+        </summary>
+        <p>{t("devices.pairing.secureAccess.publicHint")}</p>
+      </details>
+      <p>{t("devices.pairing.secureAccess.afterRestart")}</p>
+    </>
+  );
+}
 
 function accessSummaryKey(access: DevicePairSetupAccess) {
   return access === "limited"
@@ -91,6 +149,10 @@ function PairingOutcome(props: { lifecycle: PairingOutcomeLifecycle; description
 }
 
 export function DevicePairSetup(props: DevicePairSetupProps) {
+  const [sshSelected, setSsh] = createSignal(false);
+  const [verifying, setVerifying] = createSignal(false);
+  const canChooseSsh = () => props.sshConfig !== undefined && props.lifecycle.phase === "selection";
+  const ssh = () => canChooseSsh() && sshSelected();
   const [refreshing, setRefreshing] = createOptimistic(false);
   const presentRefresh = action(function* (
     operation: Promise<void>,
@@ -99,7 +161,6 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
     const retired = new AbortController();
     try {
       setRefreshing(true);
-      // Read staged owner changes so closing the dialog never waits for the RPC.
       yield Promise.race([
         operation,
         until(() => !props.open || props.lifecycle !== lifecycle, { signal: retired.signal }),
@@ -112,15 +173,13 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
     let lifecycle = props.lifecycle;
     try {
       const operation = props.onRefresh();
-      // Commit the owner's admission before the optimistic presentation joins it.
       await Promise.resolve();
       lifecycle = props.lifecycle;
       await presentRefresh(operation, lifecycle);
-    } catch (error) {
+    } catch {
       if (props.open && props.lifecycle === lifecycle) {
         showToast({
           message: t("devices.pairing.failed"),
-          detail: formatUiError(error),
           severity: "error",
         });
       }
@@ -136,23 +195,38 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
       : undefined;
   };
   const error = () => (props.lifecycle.phase === "error" ? props.lifecycle : undefined);
-  // Terminal states reuse their headline so the dialog description follows the visible state.
   const description = () =>
-    t(
-      props.lifecycle.phase === "success"
-        ? "devices.pairing.pairedTitle"
-        : props.lifecycle.phase === "delivery-uncertain"
-          ? "devices.pairing.deliveryUncertainTitle"
-          : props.lifecycle.phase === "expired"
-            ? "devices.pairing.expiredTitle"
-            : "devices.pairing.subtitle",
-    );
+    ssh()
+      ? t("devices.ssh.description")
+      : t(
+          props.lifecycle.phase === "success"
+            ? "devices.pairing.pairedTitle"
+            : props.lifecycle.phase === "delivery-uncertain"
+              ? "devices.pairing.deliveryUncertainTitle"
+              : props.lifecycle.phase === "expired"
+                ? "devices.pairing.expiredTitle"
+                : "devices.pairing.subtitle",
+        );
   const isNodeSetup = () => props.lifecycle.access === "node";
-  // A code is minted for one access level, so the choice only shows while it can still change.
+  const needsSecureAccess = () => {
+    const current = error();
+    return (
+      current?.source === "create" &&
+      current.access !== "node" &&
+      isDevicePairGatewayLoopbackOnlyError(current.error)
+    );
+  };
+  const failure = () => {
+    const current = error();
+    return current?.source === "create"
+      ? needsSecureAccess()
+        ? undefined
+        : { source: current.source, message: formatUiError(current.error) }
+      : current;
+  };
   const showAccessChoices = () =>
     props.lifecycle.phase === "selection" || error()?.source === "create";
-  const canSelectAccess = () =>
-    !refreshing() && (props.lifecycle.phase === "selection" || error()?.source === "create");
+  const canSelectAccess = () => !props.disconnected && !refreshing() && showAccessChoices();
   const copyLabel = () => t("devices.pairing.copySetupCode");
   return (
     <Show when={props.open}>
@@ -165,18 +239,18 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
           <header class="oc-dialog__header">
             <h2 class="oc-dialog__title">{t("devices.pairing.title")}</h2>
             <div class="oc-dialog__header-actions">
-              {/* Help is wanted at any step, so it sits beside close instead of under the title. */}
-              <openclaw-tooltip prop:content={t("devices.pairing.help")}>
-                <a
-                  class="oc-icon-button oc-icon-button--28 oc-dialog__icon-button device-pair-setup__help"
-                  href={isNodeSetup() ? NODE_PAIRING_DOCS_URL : MOBILE_PAIRING_DOCS_URL}
-                  target={EXTERNAL_LINK_TARGET}
-                  rel={buildExternalLinkRel()}
-                  aria-label={t("devices.pairing.helpNewTab")}
-                >
-                  <Icon name="circleQuestionMark" />
-                </a>
-              </openclaw-tooltip>
+              {}
+              <a
+                class="oc-icon-button oc-icon-button--28 oc-dialog__icon-button device-pair-setup__help"
+                href={
+                  ssh() ? SSH_HELP : isNodeSetup() ? NODE_PAIRING_DOCS_URL : MOBILE_PAIRING_DOCS_URL
+                }
+                target={EXTERNAL_LINK_TARGET}
+                rel={buildExternalLinkRel()}
+                aria-label={t("devices.pairing.helpNewTab")}
+              >
+                <Icon name="circleQuestionMark" />
+              </a>
               <IconButton
                 size={28}
                 class="oc-dialog__close device-pair-setup__close"
@@ -186,14 +260,60 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                 onClick={() => props.onClose()}
               />
             </div>
-            {/* A finished state says its result once, in the body. */}
+            {}
+            <Show when={canChooseSsh()}>
+              <SettingsSegmented
+                class="device-connection-method"
+                disabled={verifying()}
+                ariaLabel={t("devices.pairing.title")}
+                value={ssh() ? "ssh" : "pair"}
+                options={[
+                  {
+                    value: "pair",
+                    label: (
+                      <>
+                        <Icon name="monitorSmartphone" /> {t("devices.ssh.pair")}
+                      </>
+                    ),
+                  },
+                  {
+                    value: "ssh",
+                    label: (
+                      <>
+                        <Icon name="terminal" /> {t("devices.ssh.use")}
+                      </>
+                    ),
+                  },
+                ]}
+                onChange={(value) => {
+                  setSsh(value === "ssh");
+                }}
+              />
+            </Show>
             <Show when={!outcome()}>
               <div class="oc-dialog__description">
                 <p>{description()}</p>
               </div>
             </Show>
           </header>
-          <div class="oc-dialog__body device-pair-setup__body">
+          <Show when={canChooseSsh() && props.sshConfig} keyed>
+            {(config) => {
+              const settings = projectRuntimeConfig(config);
+              const canSave = () => {
+                const { canPatch, state } = settings.read();
+                return !props.disconnected && canPatch && savedDeviceConfig(state);
+              };
+              return (
+                <SshMachineForm
+                  hidden={!ssh()}
+                  onBusyChange={setVerifying}
+                  config={ssh() && canSave() ? config : undefined}
+                  close={() => props.onClose()}
+                />
+              );
+            }}
+          </Show>
+          <div hidden={ssh()} class="oc-dialog__body device-pair-setup__body">
             <Show when={showAccessChoices()}>
               <fieldset class="device-pair-setup__access" disabled={!canSelectAccess()}>
                 <legend>{t("devices.pairing.accessTitle")}</legend>
@@ -231,20 +351,35 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                 </span>
               </div>
             </Show>
-            <Show when={error()}>
-              {(failure) => (
+            <Show when={failure()}>
+              {(current) => (
                 <InlineAlert tone="danger" class="device-pair-setup__error" role="alert">
                   <strong>
                     {t(
-                      failure().source === "status"
+                      current().source === "status"
                         ? "devices.pairing.statusFailed"
                         : "devices.pairing.failed",
                     )}
                   </strong>
-                  <span>{failure().message}</span>
+                  <span>{current().message}</span>
                 </InlineAlert>
               )}
             </Show>
+            <div
+              class={
+                needsSecureAccess()
+                  ? "device-pair-setup__command device-pair-setup__secure-access"
+                  : "sr-only"
+              }
+            >
+              {}
+              <strong aria-live="polite" aria-atomic="true">
+                {needsSecureAccess() ? t("devices.pairing.secureAccess.title") : ""}
+              </strong>
+              <Show when={needsSecureAccess()}>
+                <SecureAccessInstructions />
+              </Show>
+            </div>
             <Show when={setup()}>
               {(current) => {
                 const expired = () => current().expiresAtMs <= props.nowMs;
@@ -299,8 +434,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                     <Show when={props.pendingCount === 0}>
                       <p class="device-pair-setup__waiting">
                         <Show when={!isNodeSetup()} fallback={t("devices.pairing.nodeWaiting")}>
-                          {/* The app is needed to scan, so getting it sits with the scan step. */}
-                          {t("devices.pairing.waiting")}{" "}
+                          <Show when={current().qrDataUrl}>{t("devices.pairing.waiting")} </Show>
                           <button
                             class="device-pair-setup__link"
                             type="button"
@@ -331,7 +465,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                         <span>{t("devices.pairing.transportLimitedHint")}</span>
                       </InlineAlert>
                     </Show>
-                    {/* Stays mounted while empty so the first request updates an existing live region. */}
+                    {}
                     <div
                       class={
                         props.pendingCount > 0
@@ -375,8 +509,11 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               )}
             </Show>
           </div>
-          <openclaw-modal-actions class="oc-dialog__footer device-pair-setup__footer device-pair-setup__actions">
-            {/* Review opens the same page, and says why, once a request is waiting. */}
+          <openclaw-modal-actions
+            hidden={ssh()}
+            class="oc-dialog__footer device-pair-setup__footer device-pair-setup__actions"
+          >
+            {}
             <Show when={!setup() || props.pendingCount === 0}>
               <button class="btn btn--ghost" type="button" onClick={() => props.onManageDevices()}>
                 {t("devices.pairing.manageDevices")}
@@ -386,7 +523,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               <button
                 class="btn primary"
                 type="button"
-                disabled={refreshing()}
+                disabled={!canSelectAccess()}
                 onClick={() => void refresh()}
               >
                 {t("devices.pairing.generateCode")}
@@ -399,7 +536,14 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                 disabled={refreshing()}
                 onClick={() => void refresh()}
               >
-                <Icon name="refresh" /> {t("common.reload")}
+                <Icon name="refresh" />{" "}
+                {t(
+                  error()?.source === "status"
+                    ? "devices.pairing.checkConnectionStatus"
+                    : needsSecureAccess()
+                      ? "common.retry"
+                      : "devices.pairing.generateCode",
+                )}
               </button>
             </Show>
             <Show when={setup()}>

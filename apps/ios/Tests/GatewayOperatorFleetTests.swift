@@ -28,6 +28,20 @@ struct GatewayOperatorFleetTests {
     }
 
     @Test
+    func `node permission changes do not replace the background operator socket`() async throws {
+        try await self.withFleet { fleet, fixture, config in
+            try await self.waitUntil { fixture.activeConnectionCount == 1 && fixture.capturedAuth(at: 0) != nil }
+            var changed = config
+            changed.nodeOptions.permissions["camera"] = true
+            fleet.reconcile(desiredStableIDs: [config.stableID], configs: [changed])
+
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(fixture.capturedAuth(at: 1) == nil)
+            #expect(fixture.activeConnectionCount == 1)
+        }
+    }
+
+    @Test
     func `Access retirement drains managed sockets and preserves ordinary siblings`() async throws {
         try await self.withFleet { fleet, fixture, ordinary in
             try await self.waitUntil { fixture.activeConnectionCount == 1 }
@@ -39,34 +53,41 @@ struct GatewayOperatorFleetTests {
                 origin: origin, issuer: baseApplication.issuer, audience: baseApplication.audience)
             let session = try tokens.session(application: application)
             let principal = try CloudflareAccessPrincipal.verified(from: session)
-            let authorization = GatewayIngressAuthorization(
-                origin: origin,
-                principal: principal,
-                revision: 1,
-                registrationID: UUID(),
-                headers: { _ in [:] },
-                isCurrent: { false },
-                dashboardCookie: { _ in nil },
-                checkResponse: { _ in },
-                load: { request, operation in try await operation(request) })
-            let managed = GatewayConnectConfig(
-                url: ordinary.url,
-                stableID: "managed-fleet-test",
-                tls: GatewayTLSParams(required: false, expectedFingerprint: nil, allowTOFU: false, storeKey: nil),
-                token: nil,
-                bootstrapToken: nil,
-                password: nil,
-                nodeOptions: ordinary.nodeOptions,
-                ingressAuthorization: authorization)
-            fleet.reconcile(desiredStableIDs: [ordinary.stableID, managed.stableID], configs: [ordinary, managed])
-            try await self.waitUntil { fixture.activeConnectionCount == 2 }
+            func sibling(stableID: String, basicLogin: GatewayBasicProxyLogin?) -> GatewayConnectConfig {
+                let authorization = GatewayIngressAuthorization(
+                    origin: origin,
+                    principal: basicLogin == nil ? principal : nil,
+                    revision: 1,
+                    registrationID: UUID(),
+                    headers: { _ in [:] },
+                    isCurrent: { basicLogin != nil },
+                    dashboardCookie: { _ in nil },
+                    checkResponse: { _ in },
+                    load: { request, operation in try await operation(request) },
+                    basicLogin: basicLogin)
+                return GatewayConnectConfig(
+                    url: ordinary.url,
+                    stableID: stableID,
+                    tls: GatewayTLSParams(required: false, expectedFingerprint: nil, allowTOFU: false, storeKey: nil),
+                    token: nil,
+                    bootstrapToken: nil,
+                    password: nil,
+                    nodeOptions: ordinary.nodeOptions,
+                    ingressAuthorization: authorization)
+            }
+            let login = try GatewayBasicProxyLogin(url: originURL, username: "fleet-proxy", password: "test")
+            let managed = sibling(stableID: "managed-fleet-test", basicLogin: nil)
+            let proxy = sibling(stableID: "proxy-only-fleet-test", basicLogin: login)
+            let configs = [ordinary, managed, proxy]
+            fleet.reconcile(desiredStableIDs: configs.map(\.stableID), configs: configs)
+            try await self.waitUntil { fixture.activeConnectionCount == 3 }
             // TCP acceptance can precede the WebSocket upgrade and Gateway connect frame.
-            try await self.waitUntil { fixture.capturedAuth(at: 1) != nil }
-            // Retirement follows captured ownership after the old grant becomes invalid.
+            try await self.waitUntil { fixture.capturedAuth(at: 1) != nil && fixture.capturedAuth(at: 2) != nil }
+            // The Access grant is stale; the proxy account at the same origin is not an Access grant.
             await fleet.retire(origin: origin)
-            try await self.waitUntil { fixture.activeConnectionCount == 1 }
-            #expect(fleet._test_runtimeStableIDs() == [ordinary.stableID])
-            #expect(fixture.capturedAuth(at: 2) == nil)
+            try await self.waitUntil { fixture.activeConnectionCount == 2 }
+            #expect(Set(fleet._test_runtimeStableIDs()) == [ordinary.stableID, proxy.stableID])
+            #expect(fixture.capturedAuth(at: 3) == nil)
         }
     }
 

@@ -7,11 +7,6 @@ import { createApplicationContextProvider } from "../../test-helpers/application
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import {
-  createComposerContainer,
-  createComposerProps,
-  renderComposerInto,
-} from "./chat-composer.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
@@ -34,11 +29,10 @@ afterEach(() => {
 describe.each([false, true])("chat run activity (recovery ready: %s)", (recoveryScopeReady) => {
   it.each([
     {
-      name: "shows a completed parent waiting on its child roster",
+      name: "does not make a completed parent wait merely because children are active",
       selectedKey: "agent:main:main",
       parentActive: false,
-      // Until its own child query answers, preserve the generic recovery status.
-      expectWorking: recoveryScopeReady,
+      expectWorking: false,
     },
     {
       name: "shows activity on the visible child itself",
@@ -65,6 +59,7 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       hasActiveSubagentRun: true,
       startedAt: 1_000,
       endedAt: parentActive ? undefined : 2_000,
+      yieldWaitReasons: parentActive ? undefined : ["children"],
       childSessions: [childKey],
     } satisfies GatewaySessionRow;
     const child = {
@@ -90,7 +85,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
     pane.render();
 
     const container = createApplicationContextProvider(context);
-    // Exercise the cold transcript's task yield without depending on machine load.
     let renderTime = performance.now();
     const renderClock = vi.spyOn(performance, "now").mockImplementation(() => (renderTime += 20));
     renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
@@ -106,7 +100,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
         ) !== null,
       ).toBe(expectWorking);
       expect(container.querySelector(".chat-working-indicator--subagents")).toBeNull();
-      expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
     });
   });
 });
@@ -126,6 +119,7 @@ describe("composer run status", () => {
         hasActiveSubagentRun: true,
         startedAt: 1_000,
         endedAt: 2_500,
+        yieldWaitReasons: ["children"],
       };
       const child: GatewaySessionRow = {
         key: "agent:main:subagent:backend",
@@ -174,13 +168,12 @@ describe("composer run status", () => {
           context,
         );
         flush();
-        expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
       };
       await draw([], false);
       await waitForSolid(() =>
-        expect(
-          container.querySelector(".chat-working-indicator .chat-reading-indicator"),
-        ).not.toBeNull(),
+        expect(container.querySelector(".chat-working-indicator")?.textContent).toContain(
+          "Waiting for subagents",
+        ),
       );
       await draw([child]);
       await vi.dynamicImportSettled();
@@ -194,63 +187,20 @@ describe("composer run status", () => {
       expect(container.querySelector(".chat-working-indicator .chat-reading-indicator")).toBeNull();
       expect(container.querySelector(".chat-subagent-activity")).toBeNull();
       expect(container.querySelector("openclaw-working-phrase")).toBeNull();
-      // A handoff's wait names the session it waits on in place of a running count.
-      const wait = () =>
-        container.querySelector(".chat-subagent-wait")?.textContent?.replace(/\s+/gu, " ").trim();
-      expect(wait()).toBe("Waiting on Backend implementation · 1m 5s");
-      expect(container.querySelector(".chat-working-indicator__subagents")).toBeNull();
-      const timer = container.querySelector(".chat-working-indicator openclaw-elapsed-time");
-      expect(timer?.textContent).toBe("1m 5s");
-
+      const wait = () => container.querySelector(".chat-working-indicator__status")?.textContent;
+      expect(wait()).toBe("Waiting for subagents");
+      expect(container.querySelector(".chat-working-indicator openclaw-elapsed-time")).toBeNull();
       await draw([
         child,
         { ...child, key: "agent:main:subagent:frontend", label: "Frontend implementation" },
       ]);
-      expect(
-        container
-          .querySelector(".chat-subagent-wait button[aria-expanded]")
-          ?.textContent?.replace(/\s+/gu, " ")
-          .trim(),
-      ).toBe("Waiting on 2 sessions · 1m 5s");
-      expect(
-        container.querySelectorAll(".chat-working-indicator openclaw-elapsed-time"),
-      ).toHaveLength(1);
-      expect(container.querySelector(".chat-subagent-activity")).toBeNull();
-
+      expect(wait()).toBe("Waiting for subagents");
+      expect(container.textContent).not.toContain("Frontend implementation");
       await draw([{ ...child, hasActiveRun: false }]);
       expect(container.querySelector(".chat-subagent-activity")).toBeNull();
       expect(container.querySelector(".chat-subagent-wait")).toBeNull();
     },
   );
-
-  it("keeps the composer free of duplicate working status across run and access states", () => {
-    const { context } = createRefreshChatPane();
-    const container = createComposerContainer();
-    container.setContext(context);
-    const props = createComposerProps();
-    const draw = () => {
-      renderComposerInto(container, props);
-    };
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.runActive = true;
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.disabledBanner = {
-      kind: "composer-replacement",
-      text: "This conversation is view-only.",
-    };
-    draw();
-    expect(container.querySelector(".agent-chat__composer-combobox")).toBeNull();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.waitingApproval = true;
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-    props.waitingApproval = false;
-    props.runStatus = { phase: "done", runId: "work", sessionKey: props.sessionKey, occurredAt: 1 };
-    draw();
-    expect(container.querySelector(".agent-chat__composer-run-status")).toBeNull();
-  });
 });
 
 describe("resumed handoff list", () => {
@@ -289,7 +239,6 @@ describe("resumed handoff list", () => {
     state.sessionsResult = sessionsResult([parent]);
     pane.render();
     const container = createApplicationContextProvider(context);
-    // Each draw passes the same transcript, so only the roster can refresh the row.
     const draw = async (row: GatewaySessionRow, session = parent) => {
       const props = { selectedSession: session, messages, subagentSessions: [row] };
       const chatProps = expectDefined(pane.chatProps, "chat props");

@@ -682,8 +682,6 @@ it("checks both alias and canonical target after source custody is acquired", as
   const create = () =>
     createEntry(scope, keepExisting, {
       withCommit: async (run) => {
-        // Header initialization precedes replacement planning; mutate only at
-        // final source acquisition, after the replacement snapshot exists.
         if (++sourceAcquisitions === 2) {
           writeSessionEntry(database, racedKey, { ...original, label: "concurrent" });
         }
@@ -713,7 +711,7 @@ it.each([false, true])(
       sessionId: "alias-cleanup-header",
       updatedAt: 1,
     });
-    const replacements = await import("./session-accessor.sqlite-replacement-worker.js");
+    const replacements = await import("./session-transcript-initialization.js");
     const { SqliteWorkerError } = await import("../../infra/sqlite-worker-contract.js");
     const failure = new AggregateError([
       new Error("Independent cleanup failure"),

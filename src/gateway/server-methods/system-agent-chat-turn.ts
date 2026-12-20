@@ -7,12 +7,6 @@ import type { createSystemAgentTranscriptStore } from "../../system-agent/transc
 import type { GatewaySystemAgentSession } from "./shared-types.js";
 
 type SystemAgentChatReply = Awaited<ReturnType<SystemAgentChatEngine["handle"]>>;
-/**
- * Build the welcome-only result for rejoining an existing session. A
- * reconnecting client must re-render the live wizard/question controls the
- * session still awaits; the stale welcome question only fills in when no live
- * interaction exists.
- */
 export function buildSystemAgentRejoinResult(params: {
   sessionId: string;
   welcome: string;
@@ -70,6 +64,7 @@ export function getSystemAgentChatInputError(params: SystemAgentChatParams): str
 export async function runSystemAgentChatInput(params: {
   engine: Pick<SystemAgentChatEngine, "answerWizard" | "cancelWizard" | "handle">;
   input: SystemAgentChatParams;
+  askWorker?: (message: string) => Promise<string>;
 }): Promise<SystemAgentChatReply | undefined> {
   if (params.input.wizardAnswer !== undefined) {
     return await params.engine.answerWizard(params.input.wizardAnswer);
@@ -80,9 +75,13 @@ export async function runSystemAgentChatInput(params: {
   if (params.input.message === undefined) {
     return undefined;
   }
-  return params.input.delegation === undefined && params.input.context
-    ? await params.engine.handle(params.input.message, { uiContext: params.input.context })
-    : await params.engine.handle(params.input.message);
+  if (params.input.delegation === undefined && (params.askWorker || params.input.context)) {
+    return await params.engine.handle(params.input.message, {
+      ...(params.input.context ? { uiContext: params.input.context } : {}),
+      ...(params.askWorker ? { askWorker: params.askWorker } : {}),
+    });
+  }
+  return await params.engine.handle(params.input.message);
 }
 
 export function buildSystemAgentChatResult(params: {
@@ -128,7 +127,6 @@ export async function persistSystemAgentEngineHistory(
 ): Promise<void> {
   const at = Date.now();
   for (const turn of engine.historySince(startIndex)) {
-    // Engine history has already masked sensitive user input.
     await transcript.appendTurn({ ...turn, at });
   }
 }
