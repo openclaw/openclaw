@@ -192,7 +192,7 @@ it("reuses search fields across equal reads and refreshes replaced entries", asy
       for (const [fields, query] of [
         [{ label: "Renamed session" }, "Renamed session"],
         [{ label: undefined, displayName: "New display title" }, "New display title"],
-        [{ modelProvider: "synthetic", model: "new-model" }, "synthetic/new-model"],
+        [{ modelProvider: "synthetic", model: "new-model" }, "synthetic/new-mo"],
       ] satisfies [Partial<SessionEntry>, string][]) {
         acquire({ ...row.entry!, ...fields });
         expect(search(query)).toEqual([target.key]);

@@ -10,6 +10,7 @@ import { isNixMode } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
@@ -176,7 +177,9 @@ export async function finishGatewayStartup(params: {
       isPendingWorkerNodeSetup: workerEnvironmentService?.hasPendingNodeEnrollmentSetup,
       admitsNodeSetupCompletion: workerEnvironmentService?.admitsNodeSetupCompletion,
       gatewayMethods: runtimeState.gatewayMethods,
-      events: GATEWAY_EVENTS,
+      events: GATEWAY_EVENTS.filter(
+        (event) => gatewaySubsystems.portals || !event.startsWith("portal."),
+      ),
       logGateway: log,
       logHealth,
       logWsControl,

@@ -67,6 +67,23 @@ function createStoreForRequest(request: ReturnType<typeof createGatewayRequestMo
 }
 
 describe("roster activity lifecycle", () => {
+  it("retains ordered agent IDs only while the roster order is unchanged", async () => {
+    const { store, context } = createStore(async () => result());
+    observe(store);
+    await store.refresh();
+    const { agentIds, cards } = store.snapshot;
+    expect(agentIds).toEqual(["main", "ember"]);
+    await store.refresh();
+    expect(store.snapshot.cards).not.toBe(cards);
+    expect(store.snapshot.agentIds).toBe(agentIds);
+
+    const list = context.agents.state.agentsList!;
+    context.agents.state.agentsList = { ...list, agents: list.agents.toReversed() };
+    await store.refresh();
+    expect(store.snapshot.agentIds).toEqual(["ember", "main"]);
+    expect(agentIds).toEqual(["main", "ember"]);
+  });
+
   it("completes the current membership window while agent metadata is pending", async () => {
     vi.useFakeTimers();
     const page = createDeferred<SessionsListResult>();

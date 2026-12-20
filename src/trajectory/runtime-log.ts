@@ -49,10 +49,8 @@ export type LogRecord = {
   marker?: "session.started" | "session.ended";
   completedAtMs?: number;
   cursor?: number;
-  compressed?: true | "br";
   escaped?: boolean;
-  payload: string;
-};
+} & ({ compressed?: true | "br"; payload: string } | { compressed: "br"; payload: Buffer });
 
 export type TrajectoryLog = {
   sessionId: string;
@@ -107,18 +105,24 @@ export function decodeLogBrotli(record: LogRecord) {
   if (record.compressed === true) {
     return Buffer.from(record.payload, "base64");
   }
-  const bytes = Buffer.from(record.payload, "latin1");
+  const { payload } = record;
+  const encoded = typeof payload === "string" ? Buffer.from(payload, "latin1") : payload;
   const escape = 0x7e;
+  const firstEscape = encoded.indexOf(escape);
+  if (firstEscape < 0) {
+    return encoded;
+  }
+  const bytes = typeof payload === "string" ? encoded : Buffer.from(encoded);
   let start = 0;
   let written = 0;
-  for (let at = bytes.indexOf(escape); at >= 0; at = bytes.indexOf(escape, start)) {
+  for (let at = firstEscape; at >= 0; at = bytes.indexOf(escape, start)) {
     bytes.copyWithin(written, start, at);
     written += at - start;
-    const code = record.payload[at + 1];
-    if (code !== "~" && code !== "n" && code !== "r") {
+    const code = typeof payload === "string" ? payload.charCodeAt(at + 1) : payload[at + 1];
+    if (code !== escape && code !== 0x6e && code !== 0x72) {
       throw new Error("Invalid compressed trajectory escape");
     }
-    bytes[written++] = code === "~" ? escape : code === "n" ? 10 : 30;
+    bytes[written++] = code === escape ? escape : code === 0x6e ? 10 : 30;
     start = at + 2;
   }
   bytes.copyWithin(written, start);
@@ -136,6 +140,9 @@ function decodeRecord(line: string | Buffer, start = 0, end = line.length): LogR
       : line.toString("utf8", start, metaEnd),
   );
   if (typeof line !== "string") {
+    if (meta.compressed === "br") {
+      return { ...meta, compressed: "br", payload: line.subarray(payloadStart, end) };
+    }
     return {
       ...meta,
       payload: line.toString(meta.compressed ? "latin1" : "utf8", payloadStart, end),
@@ -310,7 +317,11 @@ function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
   for (const { payload, ...meta } of records) {
     const separator = chunks.length ? "\x1e" : prefix;
     chunks.push(Buffer.from(separator + JSON.stringify(meta) + "\t"));
-    chunks.push(Buffer.from(payload, meta.compressed ? "latin1" : "utf8"));
+    chunks.push(
+      typeof payload === "string"
+        ? Buffer.from(payload, meta.compressed ? "latin1" : "utf8")
+        : payload,
+    );
   }
   chunks.push(Buffer.from(suffix));
   return Buffer.concat(chunks);

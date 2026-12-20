@@ -29,6 +29,7 @@ import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 import {
+  mediaModelMatchRank,
   preferredMediaModelRank,
   resolveEffectiveMediaEntryCapabilities,
 } from "./entry-capabilities.js";
@@ -295,7 +296,7 @@ export function resolveModelEntries(params: {
       });
     }
   });
-  const preferred = config?.preferredModel;
+  const preferred = config?.preferredModel?.trim();
   if (preferred) {
     entries.sort(
       (left, right) =>
@@ -315,13 +316,15 @@ export function resolveModelEntries(params: {
     if (exact) {
       return [exact];
     }
-    if (params.defaultModel === model) {
-      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
-      if (implicit) {
-        return [{ ...implicit, entry: { ...implicit.entry, model } }];
-      }
-    }
-    return [{ entry: { provider, model } }];
+    const matching = (rank: number) =>
+      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) === rank);
+    const inherited =
+      matching(2) ??
+      matching(1) ??
+      (mediaModelMatchRank(provider, params.defaultModel, model) > 0
+        ? candidates.find(({ entry }) => !entry.model?.trim())
+        : undefined);
+    return [{ ...inherited, entry: { provider, ...inherited?.entry, model } }];
   }
   return entries;
 }
