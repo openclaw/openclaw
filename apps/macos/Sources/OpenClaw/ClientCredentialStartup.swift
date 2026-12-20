@@ -42,15 +42,28 @@ enum ClientCredentialStartup {
         } catch let source as VersionedCredentialSource {
             let identity = try OpenClawClientCredentialStore.canonicalPath(identityRoot)
             let database = URL(fileURLWithPath: identity).appendingPathComponent("state/openclaw.sqlite")
-            guard BundledRuntime.isBundledApp, source.databaseURL.path == database.path,
-                  try identity != OpenClawClientCredentialStore.canonicalPath(executionRoot) else { throw source }
-            // Native custody has unwound. Doctor verifies shared ownership before migrating this root.
-            try await self.prepare(
-                root: identityRoot,
-                configURL: identityRoot.appendingPathComponent("openclaw.json"),
-                legacyIdentity: true)
-            try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
+            guard source.databaseURL.path == database.path else { throw source }
+            try await self.recoverIdentityRoot(identityRoot, executionRoot: executionRoot, from: source)
+        } catch let state as OpenClawNativeStateError where state.code == .sharedStateRenumbered {
+            try await self.recoverIdentityRoot(identityRoot, executionRoot: executionRoot, from: state)
         }
+    }
+
+    private static func recoverIdentityRoot(
+        _ identityRoot: URL,
+        executionRoot: URL,
+        from failure: any Error) async throws
+    {
+        guard BundledRuntime.isBundledApp,
+              try OpenClawClientCredentialStore.canonicalPath(identityRoot) !=
+              OpenClawClientCredentialStore.canonicalPath(executionRoot)
+        else { throw failure }
+        // Native custody has unwound. Doctor verifies shared ownership before migrating this root.
+        try await self.prepare(
+            root: identityRoot,
+            configURL: identityRoot.appendingPathComponent("openclaw.json"),
+            legacyIdentity: true)
+        try DeviceCredentialAccess.prepareAppRoots(identityRoot: identityRoot, executionRoot: executionRoot)
     }
 
     /// Run the app's matching migration owner before native credential admission.

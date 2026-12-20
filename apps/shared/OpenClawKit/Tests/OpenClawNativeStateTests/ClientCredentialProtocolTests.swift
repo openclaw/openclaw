@@ -152,6 +152,26 @@ struct ClientCredentialProtocolTests {
         #expect(object["kind"] as? String == "identity")
     }
 
+    @Test(arguments: [false, true])
+    func `only a renumbered device is reported as recoverable`(_ differentFile: Bool) throws {
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory())
+            .appendingPathComponent("credential-renumbered-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("state/openclaw.sqlite")
+        try FileManager.default.createDirectory(
+            at: source.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try Data("opaque selected database".utf8).write(to: source)
+        let owner = try OpenClawClientCredentialStore(rootURL: root, migration: true)
+        defer { owner.close() }
+        var binding = try ClientCredentialReceipt.SharedFile.inspect(source)
+        binding.dev += "1"
+        if differentFile { binding.ino += "1" }
+        try owner.writeReceipt(ClientCredentialReceipt(sharedFile: binding))
+        let error = #expect(throws: OpenClawNativeStateError.self) { try owner.assertReady(rootURL: root) }
+        #expect(error?.code == (differentFile ? .failure : .sharedStateRenumbered))
+    }
+
     @Test func `source replacement fences local reads before selected database access`() throws {
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory())
             .appendingPathComponent("credential-fence-\(UUID().uuidString)")

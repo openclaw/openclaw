@@ -165,8 +165,11 @@ extension OpenClawClientCredentialStore {
                 "Client credential migration is incomplete; run openclaw doctor --fix before starting the app")
         }
         guard state.receipt.matchesSharedFile(current) else {
+            let recorded = state.receipt.sharedFile
+            let renumbered = current != nil && recorded?.path == current?.path && recorded?.ino == current?.ino
             throw OpenClawNativeStateError(
-                "Client credentials do not match restored shared state; run openclaw doctor --fix")
+                "Client credentials do not match restored shared state; run openclaw doctor --fix",
+                code: renumbered ? .sharedStateRenumbered : .failure)
         }
     }
 

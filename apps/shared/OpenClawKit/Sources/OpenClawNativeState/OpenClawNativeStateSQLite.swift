@@ -8,6 +8,7 @@ public struct OpenClawNativeStateError: Error, LocalizedError, Sendable {
     public enum Code: Sendable {
         case failure
         case busy
+        case sharedStateRenumbered
     }
 
     public let message: String
