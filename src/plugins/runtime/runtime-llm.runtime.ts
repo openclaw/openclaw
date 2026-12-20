@@ -279,6 +279,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           request: requestSignal === params.signal ? params : { ...params, signal: requestSignal },
           cfg,
           agentId,
+          sessionKey: authority?.sessionKey,
           provider: selection.provider,
           model: selection.modelId,
           assertFallbackAllowed:

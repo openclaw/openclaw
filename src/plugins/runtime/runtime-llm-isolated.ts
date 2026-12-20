@@ -122,6 +122,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
   request: LlmIsolatedAgentRuntimeCompleteParams;
   cfg: OpenClawConfig;
   agentId: string;
+  sessionKey?: string;
   provider: string;
   model: string;
   authProfileId?: string;
@@ -188,6 +189,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       mapOperatorAuthorizationError: createLlmOperatorAuthorizationError,
       assertCurrent: params.assertCurrent,
       agentId,
+      sessionKey: params.sessionKey,
       systemPrompt: request.systemPrompt ?? "",
       prompt,
       timeoutMs,

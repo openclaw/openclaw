@@ -180,7 +180,11 @@ describe("runtime.llm.complete isolated agent runtime", () => {
         configWithPluginPolicy("llm-task", {
           allowAuthProfileOverride: true,
         }),
-      authority: { allowComplete: true, preferredProfile: "openai:authority-bound" },
+      authority: {
+        allowComplete: true,
+        preferredProfile: "openai:authority-bound",
+        sessionKey: "agent:main:request-policy",
+      },
     });
 
     const result = await withPluginRuntimePluginScope({ pluginId: "llm-task" }, () =>
@@ -205,6 +209,7 @@ describe("runtime.llm.complete isolated agent runtime", () => {
       model: "gpt-5.5",
       authProfileId: "openai:work",
       agentId: "main",
+      sessionKey: "agent:main:request-policy",
       systemPrompt: "JSON only",
       prompt: "Return JSON",
       timeoutMs: 12_000,
