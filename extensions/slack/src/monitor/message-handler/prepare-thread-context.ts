@@ -233,7 +233,7 @@ export async function resolveSlackThreadContextData(params: {
   }
 
   const includeBotStarterAsRootContext = Boolean(
-    starter?.text && starterIsCurrentBot && shouldSeedInitialThreadContext,
+    starter?.text && starterIsCurrentBot && shouldLoadInitialThreadHistory,
   );
 
   if (starter?.text && starterIsCurrentBot && !includeBotStarterAsRootContext) {
