@@ -1,0 +1,33 @@
+{
+  "id": "claude-mem-lite",
+  "name": "Claude-Mem Lite",
+  "description": "Capture local decisions and recall matching versions alongside Memory Core.",
+  "categories": [
+    "memory"
+  ],
+  "enabledByDefault": false,
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "capture": {
+        "type": "boolean",
+        "default": true,
+        "description": "Remember supported decisions stated by the user."
+      },
+      "recall": {
+        "type": "boolean",
+        "default": true,
+        "description": "Include up to three matching decisions before a reply."
+      }
+    }
+  }
+}
