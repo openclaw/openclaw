@@ -5,6 +5,10 @@ import {
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
+import {
+  beginControlUiInteraction,
+  classifyControlUiErrorOutcome,
+} from "../../app/interaction-timing.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
@@ -322,8 +326,20 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   const target = scope ? { ...captured, runId: null } : captured;
+  const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
-  return settleChatAbortResponse(state, captured, result);
+  const settled = await settleChatAbortResponse(state, captured, result);
+  if (result.ok) {
+    stopTiming?.finish("ok");
+  } else {
+    const outcome = classifyControlUiErrorOutcome(result.error);
+    if (outcome) {
+      stopTiming?.finish(outcome);
+    } else {
+      stopTiming?.cancel();
+    }
+  }
+  return settled;
 }
 
 export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boolean> {

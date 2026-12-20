@@ -2,6 +2,13 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import {
+  beginControlUiInteraction,
+  classifyControlUiErrorOutcome,
+  notifyControlUiPaletteOpen,
+  notifyControlUiPaletteVisible,
+  type ControlUiInteractionHandle,
+} from "../app/interaction-timing.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
 import { updateHumanMentions, type HumanMentionInput } from "../lib/chat/human-mentions.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
@@ -273,6 +280,10 @@ export class CommandPaletteState {
   }
 
   openPalette(input?: CommandPaletteOpenInput | CommandPaletteInputHandoff) {
+    const opening = !this.open;
+    if (opening) {
+      notifyControlUiPaletteOpen();
+    }
     const returnFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (this.hasOpened) {
@@ -299,6 +310,9 @@ export class CommandPaletteState {
     this.filter = "all";
     this.scheduleSessionSearch(this.draft.message, false, false);
     this.changed();
+    if (opening) {
+      notifyControlUiPaletteVisible();
+    }
   }
 
   private synchronizePresentationScope() {
@@ -555,6 +569,7 @@ export class CommandPaletteState {
     if (this.composing) {
       return;
     }
+    let searchTiming: ControlUiInteractionHandle | null = null;
     const applySearch = () => {
       const queryChanged = this.searchQuery !== query;
       if (queryChanged) {
@@ -563,14 +578,20 @@ export class CommandPaletteState {
       }
       this.searchQuery = query;
       if (search.length < SESSION_SEARCH_MIN_CHARS) {
+        searchTiming?.cancel();
         return;
       }
       void this.ensureCatalogItems(false, queryChanged);
       if (this.props.onSelectSession) {
-        this.sessionSearchRead = { promise: this.searchSessions(search) };
+        this.sessionSearchRead = { promise: this.searchSessions(search, searchTiming) };
         this.changed();
+      } else {
+        searchTiming?.cancel();
       }
     };
+    if (search.length >= SESSION_SEARCH_MIN_CHARS && this.props.onSelectSession) {
+      searchTiming = beginControlUiInteraction("search_session");
+    }
     if (immediate) {
       applySearch();
     } else {
@@ -578,14 +599,19 @@ export class CommandPaletteState {
     }
   }
 
-  private async searchSessions(search: string) {
+  private async searchSessions(
+    search: string,
+    searchTiming: ControlUiInteractionHandle | null = null,
+  ) {
     const { sessions, gateway } = this.context;
     const client = gateway.snapshot.client;
     if (!sessions || gateway?.snapshot.phase !== "connected" || !client) {
+      searchTiming?.cancel();
       return;
     }
     const requestId = ++this.sessionSearchId;
     this.sessionSearchFailed = false;
+    let searchOutcome: "ok" | "error" | "timeout" = "ok";
     const scope = gatewayPresentationScope(gateway);
     const isCurrent = () =>
       requestId === this.sessionSearchId &&
@@ -670,13 +696,17 @@ export class CommandPaletteState {
           this.changed();
         }
       });
-    } catch {
+    } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;
+        searchOutcome = classifyControlUiErrorOutcome(error) ?? "error";
       }
     } finally {
       if (isCurrent()) {
         this.changed();
+        searchTiming?.finish(searchOutcome);
+      } else {
+        searchTiming?.cancel();
       }
     }
   }
