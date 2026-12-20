@@ -480,7 +480,7 @@ describe("Slack interaction lifecycle", () => {
     });
   });
 
-  it.each([
+  const modalBindingCases = [
     "active",
     "session only",
     "room denied",
@@ -490,12 +490,20 @@ describe("Slack interaction lifecycle", () => {
     "ambiguous",
     "other account",
     "other room",
+    "plugin",
     "expired",
     "unavailable",
     "Grid",
-  ] as const)("requires one current workspace thread for a fork modal (%s)", async (state) => {
+  ] as const;
+  const boundModals = modalBindingCases.flatMap((state) => [
+    { state, fork: true },
+    { state, fork: false },
+  ]);
+  it.each(boundModals)("routes modal $state (fork $fork)", async ({ state, fork }) => {
     const service = getSessionBindingService();
-    const sessionKey = "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57";
+    const sessionKey = fork
+      ? "agent:main:fork:556fdd5d-4e49-4099-8fa4-33527b988d57"
+      : "agent:ops:main";
     const conversation = {
       channel: "slack",
       accountId: state === "other account" ? "other" : "default",
@@ -510,6 +518,10 @@ describe("Slack interaction lifecycle", () => {
       status: "active" as const,
       boundAt: 1,
       expiresAt: state === "expired" ? 2 : undefined,
+      metadata:
+        state === "plugin"
+          ? { pluginBindingOwner: "plugin", pluginId: "handler", pluginRoot: "/test" }
+          : undefined,
     };
     using listed = vi.spyOn(service, "listBySessionAsync").mockResolvedValue(
       state === "ambiguous" || state === "ambiguous rooms"
@@ -534,7 +546,7 @@ describe("Slack interaction lifecycle", () => {
     using inspected = inspectRoomBinding("200.100", () => current);
     using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
     const sessionOnly =
-      state === "session only" || state === "room denied" || state === "other user";
+      state === "session only" || (fork && (state === "room denied" || state === "other user"));
     let allowed = state !== "room denied";
     const { getViewHandler, resolveSessionKey } = setupInteractions({
       dmEnabled: false,
@@ -562,7 +574,7 @@ describe("Slack interaction lifecycle", () => {
     if (state === "Grid") {
       expect(listed).not.toHaveBeenCalled();
     }
-    if (state !== "active" && state !== "session only") {
+    if (state !== "active" && !(state === "session only" && fork)) {
       expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
       expect(captureInteraction).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
@@ -570,12 +582,15 @@ describe("Slack interaction lifecycle", () => {
     }
     expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        conversation: expect.objectContaining({ threadId: "200.100", parentConversationId: "C1" }),
+        conversation: expect.objectContaining({
+          threadId: "200.100",
+          parentConversationId: "C1",
+        }),
       }),
     );
     expect(inspected).toHaveBeenCalledWith(conversation);
-    expect(captureInteraction).toHaveBeenCalledWith(
-      "main",
+    expect(captureInteraction).toHaveBeenCalledExactlyOnceWith(
+      fork ? "main" : "ops",
       sessionKey,
       expect.objectContaining({
         context: expect.objectContaining({
@@ -586,6 +601,7 @@ describe("Slack interaction lifecycle", () => {
         }),
       }),
     );
+    expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
     expect(enqueueSessionEventMock.mock.calls[0]?.[1]).toMatchObject({
       sessionKey,
       deliveryContext: { to: sessionOnly ? undefined : "channel:C1", threadId: "200.100" },
@@ -598,6 +614,35 @@ describe("Slack interaction lifecycle", () => {
     current = "agent:main:other";
     await expect(source?.reauthorize()).resolves.toBe(false);
     expect(touched).not.toHaveBeenCalled();
+  });
+
+  it("keeps a matching workspace room binding without inferring a thread", async () => {
+    const sessionKey = "agent:ops:main";
+    using inspected = inspectRoomBinding("C1", () => sessionKey);
+    using listed = vi.spyOn(getSessionBindingService(), "listBySessionAsync");
+    const { getViewHandler, resolveSessionKey } = setupInteractions();
+    resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+    await getViewHandler()({
+      ack,
+      body: {
+        user: { id: "U123" },
+        view: {
+          callback_id: "openclaw:routing_form",
+          private_metadata: JSON.stringify({ userId: "U123", sessionKey, channelId: "C1" }),
+        },
+      },
+    });
+    expect(ack).toHaveBeenCalledOnce();
+    expect(inspected).toHaveBeenCalledOnce();
+    expect(listed).not.toHaveBeenCalled();
+    expect(dispatchPluginInteractiveHandlerMock).toHaveBeenCalledOnce();
+    expect(enqueueSessionEventMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({
+        sessionKey,
+        deliveryContext: expect.objectContaining({ to: "channel:C1", threadId: undefined }),
+      }),
+    );
   });
 
   it.each(["C1", "200.100"])(

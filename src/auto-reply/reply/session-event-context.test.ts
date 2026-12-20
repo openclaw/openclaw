@@ -280,7 +280,13 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           },
         },
         tools: {
-          toolsBySender: { "id:U1": { deny: ["write"] } },
+          toolsBySender: {
+            "id:U1": { deny: ["write"] },
+            "id:U12345678": { deny: ["process"] },
+            "channel:slack:U12345678": { deny: ["exec"] },
+            "id:U87654321": { deny: ["exec"] },
+            "channel:slack:U87654321": { deny: ["process"] },
+          },
           elevated: { allowFrom: { slack: ["name:Cedar", "name:Willow"] } },
         },
       };
@@ -499,7 +505,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               };
             },
           );
-          if (ctx.SessionKey === threadedModal || ctx.SessionKey === fork) {
+          if (ctx.ChatId === "C99" && ctx.MessageThreadId === modalThread) {
             await dispatcherOptions.deliver({ text: "Received" }, { kind: "final" });
             return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
           }
@@ -594,6 +600,48 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         throw new Error("Missing registered Slack instance");
       }
       using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
+      const bindings = getSessionBindingService();
+      for (const [senderId, sessionKey] of [
+        ["U12345678", "agent:main:discord:channel:123"],
+        ["U87654321", "agent:main:telegram:group:456:thread:789"],
+      ] as const) {
+        enqueue.mockClear();
+        const shortcut = instance.run(() =>
+          createSlackShortcut({
+            runtime: api.runtime,
+            cfg: config,
+            stateDir,
+            senderId,
+            initialName: "Ada",
+            actionTs: "1700000003.000001",
+          }),
+        );
+        const binding = await bindings.bind({
+          targetKind: "session",
+          targetSessionKey: sessionKey,
+          placement: "current",
+          conversation: { channel, accountId, conversationId: "C1" },
+        });
+        try {
+          using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
+          await instance.run(shortcut.receive);
+          expect(captured).toHaveBeenCalledExactlyOnceWith(
+            expect.anything(),
+            "main",
+            sessionKey,
+            expect.objectContaining({
+              context: expect.objectContaining({ SenderId: senderId, OriginatingChannel: channel }),
+            }),
+          );
+          await expect(captured.mock.results[0]?.value).rejects.toThrow(
+            "verified channel interaction",
+          );
+          expect(enqueue).not.toHaveBeenCalled();
+        } finally {
+          await bindings.unbind({ bindingId: binding.bindingId, reason: "test cleanup" });
+          await shortcut.close();
+        }
+      }
       for (const { channelId, requested, sessionKey } of [
         { channelId: "C99", requested: threadedModal, sessionKey: threadedModal },
         { channelId: undefined, requested: threadedModal, sessionKey: threadedModal },
@@ -603,6 +651,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           sessionKey: threadedModal,
         },
         { channelId: "C99", requested: fork, sessionKey: fork },
+        { channelId: "C99", requested: main, sessionKey: main },
       ]) {
         enqueue.mockClear();
         const form = instance.run(() =>
@@ -616,11 +665,12 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             modal: { channelId, sessionKey: requested },
           }),
         );
+        let threadBindingId: string | undefined;
         try {
-          if (sessionKey === fork) {
-            await getSessionBindingService().bind({
+          if (sessionKey !== threadedModal) {
+            const binding = await bindings.bind({
               targetKind: "session",
-              targetSessionKey: fork,
+              targetSessionKey: sessionKey,
               placement: "current",
               conversation: {
                 channel,
@@ -629,6 +679,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 parentConversationId: channelId,
               },
             });
+            threadBindingId = binding.bindingId;
           }
           using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
           using finalReply = vi
@@ -750,6 +801,9 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             expect(finalReply).not.toHaveBeenCalled();
           }
         } finally {
+          if (threadBindingId) {
+            await bindings.unbind({ bindingId: threadBindingId, reason: "test cleanup" });
+          }
           await form.close();
         }
       }
@@ -769,7 +823,6 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const previousHooks = getGlobalPluginRegistry();
       const claim = vi.fn();
       const pluginId = "room-owner";
-      const bindings = getSessionBindingService();
       try {
         initializeGlobalHookRunner(
           createMockPluginRegistry([{ hookName: "inbound_claim", pluginId, handler: claim }]),
@@ -985,8 +1038,18 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       await expectCompleted(byId(), "ID policy after rename");
       expect.soft(attempts.length - beforeRename).toBe(1);
       expect.soft(starts.slice(beforeRecovery)).toMatchObject([
-        { sender: "U12345678", roomPolicy: ["edit", "write"], tools: ["read", "web_search"] },
-        { sender: "U87654321", roomPolicy: ["edit"], tools: ["read", "write", "web_search"] },
+        {
+          sender: "U12345678",
+          senderPolicy: ["exec"],
+          roomPolicy: ["edit", "write"],
+          tools: ["read", "web_search"],
+        },
+        {
+          sender: "U87654321",
+          senderPolicy: ["process"],
+          roomPolicy: ["edit"],
+          tools: ["read", "write", "web_search"],
+        },
         { sender: "U22222222", roomPolicy: [], tools: ["read", "write", "edit", "web_search"] },
         { sender: "U33333333", roomPolicy: ["web_search", "write"], tools: ["read", "edit"] },
         { sender: "U5", roomPolicy: ["web_search"] },

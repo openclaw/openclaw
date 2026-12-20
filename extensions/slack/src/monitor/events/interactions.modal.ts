@@ -85,8 +85,10 @@ function resolveSlackModalSession(sessionKey: string, teamId: string) {
   }
 }
 
-async function resolveSlackModalFork(accountId: string, sessionKey: string) {
-  const bindings = await getSessionBindingService().listBySessionAsync(sessionKey);
+async function resolveSlackModalThread(accountId: string, sessionKey: string, room?: string) {
+  const bindings = await getSessionBindingService()
+    .listBySessionAsync(sessionKey)
+    .catch(() => []);
   const matches = bindings.filter(
     (binding) =>
       binding.targetKind === "session" &&
@@ -100,7 +102,7 @@ async function resolveSlackModalFork(accountId: string, sessionKey: string) {
   const conversation = matches.length === 1 ? matches[0]?.conversation : undefined;
   const channelId = conversation?.parentConversationId;
   const threadId = normalizeSlackThreadTsCandidate(conversation?.conversationId);
-  return channelId && /^[CG][A-Z0-9]+$/.test(channelId) && threadId
+  return channelId && (!room || room === channelId) && /^[CG][A-Z0-9]+$/.test(channelId) && threadId
     ? { channelId, threadId }
     : undefined;
 }
@@ -291,10 +293,12 @@ export function registerModalLifecycleHandler(params: {
         if (eventScope || userId !== metadata.userId) {
           return;
         }
-        const fork = await resolveSlackModalFork(runtimeCtx.accountId, session.forkKey).catch(
-          () => undefined,
+        const fork = await resolveSlackModalThread(
+          runtimeCtx.accountId,
+          session.forkKey,
+          channelId,
         );
-        if (!fork || (channelId && channelId !== fork.channelId)) {
+        if (!fork) {
           return;
         }
         channelId = fork.channelId;
@@ -318,29 +322,53 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      if (session?.forkKey && auth.channelType !== "channel" && auth.channelType !== "group") {
+      const isRoom = auth.channelType === "channel" || auth.channelType === "group";
+      if (session?.forkKey && !isRoom) {
         return;
       }
-      const target = await resolveSlackInteractionDestination(runtimeCtx, auth, {
-        channelId,
-        senderId: userId,
-        threadTs,
-        eventScope,
-        interaction: metadata.sessionKey ? "revalidate" : "capture",
-      });
-      if (!runtimeCtx.isRuntimePolicyCurrent()) {
-        return;
-      }
+      const resolveTarget = () =>
+        resolveSlackInteractionDestination(runtimeCtx, auth, {
+          channelId,
+          senderId: userId,
+          threadTs,
+          eventScope,
+          interaction: metadata.sessionKey ? "revalidate" : "capture",
+        });
+      let target = await resolveTarget();
       if (metadata.sessionKey) {
-        const liveKey = target && normalizeSessionKeyForComparison(target.sessionKey);
-        if (
-          !target ||
-          resolveAgentIdFromSessionKey(metadata.sessionKey) !== target.agentId ||
-          (liveKey !== normalizeSessionKeyForComparison(metadata.sessionKey) &&
-            (eventScope || liveKey !== session?.workspaceKey))
-        ) {
+        if (!target) {
           return;
         }
+        const agentId = resolveAgentIdFromSessionKey(metadata.sessionKey);
+        const requestedKey = normalizeSessionKeyForComparison(metadata.sessionKey);
+        const matches = (route: NonNullable<typeof target>) => {
+          const liveKey = normalizeSessionKeyForComparison(route.sessionKey);
+          return (
+            route.agentId === agentId &&
+            (liveKey === requestedKey || (!eventScope && liveKey === session?.workspaceKey))
+          );
+        };
+        if (!matches(target)) {
+          if (eventScope || !isRoom || !channelId || threadTs || target.bindingPluginId) {
+            return;
+          }
+          const thread = await resolveSlackModalThread(
+            runtimeCtx.accountId,
+            metadata.sessionKey,
+            channelId,
+          );
+          if (!thread) {
+            return;
+          }
+          threadTs = thread.threadId;
+          target = await resolveTarget();
+          if (!target || target.bindingPluginId || !matches(target)) {
+            return;
+          }
+        }
+      }
+      if (!runtimeCtx.isRuntimePolicyCurrent()) {
+        return;
       }
       const directTarget =
         !channelId &&

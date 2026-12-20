@@ -70,6 +70,7 @@ import {
   normalizeAccountId,
   normalizeAgentId,
   parseAgentSessionKey,
+  parseSessionDeliveryRoute,
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -217,10 +218,12 @@ export async function captureSessionEventTargetForHost(
     const { context, reauthorize } = options.interaction;
     assertInteractionRouteAvailable(options.interaction.bindingPluginId);
     const gateway = readChannelContextGatewayContextResolver(context)?.();
+    const destinationChannel = parseSessionDeliveryRoute(sessionKey)?.channel;
     if (
       !context.SenderId ||
       !context.AccountId ||
       context.OriginatingChannel !== getPluginRuntimeGatewayRequestScope()?.pluginId ||
+      (destinationChannel && destinationChannel !== context.OriginatingChannel) ||
       context.AgentId !== agentId ||
       resolveSessionEventKey(agentId, context.SessionKey) !== sessionKey ||
       !gateway ||
