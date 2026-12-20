@@ -281,8 +281,22 @@ export async function hasAnyChannelPermissionDiscord(
   requiredPermissions: bigint[],
   opts: DiscordReactOpts,
 ): Promise<boolean> {
-  return checkMemberChannelPermissions(guildId, channelId, userId, opts, (permissions) =>
-    requiredPermissions.some((permission) => hasPermissionBit(permissions, permission)),
+  return checkMemberChannelPermissions(
+    guildId,
+    channelId,
+    userId,
+    opts,
+    (permissions, channel, rest) => {
+      if (!requiredPermissions.some((permission) => hasPermissionBit(permissions, permission))) {
+        return false;
+      }
+      // Parent overwrites can hide a thread without clearing ManageThreads.
+      // Check visibility and private membership against the same permission snapshot.
+      return (
+        !isDiscordThreadChannelType(channel.type) ||
+        canViewChannel(permissions, channel, rest, userId)
+      );
+    },
   );
 }
 

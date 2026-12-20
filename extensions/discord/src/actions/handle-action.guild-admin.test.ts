@@ -123,6 +123,17 @@ describe("registered Discord channel-edit thread permissions", () => {
     },
   );
 
+  it.each(["thread-archive", "thread-reopen"] as const)(
+    "blocks %s when a parent overwrite hides the thread from a manager",
+    async (action) => {
+      scenario.guildPermissions = ViewChannel | ManageThreads;
+      scenario.locked = action === "thread-reopen";
+      scenario.denyView = true;
+      await expect(control(action)).rejects.toThrow(/required permissions/);
+      expect(patchRequests()).toHaveLength(0);
+    },
+  );
+
   it.each(["threads", "channels"])(
     "respects the %s switch for the selected account",
     async (key) => {
@@ -154,6 +165,9 @@ describe("registered Discord channel-edit thread permissions", () => {
 
   it("reopens an accessible unlocked thread through the Discord PATCH owner", async () => {
     await expect(runReopen()).resolves.toMatchObject({ details: { ok: true } });
+    expect(
+      loopback.requests.filter(({ path }) => path?.endsWith(Routes.guildMember("G1", "sender-1"))),
+    ).toHaveLength(1);
 
     expect(patchRequests()).toHaveLength(1);
     expect(JSON.parse(patchRequests()[0]?.body ?? "{}")).toEqual({ archived: false });

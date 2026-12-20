@@ -699,7 +699,10 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--limit <n>", "Result limit");
 
   register(thread, "reply", "Reply in a thread", "thread-reply", ["message", "target"])
-    .option("--thread-id <id>", "Native thread ID when the target is the parent conversation")
+    .option(
+      "--thread-id <id>",
+      "Thread or root message ID when --target is the parent conversation. For Discord, use the thread ID as --target and omit --thread-id.",
+    )
     .option(
       "--media <path-or-url>",
       "Attach media (image/audio/video/document). Accepts local paths or URLs.",

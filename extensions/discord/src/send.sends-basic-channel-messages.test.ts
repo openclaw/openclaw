@@ -550,6 +550,32 @@ it.each([
   });
 });
 
+it.each([429, 503])("preserves a failed required thread lookup after HTTP %s", async (status) => {
+  const { send, getMock, postMock } = sendHarness();
+  const error = httpError(status);
+  getMock.mockRejectedValue(error);
+  await expect(send("answer", { requireThread: true, retry })).rejects.toBe(error);
+  expect(getMock).toHaveBeenCalledTimes(2);
+  expect(postMock).not.toHaveBeenCalled();
+});
+
+it("retries only the required thread lookup before sending once", async () => {
+  const { send, getMock, postMock } = sendHarness(["answer"]);
+  queue(getMock, httpError(503), { type: ChannelType.PublicThread });
+  const result = await send("answer", { requireThread: true, retry });
+  expect(getMock).toHaveBeenCalledTimes(2);
+  expect(postMock).toHaveBeenCalledTimes(1);
+  expect(result.receipt?.threadId).toBe("789");
+});
+
+it("keeps ordinary channel lookup optional on failure", async () => {
+  const { send, getMock, postMock } = sendHarness(["answer"]);
+  getMock.mockRejectedValueOnce(httpError(503));
+  await send("answer", { retry });
+  expect(getMock).toHaveBeenCalledTimes(1);
+  expect(postMock).toHaveBeenCalledTimes(1);
+});
+
 it.each([ChannelType.GuildText, ChannelType.GuildForum, ChannelType.GuildMedia, undefined])(
   "refuses thread replies to an unconfirmed destination of type %s",
   async (type) => {

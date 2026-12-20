@@ -9,7 +9,7 @@ import { resolveChunkMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chun
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { isDiscordThreadChannelType } from "./channel-type.js";
-import { createChannelMessage, createThread } from "./internal/api.messages.js";
+import { createChannelMessage, createThread, getChannel } from "./internal/api.messages.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
 import { rewriteDiscordKnownMentions } from "./mentions.js";
 import { prepareDiscordOutboundText } from "./outbound-text.js";
@@ -117,7 +117,9 @@ export async function sendMessageDiscord(
     );
     const { channelId } = await resolveChannelId(rest, recipient, request);
 
-    const channel = await resolveDiscordChannel(rest, channelId);
+    const channel = opts.requireThread
+      ? await request(() => getChannel(rest, channelId), "thread-lookup")
+      : await resolveDiscordChannel(rest, channelId);
     const thread = isDiscordThreadChannelType(channel?.type);
     if (opts.requireThread && !thread) {
       throw new Error(

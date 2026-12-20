@@ -105,7 +105,10 @@ it.each([false, true])("keeps chunked replies in one thread (explicit=%s)", asyn
       Array.from({ length: 3 }, () => ({ kind: "channel", id: "701" })),
     );
   }
-  expect(result?.receipt?.threadId).toBe(explicit ? undefined : "701");
+  expect(result?.receipt?.threadId).toBe("701");
+  expect(result?.receipt?.parts.map((part) => part.threadId)).toEqual(
+    explicit ? ["701"] : ["701", "701", "701"],
+  );
   expect(result?.receipt).toMatchObject({
     platformMessageIds: explicit ? ["message-2"] : ["starter", "message-1", "message-2"],
   });

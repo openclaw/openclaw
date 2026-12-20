@@ -21,7 +21,7 @@ const cases: AdminCase[] = [
   [
     "thread reply",
     "thread-reply",
-    { message: "reply", target: "thread-1" },
+    { message: "reply", target: "channel:1701" },
     { media: "https://example.com/image.png", replyTo: "message-1" },
   ],
   [
@@ -116,6 +116,11 @@ describe("message action registration", () => {
     },
   );
 
+  it("addresses a bare Discord thread ID as a channel", async () => {
+    await run("thread reply", { channel: "discord", target: "1701", message: "reply" });
+    expectAction("thread-reply", { channel: "discord", target: "channel:1701", message: "reply" });
+  });
+
   it("preserves every requested forum tag", async () => {
     messageCliMocks.command.mockClear();
     await createMessageCliProgram().parseAsync(
@@ -123,6 +128,8 @@ describe("message action registration", () => {
         "message",
         "thread",
         "create",
+        "--channel",
+        "discord",
         "--target",
         "channel:123",
         "--thread-name",
@@ -136,7 +143,7 @@ describe("message action registration", () => {
     );
     expectAction(
       "thread-create",
-      { target: "channel:123", threadName: "Updates" },
+      { channel: "discord", target: "channel:123", threadName: "Updates" },
       { appliedTags: ["456", "789"] },
     );
   });
