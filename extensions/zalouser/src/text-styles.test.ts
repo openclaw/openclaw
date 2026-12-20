@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BLOCKQUOTE_MARKERS_ONLY_LINE } from "./text-styles-shared.js";
 import { parseZalouserTextStyles } from "./text-styles.js";
 import { TextStyle } from "./zca-constants.js";
 
@@ -70,5 +71,30 @@ describe("parseZalouserTextStyles", () => {
       text: "[label](https://example.com)",
       styles: [{ start: 1, len: 5, st: TextStyle.Bold }],
     });
+  });
+
+  it("parses a long line of nested blockquote markers quickly", () => {
+    const line = `${"   >".repeat(28)}x`;
+    const started = performance.now();
+    const result = parseZalouserTextStyles(`quote:\n${line}\n\ndone`);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.text.endsWith("done")).toBe(true);
+  });
+});
+
+describe("BLOCKQUOTE_MARKERS_ONLY_LINE", () => {
+  it("accepts the same short lines as the nested-quantifier form", () => {
+    const reference = /^(?: {0,3}>[ \t]?)+[ \t]*$/u;
+    const mismatches: string[] = [];
+    let lines = [""];
+    for (let length = 0; length <= 7; length++) {
+      for (const line of lines) {
+        if (BLOCKQUOTE_MARKERS_ONLY_LINE.test(line) !== reference.test(line)) {
+          mismatches.push(JSON.stringify(line));
+        }
+      }
+      lines = lines.flatMap((line) => [" ", "\t", ">", "x"].map((ch) => line + ch));
+    }
+    expect(mismatches).toEqual([]);
   });
 });
