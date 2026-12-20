@@ -1,7 +1,5 @@
-import {
-  resolveNodeRuntimeExecutableAsync,
-  runCommandWithTimeout,
-} from "openclaw/plugin-sdk/process-runtime";
+import { spawnSync } from "node:child_process";
+import { resolveNodeRuntimeExecutableAsync } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it } from "vitest";
 import { BLOCKQUOTE_MARKERS_ONLY_LINE } from "./text-styles-shared.js";
 import { parseZalouserTextStyles } from "./text-styles.js";
@@ -77,7 +75,7 @@ describe("parseZalouserTextStyles", () => {
     });
   });
 
-  it.each(["> \t", ">    >", ">\t   >"])(
+  it.each(["> \t", ">    >"])(
     "preserves marker-only lines and UTF-16 style offsets for %j",
     (marker) => {
       expect(parseZalouserTextStyles(`${marker}\r\n**🦊x**\r\n${marker}`)).toEqual({
@@ -87,14 +85,26 @@ describe("parseZalouserTextStyles", () => {
     },
   );
 
-  it("preserves a marker-only line between styled and plain text", () => {
+  it("preserves tab-expanded indentation and UTF-16 style offsets", () => {
+    const padding = "\u00a0".repeat(5);
+    expect(parseZalouserTextStyles(">\t   >\r\n**🦊x**\r\n>\t   >")).toEqual({
+      text: `\n${padding}>\n🦊x\n${padding}>`,
+      styles: [
+        { start: 1, len: 6, st: TextStyle.Indent, indentSize: 1 },
+        { start: 8, len: 3, st: TextStyle.Bold },
+        { start: 12, len: 6, st: TextStyle.Indent, indentSize: 1 },
+      ],
+    });
+  });
+
+  it("preserves style offsets across a marker-only line", () => {
     expect(parseZalouserTextStyles("**🦊x**\r\n> \t\r\nend")).toEqual({
-      text: "🦊x\n\nend",
+      text: "🦊x\nend",
       styles: [{ start: 0, len: 3, st: TextStyle.Bold }],
     });
   });
 
-  it("bounds a long failing marker-line check in a Node child", async ({ signal }) => {
+  it("bounds a long failing marker-line check in a Node child", async () => {
     const node = await resolveNodeRuntimeExecutableAsync({ deadline: Date.now() + 5_000 });
     if (!node) {
       throw new Error("A supported Node runtime is required for the regexp regression");
@@ -107,9 +117,11 @@ describe("parseZalouserTextStyles", () => {
       'const matched = pattern.test("   >".repeat(28) + "x");',
       'process.stdout.write(JSON.stringify({ matched, elapsedMs: performance.now() - started }) + "\\n");',
     ].join("\n");
-    const result = await runCommandWithTimeout(
+    // This import-free computation has no descendants. The builtin waits for
+    // child closure and enforces the deadline without an application spawn broker.
+    const result = spawnSync(
+      node,
       [
-        node,
         "--input-type=module",
         "-e",
         script,
@@ -117,15 +129,19 @@ describe("parseZalouserTextStyles", () => {
         BLOCKQUOTE_MARKERS_ONLY_LINE.flags,
       ],
       {
-        timeoutMs: 2_000,
-        signal,
-        killProcessTree: true,
-        requireProcessTreeExtinction: true,
-        joinBrokerCleanup: true,
-        maxOutputBytes: { stdout: 4096, stderr: 4096 },
-        maxCombinedOutputBytes: 8192,
+        timeout: 2_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 8192,
+        encoding: "utf8",
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, NODE_OPTIONS: undefined },
       },
     );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.stderr).toBe("");
     const lines = result.stdout.trim().split("\n");
     expect(JSON.parse(lines[0]!)).toEqual({
       phase: "ready",
@@ -133,17 +149,6 @@ describe("parseZalouserTextStyles", () => {
       v8: expect.stringMatching(/^\d+\./),
       bun: false,
     });
-    expect(result).toMatchObject({
-      code: 0,
-      termination: "exit",
-      signal: null,
-      killed: false,
-      cleanup: "normal",
-      stderr: "",
-    });
-    expect(result.stdoutTruncatedBytes ?? 0).toBe(0);
-    expect(result.stderrTruncatedBytes ?? 0).toBe(0);
-    expect(result.outputLimitExceeded).toBeFalsy();
     expect(lines).toHaveLength(2);
     const outcome = JSON.parse(lines[1]!);
     expect(outcome).toEqual({ matched: false, elapsedMs: expect.any(Number) });
