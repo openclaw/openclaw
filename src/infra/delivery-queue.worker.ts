@@ -433,14 +433,8 @@ export const deliveryQueueOperations = {
         !entry.deliveryCompletion
       ) {
         const notice = resolveLifecycleNotice(entry);
-        if (notice?.kind === "update" && notice.milestone === "finished") {
-          recordRejectedUpdateNoticeInTransaction(
-            database.db,
-            notice.runId,
-            entry,
-            notice.ownerId,
-            options,
-          );
+        if (notice?.kind === "update") {
+          recordRejectedUpdateNoticeInTransaction(database.db, notice, entry, options);
         }
       }
       return terminalized;

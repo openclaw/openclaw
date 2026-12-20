@@ -25,7 +25,7 @@ export function resolveLifecycleNotice(entry: QueuedDelivery) {
       : undefined;
   }
   const run = /^update-run-(ack|activating|verifying|finished):(.+)$/u.exec(entry.id);
-  if (!run) {
+  if (!run?.[1]) {
     return undefined;
   }
   const id = z.uuid().safeParse(run[2]);

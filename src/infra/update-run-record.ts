@@ -110,6 +110,17 @@ export function hasUpdateChatOrigin(
   return run.trigger === "chat" || Boolean(run.origin?.requester?.channel);
 }
 
+export function wasUpdateNoticeRejected(
+  steps: readonly UpdateRunStep[] | undefined,
+  milestone: string,
+): boolean {
+  return (
+    steps?.some(
+      (step) => step.step === "notice:" + milestone + ":delivery" && step.status === "skipped",
+    ) ?? false
+  );
+}
+
 export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
 
 export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean {

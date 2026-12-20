@@ -5,6 +5,7 @@ import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import type { QueuedDelivery } from "./outbound/delivery-queue-types.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { completeUpdateFailureSummary } from "./update-failure-result.js";
@@ -153,46 +154,60 @@ export function persistRun(
 
 export function recordRejectedUpdateNoticeInTransaction(
   db: EngineConnection,
-  runId: string,
-  delivery: {
-    channel: string;
-    to: string;
-    accountId?: string;
-    threadId?: string | number | null;
-    session?: { key?: string };
-  },
-  threadOwnerId: string | null | undefined,
+  {
+    runId,
+    milestone,
+    ownerId,
+  }: { runId: string; milestone: string; ownerId: string | null | undefined },
+  delivery: QueuedDelivery,
   options: UpdateRunLedgerOptions,
 ): void {
   if (!tableExists(db, "update_runs")) {
     return;
   }
   const record = readUpdateRunRecord(db, runId);
-  if (
-    !record ||
-    record.status === "running" ||
-    !hasUpdateChatOrigin(record) ||
-    record.verification.noticeDelivered !== undefined
-  ) {
+  if (!record || !hasUpdateChatOrigin(record)) {
     return;
   }
   const { deliveryContext, noticeThread, sessionKey } = record.origin;
   // The captured transport route can differ from the original chat alias.
   // Never resolve it against the account active at recovery time.
   const route = noticeThread ?? deliveryContext;
+  // A plugin can move a logical thread into the implicit reply slot. An
+  // explicit quote cannot prove placement, and a pinned route is already resolved.
+  const threadId =
+    delivery.threadId?.toString() ??
+    (!noticeThread && delivery.reply?.source === "implicit" ? delivery.reply.replyToId : undefined);
   if (
-    (noticeThread && noticeThread.ownerId !== threadOwnerId) ||
+    (noticeThread && noticeThread.ownerId !== ownerId) ||
     (sessionKey !== undefined && sessionKey !== delivery.session?.key) ||
     (route?.channel !== undefined && route.channel !== delivery.channel) ||
     (route?.to !== undefined && route.to !== delivery.to) ||
     (route?.accountId !== undefined && route.accountId !== delivery.accountId) ||
-    ((noticeThread || route?.threadId !== undefined) &&
-      route?.threadId !== delivery.threadId?.toString()) ||
+    ((noticeThread || route?.threadId !== undefined) && route?.threadId !== threadId) ||
     (!sessionKey && !route?.to)
   ) {
     return;
   }
-  recordUpdateRunVerificationRecord(record, { noticeDelivered: false });
+  if (milestone === "finished") {
+    if (record.status === "running" || record.verification.noticeDelivered !== undefined) {
+      return;
+    }
+    recordUpdateRunVerificationRecord(record, { noticeDelivered: false });
+  } else {
+    const step = record.steps.find((item) => item.step === "notice:" + milestone);
+    if (step?.status === "skipped" || (!step && record.status !== "running")) {
+      return;
+    }
+    // The original step records queue custody. Restart and the update watcher
+    // still owe a final report even if a queued acknowledgement later fails.
+    upsertStep(record, {
+      step: "notice:" + milestone + ":delivery",
+      status: "skipped",
+      endedAtMs: Date.now(),
+      detail: "The channel rejected the notice before dispatch.",
+    });
+  }
   persistRun(db, record, options);
 }
 

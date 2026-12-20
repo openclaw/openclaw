@@ -6,6 +6,7 @@ import {
 } from "./update-failure-facts-format.js";
 import {
   hasUpdateChatOrigin,
+  wasUpdateNoticeRejected,
   isAcknowledgedAbandonedUpdateRun,
   isUpdateRepairRun,
   updateStepDiagnostics,
@@ -102,8 +103,14 @@ export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
 ): string {
-  const summary = renderUpdateOutcome(run, options);
-  return run.verification?.noticeDelivered === false && hasUpdateChatOrigin(run)
+  let summary = renderUpdateOutcome(run, options);
+  if (!hasUpdateChatOrigin(run)) {
+    return summary;
+  }
+  if (wasUpdateNoticeRejected(run.steps, "ack")) {
+    summary += "\nThe update acknowledgement was not delivered to chat.";
+  }
+  return run.verification?.noticeDelivered === false
     ? `${summary}\nThe completion notice was not delivered to chat. Check the Gateway log before replying.`
     : summary;
 }

@@ -382,6 +382,67 @@ describe("restart sentinel notice recovery", () => {
     },
   );
 
+  it("keeps the promised completion after recovery rejects a queued acknowledgement", async () => {
+    const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+    const { drainPendingDeliveriesCore } =
+      await import("../infra/outbound/delivery-queue-recovery.js");
+    await useRealDelivery();
+    const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+    const deliveryContext = {
+      channel: "matrix",
+      to: "@owner:example.org",
+      accountId: "default",
+      threadId: "89",
+    };
+    const run = runs.createUpdateRun({ trigger: "chat", origin: { deliveryContext } });
+    const sendText = vi
+      .fn()
+      .mockRejectedValueOnce(notDispatched(true))
+      .mockRejectedValueOnce(notDispatched(false))
+      .mockResolvedValue({ channel: "matrix", messageId: "completed" });
+    useMatrixPlugin(sendText);
+    const id = "update-run-ack:" + run.runId;
+    const notify = await createUpdateRunNotifier(run, () => cfg, {});
+    expect(await notify(run, "ack")).toEqual({ delivered: false, owned: true });
+    expect(queueStatus(id)).toBe("pending");
+    expect(runs.getUpdateRun(run.runId)?.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    await drainPendingDeliveriesCore({
+      cfg,
+      stateDir,
+      drainKey: id,
+      logLabel: "update acknowledgement",
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      deliver: runOutboundDeliveryInternal,
+      selectEntry: (entry) => ({ match: entry.id === id, bypassBackoff: true }),
+    });
+    expect(queueStatus(id)).toBe("failed");
+    stateDb.closeOpenClawStateDatabaseForTest();
+    const saved = runs.getUpdateRun(run.runId);
+    if (!saved) {
+      throw new Error("Missing queued update");
+    }
+    const successor = await createUpdateRunNotifier(saved, () => cfg, {});
+    expect(await successor(saved, "ack")).toEqual({
+      delivered: false,
+      owned: false,
+      skipped: true,
+    });
+    expect(saved.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack:delivery", status: "skipped" }),
+    );
+    expect(saved.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    expect(saved.verification.noticeDelivered).toBeUndefined();
+    expect(sendText).toHaveBeenCalledTimes(2);
+    const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+    expect(await successor(finished, "finished")).toEqual({ delivered: true, owned: true });
+    expect(sendText).toHaveBeenCalledTimes(3);
+    expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(true);
+  });
+
   it("does not acknowledge an exhausted queue entry", async () => {
     const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
     useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));

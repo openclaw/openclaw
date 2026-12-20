@@ -16,7 +16,11 @@ import {
   renderUpdateRunNotice,
   type UpdateRunNoticeKind,
 } from "../infra/update-run-conversation-notice.js";
-import { hasUpdateChatOrigin, type UpdateRunRecord } from "../infra/update-run-record.js";
+import {
+  hasUpdateChatOrigin,
+  wasUpdateNoticeRejected,
+  type UpdateRunRecord,
+} from "../infra/update-run-record.js";
 import {
   recordUpdateRunPhaseAsync as recordUpdateRunPhase,
   recordUpdateRunStepAsync as recordUpdateRunStep,
@@ -95,11 +99,12 @@ export async function createUpdateRunNotifier(
         kind === "finished"
           ? undefined
           : run.steps.find((step) => step.step === `notice:${milestone}`);
+      const rejected = kind !== "finished" && wasUpdateNoticeRejected(run.steps, milestone);
       const recorded =
         kind === "finished"
           ? run.verification.noticeDelivered === true
-          : noticeStep?.status === "completed";
-      if (recorded || noticeStep?.status === "skipped") {
+          : !rejected && noticeStep?.status === "completed";
+      if (rejected || recorded || noticeStep?.status === "skipped") {
         return {
           delivered: false,
           owned: recorded,

@@ -23,6 +23,7 @@ import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../update-run-ledger.js";
 import { renderUpdateRunSummary } from "../update-run-notice.js";
@@ -894,6 +895,140 @@ describe("delivery-queue recovery", () => {
       expect(deliver).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     },
   );
+  it.each(["implicit", "different", "explicit", "conflicting", "pinned", "interrupted"] as const)(
+    "checks queued completion placement with %s transport",
+    async (mode) => {
+      const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
+      const threadId = "1730100555.124500";
+      const deliveryContext = { channel: "slack", to: "C12345678", accountId: "work", threadId };
+      const pinned = mode === "pinned";
+      const noticeThread = pinned ? { ...deliveryContext, ownerId: null } : undefined;
+      const { runId } = createUpdateRun(
+        { trigger: "chat", origin: { deliveryContext, noticeThread } },
+        options,
+      );
+      finishUpdateRun(runId, { status: "succeeded" }, options);
+      const id = "update-run-finished:" + runId;
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+      if (pinned) {
+        preparedBatch.deliveryThreadOwnerId = null;
+      }
+      await enqueueOnce(id, {
+        ...deliveryContext,
+        threadId: mode === "conflicting" ? "1730100555.124501" : undefined,
+        reply:
+          mode === "explicit"
+            ? { source: "explicit", replyToId: threadId }
+            : {
+                source: "implicit",
+                mode: "all",
+                replyToId: mode === "different" ? "1730100555.124501" : threadId,
+              },
+        completionRetention: "permanent",
+        preparedBatch,
+      });
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "permanent_rejection",
+            reason: "access revoked",
+          }),
+        },
+      });
+      if (mode === "interrupted") {
+        using finalize = vi
+          .spyOn(deliveryQueueStorage, "finalizeDeliveryFailureSettlement")
+          .mockRejectedValueOnce(new Error("before commit"));
+        await recover({ deliver });
+        expect(finalize).toHaveBeenCalledOnce();
+        expect(getUpdateRun(runId, options)?.verification.noticeDelivered).toBeUndefined();
+        await closeStateDatabaseForTest();
+      }
+      await recover({ deliver });
+      await closeStateDatabaseForTest();
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(deliver).not.toHaveBeenCalled();
+      const saved = getUpdateRun(runId, options);
+      assert(saved, "missing update run");
+      const matches = mode === "implicit" || mode === "interrupted";
+      expect(saved.verification.noticeDelivered).toBe(matches ? false : undefined);
+      expect(
+        renderUpdateRunSummary(saved).includes("The completion notice was not delivered"),
+      ).toBe(matches);
+    },
+  );
+
+  it.each([
+    ["ack", "pending"],
+    ["ack", "finished"],
+    ["ack", "race"],
+    ["ack", "mismatch"],
+    ["ack", "unknown"],
+    ["activating", "pending"],
+    ["verifying", "finished"],
+  ] as const)(
+    "settles queued %s delivery independently of custody during %s",
+    async (milestone, mode) => {
+      const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
+      const route = { channel: "demo-channel-a", to: "room", accountId: "work", threadId: "89" };
+      const { runId } = createUpdateRun(
+        { trigger: "chat", origin: { deliveryContext: route } },
+        options,
+      );
+      const step = { step: "notice:" + milestone, status: "completed" as const };
+      if (mode !== "race") {
+        recordUpdateRunStep(runId, step, options);
+      }
+      if (mode === "finished") {
+        finishUpdateRun(runId, { status: "succeeded" }, options);
+        recordUpdateRunVerification(runId, { noticeDelivered: true }, options);
+      }
+      const id = "update-run-" + milestone + ":" + runId;
+      await enqueueOnce(id, {
+        ...route,
+        threadId: mode === "mismatch" ? "90" : "89",
+        completionRetention: "permanent",
+      });
+      if (mode === "unknown") {
+        setQueuedEntryState(tmpDir(), id, {
+          retryCount: 0,
+          recoveryState: "unknown_after_send",
+          platformSendStartedAt: Date.now(),
+        });
+      }
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "permanent_rejection",
+            reason: "owner unavailable",
+          }),
+        },
+      });
+      await drainForOwnerCheck();
+      if (mode === "race") {
+        recordUpdateRunStep(runId, step, options);
+      }
+      await closeStateDatabaseForTest();
+      const saved = getUpdateRun(runId, options);
+      assert(saved, "missing update run");
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(deliver).not.toHaveBeenCalled();
+      expect(saved.steps).toContainEqual(expect.objectContaining(step));
+      const rejected = mode !== "unknown" && mode !== "mismatch";
+      expect(
+        saved.steps
+          .filter((item) => item.step === step.step + ":delivery")
+          .map((item) => item.status),
+      ).toEqual(rejected ? ["skipped"] : []);
+      expect(saved.verification.noticeDelivered).toBe(mode === "finished" ? true : undefined);
+      expect(renderUpdateRunSummary(saved).includes("acknowledgement was not delivered")).toBe(
+        rejected && milestone === "ack",
+      );
+      await recover({ deliver });
+      expect(getUpdateRun(runId, options)).toEqual(saved);
+    },
+  );
+
   it.each([
     "ack",
     "account",

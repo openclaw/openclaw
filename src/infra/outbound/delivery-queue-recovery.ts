@@ -1170,10 +1170,7 @@ async function processQueuedRecovery(
       {
         ...opts,
         error: admission.reason,
-        ...(notice?.kind === "update" &&
-        notice.milestone === "finished" &&
-        !needsReconciliation &&
-        !entry.deliveryCompletion
+        ...(notice?.kind === "update" && !needsReconciliation && !entry.deliveryCompletion
           ? { rejectionError: admission.reason }
           : {}),
       },
