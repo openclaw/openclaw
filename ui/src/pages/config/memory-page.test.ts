@@ -449,6 +449,64 @@ it("drops a pending switch on reopen when its save never reached the Gateway", a
   await waitText(page.element, "Switch to Knowledge");
 });
 
+it("waits on reopen until a resumed switch's saved setting is active", async () => {
+  let intent: {
+    id: string;
+    agentId: string;
+    baseHash: string;
+    restore: null;
+    hash?: string;
+  } | null = {
+    id: "switch-saved",
+    agentId: "ember",
+    baseHash: "before",
+    restore: null,
+    hash: "saved",
+  };
+  const knowledge = { plugins: { slots: { memory: "knowledge" } } };
+  const run = vi.fn(async () => {});
+  const page = buildPage({
+    configObject: knowledge,
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "ember" }],
+    selectedAgentId: "ember",
+    catalog: [engine("memory-core", false), { ...engine("knowledge", true), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      if (method === "memory.knowledgeImport.state") {
+        if ((params as { operation?: string }).operation === "finish") {
+          intent = null;
+        }
+        return { intent };
+      }
+      throw new Error(method);
+    },
+  });
+  Object.assign(page.context.runtimeConfig, { canPatch: true });
+  page.context.runtimeConfig.state.configSnapshot = configSnapshot(knowledge, "saved");
+  page.context.runtimeConfig.state.configNeedsApply = true;
+  const signal = new AbortController().signal;
+  Object.assign(page.context.plugins, {
+    refresh: async () => {},
+    registrations: () => [
+      {
+        key: "knowledge/import-memory",
+        signal,
+        host: createInertViewHost(signal),
+        value: { placement: "memory", run },
+      },
+    ],
+  });
+  onTestFinished(() => page.element.remove());
+  mountMemoryPage(page.element);
+  await waitText(page.element, "Switching to Knowledge");
+  await flush();
+  expect(run).not.toHaveBeenCalled();
+  page.context.runtimeConfig.state.configNeedsApply = false;
+  page.element.configObject = knowledge;
+  await waitForSolid(() => expect(intent).toBeNull());
+  expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+});
+
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));
   const { element } = createPage({
