@@ -85,6 +85,9 @@ it("uses current search settings for each delegated Claude search", async ({ onT
       ok: false,
       status: 400,
     });
+    await replaceSessionEntry(target, { ...entry, execHost: "sandbox" });
+    await expect(search()).resolves.toMatchObject({ ok: false });
+    await replaceSessionEntry(target, entry);
     available.mockReturnValue([
       createWebSearchTestProvider({
         id: "brave",
