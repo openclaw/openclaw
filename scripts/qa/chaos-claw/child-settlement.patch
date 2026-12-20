@@ -1,8 +1,8 @@
 diff --git a/src/gateway/server.subagent-stop-followup.product.test.ts b/src/gateway/server.subagent-stop-followup.product.test.ts
-index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..2713738d817419a597a472858961436db3649ab6 100644
+index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..e2c750787fe1c597c717ebffed88c7948aad408e 100644
 --- a/src/gateway/server.subagent-stop-followup.product.test.ts
 +++ b/src/gateway/server.subagent-stop-followup.product.test.ts
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,14 @@
 +import { createHash } from "node:crypto";
 +import { lstat, writeFile, rename } from "node:fs/promises";
 +import { isAbsolute, relative, sep } from "node:path";
@@ -15,10 +15,11 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..2713738d817419a597a472858961436d
 +import { countPendingDescendantRuns } from "../agents/subagents/registry/subagent-registry-read.js";
 +import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 +import { listSessionPendingInputs, loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
++import { formatErrorMessageWithCode } from "../infra/errors.js";
 +import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
-@@ -17,0 +31 @@ import {
+@@ -17,0 +32 @@ import {
 +  prepareSubagentRunsByRunIds,
-@@ -837,0 +852,740 @@ it("retires a yielded parent's wait without stopping its only interactive child"
+@@ -837,0 +853,766 @@ it("retires a yielded parent's wait without stopping its only interactive child"
 +
 +type BatchArm = "success" | "terminal-error" | "exact-stop";
 +const settleArms = ["terminal-error", "exact-stop"] as const;
@@ -87,13 +88,16 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..2713738d817419a597a472858961436d
 +    "child_result_copy_control");
 +}
 +
-+type RejectionForm = "raw_detail" | "raw_transport" | "markdown_detail" | "markdown_transport";
++type RejectionForm = "raw_detail" | "raw_transport" | "markdown_detail" | "markdown_transport" |
++  "rpc_raw_detail" | "rpc_raw_transport" | "rpc_markdown_detail" | "rpc_markdown_transport";
 +type RejectionSample = RejectionForm | "missing" | "nonterminal" | "wrong_owner" | "wrong_terminal" |
-+  "not_owed" | "success_result" | "no_text" | "other_text";
++  "not_owed" | "success_result" | "no_text" | "other_text" | "summary_only" | "unrecognized_code_suffix";
 +type RejectionProof = { matchedAs: RejectionForm | "none"; lastFull: RejectionSample | "unread" | "stale" |
 +  "read_error" | "deadline"; copies: boolean; rechecked: boolean; conflict: boolean };
 +const exactRejection = (s: RejectionSample): s is RejectionForm =>
-+  s === "raw_detail" || s === "raw_transport" || s === "markdown_detail" || s === "markdown_transport";
++  s === "raw_detail" || s === "raw_transport" || s === "markdown_detail" || s === "markdown_transport" ||
++  s === "rpc_raw_detail" || s === "rpc_raw_transport" ||
++  s === "rpc_markdown_detail" || s === "rpc_markdown_transport";
 +function rejectionSample(r: SubagentRunRecord | undefined, kid: ChildReceipt, parent: string,
 +  cause: {code:string; message:string}): RejectionSample {
 +  if (!r) { return "missing"; }
@@ -109,7 +113,17 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..2713738d817419a597a472858961436d
 +  if (text === transport) { return "raw_transport"; }
 +  if (text === formatProviderRejectionMarkdown(detail)) { return "markdown_detail"; }
 +  if (text === formatProviderRejectionMarkdown(transport)) { return "markdown_transport"; }
-+  return "other_text"; // No substring, blanket unescape, or generic format-error match.
++  // A rejected Gateway dispatch uses formatErrorMessageWithCode. Compare the
++  // entire value, including the original detail and the single prepared code.
++  const suffix = " | " + cause.code;
++  if (text === detail + suffix) { return "rpc_raw_detail"; }
++  if (text === transport + suffix) { return "rpc_raw_transport"; }
++  if (text === formatProviderRejectionMarkdown(detail) + suffix) { return "rpc_markdown_detail"; }
++  if (text === formatProviderRejectionMarkdown(transport) + suffix) { return "rpc_markdown_transport"; }
++  // These two diagnoses are conflicts, never proof.
++  if (text === "failed" || text === "Agent run failed") { return "summary_only"; }
++  if (typeof text === "string" && text.endsWith(suffix)) { return "unrecognized_code_suffix"; }
++  return "other_text";
 +}
 +function checkRejectionCopies(r: SubagentRunRecord, kid: ChildReceipt, other: ChildReceipt, parent: string,
 +  cause: {code:string; message:string}) {
@@ -121,6 +135,19 @@ index cf1f58e7f38152cf47ce3f790a0f995ed51b1179..2713738d817419a597a472858961436d
 +    errorCode:cause.code, errorType:"invalid_request_error", errorMessage:transport,
 +    errorBody:JSON.stringify({code:cause.code,type:"invalid_request_error",message:cause.message}),
 +  },"format");
++  const coded = (message: string, code = cause.code) =>
++    formatErrorMessageWithCode(Object.assign(new Error(message), { code }));
++  const rendered = formatProviderRejectionMarkdown(cause.message);
++  fact(sample(withError(coded(cause.message))) === "rpc_raw_detail" &&
++    sample(withError(coded(transport))) === "rpc_raw_transport" &&
++    sample(withError(coded(rendered))) === "rpc_markdown_detail" &&
++    sample(withError(coded(formatProviderRejectionMarkdown(transport)))) === "rpc_markdown_transport" &&
++    sample(withError(coded(rendered, "server_error"))) === "other_text" &&
++    sample(withError(coded(rendered) + " | " + cause.code)) === "unrecognized_code_suffix" &&
++    sample(withError(coded("not " + rendered))) === "unrecognized_code_suffix" &&
++    sample(withError("failed")) === "summary_only" &&
++    sample(withError(cause.code)) === "other_text" &&
++    sample(withError(coded(rendered) + "!")) === "other_text", "child_error_copy_control");
 +  fact(projected === formatProviderRejectionMarkdown(cause.message) && sample(withError(projected)) === "markdown_detail" &&
 +    exactRejection(sample(r)) && sample({...r,runId:other.runId})==="wrong_owner" &&
 +    sample({...r,childSessionKey:other.sessionKey})==="wrong_owner" &&
