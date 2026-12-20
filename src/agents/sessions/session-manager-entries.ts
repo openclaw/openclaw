@@ -1,4 +1,6 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
@@ -44,7 +46,15 @@ type LeafControlSelection = {
   appendMode?: "side";
 };
 
+type CustomMessageWriteFilter = (message: CustomMessage) => CustomMessage | undefined;
+
+export const sessionManagerCaptureCustomMessageWrite = Symbol(
+  "sessionManagerCaptureCustomMessageWrite",
+);
+
 export class SessionManagerEntries extends SessionManagerAppend {
+  [sessionManagerCaptureCustomMessageWrite]?: () => CustomMessageWriteFilter;
+
   private createEntry<T extends { type: SessionEntry["type"] }>(data: T, timestamp = Date.now()) {
     return {
       ...data,
@@ -180,35 +190,50 @@ export class SessionManagerEntries extends SessionManagerAppend {
     display: boolean,
     details?: unknown,
     timestamp?: number,
-  ): Promise<string> {
-    const entry: CustomMessageEntry = this.createEntry(
-      { type: "custom_message", customType, content, display, details },
-      timestamp,
-    );
-    await this.appendEntryAsync(entry, { invalidateSerializedPrefixCache: true });
-    return entry.id;
+  ): Promise<string | undefined> {
+    const filter = this[sessionManagerCaptureCustomMessageWrite]?.();
+    return withSessionManagerAppend(this, async () => {
+      const entry = this.createCustomMessageEntry(
+        {
+          role: "custom",
+          customType,
+          content,
+          display,
+          details,
+          timestamp: timestamp ?? Date.now(),
+        },
+        filter,
+      );
+      if (!entry) {
+        return undefined;
+      }
+      await this.appendEntryAsync(entry, { invalidateSerializedPrefixCache: true });
+      return entry.id;
+    });
   }
 
   async [sessionManagerAppendPromptContext](
     message: CustomMessage,
     prepare: PrepareModelPromptProjection,
-  ): Promise<string> {
-    const target = this.getSessionTarget();
-    const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
-    const projection =
-      actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
-    const { customType, content, display, details, timestamp } = message;
-    const entry: CustomMessageEntry = this.createEntry(
-      { type: "custom_message", customType, content, display, details },
-      timestamp,
-    );
-    await this.appendEntryAsync(
-      entry,
-      { invalidateSerializedPrefixCache: true },
-      false,
-      projection,
-    );
-    return entry.id;
+  ): Promise<string | undefined> {
+    const filter = this[sessionManagerCaptureCustomMessageWrite]?.();
+    return withSessionManagerAppend(this, async () => {
+      const target = this.getSessionTarget();
+      const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
+      const projection =
+        actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
+      const entry = this.createCustomMessageEntry(message, filter);
+      if (!entry) {
+        return undefined;
+      }
+      await this.appendEntryAsync(
+        entry,
+        { invalidateSerializedPrefixCache: true },
+        false,
+        projection,
+      );
+      return entry.id;
+    });
   }
 
   /** @deprecated Await appendCustomMessageEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
@@ -218,14 +243,53 @@ export class SessionManagerEntries extends SessionManagerAppend {
     display: boolean,
     details?: unknown,
     timestamp?: number,
-  ): string {
+  ): string | undefined {
     prepareSessionManagerSync("appendCustomMessageEntry", this.persistenceTarget, this);
-    const entry: CustomMessageEntry = this.createEntry(
+    const entry = this.createCustomMessageEntry(
+      { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
+      this[sessionManagerCaptureCustomMessageWrite]?.(),
+    );
+    if (!entry) {
+      return undefined;
+    }
+    this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
+    return entry.id;
+  }
+
+  private createCustomMessageEntry(
+    message: CustomMessage,
+    filter: CustomMessageWriteFilter | undefined,
+  ): CustomMessageEntry | undefined {
+    const { customType, content, display, details, timestamp } = message;
+    const entry = this.createEntry(
       { type: "custom_message", customType, content, display, details },
       timestamp,
     );
-    this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
-    return entry.id;
+    if (!filter) {
+      return entry;
+    }
+    const copy = safeParseJsonRecord(JSON.stringify(entry));
+    if (!isIndexedSessionEntry(copy) || copy.type !== "custom_message") {
+      throw new Error("Invalid session transcript entry: custom_message");
+    }
+    const prepared = filter({
+      role: "custom",
+      customType: copy.customType,
+      content: copy.content,
+      display: copy.display,
+      details: copy.details,
+      timestamp,
+    });
+    return prepared
+      ? {
+          ...copy,
+          customType: prepared.customType,
+          content: prepared.content,
+          display: prepared.display,
+          details: prepared.details,
+          timestamp: new Date(prepared.timestamp).toISOString(),
+        }
+      : undefined;
   }
 
   async appendLeafControlAsync(params: LeafControlSelection): Promise<SessionLeafControl> {

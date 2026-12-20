@@ -295,6 +295,9 @@ export async function runWorkerEmbeddedTurn(
       details,
     ) => {
       const entryId = await appendCustomMessage(customType, content, display, details);
+      if (entryId === undefined) {
+        return undefined;
+      }
       const entry = sessionManager.getEntry(entryId);
       const message = entry && projectSessionEntryMessage(entry);
       if (!message) {

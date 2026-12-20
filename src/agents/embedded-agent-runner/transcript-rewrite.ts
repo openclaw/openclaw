@@ -102,13 +102,18 @@ async function appendBranchEntry(params: {
           : entry.data,
       );
     }
-    case "custom_message":
-      return sessionManager.appendCustomMessageEntryAsync(
+    case "custom_message": {
+      const entryId = await sessionManager.appendCustomMessageEntryAsync(
         entry.customType,
         entry.content,
         entry.display,
         entry.details,
       );
+      if (entryId === undefined) {
+        throw new Error("Transcript rewrite custom message was not appended");
+      }
+      return entryId;
+    }
     case "session_info":
       return sessionManager.appendSessionInfoAsync(entry.name || "");
     case "branch_summary":

@@ -158,7 +158,7 @@ it("commits every awaited entry family in call order with stable ids, ancestry, 
     const ids = await Promise.all(
       cases.map(({ type, append }) =>
         append().then((id) => {
-          expect(manager.getEntry(id)).toMatchObject({ id, type });
+          expect(manager.getEntry(expectDefined(id, "appended entry"))).toMatchObject({ id, type });
           settled.push(type);
           return id;
         }),

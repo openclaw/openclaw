@@ -52,6 +52,53 @@ function resultText(sm: SessionManager) {
 }
 
 describe("installSessionToolResultGuard", () => {
+  it("preserves custom JSON serialization without write hooks", async () => {
+    const { sm } = setup();
+    const content = [
+      {
+        type: "text" as const,
+        text: "original",
+        toJSON: () => ({ type: "text", text: "serialized" }),
+      },
+    ];
+    await sm.appendCustomMessageEntryAsync("context", content, false, {
+      toJSON: () => ({ text: "saved" }),
+    });
+    expect(sm.buildSessionContext().messages).toEqual([
+      expect.objectContaining({
+        content: [{ type: "text", text: "serialized" }],
+        details: { text: "saved" },
+      }),
+    ]);
+  });
+
+  it.each(["appendCustomMessageEntry", "appendCustomMessageEntryAsync"] as const)(
+    "redacts or blocks custom transcript writes through %s",
+    async (append) => {
+      const { sm } = setup({
+        beforeMessageWriteHook: ({ message }) => {
+          if (message.role !== "custom") {
+            return undefined;
+          }
+          return message.content === "blocked"
+            ? { block: true }
+            : { message: { ...message, content: "redacted", details: { text: "redacted" } } };
+        },
+      });
+      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBeUndefined();
+      expect(sm.getEntries()).toEqual([]);
+      await sm[append]("context", "private", false, { text: "private" });
+      expect(sm.buildSessionContext().messages).toEqual([
+        expect.objectContaining({
+          role: "custom",
+          customType: "context",
+          content: "redacted",
+          details: { text: "redacted" },
+        }),
+      ]);
+    },
+  );
+
   it.each(["assistant", "toolResult"] as const)(
     "publishes %s ownership before projection without adopting transcript-only edits",
     (role) => {
