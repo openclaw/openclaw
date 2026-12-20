@@ -174,6 +174,23 @@ Standalone repositories, including sandbox projections, keep normal shallow and 
 - Shared-store `env` entries are plaintext and reach Gateway-hosted exec from the next agent run, but not sandbox, `node`, ACP, or Codex-native shell execution. Under the Codex harness, use `gateway_exec` for them.
 - With a [managed GitHub identity](/gateway/config-tools#tools.github), Gateway-hosted exec binds the profile's credential at each launch. An unavailable profile blocks execution with reconnect guidance instead of falling back to native credentials. Running commands keep their launch token. Codex-native shell does not use this binding. Sandboxed exec excludes the identity unless `agents.entries.<id>.tools.github.allowInSandbox: true`. That opt-in covers Docker and Podman, is refused for shared sandbox scope, and triggers a security audit warning; see [sandbox GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
 
+### One-time stdin from Discord
+
+For a one-time value, request Gateway `exec` with `protectedInput: true`. Provide one
+absolute executable path and literal, space-separated arguments. Do not include the
+value in the command. This mode does not support shell syntax, environment overrides,
+PTYs, elevation, background jobs, Windows, or execution on a node.
+
+The command requires a human **Allow once** decision even if ordinary exec would not
+ask for approval. OpenClaw then sends a link to an HTTPS Control UI form from the
+originating Discord conversation. The requester signs in and enters the value in
+the masked field, not in Discord chat. The prompt expires with the approval.
+
+The Gateway hands the value to the approved command on stdin without saving it to the
+secret store. It redirects stdout and stderr before the command starts and reports
+only its exit status. Only approve commands you trust to handle the value; this mode
+does not prevent an approved command from writing to its own files or using the network.
+
 ### Commands exec rejects
 
 In every security mode, including `full`, `exec` rejects commands it cannot inspect reliably:
