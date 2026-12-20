@@ -10,6 +10,7 @@ import {
   oldestNativeHistoryMessage,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
+import { yieldAfterLayout } from "../../lib/layout-frame.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import {
   type AutomationProjection,
@@ -19,6 +20,7 @@ import {
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
+  CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,
   loadOlderChatHistoryPage,
   readOlderHistoryWindow,
@@ -46,6 +48,7 @@ import {
 import { scheduleChatScroll } from "./scroll.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { loadNoticeContent } from "./system-notice-kinds.ts";
+import { yieldChatTask } from "./yield-chat-task.ts";
 
 function prepareOlderHistory(messages: unknown[]) {
   const automation = messages.some(hasAutomationActivity) ? loadAutomationProjection() : undefined;
@@ -253,16 +256,56 @@ async function applyOlderHistoryPage({
       new Set(pendingRunIds.filter((runId) => !remaining.has(runId))),
     );
   }
+  const prepare = () => {
+    const current = state.chatMessages;
+    const next = prependUniqueNativeMessages(messages, current);
+    const visible =
+      !readerIntent ||
+      hasVisibleOlderHistoryPage(
+        state,
+        paneId,
+        next.slice(0, next.length - current.length),
+        projector,
+      );
+    return { current, next, visible };
+  };
+  let page = prepare();
+  if (readerIntent && !pendingRunIds.length && messages.length >= CHAT_HISTORY_OLDER_PAGE_LIMIT) {
+    const display = () => [
+      state.chatRunId,
+      state.chatReasoning,
+      state.settings.chatShowThinking,
+      state.settings.chatShowToolCalls,
+      state.settings.chatPersistCommentary,
+      selectedChatSessionRow(state),
+    ];
+    const previous = display();
+    const cursor = () =>
+      state.chatHistoryPagination?.hasMore ? state.chatHistoryPagination.olderCursor : undefined;
+    const before = cursor();
+    const paint = yieldAfterLayout();
+    if (paint) {
+      await Promise.race([
+        paint,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 80);
+        }),
+      ]);
+    } else {
+      await yieldChatTask();
+    }
+    if (!isCurrent() || cursor() !== before) {
+      return undefined;
+    }
+    if (
+      page.current !== state.chatMessages ||
+      display().some((value, i) => value !== previous[i])
+    ) {
+      page = prepare();
+    }
+  }
+  const { next, visible } = page;
   const previousCount = state.chatMessages.length;
-  const next = prependUniqueNativeMessages(messages, state.chatMessages);
-  const visible =
-    !readerIntent ||
-    hasVisibleOlderHistoryPage(
-      state,
-      paneId,
-      next.slice(0, next.length - previousCount),
-      projector,
-    );
   publishChatSessionProjectionMessages(state, next);
   const grew = state.chatMessages.length > previousCount;
   state.chatHistoryPagination = nextPagination;

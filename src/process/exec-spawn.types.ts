@@ -10,10 +10,12 @@ export type CommandProcessInvocationPolicy = (input: {
 
 export type SpawnCommandOptions = CommandSpawnOptions & {
   stdinFile?: CommandStdinFile;
+  stdinSocket?: string;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   baseEnv?: NodeJS.ProcessEnv;
   preparedEnv?: NodeJS.ProcessEnv;
   executionTimeoutMs?: number;
   inheritScopeCancellation?: boolean;
+  joinBrokerCleanup?: true;
 };

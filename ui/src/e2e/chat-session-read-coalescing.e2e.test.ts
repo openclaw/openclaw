@@ -147,13 +147,8 @@ suite.define(() => {
         })
         .toBeGreaterThan(0);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
-      await expect
-        .poll(async () => {
-          await page.clock.runFor(20);
-          return count("sessions.branches.list", { sessionKey: key });
-        })
-        .toBeGreaterThan(0);
       await settle();
+      expect(await count("sessions.branches.list", { sessionKey: key })).toBe(0);
       await page.evaluate(() => {
         window.readCoalescingWire.duplicates.length = 0;
       });
@@ -259,6 +254,7 @@ suite.define(() => {
         .soft(await count("models.list", scope), "no replacement catalog read")
         .toBe(modelsBefore + 1);
       expect.soft(await describes(), "bounded total descriptors").toBeLessThanOrEqual(8);
+      expect(await count("sessions.branches.list", { sessionKey: key })).toBe(0);
       expect(await page.evaluate(() => window.readCoalescingWire.duplicates)).toEqual([]);
     });
   });

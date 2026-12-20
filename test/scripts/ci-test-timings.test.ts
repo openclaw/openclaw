@@ -1548,6 +1548,33 @@ describe("CI timing sampler provenance", () => {
     },
   );
 
+  it("collects real-Gateway UI costs alongside ordinary UI costs for replay", () => {
+    const names = [
+      "checks-ui-e2e (1/9)",
+      "checks-ui-e2e-real-gateway",
+      "checks-ui-e2e-real-gateway (2/2)",
+    ];
+    const files = names.map((_, index) => "ui/src/e2e/timing-" + index + ".e2e.test.ts");
+    const fixture = makeFixture({
+      jobs: [
+        ...pair().jobs,
+        ...[1, 2].flatMap((runId) =>
+          names.map((name, index) =>
+            uiJob(runId * 100 + index, runId, { [files[index]!]: 60 + index }, { name }),
+          ),
+        ),
+      ],
+    });
+    invoke(fixture, false, 2, [], "capture");
+    const requests = fixture.requestUrls();
+    invoke(fixture, false, 2, [], "replay");
+    expect(readTimings(fixture).uiE2e.fileSeconds).toEqual({
+      ...baseline.uiE2e.fileSeconds,
+      ...Object.fromEntries(files.map((file, index) => [file, 60 + index])),
+    });
+    expect(fixture.requestUrls()).toEqual(requests);
+  });
+
   it("replays complete captures byte-for-byte without GitHub and rejects invalid cohorts", async () => {
     const jobs = pair().jobs;
     for (const job of jobs) {

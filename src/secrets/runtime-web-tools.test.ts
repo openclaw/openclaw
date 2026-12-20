@@ -453,7 +453,10 @@ describe("runtime web tools resolution", () => {
       (resolvedConfig.tools?.web?.fetch as { external?: { apiKey?: unknown } } | undefined)
         ?.external?.apiKey,
     ).toBe("test-token-placeholder");
-    expect(fallbackFetch).toHaveBeenNthCalledWith(1, expect.objectContaining({ sandboxed: true }));
+    expect(fallbackFetch).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ origin: "bundled-or-official" }),
+    );
   });
 
   it("does not reuse a web credential after its plugin routing config changes", async () => {
@@ -734,8 +737,6 @@ describe("runtime web tools resolution", () => {
     expect(message).toBe(
       "plugins.entries.firecrawl.config.webFetch.apiKey resolved to a non-string or empty value.",
     );
-    expect(message).not.toContain(refId);
-    expect(message).not.toContain("fixture-api-key");
     expect(listSecretResolutionErrorOwners(error)).toEqual([
       expect.objectContaining({
         ownerKind: "capability",

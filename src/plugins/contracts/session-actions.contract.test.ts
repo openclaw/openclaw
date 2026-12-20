@@ -137,7 +137,7 @@ function registerActionFixture(params: {
     record: createPluginRecord({ id: params.id, name: params.name ?? params.id }),
     register: params.register,
   });
-  return { config, registry };
+  return { registry };
 }
 
 function installAction(

@@ -99,6 +99,20 @@ export function resolveCronDeliveryAccountRoute(job: Pick<CronJob, "delivery">) 
   return { channel: plan.mode === "none" ? resolveAnnounceChannel(plan) : plan.channel };
 }
 
+export function usesLastCronChannel(job: Pick<CronJob, "delivery">) {
+  return resolveCronDeliveryAccountRoute(job)?.channel === "last";
+}
+
+export function withKnownLastChannel<T extends Pick<CronJob, "delivery">>(
+  job: T,
+  next: Pick<CronJob, "delivery">,
+  channel: string | undefined,
+): T {
+  return channel && job.delivery && usesLastCronChannel(job) && !usesLastCronChannel(next)
+    ? { ...job, delivery: { ...job.delivery, channel } }
+    : job;
+}
+
 type CronFailureDeliveryPlan = CronFailureDestinationInput & {
   mode: "announce" | "webhook";
 };

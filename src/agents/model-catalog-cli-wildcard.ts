@@ -1,6 +1,6 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { modelKey } from "../shared/model-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { resolveConfiguredModelEntries } from "./configured-model-entries.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -42,6 +42,9 @@ export function projectClaudeCliNativeCatalog(
       provider: CLAUDE_CLI_RUNTIME_ID,
       name: entry.name,
       reasoning: entry.reasoning,
+      // A hosted row can supply canonical metadata, but the native menu owns
+      // its selectors and capabilities even for an identical model id.
+      ...(entry.params ? { params: { ...donor?.params, ...entry.params } } : {}),
       thinkingLevelMap: entry.thinkingLevelMap,
       input: donor?.input?.filter((item) => item !== "document") ?? entry.input,
     };
@@ -103,6 +106,6 @@ export function createUnlistedClaudeCliWildcardCheck(params: {
       cfg: params.cfg,
       agentId: params.agentId,
     }).byKey;
-    return !listed.has(modelId) && !configuredRefs.has(modelKey(provider, modelId));
+    return !listed.has(modelId) && !configuredRefs.has(buildModelCatalogRef(provider, modelId));
   };
 }

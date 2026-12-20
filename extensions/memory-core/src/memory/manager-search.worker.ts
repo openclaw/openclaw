@@ -18,6 +18,7 @@ import {
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   getAdmittedSqliteSchemaFacts,
   tableExists,
   tableHasColumn,
@@ -30,6 +31,7 @@ import type {
 } from "../memory-entry-origins-task.js";
 import { readMemoryForgetIndexInWorker } from "../memory-forget-index-read.js";
 import type { ForgetIndexPlan, ForgetIndexReadInput } from "../memory-forget-index-task.js";
+import { quotationMatcher, type QuotationCandidate } from "../session-quotation-match.js";
 import type { MemoryDatabaseAdmission } from "./manager-database-admission.js";
 import { readMemoryIndex, type MemoryIndexReadCommand } from "./manager-index-read.js";
 import {
@@ -60,7 +62,8 @@ export type MemorySearchWorkerInput =
   | ({ databasePath: string; agentId: string } & (
       | { kind: "keyword"; query: MemoryKeywordWorkerQuery; includeIndexState?: boolean }
       | { kind: "vector"; query: MemoryVectorWorkerQuery }
-      | { kind: "index-state" }
+      | { kind: "indexed-quotations"; candidates: readonly QuotationCandidate[] }
+      | { kind: "index-state"; checkTriggers?: boolean }
       | { kind: "admission" }
       | { kind: "status"; query: MemoryStatusQuery }
       | { kind: "vector-load"; extensionPath?: string }
@@ -78,11 +81,15 @@ export type MemorySearchWorkerInput =
         }
     ));
 export type MemorySearchWorkerOutput =
+  | { kind: "indexed-quotations"; hashes: string[] }
   | { kind: "forget-index-plan"; plan: ForgetIndexPlan }
   | MemoryOriginReadOutput
   | { kind: "prewarm" }
   | { kind: "presence"; present: boolean }
-  | { kind: "index-state"; state: ReturnType<typeof readMemoryRetrievalIndexState> }
+  | {
+      kind: "index-state";
+      state: ReturnType<typeof readMemoryRetrievalIndexState> & { hasTriggers?: boolean };
+    }
   | { kind: "admission"; admission: MemoryDatabaseAdmission }
   | { kind: "status"; snapshot: ReturnType<typeof collectMemoryStatusSnapshot> }
   | { kind: "vector-load"; result: Awaited<ReturnType<typeof loadSqliteVecExtension>> }
@@ -241,6 +248,24 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
         result: await loadSqliteVecExtension({ db, extensionPath: request.extensionPath }),
       };
     }
+    if (request.kind === "indexed-quotations") {
+      const matcher = quotationMatcher(request.candidates);
+      if (tableExists(db, "memory_index_chunks")) {
+        const rows = getNodeSqliteKysely<{ memory_index_chunks: { source: string; text: string } }>(
+          db,
+        )
+          .selectFrom("memory_index_chunks")
+          .select("text")
+          .where("source", "=", "memory");
+        for (const { text } of iterateSqliteQuerySync(db, rows)) {
+          matcher.scan(text);
+          if (matcher.matches.size === request.candidates.length) {
+            break;
+          }
+        }
+      }
+      return { kind: request.kind, hashes: [...matcher.matches] };
+    }
     if (request.kind === "index-read") {
       return {
         kind: "index-read",
@@ -248,7 +273,23 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
       };
     }
     if (request.kind === "index-state") {
-      return { kind: "index-state", state: readMemoryRetrievalIndexState(db) };
+      const state = readMemoryRetrievalIndexState(db);
+      if (request.checkTriggers && state.hasIndexedChunks) {
+        const metadata = getNodeSqliteKysely<{
+          memory_index_chunk_recall_metadata: { triggers: string | null };
+        }>(db);
+        const hasTriggers =
+          executeSqliteQuerySync(
+            db,
+            metadata
+              .selectFrom("memory_index_chunk_recall_metadata")
+              .select("triggers")
+              .where("triggers", "is not", null)
+              .limit(1),
+          ).rows.length > 0;
+        return { kind: "index-state", state: { ...state, hasTriggers } };
+      }
+      return { kind: "index-state", state };
     }
     if (request.kind === "curated") {
       const provenanceRepairPending =

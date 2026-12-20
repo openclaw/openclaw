@@ -27,6 +27,7 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
@@ -67,9 +68,9 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
 
 export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
   if (
-    !ctx.isGuildMessage ||
     ctx.inboundEventKind !== "user_request" ||
-    (ctx.historyLimit <= 0 && !resolveDiscordReferencedReplyMessage(ctx.message))
+    ((!ctx.isGuildMessage || ctx.historyLimit <= 0) &&
+      !resolveDiscordReferencedReplyMessage(ctx.message))
   ) {
     return await processDiscordMessageWithHistory(ctx);
   }
@@ -353,7 +354,6 @@ async function processDiscordMessageWithHistory(
       if (abortSignal?.aborted) {
         return false;
       }
-      await reactions.maybeBindToToolReaction(payload);
       await reactions.controller.setTool(payload.name);
       return await draftPreview.pushToolEvent(payload);
     },
@@ -366,15 +366,17 @@ async function processDiscordMessageWithHistory(
       }
       return await draftPreview.pushItemEvent(payload);
     },
-    onPlanUpdate: async (payload) => {
-      if (payload.phase === "update") {
-        return await draftPreview.pushPlanProgress(payload.steps, {
-          explanation: payload.explanation,
-          explanationFormat: payload.explanationFormat,
-        });
-      }
-      return false;
-    },
+    onPlanUpdate: draftPreview.canStreamDraft
+      ? async (payload) => {
+          if (payload.phase === "update") {
+            return await draftPreview.pushPlanProgress(payload.steps, {
+              explanation: payload.explanation,
+              explanationFormat: payload.explanationFormat,
+            });
+          }
+          return false;
+        }
+      : undefined,
     onApprovalEvent: async (payload) => {
       return await draftPreview.pushApprovalEvent(payload);
     },
@@ -615,7 +617,11 @@ async function processDiscordMessageWithHistory(
       dispatchAborted = true;
       return;
     }
-    const preparedResult = await dispatchChannelInboundTurn({
+    const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
+      withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
+        dispatchChannelInboundTurn(input),
+      );
+    const preparedResult = await dispatchTrackedTurn({
       cfg,
       channel: "discord",
       accountId: route.accountId,

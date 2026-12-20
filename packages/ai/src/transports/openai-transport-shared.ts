@@ -231,6 +231,7 @@ function appendOpenAICompletionsReasoningDelta(
 export function readOpenAICompletionsReasoningBatch(
   delta: Record<string, unknown>,
   visibleReasoningDetailTypes: ReadonlySet<string>,
+  keepEveryAlias = false,
 ): OpenAICompletionsReasoningBatch {
   let deltas: OpenAICompletionsContentDelta[] | undefined;
   const mirroredThinking: string[] = [];
@@ -273,7 +274,9 @@ export function readOpenAICompletionsReasoningBatch(
           signature: field,
           text: value,
         });
-        break;
+        if (!keepEveryAlias) {
+          break;
+        }
       }
     }
   }

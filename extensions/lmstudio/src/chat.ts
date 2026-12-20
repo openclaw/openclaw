@@ -10,6 +10,7 @@ import {
   createPlainTextToolCallCompatWrapper,
   resolveOpenAICompletionsResponseFormat,
   streamWithPayloadPatch,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { stripUnsupportedSchemaKeywords } from "openclaw/plugin-sdk/provider-tools";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -65,8 +66,8 @@ export function createLmstudioChatStream(): StreamFn {
     if (api !== "openai-completions" && api !== "anthropic-messages") {
       return underlying(model, context, streamOptions);
     }
-    const supportsJsonSchemaResponseFormat =
-      asRecord(model.compat).supportsJsonSchemaResponseFormat !== false;
+    const modelCompat = asRecord(model.compat);
+    const supportsJsonSchemaResponseFormat = modelCompat.supportsJsonSchemaResponseFormat !== false;
     const responseFormat = resolveOpenAICompletionsResponseFormat(
       streamOptions.responseFormat,
       supportsJsonSchemaResponseFormat,
@@ -99,35 +100,44 @@ export function createLmstudioChatStream(): StreamFn {
             ]),
           ),
       };
-      return streamWithPayloadPatch(
-        completions,
-        completionsModel,
-        projectLmstudioHistory(context, completionsModel),
-        { ...streamOptions, responseFormat },
-        (payload) => {
-          if (requestedThinking === "adaptive") {
-            const { effort } = resolveOpenAIRequestReasoning(completionsModel, requestedThinking);
+      return completions(completionsModel, projectLmstudioHistory(context, completionsModel), {
+        ...streamOptions,
+        responseFormat,
+        // Completions can look up an absent level as off. Apply the server default
+        // before caller customization so both mutation and replacement take precedence.
+        onPayload: wrapProviderPayloadHook(
+          streamOptions.onPayload,
+          (_payload, result) => result,
+          (raw) => {
+            if (requestedThinking !== undefined && requestedThinking !== "adaptive") {
+              return;
+            }
+            const payload = asRecord(raw);
+            const effort =
+              requestedThinking === undefined
+                ? undefined
+                : resolveOpenAIRequestReasoning(completionsModel, requestedThinking).effort;
             if (effort === undefined) {
               delete payload.reasoning_effort;
             } else {
               payload.reasoning_effort = effort;
             }
-          }
-        },
-      );
+          },
+          true,
+        ),
+      });
     }
     const thinkingEnabled =
       requestedThinking === undefined
         ? undefined
         : resolveOpenAIRequestReasoning(model, requestedThinking).thinkingEnabled;
-    const unsupported = new Set(
-      filterStringEntries(asRecord(model.compat).unsupportedToolSchemaKeywords),
-    );
+    const unsupported = new Set(filterStringEntries(modelCompat.unsupportedToolSchemaKeywords));
     const messagesModel = {
       ...model,
       api: "anthropic-messages" as const,
       baseUrl: resolveLmstudioServerBase(model.baseUrl),
       compat: {
+        ...(modelCompat.supportsTools === false ? { supportsTools: false } : {}),
         allowEmptySignature: true,
         supportsCacheControlOnTools: false,
         inputTokensIncludeCacheRead: true,

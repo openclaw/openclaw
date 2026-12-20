@@ -23,6 +23,7 @@ const chatLocaleNamespaceAsset = new RegExp(
 export function isControlUiChatLocalePreloadAsset(file: string): boolean {
   return (
     /^assets\/locale-errors-[^/]+-[\w-]{8}\.js$/u.test(file) ||
+    /^assets\/locale-keys-chat-[\w-]{8}\.js$/u.test(file) ||
     chatLocaleNamespaceAsset.test(file) ||
     controlUiLocaleAssetIdentity(file)?.kind === "base"
   );

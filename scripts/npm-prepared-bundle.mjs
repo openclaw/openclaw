@@ -14,14 +14,17 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { gunzipSync } from "node:zlib";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
   readBoundedRegularFile,
 } from "./lib/actions-artifact-archive.mjs";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./lib/bundled-development-files.mjs";
 import {
   collectPublishableCorePackages,
   CORE_PACKAGE_POLICY,
@@ -807,6 +810,99 @@ function normalizePackModes(directory) {
   }
 }
 
+function coreTarInventory(tar) {
+  const { Parser } = createRequire(import.meta.url)("tar/raw");
+  const parser = new Parser({ strict: true });
+  parser.push(tar);
+  parser.end();
+  const entries = new Map();
+  for (let event = parser.next(); event; event = parser.next()) {
+    if (event.type !== "entry") {
+      continue;
+    }
+    const { path, type, mode, size, linkpath, ignore } = event.entry;
+    if (ignore) {
+      throw new Error(`Unsupported tar entry: ${path}`);
+    }
+    if (entries.has(path)) {
+      throw new Error(`Duplicate tar entry: ${path}`);
+    }
+    const sha256 = hash(tar.subarray(parser.offset, parser.offset + size));
+    entries.set(path, { type, mode, size, linkpath, sha256 });
+  }
+  return entries;
+}
+
+// pnpm packs files in name order with its default gzip. Placing identical files next to each
+// other lets gzip store the repeats almost for free. Entries move whole, so contents never change.
+function compressCoreTarball(path, tarballName, gzip) {
+  const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
+  const limits = { maxOutputLength: 512 * 1024 * 1024 };
+  const tar = gunzipSync(packed, limits);
+  const original = coreTarInventory(tar);
+  const inventoryPath = "package/dist/bundled-content-inventory.json";
+  const listed = new Set(
+    original.has(inventoryPath)
+      ? JSON.parse(
+          execFileSync("tar", ["-xOf", path, inventoryPath], {
+            encoding: "utf8",
+            maxBuffer: MAX_MANIFEST_BYTES,
+          }),
+        ).map((file) => `package/${file.path}`)
+      : [],
+  );
+  // Older release branches still list these files, and their package checks require them.
+  const expected = new Map(
+    [...original].filter(
+      ([name]) =>
+        !name.startsWith("package/node_modules/") ||
+        !BUNDLED_DEVELOPMENT_FILE_PATTERN.test(name) ||
+        listed.has(name),
+    ),
+  );
+  const names = original.keys();
+  const groups = new Map();
+  let start = 0;
+  let offset = 0;
+  while (offset + 512 <= tar.length && tar[offset] !== 0) {
+    const size = Number.parseInt(tar.toString("latin1", offset + 124, offset + 136), 8);
+    const type = String.fromCharCode(tar[offset + 156]);
+    const body = offset + 512;
+    offset = body + Math.ceil(size / 512) * 512;
+    if (!(offset <= tar.length)) {
+      throw new Error(`Unreadable tar entry in ${tarballName}`);
+    }
+    if ("xLK".includes(type)) {
+      // Extended headers describe the entry after them and must stay in front of it.
+      continue;
+    }
+    if (!expected.has(names.next().value)) {
+      start = offset;
+      continue;
+    }
+    const key = type === "0" ? hash(tar.subarray(body, body + size)) : `entry ${offset}`;
+    const group = groups.get(key) ?? [];
+    group.push(tar.subarray(start, offset));
+    groups.set(key, group);
+    start = offset;
+  }
+  const ordered = Buffer.concat([...[...groups.values()].flat(), tar.subarray(start)]);
+  const optimized = gzip(ordered);
+  if (optimized.length >= packed.length) {
+    return;
+  }
+  if (!isDeepStrictEqual(expected, coreTarInventory(gunzipSync(optimized, limits)))) {
+    throw new Error(`Recompression changed core tarball entries in ${tarballName}`);
+  }
+  const { replaceFileAtomicSync } = createRequire(import.meta.url)("@openclaw/fs-safe/atomic");
+  replaceFileAtomicSync({
+    filePath: path,
+    content: optimized,
+    mode: lstatSync(path).mode & 0o777,
+    dirMode: "preserve",
+  });
+}
+
 function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   const options = {
     cwd: directory,
@@ -886,6 +982,7 @@ export function prepareNpmPackageBundle({
       { cwd: sourceDir, stdio: "inherit" },
     );
   },
+  gzipCore = (tar) => createRequire(import.meta.url)("libdeflate").gzip(tar, 12),
   runPack = (directory, destination) => runPackagePack(directory, destination, releaseRef),
   runRootPack = (directory, destination) =>
     runPackagePack(directory, destination, releaseRef, () => {
@@ -920,6 +1017,9 @@ export function prepareNpmPackageBundle({
     }
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
+    if (packageName === "openclaw") {
+      compressCoreTarball(path, tarballName, gzipCore);
+    }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {
         encoding: "utf8",

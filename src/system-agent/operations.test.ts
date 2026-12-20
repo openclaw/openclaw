@@ -12,6 +12,7 @@ import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-stor
 import type { RuntimeEnv } from "../runtime.js";
 import { listSecretStoreEntries, readSecretStoreValue } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { SystemAgentChatHistory } from "./chat-history.js";
 import {
   describeSystemAgentPersistentOperation,
@@ -29,6 +30,19 @@ import {
 } from "./system-agent.test-helpers.js";
 
 type TestConfig = Record<string, unknown>;
+
+function expectRedactedOutputs(
+  command: string,
+  operation: ReturnType<typeof parseSystemAgentOperation>,
+  secret: string,
+) {
+  expect(redactSensitiveCommandText(command)).not.toContain(secret);
+  expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
+  expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
+  const history = new SystemAgentChatHistory();
+  history.seed([{ role: "user", text: command }]);
+  expect(JSON.stringify(history.since(0))).not.toContain(secret);
+}
 
 async function readConfigOutput(...paths: string[]): Promise<string> {
   const { runtime, lines } = createSystemAgentTestRuntime();
@@ -232,16 +246,7 @@ describe("system agent operations", () => {
         const command = `config set ${path} ${JSON.stringify("--token=synthetic-scalar-secret")}`;
         const operation = parseSystemAgentOperation(command);
         expect(operation.kind).toBe("config-set");
-        expect(redactSensitiveCommandText(command)).not.toContain("synthetic-scalar-secret");
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(
-          "synthetic-scalar-secret",
-        );
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(
-          "synthetic-scalar-secret",
-        );
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain("synthetic-scalar-secret");
+        expectRedactedOutputs(command, operation, "synthetic-scalar-secret");
       });
     },
   );
@@ -255,16 +260,7 @@ describe("system agent operations", () => {
         const command = `config set ${path} ${JSON.stringify(path === "gateway" ? { auth } : auth)}`;
         const operation = parseSystemAgentOperation(command);
         expect(operation.kind).toBe("config-set");
-        expect(redactSensitiveCommandText(command)).not.toContain("synthetic-path-credential");
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(
-          "synthetic-path-credential",
-        );
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(
-          "synthetic-path-credential",
-        );
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain("synthetic-path-credential");
+        expectRedactedOutputs(command, operation, "synthetic-path-credential");
         const direct = `config set gateway.auth[${JSON.stringify(key)}] "visible-value"`;
         expect(parseSystemAgentOperation(direct).kind).toBe("none");
         expect(redactSensitiveCommandText(direct)).not.toContain("synthetic-path-credential");
@@ -292,12 +288,7 @@ describe("system agent operations", () => {
         const command = `config set ${path} ${JSON.stringify(value)}`;
         const operation = parseSystemAgentOperation(command);
         expect(operation.kind).toBe("config-set");
-        expect(redactSensitiveCommandText(command)).not.toContain(key);
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(key);
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(key);
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain(key);
+        expectRedactedOutputs(command, operation, key);
       });
     },
   );
@@ -318,12 +309,7 @@ describe("system agent operations", () => {
         const command = `config set ${path} ${JSON.stringify(value)}`;
         const operation = parseSystemAgentOperation(command);
         expect(operation.kind).toBe("config-set");
-        expect(redactSensitiveCommandText(command)).not.toContain(secret);
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain(secret);
+        expectRedactedOutputs(command, operation, secret);
       });
     },
   );
@@ -344,12 +330,7 @@ describe("system agent operations", () => {
           const command = `config set ${path} ${JSON.stringify(value)}`;
           const operation = parseSystemAgentOperation(command);
           expect(operation.kind).toBe(path.includes(".env[") ? "none" : "config-set");
-          expect(redactSensitiveCommandText(command)).not.toContain(secret);
-          expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-          expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-          const history = new SystemAgentChatHistory();
-          history.seed([{ role: "user", text: command }]);
-          expect(JSON.stringify(history.since(0))).not.toContain(secret);
+          expectRedactedOutputs(command, operation, secret);
         }
       });
     },
@@ -367,12 +348,7 @@ describe("system agent operations", () => {
         const command = `config set ${path} ${JSON.stringify(value)}`;
         const operation = parseSystemAgentOperation(command);
         expect(operation.kind).toBe("config-set");
-        expect(redactSensitiveCommandText(command)).not.toContain(secret);
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain(secret);
+        expectRedactedOutputs(command, operation, secret);
       }
     });
   });
@@ -386,12 +362,7 @@ describe("system agent operations", () => {
         const command = `config set ${root}.servers.docs ${raw}`;
         const operation = parseSystemAgentOperation(command);
         expect(operation).toMatchObject({ kind: "config-set", value: raw });
-        expect(redactSensitiveCommandText(command)).not.toContain(secret);
-        expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-        const history = new SystemAgentChatHistory();
-        history.seed([{ role: "user", text: command }]);
-        expect(JSON.stringify(history.since(0))).not.toContain(secret);
+        expectRedactedOutputs(command, operation, secret);
         for (const separator of [" ", "\t"]) {
           const envSecret = "synthetic-whitespace-env-secret";
           const name = `API_KEY${separator}${envSecret}`;
@@ -404,12 +375,7 @@ describe("system agent operations", () => {
           for (const [path, value] of controls) {
             const text = `config set ${path} ${JSON.stringify(value)}`;
             const parsed = parseSystemAgentOperation(text);
-            expect(redactSensitiveCommandText(text)).not.toContain(envSecret);
-            expect(describeSystemAgentPersistentOperation(parsed)).not.toContain(envSecret);
-            expect(formatSystemAgentPersistentPlan(parsed, true)).not.toContain(envSecret);
-            const seeded = new SystemAgentChatHistory();
-            seeded.seed([{ role: "user", text }]);
-            expect(JSON.stringify(seeded.since(0))).not.toContain(envSecret);
+            expectRedactedOutputs(text, parsed, envSecret);
           }
         }
       });
@@ -429,12 +395,7 @@ describe("system agent operations", () => {
         for (const value of [ref, { source, id: ref.id }]) {
           const command = `config set messages.responsePrefix ${JSON.stringify(value)}`;
           const operation = parseSystemAgentOperation(command);
-          expect(redactSensitiveCommandText(command)).not.toContain(secret);
-          expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-          expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-          const history = new SystemAgentChatHistory();
-          history.seed([{ role: "user", text: command }]);
-          expect(JSON.stringify(history.since(0))).not.toContain(secret);
+          expectRedactedOutputs(command, operation, secret);
         }
       });
     },
@@ -452,12 +413,7 @@ describe("system agent operations", () => {
           const command = `config set ${path} ${raw}`;
           const operation = parseSystemAgentOperation(command);
           expect(operation).toMatchObject({ kind: "config-set", path, value: raw });
-          expect(redactSensitiveCommandText(command)).not.toContain(secret);
-          expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-          expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-          const history = new SystemAgentChatHistory();
-          history.seed([{ role: "user", text: command }]);
-          expect(JSON.stringify(history.since(0))).not.toContain(secret);
+          expectRedactedOutputs(command, operation, secret);
         }
         for (const ordinaryPath of ["messages.responsePrefix", "messages.usageTemplate"]) {
           const command = `config set ${ordinaryPath} {ordinary plain string`;
@@ -494,12 +450,7 @@ describe("system agent operations", () => {
             path: target,
             value: JSON.stringify(value),
           });
-          expect(redactSensitiveCommandText(command)).not.toContain(secret);
-          expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
-          expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
-          const history = new SystemAgentChatHistory();
-          history.seed([{ role: "user", text: command }]);
-          expect(JSON.stringify(history.since(0))).not.toContain(secret);
+          expectRedactedOutputs(command, operation, secret);
         }
       });
     },
@@ -830,13 +781,11 @@ describe("system agent operations", () => {
     });
     expect(result.applied).toBe(true);
 
-    expect(installManagedPluginMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({ source: "clawhub", packageName: "openclaw-demo" }),
-        beforePersistentApply: expect.any(Function),
-        applyRuntime: applyPluginRuntime,
-      }),
-    );
+    expectPartialCall(installManagedPluginMock, {
+      request: expect.objectContaining({ source: "clawhub", packageName: "openclaw-demo" }),
+      beforePersistentApply: expect.any(Function),
+      applyRuntime: applyPluginRuntime,
+    });
     expect(beforePersistentApply).toHaveBeenCalledOnce();
     expect(loggedOutput()).toContain("[openclaw] done: plugin.install");
     expect(loggedOutput()).not.toContain("Restart the Gateway to apply installed plugin changes.");
@@ -853,11 +802,9 @@ describe("system agent operations", () => {
     expect(await run({ kind: "plugin-install", spec }, { approved: true })).toMatchObject({
       applied: true,
     });
-    expect(installManagedPluginMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({ source: "git", spec }),
-      }),
-    );
+    expectPartialCall(installManagedPluginMock, {
+      request: expect.objectContaining({ source: "git", spec }),
+    });
     const audit = readLastAuditEntry();
     expect(JSON.stringify(audit)).not.toContain("SYNTHETIC_AUDIT_CREDENTIAL");
     expect(audit).toMatchObject({

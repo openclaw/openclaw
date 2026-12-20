@@ -326,7 +326,12 @@ async function resolveBundledWebProviders(params: {
     (params.kind === "search" || params.configuredBundledPluginId)
       ? [params.configuredBundledPluginId]
       : undefined;
-  const origin = onlyPluginIds || !params.hasCustomPluginRisk ? "bundled" : undefined;
+  const origin =
+    onlyPluginIds || !params.hasCustomPluginRisk
+      ? "bundled"
+      : params.kind === "fetch"
+        ? "bundled-or-official"
+        : undefined;
   if (onlyPluginIds) {
     const resolve =
       params.kind === "search"
@@ -364,7 +369,7 @@ async function resolveBundledWebProviders(params: {
     config: params.sourceConfig,
     env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
-    ...(origin ? { origin } : params.kind === "fetch" ? { sandboxed: true } : {}),
+    ...(origin ? { origin } : {}),
     manifestRecords: params.context.manifestRegistry?.plugins,
     installRecords: params.installRecords,
     pendingStateMigrations: await params.loadMigrationReadiness(),

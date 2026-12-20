@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { hasExecutableCommand } from "../../auto-reply/command-detection.js";
 import {
   resolveInboundDebounceMs,
   type InboundDebounceCreateParams,
@@ -506,6 +507,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
           ),
       },
       commands: {
+        hasExecutableCommand: vi.fn(hasExecutableCommand),
         resolveCommandAuthorizedFromAuthorizers: vi.fn<
           PluginRuntime["channel"]["commands"]["resolveCommandAuthorizedFromAuthorizers"]
         >(() => false),

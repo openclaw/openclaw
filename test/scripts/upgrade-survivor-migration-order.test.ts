@@ -269,7 +269,6 @@ function recordProcess(
   malformedAtStart: boolean,
   updateInProgress: boolean,
   exitCode: number,
-  nativeReceipt = true,
   legacyAtStart?: WorkshopState,
   duringProcess?: () => WorkshopState,
   doctorWarnings?: string[],
@@ -295,18 +294,16 @@ function recordProcess(
       ...(doctorWarnings ? { doctorResultAtExit: { status: "ok", warnings: doctorWarnings } } : {}),
     }),
   );
-  if (nativeReceipt) {
-    writeFileSync(
-      join(observations, "diagnostics", `process-${pid}-exited.json`),
-      JSON.stringify({
-        role,
-        packageVersion: identity.version,
-        pid,
-        parentPid: witness.parentPid,
-        exitCode,
-      }),
-    );
-  }
+  writeFileSync(
+    join(observations, "diagnostics", `process-${pid}-exited.json`),
+    JSON.stringify({
+      role,
+      packageVersion: identity.version,
+      pid,
+      parentPid: witness.parentPid,
+      exitCode,
+    }),
+  );
 }
 
 function simulateWorkshopRepair(filename: string) {
@@ -371,17 +368,7 @@ describe("Workshop Doctor recovery evidence", () => {
       ]);
       cpSync(fixture.candidateRoot, fixture.packageRoot, { recursive: true });
       const upgraded = join(fixture.artifacts, "recovered-upgrade");
-      recordProcess(
-        upgraded,
-        103,
-        "update",
-        fixture.baseline,
-        false,
-        false,
-        0,
-        true,
-        seeded.before,
-      );
+      recordProcess(upgraded, 103, "update", fixture.baseline, false, false, 0, seeded.before);
       if (outcome === "baseline-consumed") {
         simulateWorkshopRetirement(fixture, seeded);
       }
@@ -393,7 +380,6 @@ describe("Workshop Doctor recovery evidence", () => {
         false,
         true,
         0,
-        true,
         captureWorkshopLegacyState(fixture.state, seeded),
         () => {
           if (outcome === "baseline-consumed") {
@@ -433,7 +419,6 @@ describe("Workshop Doctor recovery evidence", () => {
         true,
         false,
         0,
-        true,
         undefined,
         () => {
           simulateWorkshopRepair(fixture.filename);

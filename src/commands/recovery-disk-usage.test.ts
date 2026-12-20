@@ -144,6 +144,18 @@ it("charges rollback receipts to the status metadata budget", async () => {
   });
 });
 
+it("charges the release trial record to the status metadata budget", async () => {
+  await withOpenClawTestState({ label: "recovery-usage-trial" }, async (state) => {
+    fs.mkdirSync(state.statePath("git-install", "releases"), { recursive: true });
+    fs.writeFileSync(
+      state.statePath("git-install", "releases", ".trial"),
+      `{"padding":"${"x".repeat(3 * 1024 * 1024)}"}`,
+    );
+    const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+    expect(usage.incompleteReasons).toContain("metadata-byte-limit");
+  });
+});
+
 it("includes the same read-only recovery inventory in Doctor lint JSON", async () => {
   await withOpenClawTestState({ label: "doctor-recovery-usage", applyEnv: true }, async (state) => {
     fs.mkdirSync(state.statePath("state"), { recursive: true });

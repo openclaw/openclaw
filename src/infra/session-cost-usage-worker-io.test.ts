@@ -3,12 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined as requireValue } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  encodeSessionArchiveContent,
-  resolveSessionArchiveReadPath,
-} from "../config/sessions/archive-compression.js";
+import { encodeSessionArchiveContent } from "../config/sessions/archive-compression.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -484,10 +482,7 @@ it("filters refresh work before reading historical transcripts", async () => {
         sessionFiles: [recorded.sessionFile, recordedArchive, ...sessionPaths(sessions)],
       });
       const retained = storedRollup(recorded.sessionFile);
-      const archiveReadPath = resolveSessionArchiveReadPath(
-        recordedArchive,
-        await fs.stat(recordedArchive),
-      );
+      const archiveReadPath = path.join(path.dirname(recordedArchive), "recorded-archive.jsonl");
       const retainedArchive = storedRollup(archiveReadPath);
       const quarterKey = usageCostPartitionKey(gap.sessionFile, "2026-09-01");
       transact((owner) => {
@@ -586,10 +581,10 @@ it("refreshes archives from their source and keeps the last usage of one that ca
     const totalOf = async (sessionFile: string) =>
       (await read(sessionFile)).summaries[0]?.totalTokens;
     expect(await refreshUsage({ agentId: "main" })).toBe("refreshed");
-    const healthyKey = await keyOf(healthy);
-    const undecodableKey = await keyOf(undecodable);
+    const healthyKey = path.join(sessionsDir, "healthy.jsonl");
+    const undecodableKey = path.join(sessionsDir, "undecodable.jsonl");
     expect([await totalOf(healthy), await totalOf(undecodable)]).toEqual([5, 6]);
-    expect(existsSync(healthyKey) || existsSync(undecodableKey)).toBe(false);
+    expect(existsSync(await keyOf(healthy)) || existsSync(await keyOf(undecodable))).toBe(false);
 
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const legacy = JSON.parse(storedRollup(healthyKey).valueJson);
@@ -794,41 +789,44 @@ it("increments from the durable byte offset and rebuilds after truncation", asyn
   });
 });
 
-it("keeps p95 latency exact when an append extends a quarter with stored latency", async () => {
-  const root = tempDirs.make("openclaw-usage-worker-append-p95-");
-  const sessionFile = path.join(await sessionsDirectory(root), "sess-append-p95.jsonl");
-  const reply = (timestamp: string, durationMs?: number, content = "") => {
-    const entry = assistantEntry(1, { timestamp, cost: 0.001, content });
-    return JSON.stringify({ ...entry, message: { ...entry.message, durationMs } });
-  };
-  const prefix = Array.from({ length: 200 }, (_, index) =>
-    reply(`2026-02-05T11:${String(Math.floor(index / 4)).padStart(2, "0")}:00.000Z`),
-  );
-  const quarter = Array.from({ length: 20 }, (_, index) =>
-    reply(
-      `2026-02-05T12:00:${String(index).padStart(2, "0")}.000Z`,
-      index === 19 ? 1000 : 100,
-      index === 10 ? "🦞".repeat(64 * 1024) : "",
-    ),
-  );
-  await fs.writeFile(sessionFile, [...prefix, ...quarter].join("\n"), "utf-8");
-
-  const probe = await observeUsageWorkerReads(root, [sessionFile]);
-  const latency = async () =>
-    (await loadSessionCostSummary({ sessionFile, agentId: "main" }))?.latency;
-  await probe.run(async () => {
-    expect(await latency()).toMatchObject({ count: 20, p95Ms: 100 });
-    const appendedAt = (await fs.stat(sessionFile)).size;
-    await probe.clear();
-    await fs.appendFile(sessionFile, `\n${reply("2026-02-05T12:00:20.000Z", 1000)}`, "utf-8");
-    expect(await latency()).toMatchObject({ count: 21, p95Ms: 1000 });
-    expect(
-      (await probe.read()).flatMap((entry) =>
-        entry.kind === "transcript" && entry.method === "createReadStream" ? [entry.start] : [],
+it.each(["", ".reset.2026-02-05T13-00-00.000Z"])(
+  "keeps p95 latency exact when an append extends a quarter with stored latency (%s)",
+  async (suffix) => {
+    const root = tempDirs.make("openclaw-usage-worker-append-p95-");
+    const sessionFile = path.join(await sessionsDirectory(root), `sess-append-p95.jsonl${suffix}`);
+    const reply = (timestamp: string, durationMs?: number, content = "") => {
+      const entry = assistantEntry(1, { timestamp, cost: 0.001, content });
+      return JSON.stringify({ ...entry, message: { ...entry.message, durationMs } });
+    };
+    const prefix = Array.from({ length: 200 }, (_, index) =>
+      reply(`2026-02-05T11:${String(Math.floor(index / 4)).padStart(2, "0")}:00.000Z`),
+    );
+    const quarter = Array.from({ length: 20 }, (_, index) =>
+      reply(
+        `2026-02-05T12:00:${String(index).padStart(2, "0")}.000Z`,
+        index === 19 ? 1000 : 100,
+        index === 10 ? "🦞".repeat(64 * 1024) : "",
       ),
-    ).toEqual([appendedAt, Buffer.byteLength(`${prefix.slice(0, -1).join("\n")}\n`)]);
-  });
-});
+    );
+    await fs.writeFile(sessionFile, [...prefix, ...quarter].join("\n"), "utf-8");
+
+    const probe = await observeUsageWorkerReads(root, [sessionFile]);
+    const latency = async () =>
+      (await loadSessionCostSummary({ sessionFile, agentId: "main" }))?.latency;
+    await probe.run(async () => {
+      expect(await latency()).toMatchObject({ count: 20, p95Ms: 100 });
+      const appendedAt = (await fs.stat(sessionFile)).size;
+      await probe.clear();
+      await fs.appendFile(sessionFile, `\n${reply("2026-02-05T12:00:20.000Z", 1000)}`, "utf-8");
+      expect(await latency()).toMatchObject({ count: 21, p95Ms: 1000 });
+      expect(
+        (await probe.read()).flatMap((entry) =>
+          entry.kind === "transcript" && entry.method === "createReadStream" ? [entry.start] : [],
+        ),
+      ).toEqual([appendedAt, Buffer.byteLength(`${prefix.slice(0, -1).join("\n")}\n`)]);
+    });
+  },
+);
 
 it("loads multiple session summaries and fractional model costs from one durable cache snapshot", async () => {
   const root = tempDirs.make("openclaw-usage-worker-selection-");

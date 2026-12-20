@@ -216,6 +216,18 @@ function readSessionRowAncestors<T extends records.Row>(
   const ancestors: T[] = [];
   for (const child of pending) {
     const parents = new Set(child.parents);
+    const sidebarParent = child.sharingEntry?.$sidebarParentKey;
+    if (sidebarParent) {
+      parents.add(
+        records.parentReference(
+          owner.cfg,
+          sidebarParent,
+          child.agentId,
+          child.storeTarget.storePath,
+          owner.referenced,
+        ),
+      );
+    }
     const requesterKeysByAgent = new Map<string, Set<string>>();
     for (const run of owner.context.subagentRunsByChildSessionKey.get(child.key) ?? []) {
       const agentId = run.requesterAgentId ?? child.agentId;

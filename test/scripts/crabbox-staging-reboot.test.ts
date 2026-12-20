@@ -7,6 +7,7 @@ import {
   processDomain,
   type ProcessProvenance,
 } from "../../scripts/crabbox-staging-provenance.mts";
+import type { SourceWitness, SourceWitnessResult } from "../../scripts/crabbox-staging-witness.mts";
 import { createStaging, runStagingCommand } from "../../scripts/crabbox-staging.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -40,10 +41,15 @@ vi.mock("../../scripts/crabbox-staging-claims.mts", async (importOriginal) => ({
 }));
 vi.mock("../../scripts/crabbox-staging-witness.mts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../scripts/crabbox-staging-witness.mts")>()),
-  verifySourceWitness: async () =>
+  verifySourceWitness: async (params: { witness: SourceWitness }): Promise<SourceWitnessResult> =>
     injected.witnessFailure
       ? { ok: false, reason: injected.witnessFailure, error: new Error(injected.witnessFailure) }
-      : { ok: true, revalidate: () => injected.onRevalidate?.() },
+      : {
+          ok: true,
+          witness: params.witness,
+          revalidate: () => Promise.resolve(),
+          assertCurrent: () => injected.onRevalidate?.(),
+        },
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();

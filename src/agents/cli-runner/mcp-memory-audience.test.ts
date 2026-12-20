@@ -31,6 +31,7 @@ vi.mock("../../plugins/memory-state.js", () => ({
   resolveLoadedMemoryProviderKind: () => "native",
 }));
 
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 
@@ -47,18 +48,12 @@ function admittedTurn() {
   fakeSessionOwner.rows.set(sessionKey, entry);
   return {
     sessionKey,
-    entry,
     run: {
       config: {},
       sessionId: entry.sessionId,
       senderIsOwner: true,
       sessionEntry: entry,
-      sessionTarget: {
-        agentId: "main",
-        sessionId: entry.sessionId,
-        sessionKey,
-        storePath: STORE_PATH,
-      },
+      sessionTarget: mainSessionTarget(entry.sessionId, sessionKey, STORE_PATH),
     },
     grant: { agentId: "main", sessionKey },
   };

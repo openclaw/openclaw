@@ -161,10 +161,13 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "tools.media.image.request.auth.token",
     "tools.media.models[].request.headers.*",
     "tools.media.models[].request.auth.token",
+    "tools.media.models[].request.auth.value",
     "tools.media.audio.request.headers.*",
     "tools.media.audio.request.auth.token",
+    "tools.media.audio.request.auth.value",
     "tools.media.video.request.headers.*",
     "tools.media.video.request.auth.token",
+    "tools.media.video.request.auth.value",
   ].map((pathPattern): SecretTargetRegistryEntry =>
     Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
       includeInPlan: false,

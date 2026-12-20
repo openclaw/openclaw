@@ -20,13 +20,19 @@ openclaw gateway restart
 openclaw gateway uninstall
 ```
 
-On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
-`XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
-Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
-Uninstall uses the unit file reported by that manager, even when the current shell
-does not export the same configuration directory. For a named profile, the current
-`openclaw-gateway-<profile>.service` takes precedence over an old
-`openclaw-<profile>.service` file in the shell’s directory.
+On Linux, user services use `$XDG_CONFIG_HOME/systemd/user` when
+`XDG_CONFIG_HOME` is absolute, otherwise `~/.config/systemd/user`.
+Use the systemd user manager’s `XDG_CONFIG_HOME` for installation and
+`openclaw update`; this lets update reuse the service’s compatible Node when the
+shell’s Node is unsupported. Uninstall follows the manager’s unit path, regardless
+of the shell’s configuration directory. For named profiles,
+`openclaw-gateway-<profile>.service` takes precedence over legacy
+`openclaw-<profile>.service` in the shell’s directory.
+
+On macOS, uninstall verifies the selected profile’s saved and loaded LaunchAgent
+before stopping or removal. Unrelated or unverifiable jobs remain unchanged. Bun
+working-directory dotenv installation selectors must be pinned in the service
+environment, or automatic dotenv loading disabled.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.
@@ -380,12 +386,12 @@ openclaw gateway restart
   </Accordion>
   <Accordion title="Managed Gateway heap sizing">
     - For a managed Node Gateway without an existing heap setting, `gateway install` places `--max-old-space-size` in Node's launch arguments, before the entry script. It explicitly clears `NODE_OPTIONS` in the service environment so ambient service-manager preload/debug flags cannot leak into the Gateway. Plain spawned Node processes do not inherit the new automatic budget through `NODE_OPTIONS`; Node's fork and Worker inheritance rules are unchanged.
-    - Capacity is the smaller of valid physical RAM and a valid constraint reported by Node, never fluctuating free RAM. With no usable capacity reading, Node keeps its native default. The installer targets 50% of capacity, with a nominal 2048 MiB floor and a cap of the greater of 8192 MiB or 25% of capacity. A final 75% capacity cap reserves native-memory headroom and can put small-host budgets below the nominal floor.
-    - Examples: 32 GiB capacity selects 8 GiB old space; 64 GiB selects 16 GiB; 128 GiB selects 32 GiB. Old space is only part of V8's total heap, and neither is a limit on total process memory (RSS). Raising the ceiling does not preallocate that memory.
+    - Capacity is the smaller of valid physical RAM and the process memory constraint, including visible Linux cgroup v2 ancestors. With no usable capacity reading, Node keeps its native default. The installer targets 50% of capacity, with a nominal 2048 MiB floor and a cap of the greater of 8192 MiB or 25% of capacity. A final 75% capacity cap reserves native-memory headroom and can put small-host budgets below the nominal floor.
+    - Examples: 1 GiB capacity selects 768 MiB old space; 4 GiB selects 2 GiB; 32 GiB selects 8 GiB; 64 GiB selects 16 GiB; 128 GiB selects 32 GiB. Old space is only part of V8's total heap, and neither is a limit on total process memory (RSS). Raising the ceiling does not preallocate that memory.
     - Existing managed service heap controls are preserved across forced reinstalls and doctor repairs, including absolute old-space, percentage old-space, and total-heap flags. Only heap flags survive managed `NODE_OPTIONS` sanitization; arbitrary preload/debug flags do not. Put intentional preload/debug settings in an operator-owned systemd `Environment=` drop-in, or set them inside an [installed wrapper](#install-with-a-wrapper) before it launches Node. Do not edit the generated service environment for those settings. Existing stored numbers are preserved even when they resemble an older automatic default or exceed the new recommendation.
     - When an operator-owned service override controls `NODE_OPTIONS` (including an empty value or reset), regeneration does not add a new automatic heap argument. Operator values and drop-in files stay separate from the managed base. Existing managed argv controls remain: Node's argv wins over `NODE_OPTIONS` for the same option, and percentage old-space sizing takes precedence over absolute old-space sizing. Inspect both surfaces before changing a cap.
     - Ambient installer `NODE_OPTIONS` and the installer's own Node arguments are not saved as Gateway heap settings. The budget is chosen at installation and takes effect when the service process starts; it is not recalculated while the Gateway runs. Upgrading OpenClaw alone does not resize a running Gateway, and foreground launches do not replace themselves to apply this policy.
-    - The installer's memory constraints can differ from the future service's constraints. Node/libuv reporting is platform-dependent and does not guarantee detection of every ancestor cgroup limit; inspect the actual service or container limits before increasing a budget.
+    - The installer's memory constraints can differ from the future service's. This capacity snapshot does not reserve memory or divide it among concurrent Gateways. Inspect the actual service or container limits and workload before choosing an explicit budget.
     - This policy applies to managed Node Gateway launches, not foreground `gateway run`, custom supervisors, Docker runtime commands, Bun, or node-host services. Those retain their own runtime configuration. See [memory troubleshooting](/gateway/troubleshooting#gateway-exits-during-high-memory-use) for explicit native Node settings.
 
   </Accordion>

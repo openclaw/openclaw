@@ -225,6 +225,31 @@ describe("qa coverage report", () => {
     ).toContain("session-memory.memory-recall");
   });
 
+  it("attributes product boundaries without treating mock discovery as hosted execution", () => {
+    const scenarios = readQaScenarioPack().scenarios;
+    const owners = (id: string) =>
+      scenarios.filter((s) => s.coverage?.primary?.includes(id)).map((s) => s.id);
+    expect(owners("agent-runtime.tool-search-discovery")).toContain("tool-search-gateway-e2e");
+    expect(owners("agent-runtime.hosted-tool-use")).not.toContain("tool-search-gateway-e2e");
+    expect(owners("agent-runtime.cross-agent-denial")).toEqual(
+      expect.arrayContaining([
+        "a2a-disabled-cross-agent-send",
+        "a2a-allowlist-denied-cross-agent-send",
+      ]),
+    );
+    expect(owners("agent-runtime.cross-agent-dispatch")).not.toContain(
+      "a2a-disabled-cross-agent-send",
+    );
+    const custody = scenarios.find((s) => s.id === "mattermost-message-action-delivery-custody");
+    expect(custody?.coverage?.primary).toEqual([
+      "community-channels.mattermost-delivery-custody",
+      "channels.message-actions",
+    ]);
+    expect(custody?.coverage?.secondary ?? []).toEqual([]);
+    expect(owners("session-memory.wake-session-isolation")).toContain("heartbeat-session-routing");
+    expect(owners("agent-runtime.node-local-inference")).toContain("ollama-paired-node-inference");
+  });
+
   it("inventories runnable multi-actor turn ordering as primary runtime evidence", () => {
     const coverageId = "agent-runtime.session-turn-ordering";
     const sourcePath = "qa/scenarios/channels/channel-multi-actor-ordering.yaml";
