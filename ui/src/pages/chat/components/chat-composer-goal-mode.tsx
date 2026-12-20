@@ -20,7 +20,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     (props.draftSource ? props.draftSource.read().goalDraftMode : props.goalDraftMode) ?? null;
   const [pending, setPending] = state.goalPending;
   const pendingNow = (current: ChatGoalDraftMode | null) =>
-    readProps().draftRestoring || (current !== null && setPending((value) => value) === current);
+    current !== null && setPending((value) => value) === current;
   const replaceDraft = (draft: string) => {
     commitComposerDraft(readProps(), draft);
     const textarea = state.composerTextarea;
@@ -36,9 +36,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     if (!current || pendingNow(current)) {
       return;
     }
-    if (readProps().onPrepareGoalDraft?.(cancel) === false) {
-      return;
-    }
     readProps().onGoalDraftModeChange?.(null);
     focus();
   };
@@ -51,9 +48,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       current?.action === "edit" ||
       pendingNow(current)
     ) {
-      return false;
-    }
-    if (goal && props.onPrepareGoalDraft?.(() => begin(goal, commandObjective)) === false) {
       return false;
     }
     const previousDraft = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
@@ -135,12 +129,12 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       ? begin(undefined, "")
       : false;
   };
-  const api = {
+  return {
     get active() {
       return liveMode(readProps()) !== null;
     },
     get pending() {
-      return Boolean(readProps().draftRestoring || (mode() && pending() === mode()));
+      return Boolean(mode() && pending() === mode());
     },
     get submissionLabel() {
       const current = mode();
@@ -161,21 +155,18 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     },
     cancel,
     restoreCommand,
-    async submit(submissionAction?: Event): Promise<void> {
+    async submit(submissionAction?: Event) {
       const props = readProps();
       const current = liveMode(props);
       const key = composerDraftKey(props);
       const objective = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
-      if (!current || !props.onGoalSubmit || props.draftRestoring) {
+      if (!current || !props.onGoalSubmit) {
         return;
       }
       if (
         !objective.trim() &&
         (current.action === "edit" || !currentAttachments(props).some(isPastedTextAttachment))
       ) {
-        return;
-      }
-      if (props.onPrepareGoalDraft?.(() => void api.submit(submissionAction)) === false) {
         return;
       }
       let admitted = false;
@@ -213,7 +204,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       }
     },
   };
-  return api;
 }
 
 export type GoalComposer = ReturnType<typeof createGoalComposer>;

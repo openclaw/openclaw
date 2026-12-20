@@ -1,6 +1,6 @@
 import type { SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { sidebarSessionFilter } from "./app-sidebar-session-archive-visibility.ts";
 import { excludeSessionCatalogRows } from "./app-sidebar-session-catalog-state.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
@@ -40,14 +40,13 @@ export function projectSidebarSnoozeCatalogs(
   host: SidebarSnoozeVisibilityHost & { readonly sessionInvolvingMeFilterActive: boolean },
   ownerId: string | null,
 ) {
-  const selectedAgentId = host.expandedAgentId();
-  const visibility = projectSidebarAgentVisibility(
-    host,
-    selectedAgentId,
-    host.sessionData.resultForAgent(selectedAgentId)?.sessions ?? [],
-  );
+  const catalogs = visibleSidebarSessionCatalogs(host);
+  if (catalogs.length === 0) {
+    return [];
+  }
+  const visibility = sidebarSessionFilter(host, host.expandedAgentId(), host.sessionsStatusFilter);
   return projectSidebarSessionCatalogs(
-    visibleSidebarSessionCatalogs(host),
+    catalogs,
     ownerId,
     sidebarCatalogLiveRows(host.sessionData),
     visibility.isSessionHidden,

@@ -4,28 +4,20 @@ import { readHumanMentions } from "./human-mentions.ts";
 
 export type StoredGoalDraft = {
   goalMode?: ChatGoalDraftMode<string>;
-  previousInput?: Omit<ChatInputDraft, "chatMessage"> & { attachmentSignature?: string };
+  previousInput?: Omit<ChatInputDraft, "chatMessage">;
 };
 
 export function storeGoalDraft(goalMode?: ChatGoalDraftMode | null): StoredGoalDraft {
   if (goalMode?.action !== "edit") {
     return { goalMode: goalMode ?? undefined };
   }
-  const { chatMessage, chatMentions, attachmentSignature } = goalMode.previousDraft;
-  return {
-    goalMode: { ...goalMode, previousDraft: chatMessage },
-    previousInput: { chatMentions, ...(attachmentSignature ? { attachmentSignature } : {}) },
-  };
+  const { chatMessage, ...previousInput } = goalMode.previousDraft;
+  return { goalMode: { ...goalMode, previousDraft: chatMessage }, previousInput };
 }
 
 export function readPreviousInput(goalMode: ChatGoalDraftMode<string> | undefined, value: unknown) {
   if (goalMode?.action === "edit" && isRecord(value)) {
-    return {
-      chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions),
-      ...(typeof value.attachmentSignature === "string" && value.attachmentSignature
-        ? { attachmentSignature: value.attachmentSignature }
-        : {}),
-    };
+    return { chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions) };
   }
   return undefined;
 }

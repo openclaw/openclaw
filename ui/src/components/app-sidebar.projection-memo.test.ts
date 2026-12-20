@@ -25,12 +25,14 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
+import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
-import { sidebarInitialChildLoading } from "./sidebar-projection-cache.ts";
+import { sidebarInitialChildLoading, SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
@@ -135,6 +137,64 @@ async function update(sidebar: Sidebar, change: (() => void) | Partial<Sidebar>)
   }
   await settleLitElement(sidebar);
 }
+
+it("skips live row scans until a linked catalog thread is visible", async () => {
+  const target = session("linked");
+  const { sidebar } = await mount([target]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const memo = new SidebarProjectionMemo<ReturnType<typeof owner.catalogSessionRows>>();
+  const { catalogs } = catalogPage([
+    { threadId: "native", name: "Native" },
+    { threadId: "linked", name: "Linked", sessionKey: target.key },
+  ]);
+  const rows = owner.sessionData.sessionsResult!.sessions;
+  const filtered = projectSidebarSessionCatalogs(catalogs, null, rows, () => true);
+  const visible = projectSidebarSessionCatalogs(catalogs, null, rows);
+  owner.getSessionNavigationState();
+  const scans = vi.spyOn(rows, Symbol.iterator);
+  onTestFinished(() => scans.mockRestore());
+
+  const empty = memoizedSidebarCatalogRows(memo, owner, filtered);
+  expect(empty.size).toBe(0);
+  expect(memoizedSidebarCatalogRows(memo, owner, filtered)).toBe(empty);
+  expect(scans).not.toHaveBeenCalled();
+
+  expect([...memoizedSidebarCatalogRows(memo, owner, visible).keys()]).toEqual([target.key]);
+  expect(memoizedSidebarCatalogRows(memo, owner, filtered).size).toBe(0);
+});
+
+it("shares visibility for consecutive linked threads within one catalog projection", async () => {
+  const linked = [
+    session("first"),
+    session("second"),
+    session("third", { key: "agent:work:third" }),
+    session("fourth", { key: "agent:work:fourth" }),
+    session("last"),
+  ];
+  const other = session("unlinked");
+  const { sidebar, sessions } = await mount([...linked, other]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const { catalogs } = catalogPage(
+    linked.map(({ key: sessionKey }) => ({ threadId: sessionKey, name: sessionKey, sessionKey })),
+  );
+  const visible = projectSidebarSessionCatalogs(catalogs, null, linked);
+  const memo = new SidebarProjectionMemo<ReturnType<typeof owner.catalogSessionRows>>();
+  owner.getSessionNavigationState();
+  const checks = vi.spyOn(sessions.sessions, "deletionState");
+  const agents = () =>
+    checks.mock.calls.flatMap(([id, agent]) => (id === other.key ? [agent] : []));
+
+  const rows = memoizedSidebarCatalogRows(memo, owner, visible);
+  expect([...rows.keys()]).toEqual(linked.map((row) => row.key));
+  expect(memoizedSidebarCatalogRows(memo, owner, visible)).toBe(rows);
+  expect(agents()).toEqual(["main", "work", "main"]);
+
+  checks.mockClear();
+  const refreshed = memoizedSidebarCatalogRows(memo, owner, [...visible]);
+  expect([...refreshed.keys()]).toEqual([...rows.keys()]);
+  expect(agents()).toEqual(["main", "work", "main"]);
+});
 
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
   const visible = session("visible");

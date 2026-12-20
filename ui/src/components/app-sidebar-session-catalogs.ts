@@ -121,7 +121,19 @@ export function projectSidebarSessionCatalogs(
   isSessionHidden?: (row: SessionVisibilityRow) => boolean,
   involvingSessionKeys?: ReadonlySet<string>,
 ): SidebarSessionCatalog[] {
-  const liveRowsByKey = new Map(liveRows.toReversed().map((row) => [row.key, row]));
+  let liveRowsByKey: Map<string, GatewaySessionRow> | undefined;
+  function findLiveRow(key: string) {
+    if (!liveRowsByKey) {
+      liveRowsByKey = new Map();
+      // Primary rows precede cached agent rows and must win on duplicate keys.
+      for (let i = liveRows.length - 1; i >= 0; i--) {
+        const row = liveRows[i]!;
+        liveRowsByKey.set(row.key, row);
+      }
+    }
+    return liveRowsByKey.get(key);
+  }
+
   return catalogs.flatMap((catalog) => {
     const visibleHosts: SessionCatalogHost[] = [];
     for (const host of catalog.hosts) {
@@ -133,7 +145,7 @@ export function projectSidebarSessionCatalogs(
         ) {
           return false;
         }
-        const adoptedRow = session.sessionKey ? liveRowsByKey.get(session.sessionKey) : undefined;
+        const adoptedRow = session.sessionKey ? findLiveRow(session.sessionKey) : undefined;
         if (session.sessionKey && isSessionHidden?.(adoptedRow ?? { key: session.sessionKey })) {
           return false;
         }

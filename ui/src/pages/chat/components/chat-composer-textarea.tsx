@@ -75,7 +75,7 @@ export function renderComposerTextarea(
         ref={[textareaRef, editorRef]}
 
         dir={detectTextDirection(value())}
-        disabled={!context().canCompose && !composer.draftRestoring}
+        disabled={!context().canCompose}
         readonly={context().dictation?.locksComposer === true || context().goalComposer.pending}
         aria-autocomplete="list"
         aria-controls={context().menus.menuVisible ? context().menus.menuListboxId : undefined}

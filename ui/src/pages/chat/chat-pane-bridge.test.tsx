@@ -7,7 +7,6 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { adoptBootComposer, retireBootComposer } from "../../app/boot-composer.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings } from "../../app/settings.ts";
-import * as composerDatabase from "../../lib/chat/composer-draft-store.runtime.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -27,16 +26,13 @@ import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 function mountedFixture(
   id: string,
   row: Partial<Parameters<typeof createMountedPanes>[0][number]> = {},
-  readBarrier?: Promise<void>,
 ) {
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionKey = `agent:main:${id}`;
-  const fixture = createMountedPanes(
-    [{ key: sessionKey, kind: "direct", sessionId: id, updatedAt: 1, ...row }],
-    "main",
-    readBarrier,
-  );
+  const fixture = createMountedPanes([
+    { key: sessionKey, kind: "direct", sessionId: id, updatedAt: 1, ...row },
+  ]);
   return {
     ...fixture,
     sessionKey,
@@ -139,8 +135,6 @@ it("updates held Send as a mounted composer's draft changes between commands and
   const pane = fixture.mount(fixture.sessionKey);
   container.appendChild(pane.element);
   await pane.updateComplete;
-  await pane.chatState.composerPersistence.restoring;
-  await pane.updateComplete;
   const sendChat = vi.spyOn(pane.state, "handleSendChat").mockResolvedValue(undefined);
   pane.state.handleChatDraftChange("/stop");
   await pane.updateComplete;
@@ -168,52 +162,6 @@ it("updates held Send as a mounted composer's draft changes between commands and
   expect(send.disabled).toBe(false);
   send.click();
   expect(sendChat).toHaveBeenCalledOnce();
-});
-
-it("allows immediate typing and focus while an ordinary durable restore is pending", async () => {
-  const read =
-    createDeferred<Awaited<ReturnType<typeof composerDatabase.readDurableComposerDraft>>>();
-  const history = createDeferred();
-  const restore = vi
-    .spyOn(composerDatabase, "readDurableComposerDraft")
-    .mockReturnValue(read.promise);
-  vi.spyOn(composerDatabase, "prepareDurableComposerRecovery").mockResolvedValue({
-    status: "ready",
-    entries: [],
-  });
-  onTestFinished(() => {
-    read.resolve({ status: "not-found", revision: 0 });
-    history.resolve();
-    vi.restoreAllMocks();
-  });
-  const fixture = mountedFixture("restore-readiness", {}, history.promise);
-  const container = document.body.appendChild(createApplicationContextProvider(fixture.context));
-  onTestFinished(() => container.remove());
-  const pane = fixture.mount(fixture.sessionKey);
-  Object.assign(pane, { active: true, presented: true, focusComposer: true });
-  container.appendChild(pane.element);
-  const input = await waitForSolid(() =>
-    expectDefined(pane.querySelector<HTMLTextAreaElement>(composerSelector), "composer"),
-  );
-  await waitForSolid(() => expect(restore).toHaveBeenCalled());
-  expect(input.disabled).toBe(false);
-  expect(input.readOnly).toBe(false);
-  expect(document.activeElement).toBe(input);
-  input.value = "Who owns this?";
-  input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-  await pane.updateComplete;
-  expect(pane.state.chatMessage).toBe("Who owns this?");
-  read.resolve({
-    status: "found",
-    draft: { revision: 1, text: "Older saved draft", attachments: [], writeId: "stored" },
-  });
-  await pane.chatState.composerPersistence.restoring;
-  await pane.updateComplete;
-  expect(input.readOnly).toBe(false);
-  expect(input.value).toBe("Who owns this?");
-  expect(pane.state.chatMessage).toBe("Who owns this?");
-  expect(document.activeElement).toBe(input);
-  expect(pane.querySelector(composerSelector)).toBe(input);
 });
 
 it("replaces the command provider while document-hidden rendering is parked", async () => {

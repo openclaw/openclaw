@@ -1,4 +1,3 @@
-import { createChangeListeners } from "../../../../src/shared/listeners.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -17,14 +16,15 @@ import {
   markChatComposerEdit,
   persistCapturedChatComposerStateResult,
 } from "./composer-draft-storage.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
-  clearChatComposerRestoreError,
-  reportChatComposerDraftStorageError,
-} from "./composer-persistence-feedback.ts";
+  chatAttachmentDraftSignature,
+  goalEditDrafts,
+  normalizeChatComposerDraft,
+} from "./composer-draft.ts";
+import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { captureChatComposerDraftSnapshot } from "./composer-persistence-snapshot.ts";
 import {
-  captureChatComposerOwner,
+  type captureChatComposerOwner,
   resolveChatComposerDurableScope,
   isChatComposerOwnerCurrent,
   isIncognitoComposerScope,
@@ -103,8 +103,6 @@ function restoreChatComposerState(
 }
 
 export class ChatComposerPersistence {
-  readonly #changes = createChangeListeners();
-  readonly subscribe = this.#changes.subscribe;
   #timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   #ready = false;
   #pending: ChatComposerDraftSnapshot | null = null;
@@ -124,25 +122,18 @@ export class ChatComposerPersistence {
       }
       reportChatComposerDraftStorageError(state, operation);
     },
-    () => {
-      this.#synchronizeDurablePersistence();
-      this.persistNow();
-    },
-    () => this.#changes.publish(),
+    () => this.persistChangedState(),
   );
 
   readonly #getState: () => DurableChatComposerPersistenceState | undefined;
   readonly #onRestored: () => void;
-  readonly #subscribeDraft: (listener: () => void) => () => void;
 
   constructor(
     getState: () => DurableChatComposerPersistenceState | undefined,
     onRestored: () => void = () => {},
-    subscribeDraft: (listener: () => void) => () => void = () => () => {},
   ) {
     this.#getState = getState;
     this.#onRestored = onRestored;
-    this.#subscribeDraft = subscribeDraft;
   }
 
   get active(): boolean {
@@ -162,58 +153,8 @@ export class ChatComposerPersistence {
     return this.#durablePersistence.restoring;
   }
 
-  get restorePending(): boolean {
-    return this.#durablePersistence.restorePending;
-  }
-
   get draftRevision(): number {
     return this.#latestDraftRevision;
-  }
-
-  prepareGoalDraft(action: () => void): boolean {
-    if (this.#durablePersistence.restoreStatus === "ready") {
-      return true;
-    }
-    const state = this.#getState();
-    const scope = this.durableScope;
-    if (!state || !scope) {
-      return false;
-    }
-    const owner = captureChatComposerOwner(state);
-    const mode = draftMetadata(undefined, state.chatGoalDraftMode ?? null);
-    const objective = state.chatGoalDraftMode ? state.chatMessage : undefined;
-    const matchesIntent = () =>
-      draftMetadata(undefined, state.chatGoalDraftMode ?? null) === mode &&
-      (objective === undefined || state.chatMessage === objective);
-    let continuation = action;
-    const unsubscribe = this.#subscribeDraft(() => {
-      if (!matchesIntent()) {
-        continuation = () => {};
-      }
-    });
-    this.#retryDurableRestore();
-    void (async () => {
-      try {
-        let restoring: Promise<void>;
-        do {
-          restoring = this.restoring;
-          await restoring;
-        } while (restoring !== this.restoring);
-        if (
-          this.#ready &&
-          this.#getState() === state &&
-          isChatComposerOwnerCurrent(state, owner) &&
-          this.durableScope?.scopeKey === scope.scopeKey &&
-          this.#durablePersistence.restoreStatus === "ready" &&
-          matchesIntent()
-        ) {
-          continuation();
-        }
-      } finally {
-        unsubscribe();
-      }
-    })();
-    return false;
   }
 
   dictationRecovery(
@@ -422,15 +363,7 @@ export class ChatComposerPersistence {
       this.#latestDraftRevision = snapshot.draftRevision;
     }
     this.#clearTimer();
-    this.#retryDurableRestore();
     this.#persistSnapshot(state, snapshot);
-  }
-
-  #retryDurableRestore() {
-    if (this.#durablePersistence.restoreStatus === "failed") {
-      this.#durablePersistence.resetRestoreScope();
-      this.#synchronizeDurablePersistence();
-    }
   }
 
   persistChangedState() {
@@ -632,7 +565,6 @@ export class ChatComposerPersistence {
       expectedDraftRevision,
       this.#lastPersisted,
       restoredAttachmentVersion,
-      this.#pending?.durable,
     );
   }
 
@@ -719,11 +651,8 @@ export class ChatComposerPersistence {
         return {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
-          goalMode: baseline.goalMode,
-          snapshot: baseline.durable,
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
-            clearChatComposerRestoreError(state);
             this.#forceDurableOwnerRestore = false;
             const last = this.#lastPersisted;
             const retryLocalEdit =
@@ -753,7 +682,6 @@ export class ChatComposerPersistence {
         revision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
       }),
       (draft) => {
-        clearChatComposerRestoreError(state);
         const forceOwnerRestore = this.#forceDurableOwnerRestore;
         this.#forceDurableOwnerRestore = false;
         const displaced = state.chatAttachments ?? [];
@@ -771,17 +699,21 @@ export class ChatComposerPersistence {
             state.chatMessage = text;
             state.chatMentions = draft.mentions;
           }
+          state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;
         }
+        const goalMode = state.chatGoalDraftMode;
         if (
-          newerCaption &&
-          state.chatGoalDraftMode?.action === "edit" &&
-          draft.goalMode?.action === "edit"
+          goalMode?.action === "edit" &&
+          draft.goalMode?.action === "edit" &&
+          draft.goalMode.goalId === goalMode.goalId &&
+          draft.goalAttachments.length > 0 &&
+          !goalEditDrafts.has(goalMode)
         ) {
-          state.chatGoalDraftMode.previousDraft.chatAttachments =
-            draft.goalMode.previousDraft.chatAttachments;
-        } else {
-          state.chatGoalDraftMode = draft.goalMode ?? null;
+          goalEditDrafts.set(goalMode, {
+            ...goalMode.previousDraft,
+            chatAttachments: draft.goalAttachments,
+          });
         }
         state.chatAttachments = draft.attachments;
         releaseChatAttachmentPayloads(displaced);

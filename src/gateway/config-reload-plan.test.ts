@@ -423,7 +423,7 @@ describe("Gateway core reload policy", () => {
     }
   });
 
-  describe("plugin install record timestamps", () => {
+  describe("plugin install record metadata", () => {
     const install = {
       source: "git",
       spec: "git:github.com/acme/telemetry@abc1234",
@@ -459,6 +459,66 @@ describe("Gateway core reload policy", () => {
         expect(isNoopGatewayReloadPlan(plan)).toBe(true);
         expect(buildGatewayReloadPlan([path]).reloadPlugins).toBe(false);
         expect(resolveConfigReloadMetadata(path).kind).toBe("none");
+      },
+    );
+
+    it.each([
+      { source: "npm", field: "resolvedSpec", value: "telemetry@1.0.0" },
+      { source: "clawhub", field: "clawhubPackage", value: "telemetry" },
+    ])(
+      "keeps an unchanged resolved $source package when its selector changes",
+      ({ source, field, value }) => {
+        const prefix = source === "clawhub" ? "clawhub:" : "";
+        const previous: Record<string, unknown> = {
+          source,
+          spec: `${prefix}telemetry@1.0.0`,
+          [field]: value,
+          installPath: "/plugins/telemetry",
+          version: "1.0.0",
+          integrity: "original-integrity",
+        };
+        const current = { ...previous, spec: `${prefix}telemetry` };
+        const plan = planInstallChange({ telemetry: current }, { telemetry: previous });
+        expect(isNoopGatewayReloadPlan(plan)).toBe(true);
+        if (source === "clawhub") {
+          expect(
+            planInstallChange(
+              { telemetry: { ...current, spec: "telemetry" } },
+              { telemetry: previous },
+            ).reloadPlugins,
+          ).toBe(true);
+          const unresolvedPackage = {
+            ...previous,
+            spec: undefined,
+            clawhubPackage: "telemetry@1.0.0",
+          };
+          expect(
+            planInstallChange(
+              { telemetry: { ...unresolvedPackage, spec: previous.spec } },
+              { telemetry: unresolvedPackage },
+            ).reloadPlugins,
+          ).toBe(true);
+        }
+        expect(
+          planInstallChange(
+            { telemetry: { ...current, spec: `${prefix}other-telemetry@1.0.0` } },
+            { telemetry: previous },
+          ).reloadPlugins,
+        ).toBe(true);
+        expect(
+          planInstallChange(
+            { telemetry: { ...current, integrity: "replacement-integrity" } },
+            { telemetry: previous },
+          ).reloadPlugins,
+        ).toBe(true);
+        const unresolved = { ...previous };
+        delete unresolved[field];
+        expect(
+          planInstallChange(
+            { telemetry: { ...unresolved, spec: current.spec } },
+            { telemetry: unresolved },
+          ).reloadPlugins,
+        ).toBe(true);
       },
     );
 

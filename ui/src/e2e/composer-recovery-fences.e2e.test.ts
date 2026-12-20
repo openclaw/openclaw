@@ -161,11 +161,8 @@ suite.define(() => {
         });
         await page.addInitScript(() => {
           const open = indexedDB.open.bind(indexedDB);
-          const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
-            ?.value as IDBObjectStore["put"];
           let hold = false;
           let recovered = false;
-          let writesRecovered = false;
           const pending: EventTarget[] = [];
           window.addEventListener("test:hold-storage", () => {
             hold = true;
@@ -179,17 +176,6 @@ suite.define(() => {
               request.dispatchEvent(new Event("error"));
             }
           });
-          window.addEventListener("test:recover-writes", () => {
-            writesRecovered = true;
-          });
-          IDBObjectStore.prototype.put = function (value, key) {
-            if (!writesRecovered && this.name === "composerDrafts") {
-              this.transaction.abort();
-              window.dispatchEvent(new Event("test:storage-write-failed"));
-              throw new DOMException("Draft write unavailable", "UnknownError");
-            }
-            return key === undefined ? put.call(this, value) : put.call(this, value, key);
-          };
           Object.defineProperty(IDBFactory.prototype, "open", {
             value(...args: Parameters<typeof open>) {
               if (recovered) {
@@ -247,6 +233,7 @@ suite.define(() => {
         }
         expect(await original!.evaluate((node) => node.isConnected)).toBe(true);
         await page.evaluate(() => window.dispatchEvent(new Event("test:release-storage")));
+        await saveWarning.waitFor();
         await alert.waitFor();
         expect(await original!.evaluate((node) => node.isConnected)).toBe(true);
         await page.evaluate(() => window.dispatchEvent(new Event("test:recover-storage")));
@@ -260,23 +247,8 @@ suite.define(() => {
         );
         await alert.waitFor({ state: "detached" });
         expect(await composer.inputValue()).toBe("Keep this draft while I type.");
-        const failedWrite = await page.evaluateHandle(() => ({
-          failed: new Promise<void>((resolve) => {
-            window.addEventListener("test:storage-write-failed", () => resolve(), { once: true });
-          }),
-        }));
-        await composer.fill("Draft while writes are unavailable.");
-        await failedWrite.evaluate(({ failed }) => failed);
-        await saveWarning.waitFor();
-        await page.evaluate(() => window.dispatchEvent(new Event("test:recover-writes")));
         await composer.fill("Draft after storage recovered.");
         expect(await composer.inputValue()).toBe("Draft after storage recovered.");
-        await waitForCommittedComposerDraft(
-          page,
-          "chat:v3:agent:main:main\u0000agent:main",
-          "Draft after storage recovered.",
-          0,
-        );
       },
     );
   });

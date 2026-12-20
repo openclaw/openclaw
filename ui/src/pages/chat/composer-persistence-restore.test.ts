@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as blobDataUrl from "../../lib/blob-data-url.ts";
-import * as attachmentStorage from "../../lib/chat/attachment-storage.ts";
-import type { ChatAttachment, ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
+import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
+import type { ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import {
@@ -12,18 +12,11 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  getChatAttachmentDataUrl,
-  registerChatAttachmentPayload,
-  releaseChatAttachmentPayloads,
-} from "./attachment-payload-store.ts";
-import {
   loadChatComposerState as load,
   persistChatComposerState as persist,
 } from "./composer-draft-storage.ts";
-import { chatAttachmentPayloadSignature } from "./composer-draft.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import * as durableComposer from "./durable-composer-persistence.ts";
-import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
 type ReadResult = Awaited<ReturnType<typeof draftStore.readDurableComposerDraft>>;
 type FoundDraft = Extract<ReadResult, { status: "found" }>["draft"];
@@ -246,175 +239,36 @@ it.each([false, true])(
   },
 );
 
-it("preserves the unread durable draft and resumes ordinary autosave when storage recovers", async () => {
-  installOutboxBrowserStorage();
-  vi.mocked(write).mockRestore();
-  write = vi.spyOn(draftStore, "writeDurableComposerDraft");
+it("reports a failed draft read without consuming the warning for a later failed save", async () => {
+  draftRead().mockResolvedValue({ status: "storage-failed" });
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
   const state = createState();
-  const persistence = new ChatComposerPersistence(() => state);
-  const scope = persistence.durableScope!;
-  const original = {
-    draftId: "original",
-    blob: new Blob(["saved bytes"], { type: "text/plain" }),
-    mimeType: "text/plain",
-    fileName: "saved.txt",
-  };
-  expect(
-    await write(
-      scope,
-      {
-        revision: 1,
-        text: "Saved draft",
-        attachmentVersion: 'attachments:["original"]',
-        attachments: [original],
-      },
-      { expectedRevision: 0, writeId: "saved" },
-    ),
-  ).toMatchObject({ status: "persisted" });
-  expect(
-    persist(state, state.sessionKey, {
-      draft: "Saved draft",
-      draftRevision: 1,
-      attachmentVersion: 'attachments:["original"]',
-    }),
-  ).toBe(true);
-  const read = draftRead().mockResolvedValue({ status: "storage-failed" });
-  cleanups.push(() => {
-    persistence.stop();
-    releaseChatAttachmentPayloads(state.chatAttachments);
-  });
-  persistence.restore();
-  persistence.start();
-  expect(persistence.restorePending).toBe(false);
-  await persistence.restoring;
-  expect(persistence.restorePending).toBe(false);
-  expect(state.chatError).toContain("Couldn’t access your saved messages.");
-  vi.mocked(write).mockClear();
-  state.chatMessage = "Keep my edit";
-  persistence.persistNow();
-  await persistence.restoring;
+  const persistence = persistenceFor(state);
+  await settleStorage();
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
   expect(write).not.toHaveBeenCalled();
-  expect(state.chatMessage).toBe("Keep my edit");
-  state.chatAttachments = [
-    {
-      id: "fresh",
-      mimeType: "text/plain",
-      fileName: "fresh.txt",
-      dataUrl: "data:text/plain;base64," + btoa("fresh bytes"),
-    },
-  ];
-  read.mockRestore();
-  persistence.schedule();
+  state.chatMessage = "Keep my edit";
   persistence.persistNow();
-  await vi.waitFor(async () => {
-    const saved = await draftStore.readDurableComposerDraft(scope);
-    expect(saved).toMatchObject({
-      status: "found",
-      draft: {
-        text: "Keep my edit",
-        attachments: [{ fileName: "saved.txt" }, { fileName: "fresh.txt" }],
-      },
-    });
-    if (saved.status === "found") {
-      expect(
-        await Promise.all(saved.draft.attachments.map((file) => new Blob([file.blob]).text())),
-      ).toEqual(["saved bytes", "fresh bytes"]);
-    }
-  });
-  expect(state.chatError).toBeNull();
-  persistence.stop();
-  const reopened = createState();
-  const restored = new ChatComposerPersistence(() => reopened);
-  cleanups.push(() => {
-    restored.stop();
-    releaseChatAttachmentPayloads(reopened.chatAttachments);
-  });
-  restored.restore();
-  restored.start();
-  await restored.restoring;
-  expect(reopened.chatMessage).toBe("Keep my edit");
-  expect(reopened.chatAttachments?.map(getChatAttachmentDataUrl)).toEqual(
-    ["saved bytes", "fresh bytes"].map((value) => "data:text/plain;base64," + btoa(value)),
-  );
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t save the previous draft.");
+  expect(state.chatMessage).toBe("Keep my edit");
 });
 
 it("retires pending restoration on stop and restores again after restart", async () => {
   const state = createState();
-  const { pending, read, persistence } = pendingRestore(state);
-  const changed = vi.fn();
-  persistence.subscribe(changed);
-  expect(persistence.restorePending).toBe(false);
+  const { pending, persistence } = pendingRestore(state);
   await settleStorage();
-  expect(read).toHaveBeenCalledOnce();
   persistence.stop();
-  expect(persistence.restorePending).toBe(false);
   pending.resolve(foundDraft("Saved draft"));
   await settleStorage();
   expect(state.chatMessage).toBe("");
   expect(load(state, state.sessionKey).snapshot).toBeNull();
 
   persistence.start();
-  expect(persistence.restorePending).toBe(false);
   await settleStorage();
-  expect(persistence.restorePending).toBe(false);
   expect(state.chatMessage).toBe("Saved draft");
   expect(load(state, state.sessionKey).snapshot?.draft).toBe("Saved draft");
-  expect(read).toHaveBeenCalledTimes(2);
-  expect(changed).not.toHaveBeenCalled();
 });
-
-it.each([false, true])(
-  "blocks goal-edit rollback until the original bytes are restored (tab metadata: %s)",
-  async (tabMetadata) => {
-    const goalMode: ChatGoalDraftMode = {
-      action: "edit",
-      goalId: "saved-goal",
-      previousDraft: { chatMessage: "Conversation draft" },
-    };
-    const state = createState(
-      tabMetadata ? { chatMessage: "Edit objective", chatGoalDraftMode: goalMode } : {},
-    );
-    if (tabMetadata) {
-      expect(persist(state, state.sessionKey, { draftRevision: 1 })).toBe(true);
-    }
-    const bytes = createDeferred<string>();
-    const hydrate = vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockReturnValue(bytes.promise);
-    draftRead().mockResolvedValue(
-      foundDraft("Edit objective", {
-        goalMode,
-        attachments: [],
-        goalPreviousAttachments: [
-          { blob: new Blob(["original"]), mimeType: "text/plain", fileName: "original.txt" },
-        ],
-      }),
-    );
-    const persistence = persistenceFor(state, false, () =>
-      bytes.resolve("data:text/plain,original"),
-    );
-    const changed = vi.fn();
-    persistence.subscribe(changed);
-    expect(persistence.restorePending).toBe(tabMetadata);
-    await settleStorage();
-    expect(hydrate).toHaveBeenCalledOnce();
-    expect(persistence.restorePending).toBe(true);
-    expect(
-      state.chatGoalDraftMode?.action === "edit" &&
-        state.chatGoalDraftMode.previousDraft.chatAttachments,
-    ).toBeFalsy();
-    bytes.resolve("data:text/plain,original");
-    await persistence.restoring;
-    expect(persistence.restorePending).toBe(false);
-    expect(state.chatGoalDraftMode).toMatchObject({
-      action: "edit",
-      previousDraft: {
-        chatMessage: "Conversation draft",
-        chatAttachments: [{ fileName: "original.txt", dataUrl: "data:text/plain,original" }],
-      },
-    });
-    expect(changed).toHaveBeenCalledTimes(tabMetadata ? 1 : 2);
-  },
-);
 
 it("captures once per restore admission while pending, settled, reset, and switching scope", async () => {
   const capture = vi.spyOn(durableComposer, "captureDurableChatAttachments");
@@ -454,231 +308,7 @@ it("captures once per restore admission while pending, settled, reset, and switc
   expectUncaptured();
 });
 
-it("reuses rollback bytes before autosave and across attachment changes", async () => {
-  const attachment = (id: string, text: string): ChatAttachment => ({
-    id,
-    mimeType: "text/plain",
-    fileName: `${id}.txt`,
-    dataUrl: `data:text/plain;base64,${btoa(text)}`,
-  });
-  const originalText = "Original pasted text\n".repeat(1_000);
-  const removed = attachment("removed-original", originalText);
-  const retained = attachment("retained-original", "Retained original");
-  const addition = attachment("active-addition", "Active addition");
-  cleanups.push(() => releaseChatAttachmentPayloads([removed, retained, addition]));
-  draftRead().mockResolvedValue(missing);
-  const decode = vi.spyOn(Uint8Array, "fromBase64");
-  const state = createState({
-    chatMessage: "Ordinary draft",
-    chatAttachments: [removed, retained],
-  });
-  const persistence = persistenceFor(state);
-  await persistence.restoring;
-  await settleStorage();
-  state.chatGoalDraftMode = {
-    action: "edit",
-    goalId: "goal",
-    previousDraft: {
-      chatMessage: state.chatMessage,
-      chatAttachments: [{ ...removed }, { ...retained }],
-    },
-  };
-  state.chatMessage = "Edited objective";
-  persistence.schedule();
-  state.chatAttachments = [retained, addition];
-  releaseChatAttachmentPayloads([removed]);
-  const edit = () => {
-    state.chatMessage += "!";
-    persistence.schedule();
-  };
-  for (let index = 0; index < 4; index++) {
-    edit();
-  }
-  expect.soft(decode).toHaveBeenCalledTimes(3);
-  state.chatAttachments = [addition, retained];
-  edit();
-  state.chatAttachments = [addition];
-  releaseChatAttachmentPayloads([retained]);
-  edit();
-  edit();
-  expect.soft(decode).toHaveBeenCalledTimes(3);
-  persistence.persistNow();
-  await settleStorage();
-  const rollback = vi.mocked(write).mock.calls.at(-1)?.[1].goalPreviousAttachments;
-  expect(rollback).toHaveLength(2);
-  for (const [index, text] of [originalText, "Retained original"].entries()) {
-    const entry = rollback?.[index];
-    expect(
-      typeof entry === "object" && entry.blob instanceof Blob ? await entry.blob.text() : null,
-    ).toBe(text);
-  }
-  edit();
-  expect(decode).toHaveBeenCalledTimes(3);
-  expect(getChatAttachmentDataUrl({ id: removed.id, mimeType: removed.mimeType })).toBeNull();
-  expect(getChatAttachmentDataUrl({ id: retained.id, mimeType: retained.mimeType })).toBeNull();
-  state.chatGoalDraftMode = {
-    action: "edit",
-    goalId: "other-goal",
-    previousDraft: {
-      chatMessage: "Another ordinary draft",
-      chatAttachments: [attachment(removed.id, "Different original")],
-    },
-  };
-  edit();
-  persistence.persistNow();
-  await settleStorage();
-  const changed = vi.mocked(write).mock.calls.at(-1)?.[1].goalPreviousAttachments?.[0];
-  expect(
-    typeof changed === "object" && changed.blob instanceof Blob ? await changed.blob.text() : null,
-  ).toBe("Different original");
-});
-
-it.each([false, true])(
-  "preserves unsaved payloads after conflict (original-only: %s)",
-  async (originalOnly) => {
-    installOutboxBrowserStorage();
-    vi.spyOn(attachmentStorage, "usesTemporaryWebKitStorage").mockReturnValue(originalOnly);
-    draftRead().mockResolvedValue(
-      foundDraft("Ordinary draft", {
-        attachments: [{ draftId: "saved-a", blob: new Blob(["A"]), mimeType: "text/plain" }],
-        attachmentVersion: 'attachments:["saved-a"]',
-      }),
-    );
-    const state = createState();
-    const persistence = persistenceFor(state);
-    await settleStorage();
-    await persistence.restoring;
-    expect(state.chatAttachments).toHaveLength(1);
-    const original = state.chatAttachments![0]!;
-    const addition = registerChatAttachmentPayload({
-      attachment: { id: "live-b", mimeType: "text/plain" },
-      dataUrl: "data:text/plain;base64,Qg==",
-      file: new File(["B"], "b.txt", { type: "text/plain" }),
-    });
-    cleanups.push(() =>
-      releaseChatAttachmentPayloads([
-        original,
-        addition,
-        ...(state.chatAttachments ?? []),
-        ...(state.chatGoalDraftMode?.action === "edit"
-          ? (state.chatGoalDraftMode.previousDraft.chatAttachments ?? [])
-          : []),
-      ]),
-    );
-    vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
-    state.chatAttachments = [original, addition];
-    persistence.schedule();
-    persistence.persistNow();
-    await settleStorage();
-    expectWrite(ownerScope, {
-      attachments: expect.arrayContaining([expect.objectContaining({ draftId: "live-b" })]),
-    });
-    if (originalOnly) {
-      state.chatGoalDraftMode = {
-        action: "edit",
-        goalId: "goal",
-        previousDraft: {
-          chatMessage: state.chatMessage,
-          chatAttachments: [...state.chatAttachments],
-          attachmentSignature: chatAttachmentPayloadSignature(state.chatAttachments),
-        },
-      };
-      state.chatMessage = "Edited objective";
-      persistence.schedule();
-      state.chatAttachments = [original];
-      releaseChatAttachmentPayloads([addition]);
-      expect(getChatAttachmentDataUrl(addition)).toBeNull();
-      persistence.schedule();
-      persistence.persistNow();
-      await settleStorage();
-      expect(vi.mocked(write).mock.calls.at(-1)?.[1].goalPreviousAttachments?.[1]).toEqual(
-        expect.objectContaining({ blob: expect.any(ArrayBuffer) }),
-      );
-    }
-    vi.mocked(write)
-      .mockResolvedValueOnce({ status: "conflict" })
-      .mockResolvedValue({ status: "persisted" });
-    state.chatMessage += "!";
-    persistence.schedule();
-    persistence.persistNow();
-    await settleStorage();
-    await persistence.restoring;
-    await settleStorage();
-    expect(state.chatAttachments?.map(getChatAttachmentDataUrl)).toEqual(
-      (originalOnly ? ["QQ=="] : ["QQ==", "Qg=="]).map((text) => "data:text/plain;base64," + text),
-    );
-    if (originalOnly) {
-      expect(
-        state.chatGoalDraftMode?.action === "edit"
-          ? state.chatGoalDraftMode.previousDraft.chatAttachments?.map(getChatAttachmentDataUrl)
-          : null,
-      ).toEqual(["data:text/plain;base64,QQ==", "data:text/plain;base64,Qg=="]);
-    }
-    expectWrite(
-      ownerScope,
-      { text: originalOnly ? "Edited objective!" : "Ordinary draft!" },
-      expect.objectContaining({ expectedRevision: 1 }),
-    );
-  },
-);
-
-it("preserves live goal-edit files after a legacy attachment-version conflict", async () => {
-  installOutboxBrowserStorage();
-  const read = draftRead().mockResolvedValue(
-    foundDraft("Ordinary draft", {
-      attachmentVersion: "legacy-active-version",
-      attachments: [{ draftId: "original", blob: new Blob(["local"]), mimeType: "text/plain" }],
-    }),
-  );
-  const state = createState();
-  const persistence = persistenceFor(state);
-  await settleStorage();
-  await persistence.restoring;
-  state.chatGoalDraftMode = {
-    action: "edit",
-    goalId: "goal",
-    previousDraft: {
-      chatMessage: state.chatMessage,
-      chatAttachments: [...state.chatAttachments!],
-      attachmentSignature: chatAttachmentPayloadSignature(state.chatAttachments ?? []),
-    },
-  };
-  state.chatMessage = "Local objective";
-  persistence.schedule();
-  read.mockResolvedValue(
-    foundDraft("Peer draft", {
-      revision: 2,
-      attachmentVersion: "peer-active-version",
-      attachments: [
-        { draftId: "original", blob: new Blob(["older peer bytes"]), mimeType: "text/plain" },
-        { draftId: "peer-only", blob: new Blob(["peer"]), mimeType: "text/plain" },
-      ],
-    }),
-  );
-  vi.mocked(write)
-    .mockResolvedValueOnce({ status: "conflict" })
-    .mockResolvedValue({ status: "persisted" });
-  persistence.persistNow();
-  await settleStorage();
-  await persistence.restoring;
-  await settleStorage();
-  expect(state.chatMessage).toBe("Local objective");
-  expect(state.chatAttachments?.map(getChatAttachmentDataUrl)).toEqual([
-    "data:text/plain;base64,bG9jYWw=",
-  ]);
-  const saved = vi.mocked(write).mock.calls.at(-1)!;
-  expect(saved[1]).toMatchObject({
-    text: "Local objective",
-    attachments: [{ draftId: "original" }],
-    goalPreviousAttachments: [0],
-  });
-  expect(
-    await attachmentStorage.attachmentBlob(saved[1].attachments[0]!.blob, "text/plain").text(),
-  ).toBe("local");
-  expect(saved[2].expectedRevision).toBe(2);
-});
-
-it("waits for recovery before retrying an intentional clear against a durable conflict", async () => {
+it("retries an intentional clear against the durable revision found after a conflict", async () => {
   const state = createState();
   const { pending, read, persistence } = pendingRestore(state);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
@@ -690,13 +320,12 @@ it("waits for recovery before retrying an intentional clear against a durable co
   persistence.schedule();
   state.chatMessage = "";
   persistence.schedule();
-  expect(write).not.toHaveBeenCalled();
   pending.resolve(saved);
   await settleStorage();
   persistence.persistNow();
   await settleStorage();
 
-  expect(vi.mocked(write).mock.calls.every((call) => call[2].expectedRevision === 1)).toBe(true);
+  expectWrite(ownerScope, { text: "" }, expect.objectContaining({ expectedRevision: 0 }));
   expectWrite(
     ownerScope,
     { text: "", revision: persistence.draftRevision },
@@ -747,7 +376,6 @@ it("keeps prompt navigation when the saved draft is rehydrated on handoff", asyn
 it.each([false, true])(
   "restores and publishes a winning durable draft after conflict (pending edit: %s)",
   async (pendingEdit) => {
-    installOutboxBrowserStorage();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let stored: ReadResult = missing;
     draftRead().mockImplementation(async () => stored);
@@ -764,9 +392,6 @@ it.each([false, true])(
       await settleStorage();
       restored.mockClear();
       state.chatMessage = "First local draft";
-      state.chatAttachments = [
-        { id: "unsaved-local", mimeType: "text/plain", dataUrl: "data:text/plain;base64,QQ==" },
-      ];
       persistence.schedule();
       persistence.persistNow();
       await settleStorage();
@@ -786,28 +411,19 @@ it.each([false, true])(
         };
         state.chatMessage = winner;
       }
-      stored = foundDraft(winner, {
-        revision: persistence.draftRevision + 100,
-        mentions,
-        attachments: [{ draftId: "peer-file", mimeType: "text/plain", blob: new Blob(["peer"]) }],
-      });
-      if (pendingEdit) {
-        expect(state.chatInputRecall?.draft.chatMessage).toBe("Second local draft");
-      }
+      stored = foundDraft(winner, { revision: persistence.draftRevision + 100, mentions });
       pendingWrite.resolve({ status: "conflict" });
       await settleStorage();
       expect(state).toMatchObject({ chatMessage: winner, chatMentions: mentions });
       expect(load(state, state.sessionKey).snapshot).toMatchObject({ draft: winner, mentions });
-      expect(write).toHaveBeenCalledOnce();
+      if (pendingEdit) {
+        expectWrite(ownerScope, { text: "Second local draft" });
+      }
       const settledWrites = vi.mocked(write).mock.calls.length;
       vi.runAllTimers();
       await settleStorage();
       expect(write).toHaveBeenCalledTimes(settledWrites);
       expect(state.chatMessage).toBe(winner);
-      expect(state.chatAttachments?.map(getChatAttachmentDataUrl)).toEqual([
-        "data:text/plain;base64,cGVlcg==",
-      ]);
-      releaseChatAttachmentPayloads(state.chatAttachments ?? []);
       expect(restored).toHaveBeenCalledOnce();
     } finally {
       persistence.stop();
@@ -889,15 +505,13 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   const updated = vi.mocked(write).mock.calls.at(-1)!;
   const attachments = updated[1].attachments.map(({ blob, ...metadata }) => ({
     ...metadata,
-    blob: attachmentStorage.attachmentBlob(blob, metadata.mimeType),
+    blob: attachmentBlob(blob, metadata.mimeType),
   }));
   expect(await attachments[0]!.blob.text()).toBe("a");
   expect(updated[2]).toMatchObject({ expectedRevision: 7 });
   persistence.stop();
-  const { goalPreviousAttachments, ...savedDraft } = updated[1];
-  expect(goalPreviousAttachments).toBeUndefined();
   read.mockResolvedValue(
-    foundDraft("Updated Matrix draft", { ...savedDraft, attachments, writeId: "replayed" }),
+    foundDraft("Updated Matrix draft", { ...updated[1], attachments, writeId: "replayed" }),
   );
   const reloaded = createState({ sessionKey });
   const replay = new ChatComposerPersistence(() => reloaded);
@@ -915,47 +529,4 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   await settleStorage();
   expectWrite(expect.objectContaining({ scopeKey }), { text: "", attachments: [] });
   expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
-});
-
-it.each([false, true])("samples each restore decision once (newer input: %s)", async (changed) => {
-  const scope = {
-    gatewayOwner: "ws://restore-count.test",
-    recoveryScope: "owner",
-    scopeKey: "chat:v3:agent:main:count",
-  };
-  const bytes = createDeferred<string>();
-  const original = new Blob(["A"], { type: "text/plain" });
-  const read = vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockReturnValue(bytes.promise);
-  draftRead().mockResolvedValue(
-    foundDraft("Saved draft", {
-      attachments: [original, new Blob(["B"], { type: "text/plain" })].map((blob) => ({
-        blob,
-        draftId: "shared",
-        mimeType: "text/plain",
-      })),
-      goalMode: { action: "edit", goalId: "goal", previousDraft: { chatMessage: "Original" } },
-      goalPreviousAttachments: [0],
-    }),
-  );
-  const conflict = vi.fn();
-  const apply = vi.fn();
-  const current = vi.fn(() => ({ scope, signature: "original", revision: 0 }));
-  const persistence = new durableComposer.DurableChatComposerPersistence(vi.fn(), conflict);
-  persistence.restore(
-    scope,
-    () => ({ latestRevision: 0, signature: "original", onCurrentWins: vi.fn() }),
-    current,
-    apply,
-  );
-  await settleStorage();
-  if (changed) {
-    current.mockImplementation(() => ({ scope, signature: "newer", revision: 2 }));
-  }
-  bytes.resolve("data:text/plain;base64,QQ==");
-  await persistence.restoring;
-  expect(read).toHaveBeenCalledOnce();
-  expect(read.mock.calls[0]?.[0]).toBe(original);
-  expect(current).toHaveBeenCalledTimes(changed ? 3 : 2);
-  expect(apply).toHaveBeenCalledTimes(changed ? 0 : 1);
-  expect(conflict).toHaveBeenCalledTimes(changed ? 1 : 0);
 });

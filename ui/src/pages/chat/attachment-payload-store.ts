@@ -98,49 +98,34 @@ function attachmentBytes(dataUrl: string): ArrayBuffer | undefined {
   }
 }
 
-function readChatAttachmentPayload(attachment: ChatAttachment, retain: true): Blob | null;
-function readChatAttachmentPayload(
-  attachment: ChatAttachment,
-  retain: false,
-): Blob | ArrayBuffer | null;
-function readChatAttachmentPayload(
-  attachment: ChatAttachment,
-  retain: boolean,
-): Blob | ArrayBuffer | null {
-  const stored = payloads.get(attachment.id);
-  const bytesOnly = !retain && usesTemporaryWebKitStorage();
-  const cached = bytesOnly ? stored?.bytes : stored?.blob;
-  if (cached) {
-    return cached;
-  }
-  const dataUrl = attachment.dataUrl ?? stored?.dataUrl;
-  const bytes = dataUrl ? attachmentBytes(dataUrl) : undefined;
-  if (!bytes || !dataUrl) {
-    return null;
-  }
-  if (bytesOnly) {
-    return bytes;
-  }
-  const blob = new Blob([bytes], { type: dataUrl.slice(5, dataUrl.indexOf(",")).split(";", 1)[0] });
-  if (retain) {
-    payloads.set(attachment.id, {
-      ...stored,
-      blob,
-      dataUrl,
-      bytes: usesTemporaryWebKitStorage() ? bytes : undefined,
-    });
-  }
-  return blob;
-}
-
 export function getChatAttachmentStorageData(
   attachment: ChatAttachment,
 ): Blob | ArrayBuffer | null {
-  return readChatAttachmentPayload(attachment, false);
+  const blob = getChatAttachmentBlob(attachment);
+  return usesTemporaryWebKitStorage() ? (payloads.get(attachment.id)?.bytes ?? null) : blob;
 }
 
 export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
-  return readChatAttachmentPayload(attachment, true);
+  const stored = payloads.get(attachment.id);
+  if (stored?.blob) {
+    return stored.blob;
+  }
+  const dataUrl = getChatAttachmentDataUrl(attachment);
+  if (!dataUrl) {
+    return null;
+  }
+  const bytes = attachmentBytes(dataUrl);
+  if (!bytes) {
+    return null;
+  }
+  const blob = new Blob([bytes], { type: dataUrl.slice(5, dataUrl.indexOf(",")).split(";", 1)[0] });
+  payloads.set(attachment.id, {
+    ...stored,
+    blob,
+    dataUrl,
+    bytes: usesTemporaryWebKitStorage() ? bytes : undefined,
+  });
+  return blob;
 }
 
 export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string | null {
@@ -160,7 +145,7 @@ export function cloneChatAttachmentsForIndependentOwner(
   attachments: readonly ChatAttachment[],
 ): ChatAttachment[] {
   return attachments.map((attachment) => {
-    const { id: _id, draftId: _draftId, previewUrl: _previewUrl, ...metadata } = attachment;
+    const { id: _id, previewUrl: _previewUrl, ...metadata } = attachment;
     const dataUrl = getChatAttachmentDataUrl(attachment);
     return { ...metadata, id: generateAttachmentId(), ...(dataUrl ? { dataUrl } : {}) };
   });

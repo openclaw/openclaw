@@ -61,7 +61,7 @@ export function createComposerKeyDownHandler({
 }: ComposerKeyDownDeps): (event: KeyboardEvent) => void {
   return (event) => {
     const target = event.target;
-    if (!(target instanceof HTMLTextAreaElement) || props.draftRestoring) {
+    if (!(target instanceof HTMLTextAreaElement)) {
       return;
     }
     if (keepMobileReturnNative(event)) {

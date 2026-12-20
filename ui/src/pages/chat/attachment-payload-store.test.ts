@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import * as videoPosters from "../../lib/media/video-poster.ts";
@@ -13,9 +12,7 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   cloneChatAttachmentsForIndependentOwner,
-  getChatAttachmentBlob,
   getChatAttachmentDataUrl,
-  getChatAttachmentStorageData,
   getChatAttachmentPreviewUrl,
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
@@ -27,11 +24,7 @@ import type { ChatWorkContext } from "./chat-work-context.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";
 import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
 import { stubObjectUrls } from "./components/chat-message-media.test-helpers.ts";
-import {
-  captureDurableChatAttachments,
-  captureDurableGoalPreviousAttachments,
-  hydrateDurableComposerAttachments,
-} from "./durable-composer-persistence.ts";
+import { hydrateDurableComposerAttachments } from "./durable-composer-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -75,77 +68,6 @@ function selected(): ChatAttachment {
   owned.push(attachment);
   return attachment;
 }
-it.each([false, true])(
-  "reads inline rollback bytes without retaining an orphaned payload (temporary storage: %s)",
-  async (temporary) => {
-    vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", temporary);
-    const metadata = { ...pdf, id: "rollback-inline" };
-    owned.push(metadata);
-    const snapshot = { ...metadata, dataUrl };
-    const stored = getChatAttachmentStorageData(snapshot);
-    expect(stored).toBeInstanceOf(temporary ? ArrayBuffer : Blob);
-    assert(stored, "Missing rollback bytes");
-    expect(await attachmentBlob(stored, metadata.mimeType).text()).toBe("%PDF-1.4\n");
-    expect(getChatAttachmentDataUrl(metadata)).toBeNull();
-  },
-);
-
-it.each([false, true])(
-  "retains decoded previews and gives cached data precedence (temporary storage: %s)",
-  async (temporary) => {
-    vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", temporary);
-    const metadata = { ...pdf, id: "percent-encoded-preview" };
-    owned.push(metadata);
-    const snapshot = {
-      ...metadata,
-      dataUrl: "data:text/plain;charset=utf-8,hello+world%21",
-    };
-    const stored = getChatAttachmentStorageData(snapshot);
-    assert(stored, "Missing decoded storage data");
-    if (temporary) {
-      expect(Object.prototype.toString.call(stored)).toBe("[object ArrayBuffer]");
-    } else {
-      expect(stored).toBeInstanceOf(Blob);
-    }
-    if (stored instanceof Blob) {
-      expect(stored.type).toBe("text/plain");
-    }
-    expect(await attachmentBlob(stored, metadata.mimeType).text()).toBe("hello world!");
-    expect(getChatAttachmentDataUrl(metadata)).toBeNull();
-    expect(created.size).toBe(0);
-
-    const preview = getChatAttachmentPreviewUrl(snapshot);
-    assert(preview, "Missing preview");
-    const blob = created.get(preview);
-    assert(blob, "Missing preview payload");
-    expect(blob.type).toBe("text/plain");
-    expect(await blob.text()).toBe("hello world!");
-    expect(getChatAttachmentDataUrl(metadata)).toBe(snapshot.dataUrl);
-
-    const replaced = { ...metadata, dataUrl: "data:application/octet-stream,changed" };
-    expect(getChatAttachmentBlob(replaced)).toBe(blob);
-    const cached = getChatAttachmentStorageData(replaced);
-    assert(cached, "Missing cached storage data");
-    expect(cached).toBe(getChatAttachmentStorageData(metadata));
-    expect(await attachmentBlob(cached, metadata.mimeType).text()).toBe("hello world!");
-    expect(getChatAttachmentPreviewUrl(replaced)).toBe(preview);
-    expect(created.size).toBe(1);
-  },
-);
-
-it.each(["not-a-data-url", "data:text/plain,%ZZ", "data:text/plain;base64,%%"])(
-  "does not retain malformed inline data: %s",
-  (invalidDataUrl) => {
-    const metadata = { ...pdf, id: "malformed-inline" };
-    owned.push(metadata);
-    const snapshot = { ...metadata, dataUrl: invalidDataUrl };
-    expect(getChatAttachmentStorageData(snapshot)).toBeNull();
-    expect(getChatAttachmentBlob(snapshot)).toBeNull();
-    expect(getChatAttachmentDataUrl(metadata)).toBeNull();
-    expect(created.size).toBe(0);
-  },
-);
-
 it("retains document Open and Download after complete outbox hydration", async () => {
   const host = makeChatHost({
     requestHandlers: {},
@@ -232,11 +154,9 @@ it("drops a saved plugin reference that no longer validates instead of restoring
 });
 
 it("keeps restored and independently cloned preview ownership separate", async () => {
-  const stored = [{ blob: new browserBlob(["%PDF-1.4\n"]), ...pdfMetadata, draftId: "saved-pdf" }];
-  const [restored] = await hydrateDurableComposerAttachments(stored);
-  const [otherPane] = await hydrateDurableComposerAttachments(stored);
-  assert(otherPane, "Missing other pane's draft");
-  owned.push(otherPane);
+  const [restored] = await hydrateDurableComposerAttachments([
+    { blob: new browserBlob(["%PDF-1.4\n"]), ...pdfMetadata },
+  ]);
   assert(restored, "Missing restored draft");
   owned.push(restored);
   expect(created.size).toBe(0);
@@ -245,13 +165,6 @@ it("keeps restored and independently cloned preview ownership separate", async (
   assert(clone, "Missing independent attachment");
   owned.push(clone);
   expect(clone.id).not.toBe(restored.id);
-  expect(otherPane.id).not.toBe(restored.id);
-  expect(captureDurableChatAttachments([otherPane])?.[0]?.draftId).toBe(
-    captureDurableChatAttachments([restored])?.[0]?.draftId,
-  );
-  expect(captureDurableChatAttachments([clone])?.[0]?.draftId).not.toBe(
-    captureDurableChatAttachments([restored])?.[0]?.draftId,
-  );
   const first = getChatAttachmentPreviewUrl(restored);
   const second = getChatAttachmentPreviewUrl(clone);
   expect(first).toMatch(/^blob:/);
@@ -264,32 +177,6 @@ it("keeps restored and independently cloned preview ownership separate", async (
   expect(getChatAttachmentPreviewUrl(clone)).toBe(second);
   releaseChatAttachmentPayloads([clone]);
   expect(revoked).toEqual([first, second]);
-});
-
-it("keeps recorded audio when a goal edit stores its originals separately", async () => {
-  const recording: ChatAttachment = {
-    id: "recorded-audio",
-    mimeType: "audio/wav",
-    fileName: "recording.wav",
-    recordedAudio: true,
-    dataUrl: "data:audio/wav;base64,UklGRg==",
-  };
-  const stored = captureDurableGoalPreviousAttachments(
-    {
-      action: "edit",
-      goalId: "goal",
-      previousDraft: { chatMessage: "Draft", chatAttachments: [recording] },
-    },
-    [],
-  )?.[0];
-  assert(stored && typeof stored === "object", "Missing rollback recording");
-  const [restored] = await hydrateDurableComposerAttachments([
-    { ...stored, blob: attachmentBlob(stored.blob, stored.mimeType) },
-  ]);
-  assert(restored, "Missing restored recording");
-  owned.push(restored);
-  expect(restored).toMatchObject({ recordedAudio: true, fileName: recording.fileName });
-  expect(getChatAttachmentDataUrl(restored)).toBe(recording.dataUrl);
 });
 
 it("retains inline previews when object URLs are unavailable", () => {

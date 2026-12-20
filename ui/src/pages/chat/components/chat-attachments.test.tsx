@@ -251,21 +251,6 @@ describe("chat attachment read failures", () => {
     });
   }
 
-  it("releases a completed file when its destination refuses it", async () => {
-    const h = readFixture();
-    const reject = vi.fn<(attachments: ChatAttachment[]) => boolean>(() => false);
-    appendChatAttachmentFiles([imageFile("refused.png", "hi")], {
-      ...h.props,
-      onAttachmentsChange: reject,
-    });
-    await h.done.promise;
-    expect(reject).toHaveBeenCalledOnce();
-    expect(h.attachments).toEqual([]);
-    expect(h.names()).toEqual([]);
-    expect(payloads.getChatAttachmentDataUrl(reject.mock.calls[0]![0][0]!)).toBeNull();
-    expect(h.reads.pendingReads).toBe(0);
-  });
-
   it.each([
     [0, 1],
     [1, 0],
@@ -506,33 +491,6 @@ describe("chat attachment read failures", () => {
       } else {
         expect(onAttachmentsChange).not.toHaveBeenCalled();
       }
-    },
-  );
-
-  it.each(["abort", "remove"] as const)(
-    "skips PNG reads and encoding on %s before asynchronous preparation starts",
-    async (outcome) => {
-      const created = mockResizeWorker(() => {});
-      const source = resizePngFixture();
-      const read = vi.spyOn(source, "slice");
-      const registered = vi.spyOn(payloads, "registerChatAttachmentPayload");
-      const h = readFixture();
-      const pending = vi.fn(h.props.onPendingReadsChange);
-      h.paste([source], { onPendingReadsChange: pending });
-      expect(h.reads.pendingReads).toBe(1);
-      if (outcome === "abort") {
-        h.reads.abortReads();
-      } else {
-        h.reads.remove(expectDefined(h.reads.project([])[0], "pending tile"));
-      }
-      await vi.dynamicImportSettled();
-      expect(h.reads.pendingReads).toBe(0);
-      expect(h.reads.project([])).toHaveLength(0);
-      expect(pending.mock.calls).toEqual([[1], [-1]]);
-      expect(read).not.toHaveBeenCalled();
-      expect(created).not.toHaveBeenCalled();
-      expect(h.props.onAttachmentsChange).not.toHaveBeenCalled();
-      expect(registered).not.toHaveBeenCalled();
     },
   );
 

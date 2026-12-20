@@ -9,7 +9,6 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts"
 import {
   generateAttachmentId,
   registerChatAttachmentPayload,
-  releaseChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
 import {
   admitAttachmentFiles,
@@ -17,6 +16,7 @@ import {
   chatAttachmentBatchBytes,
   type ChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
+import { resizeChatAttachmentImage } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
 
@@ -24,8 +24,7 @@ const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 15_000;
 
 type ChatAttachmentReadDestination = {
   getAttachments: () => ChatAttachment[];
-  onAttachmentsChange: (attachments: ChatAttachment[]) => boolean | void;
-  getAvailableDraftAttachmentBytes?: () => number | undefined;
+  onAttachmentsChange: (attachments: ChatAttachment[]) => void;
   onPendingReadsChange?: (delta: 1 | -1) => void;
 };
 
@@ -82,14 +81,11 @@ export class ChatAttachmentReadLifecycle {
     return undefined;
   }
 
-  pendingBytes(
-    limits: ChatAttachmentLimits | undefined,
-    completed: readonly ChatAttachment[] = [],
-  ): number {
+  pendingBytes(limits: ChatAttachmentLimits | undefined): number {
     return this.entries.reduce(
       (total, entry) =>
         total +
-        (entry.state === "reading" && !completed.some(({ id }) => id === entry.attachment.id)
+        (entry.state === "reading"
           ? (entry.reservedBytes ??
             attachmentReservationBytes(
               entry.attachment.sizeBytes ?? 0,
@@ -201,12 +197,7 @@ export class ChatAttachmentReadLifecycle {
     }
     const stagedBytes =
       chatAttachmentBatchBytes(entry.destination.getAttachments()) + this.pendingBytes(limits);
-    if (
-      admitAttachmentFiles([file], limits, stagedBytes, {
-        compressVideos: true,
-        availableDraftBytes: entry.destination.getAvailableDraftAttachmentBytes?.(),
-      }).length === 0
-    ) {
+    if (admitAttachmentFiles([file], limits, stagedBytes, { compressVideos: true }).length === 0) {
       return false;
     }
     entry.reservedBytes = attachmentReservationBytes(
@@ -306,18 +297,13 @@ export function readChatAttachmentFile(
       });
       const ready = [...entry.destination.getAttachments(), completedAttachment];
       const readyIds = new Set(ready.map(({ id }) => id));
-      const accepted = entry.destination.onAttachmentsChange(
+      entry.destination.onAttachmentsChange(
         reads
           .project(ready)
           .filter(({ attachment }) => readyIds.has(attachment.id))
           .map(({ attachment }) => attachment),
       );
-      if (accepted === false) {
-        releaseChatAttachmentPayload(completedAttachment.id);
-        reads.fail(entry);
-      } else {
-        reads.complete(entry);
-      }
+      reads.complete(entry);
     } else if (outcome === "aborted" || signal.aborted) {
       reads.remove(entry);
     } else if (retryCompression) {
@@ -428,11 +414,10 @@ export function readChatAttachmentFile(
     };
     reads.updateProgress(entry, 0);
   } else if (imageLimit !== undefined && file.type.startsWith("image/") && file.size > imageLimit) {
-    void retryControlUiImport(() => import("./chat-attachment-image-resize.ts"), preparation.signal)
-      .then(({ resizeChatAttachmentImage }) =>
-        resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing),
-      )
-      .then(readPreparedFile, () => finish("error"));
+    void resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing).then(
+      readPreparedFile,
+      () => finish("error"),
+    );
   } else {
     readPreparedFile(file);
   }
