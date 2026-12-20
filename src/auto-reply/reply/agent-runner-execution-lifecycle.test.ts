@@ -1,12 +1,13 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentQueueHandle } from "../../agents/embedded-agent-runner/runs.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
@@ -599,7 +600,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
   it("registers run ownership before asynchronous image preflight", async () => {
     const agentRunRegistry = await import("../../infra/agent-run-registry.js");
     const registerAgentRunContext = vi.mocked(agentRunRegistry.registerAgentRunContext);
-    const imagesStarted = createDeferred();
+    const imagesStarted = createTestCheckpoint();
     const releaseImages = createDeferred();
     state.resolveCurrentTurnImagesMock.mockImplementationOnce(async () => {
       imagesStarted.resolve();
@@ -611,11 +612,7 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
     const runPromise = execute();
 
     try {
-      await awaitGateBeforeSettlement(
-        imagesStarted.promise,
-        runPromise,
-        "image preflight did not start",
-      );
+      await imagesStarted.waitBefore(runPromise, "image preflight did not start");
       expect(registerAgentRunContext).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
