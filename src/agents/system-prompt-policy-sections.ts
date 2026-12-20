@@ -42,7 +42,10 @@ export function buildToolCallStyleSection(): string[] {
   ];
 }
 
-export function buildCareSection(params: { controlToolsAvailable: boolean }): string[] {
+export function buildCareSection(params: {
+  controlToolsAvailable: boolean;
+  messagingAvailable?: boolean;
+}): string[] {
   return [
     "## Care",
     "- When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.",

@@ -461,11 +461,11 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (preparedFindings.turnTainted && wakeMessage === liveMessage) {
       markNetworkChildResult(reservedInput);
     }
-    controllerInput = reservedInput;
-    params.onControllerInput(reservedInput);
     if (reservedInput.custody.rpcAdopted) {
       return false;
     }
+    controllerInput = reservedInput;
+    params.onControllerInput(reservedInput);
     const retireUnadoptedInput = () => {
       if (!reservedInput.custody.rpcAdopted) {
         retireSessionControllerInput(reservedInput);
@@ -653,7 +653,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     );
     return settledDelivery.delivered;
   } finally {
-    if (controllerInput) {
+    if (controllerInput?.custody.rpcAdopted) {
       void controllerInput.settlement.promise.then(
         requesterCurrent.release,
         requesterCurrent.release,

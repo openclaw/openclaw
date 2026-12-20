@@ -1045,4 +1045,59 @@ describe("system prompt memory and runtime cache boundary", () => {
       expectPromptText(next.suffix, ...nextSuffix);
     },
   );
+
+  it("omits channel, control, UI, and task-suggestion sections for headless local runs", () => {
+    const headless = renderPrompt({
+      toolNames: ["read", "write", "edit", "apply_patch", "ls", "exec", "process"],
+      runtimeInfo: { agentId: "main" },
+    });
+
+    expectPromptText(
+      headless,
+      ["## Tooling", "## Care", "## Exec Approvals", "## Runtime"],
+      [
+        "## OpenClaw Control",
+        "## Messaging",
+        "## Assistant Output Directives",
+        "## UI Presentation",
+        "## Session routing",
+        "suggest_task",
+        "Group login or pairing",
+        "openclaw channels add",
+      ],
+    );
+  });
+
+  it.each(["webchat", "telegram", "discord"] as const)(
+    "preserves channel sections for interactive %s sessions",
+    (channel) => {
+      const prompt = renderPrompt({
+        toolNames: ["read", "exec", "message", "openclaw", "sessions_spawn"],
+        runtimeInfo: { agentId: "main", channel },
+      });
+
+      expectPromptText(prompt, [
+        "## OpenClaw Control",
+        "## Messaging",
+        "## Assistant Output Directives",
+        "## Session routing",
+        "suggest_task",
+        "Group login or pairing",
+      ]);
+    },
+  );
+
+  it("preserves group pairing safety and control recovery for restricted interactive channel sessions", () => {
+    const restrictedGroup = renderPrompt({
+      toolNames: ["read", "exec"],
+      runtimeInfo: { agentId: "main", channel: "discord", chatType: "group" },
+    });
+
+    expectPromptText(restrictedGroup, [
+      "## OpenClaw Control",
+      "Config recovery:",
+      "Group login or pairing:",
+      "openclaw channels add <channel>",
+    ]);
+  });
 });
