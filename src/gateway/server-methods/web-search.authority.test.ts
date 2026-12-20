@@ -10,6 +10,7 @@ const { preparedWebSearchCatalog: preparedCatalog, webSearchRuntimeMocks: runtim
 
 const mocks = vi.hoisted(() => ({
   providers: [] as PluginWebSearchProviderEntry[],
+  beforeDiscovery: vi.fn<() => Promise<void>>(),
   beforeImport: vi.fn<() => Promise<void>>(),
 }));
 // mock-isolation: Fix the admitted requester without querying a live identity database.
@@ -26,6 +27,10 @@ vi.mock("../../plugins/plugin-registry-contributions.js", () => ({
 // mock-isolation: Fixed providers keep installed plugin discovery out of authority checks.
 vi.mock("../../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: () => mocks.providers,
+  resolvePluginWebSearchProvidersAsync: async () => {
+    await mocks.beforeDiscovery();
+    return mocks.providers;
+  },
 }));
 vi.mock("openclaw/plugin-sdk/lazy-runtime", () => ({
   createLazyRuntimeModule: (importer: () => Promise<unknown>) => async () => {
@@ -46,6 +51,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.beforeDiscovery.mockResolvedValue(undefined);
   mocks.beforeImport.mockResolvedValue(undefined);
   config = {
     tools: { web: { search: { provider: "parallel", cacheTtlMinutes: 0 } } },
@@ -58,6 +64,8 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
+  ["discovery", "client"],
+  ["discovery", "config"],
   ["lazy import", "client"],
   ["redirect", "config"],
   ["redirect", "none"],
@@ -68,7 +76,9 @@ it.each([
       results: [{ title: "Source", url: "https://example.com", excerpts: ["text"] }],
     }),
   );
-  if (stage === "lazy import") {
+  if (stage === "discovery") {
+    mocks.beforeDiscovery.mockImplementationOnce(() => boundary.wait());
+  } else if (stage === "lazy import") {
     mocks.beforeImport.mockImplementationOnce(() => boundary.wait());
   } else {
     fetch.mockImplementationOnce(async () => {
@@ -96,7 +106,7 @@ it.each([
     }
   });
   const succeeded = loss === "none";
-  expect(fetch).toHaveBeenCalledTimes(stage === "lazy import" ? 0 : succeeded ? 2 : 1);
+  expect(fetch).toHaveBeenCalledTimes(stage !== "redirect" ? 0 : succeeded ? 2 : 1);
   expect(options.respond).toHaveBeenCalledWith(
     succeeded,
     succeeded ? expect.objectContaining({ status: "ok", provider: "parallel" }) : undefined,
