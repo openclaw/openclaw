@@ -9,10 +9,10 @@ index 9f140c1e40970032b3e20e0dc8ebd85467ea6b46..e7eb55ebe775291efe53227799c76e8e
 +      observeBeforeClose?.();
 diff --git a/src/gateway/session-restart-resume.queue-pair.test-support.ts b/src/gateway/session-restart-resume.queue-pair.test-support.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1a5f4564aa02fd49c2b61fc8677bf2052845b1f
+index 0000000000000000000000000000000000000000..a5359c14856ff4fec4695b0598df3f76969ef4eb
 --- /dev/null
 +++ b/src/gateway/session-restart-resume.queue-pair.test-support.ts
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,638 @@
 +import { createHash } from "node:crypto";
 +import { lstat, writeFile, rename } from "node:fs/promises";
 +import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -352,6 +352,7 @@ index 0000000000000000000000000000000000000000..f1a5f4564aa02fd49c2b61fc8677bf20
 +  const homes = new Set<string>(), sessions = new Set<string>();
 +  const run = async (tag: "control" | "selected" | "replay", replay?: Arm) => {
 +    const result: Record<string,unknown> = { tag, ackCount: 0, restartCount: 0, closed: false, gatewayHomeRemoved: false, outerRootRemoved: false, mixedObserved: false,
++      fixtureRoutePinned:false, idleSessionPublished:false, publishedModelMatched:false,
 +      rootAckMatched:false, providerRequestCount:0, providerErrorCount:0, currentPromptMatched:false, matchedResponseOpen:null,
 +      gatewayHomeStatus:"unverified", outerRootStatus:"unverified", stateOwnerError:false };
 +    report.runs.push(result);
@@ -368,9 +369,39 @@ index 0000000000000000000000000000000000000000..f1a5f4564aa02fd49c2b61fc8677bf20
 +        const before = pre?.rows[i], now = s.rows.find((r) => r.run === p.runs[i]);
 +        return Boolean(before && now && unconsumed(now) && equal(now,before) && !occurrences(s,p.runs[i]!).length);
 +      };
++      let expectedProvider = "", expectedModel = "", rootPhase = "none", rootErrorKind = "none";
++      const terminalStates = new Set<string>();
 +      const fixture = createChatFixture("queue-pair-" + tag, {
-+        configure: (cfg) => ({ ...cfg, agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
-+          plugins: { slots: { memory: "none" } }, tools: { profile: "minimal" } }),
++        configure: (cfg, model) => {
++          const defaults = cfg.agents?.defaults, selected = defaults?.models?.[model.modelRef];
++          const provider = cfg.models?.providers?.[model.providerId];
++          need(model.providerId === "mock-openai" && model.modelId === "queue-pair-" + tag + "-fixture" &&
++            obj(defaults?.model).primary === model.modelRef && provider?.api === "openai-responses" &&
++            provider.models.length === 1 && provider.models[0]?.id === model.modelId &&
++            obj(selected?.params).transport === "sse" && obj(selected?.params).openaiWsWarmup === false, "fixture_route");
++          const url = new URL(provider.baseUrl);
++          need(url.protocol === "http:" && url.hostname === "127.0.0.1" && Boolean(url.port) &&
++            url.pathname === "/v1" && !url.username && !url.password && !url.search && !url.hash, "fixture_route");
++          expectedProvider = model.providerId; expectedModel = model.modelId;
++          result.fixtureRoutePinned = true;
++          return { ...cfg, agents: { ...cfg.agents, defaults: { ...defaults, utilityModel: "",
++            models: { ...defaults?.models, [model.modelRef]: { ...selected, agentRuntime: { id: "openclaw" } } } } },
++            plugins: { slots: { memory: "none" } }, tools: { profile: "minimal" } };
++        },
++        onEvent: (event) => {
++          if (!waitingRoot || event.event !== "chat") { return; }
++          const c = obj(event.payload);
++          if (c.runId !== p.predecessor || c.sessionKey !== target.sessionKey) { return; }
++          const phase = str(c.phase), state = str(c.state);
++          if (state === "status" && ["waiting_for_state","preparing_workspace","naming_worktree","preparing_worktree_base",
++              "creating_worktree","running_setup","provisioning_environment","preparing_context","memory_flushing",
++              "starting_model","waiting_for_model"].includes(phase)) { rootPhase = phase; }
++          if (["final","error","aborted"].includes(state)) { terminalStates.add(state); }
++          if (state === "error") {
++            const kind = str(c.errorKind);
++            rootErrorKind = ["refusal","timeout","rate_limit","context_length","state_contention","unknown"].includes(kind) ? kind : "unknown";
++          }
++        },
 +        async respond(body,_session,response) {
 +          const marker = currentQueueMarker(body,p);
 +          if (waitingRoot && !root && marker === "root") {
@@ -393,6 +424,19 @@ index 0000000000000000000000000000000000000000..f1a5f4564aa02fd49c2b61fc8677bf20
 +        at("authenticated_source");
 +        principal = str(obj(obj(await fixture.client.request("users.self",{}).catch(() => { throw new Gate("unsupported_source"); })).profile).id);
 +        need(principal,"unsupported_source");
++        at("session_publish");
++        need(!(await readSessionEntryReadOnlyInWorker(target)), "fixture_existing_session");
++        const created = obj(await fixture.client.request("sessions.create",
++          { key: target.sessionKey, agentId: target.agentId }, {signal, timeoutMs:12_000}));
++        const publishedPhysical = str(created.sessionId), resolved = obj(created.resolved);
++        need(created.ok === true && created.key === target.sessionKey && publishedPhysical &&
++          created.runStarted === false && created.publicRead === false &&
++          (await readSessionEntryReadOnlyInWorker(target))?.sessionId === publishedPhysical, "idle_session_binding");
++        result.idleSessionPublished = true;
++        need(expectedProvider && expectedModel && resolved.modelProvider === expectedProvider &&
++          resolved.model === expectedModel, "published_model_binding");
++        result.publishedModelMatched = true;
++        need(fixture.requests.length === 0 && fixture.errors.length === 0, "setup_provider_activity");
 +        const send = (runId: string, message: string, followup = false) =>
 +          fixture.client.request<{runId: string;status: string}>("chat.send",{ ...target,message,idempotencyKey: runId,
 +            deliver: false, ...(followup ? { queueMode: "followup" } : {}) },{ signal, timeoutMs: 12_000 });
@@ -426,6 +470,7 @@ index 0000000000000000000000000000000000000000..f1a5f4564aa02fd49c2b61fc8677bf20
 +        const entry = await readSessionEntryReadOnlyInWorker(target);
 +        physical = str(entry?.sessionId);
 +        need(physical && !sessions.has(physical), "physical_isolation"); sessions.add(physical);
++        need(physical === publishedPhysical, "idle_session_binding");
 +        result.matchedResponseOpen=rootOpen();
 +        need(result.matchedResponseOpen,"predecessor_not_active");
 +        at("accept");
@@ -534,6 +579,27 @@ index 0000000000000000000000000000000000000000..f1a5f4564aa02fd49c2b61fc8677bf20
 +      } catch (err) {
 +        result.stoppedAt=report.stage;
 +        primary=err instanceof Gate ? err : new Gate(report.stage);
++        if (primary.message === "provider_wait_timeout" && result.rootAckMatched === true &&
++            result.providerRequestCount === 0 && result.providerErrorCount === 0 && !signal.aborted) {
++          const diagnostic: Record<string,unknown> = {
++            rootPhase, chatTerminal: terminalStates.size > 1 ? "conflicting" : [...terminalStates][0] ?? "none",
++            chatErrorKind: rootErrorKind, waitRead: "unavailable",
++          };
++          result.zeroRequestDiagnostic = diagnostic;
++          try {
++            const w = obj(await fixture.client.request("agent.wait", {runId:p.predecessor, timeoutMs:0},
++              {signal:AbortSignal.any([signal,AbortSignal.timeout(1_000)]), timeoutMs:1_000}));
++            if (w.runId === p.predecessor) {
++              diagnostic.waitRead = "matched";
++              diagnostic.wait = normalizedWait(w);
++              if (typeof w.providerStarted === "boolean") { diagnostic.providerStarted = w.providerStarted; }
++              const phase = str(w.timeoutPhase);
++              if (["queue","preflight","provider","tool_execution","post_turn","gateway_draining"].includes(phase)) {
++                diagnostic.timeoutPhase = phase;
++              }
++            } else { diagnostic.waitRead = "unbound"; }
++          } catch { diagnostic.waitRead = "unavailable"; }
++        }
 +        throw primary;
 +      } finally {
 +        mixedWindow=false; mixedWatch=false;
