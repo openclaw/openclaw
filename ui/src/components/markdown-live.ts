@@ -140,6 +140,22 @@ export function toStreamingMarkdownDomParts(
   if (!streamingTail.trim()) {
     return [stableHtml, ""];
   }
+  const rendered = state?.rendered;
+  const reusable =
+    rendered &&
+    rendered !== previous &&
+    tailRepairStart !== null &&
+    streamingTail.length <= MARKDOWN_PARSE_LIMIT &&
+    !/[<`]|!\[|~~~/.test(streamingTail);
+  if (
+    reusable &&
+    incremental &&
+    previous.markdown === stableMarkdown &&
+    previous.tail?.input === streamingTail
+  ) {
+    rendered.tail = previous.tail;
+    return [stableHtml, previous.tail.html];
+  }
   const tailHtml = renderSanitizedMarkdown(
     tailRepairStart === null
       ? streamingTail
@@ -152,5 +168,11 @@ export function toStreamingMarkdownDomParts(
     false,
     renderMarkdownTokens,
   );
+  if (reusable) {
+    const html = markdownContentHtml(tailHtml);
+    if (html.length <= MARKDOWN_CHAR_LIMIT && !HIGHLIGHTABLE_CODE_RE.test(html)) {
+      rendered.tail = { input: streamingTail, html };
+    }
+  }
   return [stableHtml, tailHtml];
 }

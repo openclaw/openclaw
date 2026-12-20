@@ -26,6 +26,7 @@ import {
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
+import { persistedMessageEntryId } from "../chat-thread-item-identity.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
 import {
   readProjectedContinuation,
@@ -38,6 +39,7 @@ import {
   ActivityGroup,
   MessageGroup,
   MessageGroupContent,
+  FrameReply,
   type NativeMessageGroupOptions,
 } from "./chat-message-group-view.tsx";
 import {
@@ -73,7 +75,12 @@ type PartResume = {
   source: ProjectedContinuationSource;
   receipt?: { key: string; elapsed: number };
 };
-type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
+type PartInput = {
+  reply?: Extract<BodyPart, { kind: "stream" | "group" }>;
+  part: BodyPart;
+  options: AgentRunFrameOptions;
+  resume?: PartResume;
+};
 type PartRange = {
   dependencies: readonly unknown[];
   start: Comment;
@@ -83,6 +90,7 @@ type PartRange = {
 };
 
 type FrameBodyProps = {
+  replyRun?: string;
   parts: readonly BodyPart[];
   options: AgentRunFrameOptions;
   resumes: ReadonlyMap<string, PartResume>;
@@ -138,13 +146,22 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     options,
     resumes,
     render,
+    replyRun,
   }: {
+    replyRun?: string;
     parts: readonly BodyPart[];
     options: AgentRunFrameOptions;
     resumes: ReadonlyMap<string, PartResume>;
     render: typeof props.children;
   }) => {
-    const keys = new Set(parts.map((part) => `${part.kind}:${part.key}`));
+    const slot = replyRun && "reply:" + replyRun;
+    const first = parts[0];
+    const reply =
+      slot && (first?.kind === "stream" || (first?.kind === "group" && ranges.has(slot)))
+        ? first
+        : undefined;
+    const keyFor = (part: BodyPart) => (slot && part === reply ? slot : part.kind + ":" + part.key);
+    const keys = new Set(parts.map(keyFor));
     for (const [key, range] of ranges) {
       if (!keys.has(key)) {
         retire(range);
@@ -152,7 +169,7 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
       }
     }
     const ordered = parts.map((value) => {
-      const key = `${value.kind}:${value.key}`;
+      const key = keyFor(value);
       const resume = resumes.get(key);
       const dependencies = [
         ...options.partDependencies(value),
@@ -160,7 +177,7 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
         resume?.elapsed,
         resume?.receipt?.key,
       ];
-      const input = { part: value, options, resume };
+      const input = { part: value, options, resume, reply: value === reply ? reply : undefined };
       const existing = ranges.get(key);
       if (existing) {
         if (!transcriptArraysEqual(existing.dependencies, dependencies)) {
@@ -201,6 +218,7 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     }
   };
   const input = () => ({
+    replyRun: props.replyRun,
     parts: props.parts,
     options: props.options,
     resumes: props.resumes,
@@ -319,7 +337,24 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     }
     stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
   }
+  const part = bodyParts[0];
   return {
+    replyRun:
+      !fragment &&
+      (bodyParts.length === 1 ||
+        (bodyParts.length === 2 && bodyParts[1]?.kind === "reading-indicator")) &&
+      ((part?.kind === "stream" && part.isStreaming && frame.outcome.kind === "active") ||
+        (part?.kind === "group" &&
+          part.role === "assistant" &&
+          part.visibleContent === "text" &&
+          !part.isStreaming &&
+          part.messages.length === 1 &&
+          (part.messages[0] === actionOwner ||
+            (frame.outcome.kind === "active" &&
+              part.runId === frame.runId &&
+              persistedMessageEntryId(part.messages[0]?.message)))))
+        ? frame.key
+        : undefined,
     shell,
     actionOwner,
     frameReplyLine,
@@ -350,6 +385,7 @@ function RunFrame(props: FrameProps) {
   const completedFragment = () => Boolean(props.frame.fragment && !props.frame.fragment.last);
   const frameContent = [
     <FrameBody
+      replyRun={state().replyRun}
       parts={state().bodyParts}
       options={props.options}
       resumes={state().resumes}
@@ -406,6 +442,17 @@ function RunFrame(props: FrameProps) {
               )}
             </Show>
             <Switch>
+              <Match when={input().reply}>
+                {(reply) => (
+                  <FrameReply
+                    part={reply()}
+                    shell={state().shell}
+                    streamOptions={streamOptions}
+                    groupOptions={groupOptions}
+                    footerReactionMessageKey={footerReactionMessageKey()}
+                  />
+                )}
+              </Match>
               <Match when={streamPart()}>
                 {(stream) => (
                   <StreamPartView

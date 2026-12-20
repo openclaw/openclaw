@@ -1,6 +1,6 @@
 import { createSignal, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
+import type { ChatRowDisplay, ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
@@ -427,4 +427,47 @@ it("hands a closed stream fence to the code owner and retains its decoration at 
   expect(view.container.querySelector("code[data-code-highlight]")).toBe(code);
   expect(code.firstChild).toBe(highlighted);
   expect(code.textContent).toBe(codeSource);
+});
+
+it("binds saved-row session titles and PR decorations at unchanged completion", () => {
+  const session = "agent:main:example";
+  const pr = "https://github.com/example/project/pull/42";
+  const source = `\`${session}\`\n\n${pr}`;
+  const html = toSanitizedMarkdownHtml(source, { sessionLinks: true });
+  const [saved, setSaved] = createSignal(false);
+  const title = "Example session";
+  const owner: { current?: ChatRowDisplay } = {};
+  const facts = { links: { [`session:${session}`]: { title } } };
+  const write = vi.fn();
+  const view = renderSolidRef(
+    () =>
+      createMarkdownRef(
+        () => ({
+          content: {
+            messageKey: saved() ? "saved" : "live",
+            source,
+            parts: saved() ? [html, ""] : ["", html],
+            streaming: !saved(),
+          },
+        }),
+        () => owner.current,
+      ),
+    { targetElement: document.createElement("div") },
+  );
+  onTestFinished(() => view.unmount());
+
+  expect(view.container.textContent).toContain(session);
+  owner.current = { read: () => ({ scope: "saved", facts }), write };
+  setSaved(true);
+  flush();
+  expect(view.container.querySelector("a.markdown-session-link")?.textContent).toBe(title);
+  const badge = { label: "Open", tone: "positive" as const };
+  updateLinkReaderDisplay(view.container.querySelector("a.markdown-github-item")!, {
+    url: pr,
+    title: "Synthetic change",
+    badge,
+  });
+  expect(write).toHaveBeenCalledWith({
+    links: { ...facts.links, [`pr:${pr}`]: { title: "Synthetic change", badge } },
+  });
 });

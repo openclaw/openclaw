@@ -77,6 +77,7 @@ export function prepareMessageMarkdown(
     source,
     parts: eagerParts ? () => eagerParts : prepare,
     deferFormatting,
+    streaming,
     recoverFullMessage,
   };
 }

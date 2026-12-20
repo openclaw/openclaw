@@ -155,31 +155,39 @@ function StreamingMessage(props: {
   part: () => Extract<StreamGroupPart, { kind: "stream" }> | undefined;
   options: StreamGroupOptions;
 }) {
-  const part = () => {
-    const current = props.part()!;
-    return props.options.resolveLiveStream?.(current) ?? current;
-  };
-  const prepared = createMemo(() => prepareChatStreamRender(part()));
-  const actions = createMemo(() =>
-    resolveMessageActionDetails(prepared(), {
-      messageId: part().key,
-      onReply: props.options.onReply,
-      senderLabel: props.options.assistant?.name ?? t("sessionsView.assistant"),
-    }),
-  );
+  const bubble = createMemo(() => prepareStreamBubble(props.part()!, props.options));
   return (
     <GroupedMessage
-      preparation={prepared()}
-      messageKey={part().key}
-      options={{
-        ...props.options,
-        isStreaming: part().isStreaming,
-        showReasoning: Boolean(part().thinking),
-        messageActions: actions(),
-      }}
+      preparation={bubble().source}
+      messageKey={bubble().key}
+      options={bubble().options}
       onOpenSidebar={props.options.onOpenSidebar}
     />
   );
+}
+
+export function prepareStreamBubble(
+  current: Extract<StreamGroupPart, { kind: "stream" }>,
+  options: StreamGroupOptions,
+) {
+  const part = options.resolveLiveStream?.(current) ?? current;
+  const source = prepareChatStreamRender(part);
+  const messageActions = resolveMessageActionDetails(source, {
+    messageId: part.key,
+    onReply: options.onReply,
+    senderLabel: options.assistant?.name ?? t("sessionsView.assistant"),
+  });
+  return {
+    source,
+    actions: messageActions,
+    key: part.key,
+    options: {
+      ...options,
+      isStreaming: part.isStreaming,
+      showReasoning: Boolean(part.thinking),
+      messageActions,
+    },
+  };
 }
 
 export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGroupOptions }) {

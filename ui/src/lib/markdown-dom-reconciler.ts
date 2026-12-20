@@ -266,11 +266,13 @@ export class MarkdownDomReconciler {
   #tail?: Fragment;
   #messageKey?: string;
   #source = "";
+  #streaming = false;
   #stableHtml = "";
   #previewText?: { node: Text; original: string; path: RenderedNode[] };
   #connected = true;
   readonly #mediaSlots = new Map<number, { element: HTMLElement; root?: MarkdownMediaRoot }>();
   #usedSlots = new Set<number>();
+  #registeredLinks = 0;
 
   readonly #registerSessionTitle?: MarkdownSessionTitleRegistration;
   readonly #sessionTitleSelector: string;
@@ -366,10 +368,30 @@ export class MarkdownDomReconciler {
     source: string,
     [stableContent, tailContent]: readonly [MarkdownContent, MarkdownContent],
     media?: MarkdownDomMedia,
+    streaming = false,
   ): void {
-    this.#clearPreview();
+    const finishing = this.#streaming && !streaming;
+    this.#streaming = streaming;
     const stableHtml = markdownContentHtml(stableContent);
     const tailHtml = markdownContentHtml(tailContent);
+    if (
+      finishing &&
+      (this.#messageKey === messageKey || !this.#registeredLinks) &&
+      !media &&
+      !this.#mediaSlots.size &&
+      !this.#previewText &&
+      !tailHtml &&
+      this.#source === source &&
+      this.#fragments.length &&
+      this.#fragments.every((f) => !f.prefix && f.parsedHtml === f.html) &&
+      this.#fragments.map((f) => markdownContentHtml(f.html)).join("") === stableHtml
+    ) {
+      this.#messageKey = messageKey;
+      this.#stableHtml = stableHtml;
+      this.#tail = undefined;
+      return;
+    }
+    this.#clearPreview();
     if (this.#messageKey !== messageKey) {
       this.#releaseMedia();
     }
@@ -435,6 +457,7 @@ export class MarkdownDomReconciler {
 
   updateHtml(html: MarkdownContent, media?: MarkdownDomMedia, incremental = false): void {
     this.#clearPreview();
+    this.#streaming = false;
     let fragment = this.#fragments[0];
     if (!fragment || fragment.incremental !== incremental) {
       this.#reset();
@@ -626,7 +649,11 @@ export class MarkdownDomReconciler {
           const releases = targets.map((target) =>
             registerSessionTitle(target, document.createElement("span")),
           );
-          node.releaseSessionTitles = () => releases.forEach((release) => release());
+          this.#registeredLinks += releases.length;
+          node.releaseSessionTitles = () => {
+            this.#registeredLinks -= releases.length;
+            releases.forEach((release) => release());
+          };
         }
       }
       node.element = undefined;

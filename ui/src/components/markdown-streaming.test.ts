@@ -5,6 +5,7 @@ import * as markdownDetails from "./markdown-details.ts";
 import { splitStableStreamingMarkdown } from "./markdown-streaming.ts";
 import * as markdownText from "./markdown-text.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
+import * as markdownRenderer from "./markdown.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const sanitizedInputLengths = vi.hoisted(() => {
@@ -52,6 +53,21 @@ beforeAll(async () => {
 });
 
 describe("toStreamingMarkdownParts", () => {
+  it("formats a repeated live tail only once and invalidates on edits or option changes", () => {
+    const render = vi.spyOn(markdownRenderer, "renderSanitizedMarkdown");
+    onTestFinished(() => render.mockRestore());
+    const key = "repeated-live-tail";
+    const list = "- [link](https://example.org) **apple**\n".repeat(100);
+    const first = streamHtml(list, {}, key);
+    expect(render).toHaveBeenCalledTimes(1);
+    expect(streamHtml(list, {}, key)).toBe(first);
+    expect(render).toHaveBeenCalledTimes(1);
+    const updated = streamHtml(list, { linkFavicons: true }, key);
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(updated).toBe(toSanitizedMarkdownHtml(list, { linkFavicons: true }));
+    expect(streamHtml(list.replace("apple", "pear"), {}, key)).toContain("pear");
+  });
+
   it("renders completed paragraphs with linear sanitizer input", () => {
     let source = "";
     withSanitizerBudget(() => {
