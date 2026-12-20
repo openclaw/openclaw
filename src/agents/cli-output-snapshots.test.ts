@@ -50,7 +50,13 @@ describe("Claude CLI assistant snapshots", () => {
     );
     parser.finish();
     expect(replies).toEqual([
-      { text: "Hello", cliSessionId: "native", externalId: "a-1", timestamp: expect.any(Number) },
+      {
+        text: "Hello",
+        cliSessionId: "native",
+        externalId: "a-1",
+        messageId: "msg-1",
+        timestamp: expect.any(Number),
+      },
     ]);
     expect(parser.getOutput()?.pendingNativeText).toBeUndefined();
 
