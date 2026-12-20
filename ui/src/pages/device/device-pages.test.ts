@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { within } from "@solidjs/testing-library";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -404,8 +405,10 @@ it("delegates iOS toggles and device panels", async () => {
     ["About", "about"],
     ["Apple Watch", "watch"],
   ] as const) {
-    clickRow(page, title);
-    expect(capability.openPanel).toHaveBeenCalledWith(panel);
+    within(page)
+      .getByRole("button", { name: `Open… ${title}` })
+      .click();
+    expect(capability.openPanel).toHaveBeenLastCalledWith(panel);
   }
 });
 
