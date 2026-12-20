@@ -9,7 +9,7 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import {
-  allowsStoredModelOverride,
+  resolveStoredModelReset,
   createModelVisibilityPolicy,
   needsSelectionCatalog,
 } from "../../agents/model-visibility-policy.js";
@@ -242,8 +242,12 @@ export function previewSessionCatalogEntry(
   });
   if (
     !primary ||
-    (catalog.authoritative === false && needsSelectionCatalog(visibility, primary)) ||
-    allowsStoredModelOverride(visibility, stored, entry)
+    resolveStoredModelReset({
+      visibility,
+      model: stored,
+      entry,
+      authoritative: catalog.authoritative !== false || !needsSelectionCatalog(visibility, primary),
+    }) !== "reset"
   ) {
     return entry;
   }

@@ -53,6 +53,7 @@ export function readSessionRowFacts(params: {
   const {
     entry,
     preparedRuntimeOwnership,
+    inheritedModel,
     placementFactsReader,
     physicalPaths,
     activitySummaryEnabled,
@@ -116,7 +117,7 @@ export function readSessionRowFacts(params: {
         entry,
         identity?.inference,
         preparedRuntimeOwnership,
-        params.inheritedModel,
+        inheritedModel,
       ),
       failedRecoveryAction,
       retryOnSend,
@@ -159,8 +160,8 @@ export function readSessionRowFacts(params: {
     matches(next: Omit<Parameters<typeof readSessionRowFacts>[0], "cfg">) {
       return (
         entry === next.entry &&
-        params.inheritedModel?.provider === next.inheritedModel?.provider &&
-        params.inheritedModel?.model === next.inheritedModel?.model &&
+        inheritedModel?.provider === next.inheritedModel?.provider &&
+        inheritedModel?.model === next.inheritedModel?.model &&
         key === next.target.key &&
         agentId === next.target.agentId &&
         storeTarget.storePath === next.target.storeTarget.storePath &&

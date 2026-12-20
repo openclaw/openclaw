@@ -485,7 +485,15 @@ export function prepareOperatorModelPolicyPresentation(params: {
           defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
           ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
         }));
-      const resolveAllowedModel = (model: ModelRef | undefined) => {
+      const resolveAllowedModel = (requested: ModelRef | undefined) => {
+        const probe = session?.turnModel;
+        const model =
+          probe?.probeFallback &&
+          requested?.provider === probe.provider &&
+          requested.model === probe.model &&
+          !policy.allows(probe)
+            ? probe.probeFallback
+            : requested;
         const initial =
           model &&
           !sessionEntry?.modelSelectionLocked &&

@@ -73,4 +73,21 @@ export function allowsStoredModelOverride(
   return hasSessionAutoModelSelection(directEntry) || visibility.allows(model);
 }
 
+export function resolveStoredModelReset(params: {
+  visibility: ModelVisibilityPolicy;
+  model: ModelRef;
+  entry?: Parameters<typeof hasSessionAutoModelSelection>[0];
+  locked?: boolean;
+  stale?: boolean;
+  authoritative: boolean;
+}): "keep" | "defer" | "reset" {
+  if (
+    params.locked ||
+    (!params.stale && allowsStoredModelOverride(params.visibility, params.model, params.entry))
+  ) {
+    return "keep";
+  }
+  return params.stale || params.authoritative ? "reset" : "defer";
+}
+
 export type { ModelVisibilityPolicy };

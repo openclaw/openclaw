@@ -31,7 +31,7 @@ import {
 } from "../../agents/model-selection.js";
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
-  allowsStoredModelOverride,
+  resolveStoredModelReset,
   createModelVisibilityPolicy,
   needsSelectionCatalog,
   type ModelVisibilityPolicy,
@@ -350,15 +350,16 @@ export async function createModelSelectionState(params: {
         storedOverrideRef,
       );
     }
-    const overrideAllowed = allowsStoredModelOverride(
-      visibilityPolicy,
-      storedOverrideRef,
-      effectiveStoredModelOverride?.source === "session" ? sessionEntry : undefined,
-    );
-    const shouldResetOverride =
-      (staleDirectStoredOverride || !overrideAllowed) && !modelSelectionLocked;
-    const overrideTemporarilyUnavailable =
-      shouldResetOverride && !staleDirectStoredOverride && !catalogAuthoritative;
+    const resetDecision = resolveStoredModelReset({
+      visibility: visibilityPolicy,
+      model: storedOverrideRef,
+      entry: effectiveStoredModelOverride?.source === "session" ? sessionEntry : undefined,
+      locked: modelSelectionLocked,
+      stale: staleDirectStoredOverride,
+      authoritative: catalogAuthoritative,
+    });
+    const shouldResetOverride = resetDecision !== "keep";
+    const overrideTemporarilyUnavailable = resetDecision === "defer";
     storedOverrideResetForRun = shouldResetOverride;
     if (overrideTemporarilyUnavailable) {
       resetModelOverrideRef = key;

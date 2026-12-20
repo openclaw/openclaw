@@ -43,12 +43,17 @@ import {
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { buildGatewaySessionRow } from "../session-utils-row.js";
+import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
   connectChatMetadataAccount,
   createChatMetadataOwner,
   createOpenAIChatMetadataConfig,
 } from "./chat-metadata-runtime.test-support.js";
+import {
+  attachmentParams,
+  prepareAttachmentFixture,
+} from "./chat-send-attachments.test-support.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -565,6 +570,79 @@ it.each(["denied", "inherited", "default"] as const)(
     expect(loadSessionEntry(child)).toEqual(original);
   },
 );
+
+it("only exposes the allowed parent after an authoritative child reset", async (f) => {
+  const cfg: OpenClawConfig = f.config;
+  cfg.agents = {
+    ...cfg.agents,
+    defaults: {
+      ...cfg.agents?.defaults,
+      model: "google/plain",
+      modelPolicy: { allow: ["google/plain", "google/gemini-2.5-flash", "other/*"] },
+    },
+  };
+  cfg.gateway = { ...cfg.gateway, controlUi: { experimental: { audioRecordings: true } } };
+  cfg.agents.defaults = { ...cfg.agents.defaults, sandbox: { mode: "off" } };
+  await f.state.writeConfig(cfg);
+  const parentSessionKey = "agent:main:parent";
+  const sessionKey = "agent:main:repository-child";
+  await f.saveSession(parentSessionKey, {
+    providerOverride: "google",
+    modelOverride: "gemini-2.5-flash",
+    modelOverrideSource: "user",
+  });
+  const child = await f.saveSession(sessionKey, {
+    parentSessionKey,
+    modelOverride: "gemini-2.0-flash",
+    providerOverride: "google",
+    modelOverrideSource: "user",
+    agentRuntimeOverride: "codex",
+  });
+  const entry = loadSessionEntry(child);
+  const params = attachmentParams(
+    "inherited-runtime",
+    "clip.wav",
+    Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    ),
+    { message: "", sessionKey },
+  );
+  Object.assign(expectDefined(params.attachments[0], "recording attachment"), {
+    type: "native-audio",
+    mimeType: "audio/wav",
+  });
+  f.context.readPreparedModelsList = async () => ({
+    models: [
+      { id: "plain", provider: "google", name: "Plain", input: ["text"] },
+      {
+        id: "gemini-2.5-flash",
+        provider: "google",
+        name: "Voice",
+        agentRuntime: { id: "openclaw", source: "model" },
+        input: ["text", "audio"],
+      },
+    ],
+  });
+  for (const authoritative of [false, true]) {
+    const turn = await resolveGatewaySessionTurnModelRef({
+      cfg,
+      agentId: "main",
+      sessionKey,
+      entry,
+      catalog: { entries: [], routeVariants: [], authoritative },
+    });
+    expect.soft(turn?.model).toBe(authoritative ? "gemini-2.5-flash" : "plain");
+    const { result } = await prepareAttachmentFixture({
+      params,
+      session: { cfg, entry, resolvedSessionModel: turn },
+      abortCleanup: () => {},
+      context: f.context,
+    });
+    expect(result.ok).toBe(authoritative);
+    expect(loadSessionEntry(child)).toEqual(entry);
+  }
+});
 
 it("shares native selection revisions with rows without borrowing host auth", async (f) => {
   clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });

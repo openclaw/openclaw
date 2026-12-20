@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveAttemptProviderInput } from "../../agents/model-input.js";
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
@@ -1184,6 +1185,106 @@ it.each([
   },
 );
 
+it.each(["plain", "voice"])(
+  "uses the first reply attempt for a due or suppressed retry of %s",
+  async (primary) => {
+    await withOpenClawTestState({ label: "first-attempt" }, async (state) => {
+      const fallback = primary === "voice" ? "plain" : "voice";
+      const cfg = enabledConfig(state, { mode: "off" });
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: { primary: `fixture/${primary}`, fallbacks: [`fixture/${fallback}`] },
+          models: { "fixture/voice": {}, "fixture/plain": {} },
+        },
+      };
+      const sessionKey = `agent:main:retry-${primary}`;
+      const entry = makeEntry({
+        providerOverride: "fixture",
+        modelOverride: fallback,
+        modelOverrideSource: "auto",
+        modelOverrideFallbackOriginProvider: "fixture",
+        modelOverrideFallbackOriginModel: primary,
+      });
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: ["voice", "plain"].map((id) => ({
+          id,
+          name: id,
+          provider: "fixture",
+          api: "openai-responses" as const,
+          baseUrl: "https://fixture.invalid/v1",
+          input: id === "voice" ? ["text" as const, "audio" as const] : ["text" as const],
+        })),
+        preparedAuthStore: modelAuthStore({
+          "fixture:test": { type: "api_key", provider: "fixture", key: "fixture" },
+        }),
+      });
+      context.logGateway = createSubsystemLogger("test/native-audio");
+      for (const phase of ["operator", "locked", "due", "suppressed"]) {
+        const current = { ...entry, modelSelectionLocked: phase === "locked" };
+        const original = { ...current };
+        const read = () =>
+          resolveReplyStoredModelSelection({
+            sessionEntry: current,
+            sessionStore: { [sessionKey]: current },
+            sessionKey,
+            defaultProvider: "fixture",
+            defaultModel: primary,
+            primaryProvider: "fixture",
+            primaryModel: primary,
+            sessionModelSelectionLocked: current.modelSelectionLocked,
+            hasResolvedTurnModelOverride: false,
+          });
+        const reply = await read();
+        const operatorAuthority =
+          phase === "operator"
+            ? createTestOperatorAuthority({
+                profileId: "restricted",
+                scopes: ["operator.write"],
+                modelPolicy: prepareOperatorModelPolicy({
+                  cfg,
+                  policy: { allow: [`fixture/${fallback}`] },
+                }),
+              })
+            : undefined;
+        const probe = reply.autoFallbackPrimaryProbe;
+        const first =
+          probe && (!operatorAuthority?.modelPolicy || operatorAuthority.modelPolicy.allows(probe))
+            ? probe
+            : reply.modelOverride;
+        expect(first?.model).toBe(phase === "due" ? primary : fallback);
+        const turn = await resolveGatewaySessionTurnModelRef({
+          cfg,
+          agentId: "main",
+          entry: current,
+          sessionKey,
+        });
+        const params = attachmentParams(`retry-${phase}`, "clip.wav", wav, {
+          message: "",
+          sessionKey,
+        });
+        assert(params.attachments[0]);
+        Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+        const { result } = await prepareAttachmentFixture({
+          params,
+          session: { cfg, entry: current, resolvedSessionModel: turn },
+          admission: { operatorAuthority },
+          abortCleanup: () => {},
+          context,
+        });
+        expect.soft(result.ok).toBe(first?.model === "voice");
+        expect((await read()).autoFallbackPrimaryProbe).toEqual(reply.autoFallbackPrimaryProbe);
+        expect(current).toEqual(original);
+        if (phase === "due" && probe) {
+          markAutoFallbackPrimaryProbe({ probe, sessionKey });
+        }
+      }
+    });
+  },
+);
+
 it.each([
   { saved: "voice", primary: "plain", origin: false, locked: false },
   { saved: "plain", primary: "voice", origin: false, locked: false },
@@ -1232,8 +1333,10 @@ it.each([
         sessionModelSelectionLocked: locked,
         hasResolvedTurnModelOverride: false,
       });
-      const expected = reply.modelOverride?.model ?? primary;
-      expect(expected).toBe(origin || locked ? saved : primary);
+      const stored = reply.modelOverride?.model ?? primary;
+      expect(stored).toBe(origin || locked ? saved : primary);
+      const expected = reply.autoFallbackPrimaryProbe?.model ?? stored;
+      expect(expected).toBe(locked ? saved : primary);
       const model = await resolveGatewaySessionTurnModelRef({
         cfg,
         sessionKey,

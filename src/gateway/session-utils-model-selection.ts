@@ -1,15 +1,19 @@
+import { resolveAutoFallbackPrimaryProbe } from "../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   readSessionRuntimeOwnership,
   readSessionRuntimeOwnershipAsync,
 } from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
+import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import {
-  allowsStoredModelOverride,
+  needsSelectionCatalog,
+  resolveStoredModelReset,
   createModelVisibilityPolicy,
 } from "../agents/model-visibility-policy.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
@@ -64,42 +68,48 @@ function resolveSessionChannelModelRef(
     : undefined;
 }
 
-export function previewParentPolicy(
-  cfg: OpenClawConfig,
-  agentId: string,
-  entry: SessionEntry,
-  primary: ReturnType<typeof resolveSessionConfiguredDefault>,
-  stored: StoredModelOverride,
-) {
-  if (!primary || entry.modelSelectionLocked || entry.modelOverrideSource === "default") {
-    return undefined;
-  }
+export function resolveGatewayStoredDecision(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  entry: SessionEntry | undefined;
+  primary: ReturnType<typeof resolveSessionConfiguredDefault>;
+  stored: StoredModelOverride;
+  catalog?: ModelCatalogSnapshot;
+}) {
+  const { cfg, agentId, entry, primary, stored } = params;
+  const direct = stored.source === "session" ? entry : undefined;
+  const stale = hasLegacyAutoFallbackWithoutOrigin(direct);
+  const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
   const visibility = createModelVisibilityPolicy({
     cfg,
     agentId,
     catalog: [],
-    defaultProvider: primary.provider,
+    defaultProvider,
     defaultModel: primary,
     allowPluginNormalization: false,
     allowManifestNormalization: true,
   });
-  if (
-    !hasLegacyAutoFallbackWithoutOrigin(entry) &&
-    allowsStoredModelOverride(
-      visibility,
-      { provider: stored.provider ?? primary.provider, model: stored.model },
-      entry,
-    )
-  ) {
-    return undefined;
-  }
-  return visibility;
+  const requiresAuthority = needsSelectionCatalog(visibility, primary);
+  const snapshot = requiresAuthority
+    ? (params.catalog ??
+      getPublishedPreparedModelCatalogOwnerSnapshot({ config: cfg, agentId })?.modelCatalog)
+    : undefined;
+  const reset = resolveStoredModelReset({
+    visibility,
+    model: { provider: stored.provider ?? defaultProvider, model: stored.model },
+    entry: direct,
+    locked: entry?.modelSelectionLocked,
+    stale,
+    authoritative: !requiresAuthority || snapshot?.authoritative !== false,
+  });
+  return { reset, visibility };
 }
 
 export function resolveSessionSelectedModelRef(
   params: {
     cfg: OpenClawConfig;
     source: GatewaySessionModelSource;
+    catalog?: ModelCatalogSnapshot;
     agentId: string;
     sessionKey?: string;
     rowContext?: Pick<SessionListRowContext, "configuredDefaultModelByAgent">;
@@ -139,76 +149,91 @@ export function resolveSessionSelectedModelRef(
   };
   const storedOverride = resolveStoredModelOverrideCore(lookup);
   const entry = params.source.entry;
-  if (
-    storedOverride?.source === "session" &&
-    entry &&
-    (entry.parentSessionKey || resolveSessionParentSessionKey(params.sessionKey))
-  ) {
-    const policy = previewParentPolicy(
-      params.cfg,
-      params.agentId,
-      entry,
-      configuredDefault,
-      storedOverride,
-    );
-    const parent = policy && resolveStoredModelOverrideCore({ ...lookup, sessionEntry: undefined });
-    if (parent && policy) {
-      const inherited = {
-        provider: parent.provider ?? lookup.defaultProvider,
-        model: parent.model,
-      };
-      if (policy.allows(inherited)) {
-        return { ...inherited, storedOverrideSource: "parent", inherited: true };
-      }
-    }
-  }
-  const staleAutomatic =
-    storedOverride?.source === "session" &&
-    !isModelSelectionLocked(params.source.entry) &&
-    hasLegacyAutoFallbackWithoutOrigin(params.source.entry);
-  const defaultProvider = configuredDefault?.provider ?? DEFAULT_PROVIDER;
   const channelModel = resolveSessionChannelModelRef({
     cfg: params.cfg,
     agentId: params.agentId,
-    entry: params.source.entry,
-    defaultProvider,
+    entry,
+    defaultProvider: lookup.defaultProvider,
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,
   });
-  if (!storedOverride || staleAutomatic) {
-    if (channelModel) {
-      return { ...channelModel, channelSelection: "primary", storedOverrideSource: null };
-    }
-    return configuredDefault && { ...configuredDefault, storedOverrideSource: null };
+  const primary = channelModel ?? configuredDefault;
+  const asPrimary = (replacement: boolean) =>
+    primary && {
+      ...primary,
+      storedOverrideSource: null,
+      ...(channelModel
+        ? { channelSelection: replacement ? ("replacement" as const) : ("primary" as const) }
+        : {}),
+    };
+  if (!storedOverride) {
+    return asPrimary(false);
   }
   const stored = {
-    provider: storedOverride.provider ?? defaultProvider,
+    provider: storedOverride.provider ?? lookup.defaultProvider,
     model: storedOverride.model,
-    storedOverrideSource: storedOverride.source,
-    ...(storedOverride.source === "parent" ? { inherited: true as const } : {}),
   };
-  if (channelModel) {
-    const visibility = createModelVisibilityPolicy({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      catalog: [],
-      defaultProvider,
-      defaultModel: configuredDefault,
-      allowPluginNormalization: params.allowPluginNormalization,
-      allowManifestNormalization: true,
-      manifestPlugins: params.manifestPlugins,
+  const direct = storedOverride.source === "session";
+  if (
+    direct &&
+    entry &&
+    !entry.modelSelectionLocked &&
+    primary &&
+    entry.modelOverrideFallbackOriginModel
+  ) {
+    const probe = resolveAutoFallbackPrimaryProbe({
+      entry,
+      sessionKey: params.sessionKey,
+      primaryProvider: primary.provider,
+      primaryModel: primary.model,
     });
-    if (
-      !allowsStoredModelOverride(
-        visibility,
-        stored,
-        storedOverride.source === "session" ? params.source.entry : undefined,
-      )
-    ) {
-      return { ...channelModel, channelSelection: "replacement", storedOverrideSource: null };
+    if (probe) {
+      return {
+        ...primary,
+        probeFallback: stored,
+        replacedOverride: true,
+        storedOverrideSource: "session",
+      };
     }
   }
-  return stored;
+  const hasParent =
+    direct && (entry?.parentSessionKey || resolveSessionParentSessionKey(params.sessionKey));
+  if (channelModel || hasParent || (direct && hasLegacyAutoFallbackWithoutOrigin(entry))) {
+    const { reset, visibility } = resolveGatewayStoredDecision({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      entry,
+      primary: configuredDefault,
+      stored: storedOverride,
+      catalog: params.catalog,
+    });
+    if (reset !== "keep") {
+      const parent =
+        hasParent && reset === "reset"
+          ? resolveStoredModelOverrideCore({ ...lookup, sessionEntry: undefined })
+          : undefined;
+      if (parent) {
+        const inherited = {
+          provider: parent.provider ?? lookup.defaultProvider,
+          model: parent.model,
+        };
+        if (visibility.allows(inherited)) {
+          return {
+            ...inherited,
+            storedOverrideSource: "parent",
+            inherited: true,
+            replacedOverride: true,
+          };
+        }
+      }
+      return asPrimary(true);
+    }
+  }
+  return {
+    ...stored,
+    storedOverrideSource: storedOverride.source,
+    ...(direct ? {} : { inherited: true as const }),
+  };
 }
 
 export async function resolveSessionSelectedModelRefAsync(

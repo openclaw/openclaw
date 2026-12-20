@@ -1,4 +1,5 @@
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -18,7 +19,7 @@ import {
 import type { GatewayTurnModel } from "./session-turn-model.types.js";
 import {
   resolveSessionSelectedModelRef,
-  previewParentPolicy,
+  resolveGatewayStoredDecision,
 } from "./session-utils-model-selection.js";
 import type { GatewaySessionStoreDiscoveryCache } from "./session-utils-store-candidates.js";
 import { resolveGatewaySessionStoreTargetWithStoreAsync } from "./session-utils-store-lookup.js";
@@ -50,6 +51,7 @@ export async function prepareGatewaySessionEntryReader(params: {
   agentId: string;
   sessionKey: string;
   entry?: SessionEntry;
+  catalog?: ModelCatalogSnapshot;
   store: Record<string, SessionEntry>;
   readSource?: SessionEntryReadSource;
 }): Promise<(key: string) => SessionEntry | undefined> {
@@ -69,7 +71,14 @@ export async function prepareGatewaySessionEntryReader(params: {
     });
     if (
       direct &&
-      !previewParentPolicy(params.cfg, params.agentId, params.entry, configured, direct)
+      resolveGatewayStoredDecision({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry: params.entry,
+        primary: configured,
+        stored: direct,
+        catalog: params.catalog,
+      }).reset !== "reset"
     ) {
       return (key) => params.store[key];
     }
@@ -129,6 +138,7 @@ export async function resolveGatewaySessionTurnModelRef(params: {
   agentId: string;
   sessionKey?: string;
   entry?: SessionEntry;
+  catalog?: ModelCatalogSnapshot;
 }): Promise<GatewayTurnModel | undefined> {
   const { cfg, agentId, sessionKey, entry } = params;
   const selected = resolveSessionSelectedModelRef({
@@ -138,17 +148,22 @@ export async function resolveGatewaySessionTurnModelRef(params: {
     source: {
       entry,
       readSourceEntry: sessionKey
-        ? await prepareGatewaySessionEntryReader({ cfg, agentId, sessionKey, entry, store: {} })
+        ? await prepareGatewaySessionEntryReader({
+            cfg,
+            agentId,
+            sessionKey,
+            entry,
+            catalog: params.catalog,
+            store: {},
+          })
         : () => undefined,
     },
     preparedRuntimeOwnership: null,
+    catalog: params.catalog,
   });
-  return (
-    selected && {
-      provider: selected.provider,
-      model: selected.model,
-      ...(selected.inherited ? { inherited: true as const } : {}),
-      ...(selected.channelSelection ? { channelSelection: selected.channelSelection } : {}),
-    }
-  );
+  if (!selected) {
+    return undefined;
+  }
+  const { storedOverrideSource: _source, ...turn } = selected;
+  return turn;
 }
