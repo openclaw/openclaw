@@ -53,6 +53,7 @@ export async function inspectPostgresGeneration(
   updateRecovery = false,
   onStateCatalog?: (facts: PostgresCatalogFact[]) => void,
   onStateLeaseRow?: (row: string) => void,
+  onAgentLeaseRow?: (row: string) => void,
 ): Promise<PostgresGeneration> {
   const metadata = await client.query<{
     store: string;
@@ -115,7 +116,14 @@ export async function inspectPostgresGeneration(
     }
     const hash = createHash("sha256");
     const table = `${quote(anchor.namespace)}.${quote(name)}`;
-    const leaseRow = row.store === "state" && name === "state_leases" ? onStateLeaseRow : undefined;
+    const leaseRow =
+      row.store !== "state"
+        ? undefined
+        : name === "state_leases"
+          ? onStateLeaseRow
+          : name === "agent_database_leases"
+            ? onAgentLeaseRow
+            : undefined;
     const addRow = (value: string) => {
       hash.update(value).update("\n");
       leaseRow?.(value);

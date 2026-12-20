@@ -779,6 +779,15 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
   });
 
   it.each([
+    "agent claims released",
+    "agent claims NULL",
+    "agent claims unregistered",
+    "agent claims tampered binding",
+    "agent claims pid reuse",
+    "agent claims partial",
+    "agent claims replaced",
+    "agent claims changed peer",
+    "agent claims custody loss",
     "released",
     "replacement",
     "other lease",
@@ -807,7 +816,9 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     "reuses the exact prepared image only after the authenticated outgoing Gateway releases its lease: %s",
     async (scenario) => {
       const custody = new AbortController();
-      const f = await fixture(42, scenario === "lost custody" ? custody.signal : undefined);
+      const agents = scenario.startsWith("agent claims");
+      const losesCustody = scenario === "lost custody" || scenario === "agent claims custody loss";
+      const f = await fixture(42, losesCustody ? custody.signal : undefined);
       const table = quote(f.namespace) + ".state_leases";
       const oid = async (ns: string) =>
         (await f.client.query("SELECT oid FROM pg_namespace WHERE nspname=$1", [ns])).rows[0]?.oid;
@@ -826,7 +837,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       );
       const child = fork(
         new URL("./postgres-recovery-owner.process.test-support.ts", import.meta.url),
-        [],
+        agents ? ["open-agents"] : [],
         {
           env: f.env,
           execArgv: ["--import", "./scripts/tsx.mjs"],
@@ -865,6 +876,37 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           await f.client.query(
             "UPDATE " + table + " SET payload_json='{}' WHERE scope='gateway-owner'",
           );
+        }
+        const agentTable = quote(f.namespace) + ".agent_database_leases";
+        if (agents) {
+          expect(
+            (await f.client.query("SELECT provenance,opened_at FROM " + agentTable)).rows,
+          ).toEqual([
+            expect.objectContaining({ provenance: expect.stringMatching(/^process-v1:/) }),
+            expect.objectContaining({ provenance: expect.stringMatching(/^process-v1:/) }),
+          ]);
+          await f.client.query(
+            "INSERT INTO " +
+              agentTable +
+              " (lease_id,agent_id,path,owner_pid,owner_start_time,opened_at) VALUES ('peer','peer','peer',1,1,1)",
+          );
+          if (scenario === "agent claims NULL") {
+            await f.client.query(
+              "UPDATE " + agentTable + " SET provenance=NULL WHERE agent_id='main'",
+            );
+          }
+          if (scenario === "agent claims pid reuse") {
+            await f.client.query(
+              "UPDATE " +
+                agentTable +
+                " SET owner_start_time=owner_start_time+1 WHERE agent_id='main'",
+            );
+          }
+          if (scenario === "agent claims unregistered") {
+            await f.client.query(
+              "DELETE FROM " + quote(f.namespace) + ".agent_databases WHERE agent_id='main'",
+            );
+          }
         }
         await f.write("last-acknowledged");
         if (scenario === "renewed before clone" || scenario === "renewed after clone") {
@@ -963,6 +1005,36 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           throw new Error("Expected PostgreSQL anchor");
         }
         const capturedOid = await oid(anchor.namespace);
+        if (scenario === "agent claims tampered binding") {
+          using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"));
+          const row = db
+            .prepare("SELECT owner_release FROM prepared_postgres_recovery WHERE run_id=?")
+            .get(f.runId);
+          const proof = JSON.parse(String(row?.owner_release));
+          proof.agentRelease.claims[0].storeId = randomUUID();
+          expect(
+            db
+              .prepare("UPDATE prepared_postgres_recovery SET owner_release=? WHERE run_id=?")
+              .run(JSON.stringify(proof), f.runId).changes,
+          ).toBe(1);
+        }
+
+        const capturedAgents = quote(anchor.namespace) + ".agent_database_leases";
+        if (agents) {
+          using db = openNodeSqliteDatabase(path.join(dir, "receipts.sqlite"), { readOnly: true });
+          const row = db
+            .prepare("SELECT owner_release FROM prepared_postgres_recovery WHERE run_id=?")
+            .get(f.runId);
+          const proof = JSON.parse(String(row?.owner_release));
+          expect(proof.agentRelease?.claims.length).toBe(
+            ["agent claims NULL", "agent claims pid reuse", "agent claims unregistered"].includes(
+              scenario,
+            )
+              ? undefined
+              : 2,
+          );
+        }
+
         if (scenario === "still live") {
           const released = once(child, "message");
           child.send("release-and-hold");
@@ -1002,8 +1074,27 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
               ".config_machine_state SET value_json='false' WHERE state_key='proof.ack'",
           );
         }
+        if (scenario === "agent claims partial" || scenario === "agent claims replaced") {
+          await f.client.query(
+            "INSERT INTO " +
+              agentTable +
+              " SELECT * FROM " +
+              capturedAgents +
+              " WHERE agent_id='main'",
+          );
+          if (scenario === "agent claims replaced") {
+            await f.client.query(
+              "UPDATE " + agentTable + " SET opened_at=opened_at+1 WHERE agent_id='main'",
+            );
+          }
+        }
+        if (scenario === "agent claims changed peer") {
+          await f.client.query(
+            "UPDATE " + agentTable + " SET opened_at=opened_at+1 WHERE lease_id='peer'",
+          );
+        }
         const liveLeases = await leases(f.namespace);
-        if (scenario === "lost custody") {
+        if (losesCustody) {
           const descriptor = Object.getOwnPropertyDescriptor(Client.prototype, "query");
           if (typeof descriptor?.value !== "function") {
             throw new Error("PostgreSQL client query implementation is unavailable");
@@ -1021,9 +1112,21 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
             const result = Reflect.apply(original, this, args);
             if (
               typeof args[0] === "string" &&
-              args[0].startsWith(
-                "DELETE FROM " + quote(anchor.namespace) + "." + quote("state_leases") + " WHERE",
-              )
+              (agents
+                ? args[0].startsWith(
+                    "DELETE FROM " +
+                      quote(anchor.namespace) +
+                      "." +
+                      quote("agent_database_leases") +
+                      " t WHERE",
+                  )
+                : args[0].startsWith(
+                    "DELETE FROM " +
+                      quote(anchor.namespace) +
+                      "." +
+                      quote("state_leases") +
+                      " WHERE",
+                  ))
             ) {
               return Promise.resolve(result).then((value) => {
                 deleted = true;
@@ -1053,12 +1156,26 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           if (restored.engine !== "postgres") {
             throw new Error("Expected PostgreSQL recovery");
           }
-          if (scenario === "released" || scenario === "renewed before clone") {
+          if (
+            scenario === "released" ||
+            scenario === "renewed before clone" ||
+            scenario === "agent claims released"
+          ) {
             expect(restored).toEqual(anchor);
             expect(await oid(restored.namespace)).toBe(capturedOid);
             expect(sha256FileSync(f.preimage)).toBe(image.anchor_sha256);
           } else {
             expect(restored.namespace).not.toBe(anchor.namespace);
+          }
+          if (agents) {
+            const read = (ns: string) =>
+              f.client
+                .query("SELECT * FROM " + quote(ns) + ".agent_database_leases ORDER BY lease_id")
+                .then((r) => r.rows);
+            expect(await read(restored.namespace)).toEqual(await read(f.namespace));
+            expect(await read(f.namespace)).toContainEqual(
+              expect.objectContaining({ lease_id: "peer" }),
+            );
           }
           expect(await leases(restored.namespace)).toEqual(liveLeases);
           expect(await f.value(f.preimage)).toBe(

@@ -412,6 +412,11 @@ export async function preparePostgresRecovery(params: {
         isDeepStrictEqual(owner, await readCaptureOwner(sourcePath, params.env, params.signal))
           ? after.ownerRelease
           : undefined;
+      const sealedRelease =
+        release?.agentRelease &&
+        !isDeepStrictEqual(before.ownerRelease?.agentRelease, release.agentRelease)
+          ? { owner: release.owner, afterReleaseGeneration: release.afterReleaseGeneration }
+          : release;
       assertCurrent();
       if (
         before.generation !== after.generation &&
@@ -428,7 +433,7 @@ export async function preparePostgresRecovery(params: {
         after.generation,
         captured.imageGeneration,
         after.refreshMetadata ? 1 : 0,
-        ...(supportsRelease ? [release ? JSON.stringify(release) : null] : []),
+        ...(supportsRelease ? [sealedRelease ? JSON.stringify(sealedRelease) : null] : []),
         params.runId,
         sourcePath,
         after.databaseIdentity,

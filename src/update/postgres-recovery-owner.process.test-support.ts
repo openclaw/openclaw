@@ -17,12 +17,32 @@ const lock = await acquireGatewayLock({
 if (!lock || !process.send) {
   throw new Error("Gateway owner fixture not acquired");
 }
+const agents = process.argv.includes("open-agents");
+await using prepared = new AsyncDisposableStack();
+if (agents) {
+  const { captureOpenClawAgentDatabaseExecution, prepareOpenClawAgentDatabaseExecution } =
+    await import("../state/openclaw-agent-execution.js");
+  for (const agentId of ["main", "second"]) {
+    await lock.run(async () => {
+      const opts = { agentId, env: process.env };
+      const execution = captureOpenClawAgentDatabaseExecution(opts);
+      prepared.defer(() => execution.release());
+      await prepareOpenClawAgentDatabaseExecution(opts, lock.assertCurrent);
+    });
+  }
+}
 let held = false;
 try {
   const stop = once(process, "message");
   process.send("ready");
   held = (await stop)[0] === "release-and-hold";
 } finally {
+  await prepared.disposeAsync();
+  if (agents) {
+    const { closeOpenClawAgentDatabasesAsync } =
+      await import("../state/openclaw-agent-db-lifecycle.js");
+    await closeOpenClawAgentDatabasesAsync();
+  }
   await lock.release();
 }
 if (held) {

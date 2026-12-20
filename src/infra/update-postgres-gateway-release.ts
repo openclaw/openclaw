@@ -14,9 +14,27 @@ export const captureGatewayOwnerSchema = z.object({
   port: z.number().int().min(1).max(65535),
 });
 export type CaptureGatewayOwner = z.infer<typeof captureGatewayOwnerSchema>;
+export const MAX_GATEWAY_RELEASE_CLAIMS = 64;
 export const gatewayReleaseProofSchema = z.object({
   owner: captureGatewayOwnerSchema,
   afterReleaseGeneration: z.string().regex(/^[a-f0-9]{64}$/u),
+  agentRelease: z
+    .object({
+      generation: z.string().regex(/^[a-f0-9]{64}$/u),
+      claims: z
+        .array(
+          z.object({
+            leaseId: z.string().uuid(),
+            digest: z.string().regex(/^[a-f0-9]{64}$/u),
+            storeId: z.string().uuid(),
+            fileIdentity: z.string().regex(/^\d+:\d+$/u),
+            namespace: z.string().min(1),
+          }),
+        )
+        .min(1)
+        .max(MAX_GATEWAY_RELEASE_CLAIMS),
+    })
+    .optional(),
 });
 export type GatewayReleaseProof = z.infer<typeof gatewayReleaseProofSchema>;
 

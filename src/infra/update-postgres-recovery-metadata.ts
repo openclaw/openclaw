@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Client } from "pg";
 import { quoteSqliteIdentifier as quote } from "./sqlite-schema-sql.js";
+import { matchesBoundAgentClaim } from "./update-postgres-agent-claim-release.js";
 import {
   matchesRecoveryGatewayLease,
   type GatewayReleaseProof,
@@ -53,11 +54,16 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
     const liveGeneration = await reconcile?.readSourceGeneration();
     const released =
       reconcile && liveGeneration !== reconcile.sourceGeneration ? reconcile.release : undefined;
-    if (released && liveGeneration !== released.afterReleaseGeneration) {
+    const agents =
+      released?.agentRelease && liveGeneration === released.agentRelease.generation
+        ? released.agentRelease
+        : undefined;
+    if (released && liveGeneration !== released.afterReleaseGeneration && !agents) {
       return await refuse();
     }
     for (const table of [
       ...(released ? ["state_leases"] : []),
+      ...(agents ? ["agent_database_leases"] : []),
       ...POSTGRES_UPDATE_RECOVERY_METADATA_TABLES,
     ]) {
       const source = `${quote(sourceNamespace)}.${quote(table)}`;
@@ -79,7 +85,12 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
       if (!relation) {
         throw new Error("Update recovery metadata relations could not be inspected");
       }
-      if (!relation.source && !relation.destination && table !== "state_leases") {
+      if (
+        !relation.source &&
+        !relation.destination &&
+        table !== "state_leases" &&
+        table !== "agent_database_leases"
+      ) {
         continue;
       }
       if (
@@ -162,6 +173,38 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
           [released.owner.ownerId],
         );
         if (removed.rowCount !== 1 || !(await equal())) {
+          return await refuse();
+        }
+        continue;
+      }
+      if (table === "agent_database_leases" && agents && released) {
+        for (const claim of agents.claims) {
+          const active = await client.query(`SELECT 1 FROM ${source} WHERE lease_id=$1 LIMIT 1`, [
+            claim.leaseId,
+          ]);
+          const captured = await client.query<{ row: string }>(
+            `SELECT row_to_json(t)::text AS row FROM ${destination} t WHERE lease_id=$1 AND owner_pid=$2 AND owner_start_time=$3 LIMIT 2`,
+            [claim.leaseId, released.owner.pid, released.owner.startTime],
+          );
+          const row = captured.rows[0]?.row;
+          if (
+            active.rows.length ||
+            captured.rows.length !== 1 ||
+            !row ||
+            !(await matchesBoundAgentClaim(client, sourceNamespace, released.owner, row, claim))
+          ) {
+            return await refuse();
+          }
+          assertCurrent();
+          const removed = await client.query(
+            `DELETE FROM ${destination} t WHERE lease_id=$1 AND row_to_json(t)::text=$2`,
+            [claim.leaseId, row],
+          );
+          if (removed.rowCount !== 1) {
+            return await refuse();
+          }
+        }
+        if (!(await equal())) {
           return await refuse();
         }
         continue;

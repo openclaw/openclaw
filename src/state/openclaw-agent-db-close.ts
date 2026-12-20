@@ -16,7 +16,10 @@ import {
   isOpenClawAgentDatabasePathCurrent,
   readOpenClawAgentDatabaseIdentity,
 } from "./openclaw-agent-db-identity.js";
-import { releaseOpenClawAgentDatabaseLease } from "./openclaw-agent-db-lease.js";
+import {
+  releaseOpenClawAgentDatabaseLease,
+  type PendingAgentDatabaseClaim,
+} from "./openclaw-agent-db-lease.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 
 export async function stopAgentDatabaseWalMaintenance(
@@ -28,7 +31,10 @@ export async function stopAgentDatabaseWalMaintenance(
 }
 
 export function createAgentDatabaseHandleCloser(cache: {
-  leases: Map<string, { leaseId: string; env: NodeJS.ProcessEnv }>;
+  leases: Map<
+    string,
+    { leaseId: string; env: NodeJS.ProcessEnv; pendingClaim?: PendingAgentDatabaseClaim }
+  >;
   failures: ReadonlyMap<string, unknown>;
   idleTimers: WeakMap<OpenClawAgentDatabase["db"], Disposable>;
 }) {
@@ -92,7 +98,11 @@ export function createAgentDatabaseHandleCloser(cache: {
     if (lease) {
       const receipt = releaseOpenClawAgentDatabaseLease(
         lease.leaseId,
-        { env: lease.env, initializationAgentPaths: [database.path] },
+        {
+          env: lease.env,
+          pendingClaim: lease.pendingClaim,
+          initializationAgentPaths: [database.path],
+        },
         clean ??
           (retainRuntimeProof ? (postgres ? "postgres-closed" : "uncheckpointed") : undefined),
         timing,

@@ -30,6 +30,7 @@ import {
   readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim,
   releaseOpenClawAgentDatabaseLease,
   type OpenClawAgentDatabaseWorkerLeaseReceipt,
+  type PendingAgentDatabaseClaim,
 } from "./openclaw-agent-db-lease.js";
 import { assertAgentDatabaseMaintenanceAuthority } from "./openclaw-agent-db-maintenance-authority.js";
 import {
@@ -60,6 +61,7 @@ type AgentDatabaseLifecycle = typeof agentDatabaseBorrowers & {
     {
       leaseId: string;
       env: NodeJS.ProcessEnv;
+      pendingClaim?: PendingAgentDatabaseClaim;
     }
   >;
   terminal: ReturnType<typeof createSqliteTerminalOpenLatch>;
@@ -403,6 +405,7 @@ export async function settleOpenClawAgentDatabaseWorkerClose(
       try {
         releaseOpenClawAgentDatabaseLease(lease.leaseId, {
           env: lease.env,
+          pendingClaim: lease.pendingClaim,
           initializationAgentPaths: [resolvedPath],
         });
         cache.leases.delete(resolvedPath);

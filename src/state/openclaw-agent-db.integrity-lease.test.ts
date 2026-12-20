@@ -370,12 +370,14 @@ it.each([
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-integrity-lease-race-") };
     const pathname = resolveOpenClawAgentSqlitePath({ agentId: "integrity-lease", env });
     const child = await openUnsealedPeer(pathname, env);
+    const admitted = provenance.readAgentDatabaseLeaseProvenance(pathname);
+    expect(admitted).toMatch(/^process-v1:/);
     openOpenClawStateDatabase({ env })
       .db.prepare("UPDATE agent_database_leases SET provenance = ? WHERE owner_pid = ?")
-      .run("process-v1:admitted", child.pid!);
+      .run(admitted, child.pid!);
     let opened = false;
     vi.spyOn(provenance, "readAgentDatabaseLeaseProvenance").mockImplementation(() =>
-      swapped && opened ? "process-v1:replacement" : "process-v1:admitted",
+      swapped && opened ? "process-v1:replacement" : admitted,
     );
     const open = nodeSqlite.openNodeSqliteDatabase;
     vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {

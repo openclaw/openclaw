@@ -14,6 +14,7 @@ import type { PostgresCatalogFact } from "../infra/database-engine/postgres-cata
 import { sha256File } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { observePostgresAgentClaimRelease } from "../infra/update-postgres-agent-claim-release.js";
 import {
   matchesRecoveryGatewayLease,
   observeGatewayLeaseRenewal,
@@ -379,6 +380,7 @@ export async function fingerprintPostgresUpdateDatabase(params: {
   try {
     const owner = !params.includeImage && params.captureOwner;
     const otherLeases = owner ? createHash("sha256") : undefined;
+    const agentClaims = owner ? observePostgresAgentClaimRelease(owner) : undefined;
     let renewal: GatewayLeaseRenewal | undefined;
     let matching = 0;
     let remaining = 0;
@@ -403,6 +405,7 @@ export async function fingerprintPostgresUpdateDatabase(params: {
             }
           }
         : undefined,
+      agentClaims?.read,
     );
     const generation = {
       ...inspected,
@@ -412,23 +415,48 @@ export async function fingerprintPostgresUpdateDatabase(params: {
         ),
       ),
     };
-    return {
-      generation: fingerprintPostgresGeneration(anchor, generation),
-      ...(owner &&
+    const releasedState =
+      owner &&
       otherLeases &&
       matching === 1 &&
       generation.tables.state_leases?.rows === remaining + 1
         ? {
+            ...generation,
+            tables: {
+              ...generation.tables,
+              state_leases: { rows: remaining, sha256: otherLeases.digest("hex") },
+            },
+          }
+        : undefined;
+    const agents = releasedState
+      ? await agentClaims?.bind(
+          client,
+          anchor.namespace,
+          generation.tables.agent_database_leases?.rows,
+        )
+      : undefined;
+    return {
+      generation: fingerprintPostgresGeneration(anchor, generation),
+      ...(owner && releasedState
+        ? {
             renewal,
             ownerRelease: {
               owner,
-              afterReleaseGeneration: fingerprintPostgresGeneration(anchor, {
-                ...generation,
-                tables: {
-                  ...generation.tables,
-                  state_leases: { rows: remaining, sha256: otherLeases.digest("hex") },
-                },
-              }),
+              afterReleaseGeneration: fingerprintPostgresGeneration(anchor, releasedState),
+              ...(agents
+                ? {
+                    agentRelease: {
+                      claims: agents.claims,
+                      generation: fingerprintPostgresGeneration(anchor, {
+                        ...releasedState,
+                        tables: {
+                          ...releasedState.tables,
+                          agent_database_leases: agents.remaining,
+                        },
+                      }),
+                    },
+                  }
+                : {}),
             },
           }
         : {}),

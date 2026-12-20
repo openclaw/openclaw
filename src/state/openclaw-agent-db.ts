@@ -75,6 +75,7 @@ import {
   assertOpenClawAgentDatabaseLease,
   claimOpenClawAgentDatabaseLease,
   recordOpenClawAgentDatabaseAdmission,
+  type PendingAgentDatabaseClaim,
   releaseOpenClawAgentDatabaseLease,
   type OpenClawAgentIntegrityVerificationReceiver,
   type prepareOpenClawAgentDatabaseWorkerLease,
@@ -261,7 +262,17 @@ function* openOpenClawAgentDatabaseSteps(
     reuseIntegrity = runtimeIntegrityAllowed;
     liveOwnerProvenance = admittedFileProvenance;
   };
-  const releaseOptions = { env: leaseEnvironment, initializationAgentPaths: [pathname] };
+  const releaseOptions: {
+    env: NodeJS.ProcessEnv;
+    initializationAgentPaths: string[];
+    pendingClaim?: PendingAgentDatabaseClaim;
+  } = { env: leaseEnvironment, initializationAgentPaths: [pathname] };
+  if (preparedLease) {
+    releaseOptions.pendingClaim = {
+      ...preparedLease.receipt,
+      provenance: preparedLease.provenance,
+    };
+  }
   assertCurrent();
   const leaseId = preparedLease
     ? preparedLease.claim(captureVerification)
@@ -269,6 +280,9 @@ function* openOpenClawAgentDatabaseSteps(
         { agentId, path: pathname, env: leaseEnvironment },
         undefined,
         captureVerification,
+        (claim) => {
+          releaseOptions.pendingClaim = claim;
+        },
       );
   if (pending) {
     pending.assertHeld = () =>
@@ -523,13 +537,21 @@ function* openOpenClawAgentDatabaseSteps(
     cache.terminal.clear(pathname);
     cache.unregisterExitClose ??= registerProcessExitCleanup(closeOpenClawAgentDatabases);
     finishPhase("registration");
-    registerAgentDatabaseHandle(database, leaseId, leaseEnvironment);
     assertCurrent(database);
-    recordOpenClawAgentDatabaseAdmission(leaseId, {
-      agentId,
-      path: pathname,
-      env: leaseEnvironment,
-    });
+    if (!releaseOptions.pendingClaim) {
+      throw new Error("Agent database open lost its pending claim");
+    }
+    recordOpenClawAgentDatabaseAdmission(
+      leaseId,
+      {
+        agentId,
+        path: pathname,
+        env: leaseEnvironment,
+      },
+      { handle: database, claim: releaseOptions.pendingClaim },
+    );
+    delete releaseOptions.pendingClaim;
+    registerAgentDatabaseHandle(database, leaseId, leaseEnvironment);
     refreshAgentDatabaseIdleTimer(database);
     if (isMainThread) {
       registerOpenClawAgentWalMaintenance(database, leaseEnvironment);
@@ -583,7 +605,11 @@ function* openOpenClawAgentDatabaseSteps(
         } satisfies OpenClawAgentDatabase);
       cache.databases.set(pathname, retainedDatabase);
       refreshAgentDatabaseIdleTimer(retainedDatabase);
-      cache.leases.set(pathname, { leaseId, env: leaseEnvironment });
+      cache.leases.set(pathname, {
+        leaseId,
+        env: leaseEnvironment,
+        pendingClaim: releaseOptions.pendingClaim,
+      });
       cache.failures.set(pathname, closeError ?? error);
       getOpenClawDatabaseMaintenanceScope()?.own(retainedDatabase.db, "agent-handles", () =>
         closeMaintenanceAgentDatabase(retainedDatabase),

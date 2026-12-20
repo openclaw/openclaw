@@ -800,6 +800,7 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
     ) {
       throw new Error("Prepared recovery metadata does not match the shared-state source");
     }
+    let originalAgentLeases: { rows: number; sha256: string } | undefined;
     return refreshPostgresUpdateRecoveryMetadata({
       client,
       sourceNamespace: source.namespace,
@@ -810,19 +811,33 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
         ? {
             reconcile: {
               ...params.reconcile,
-              readSourceGeneration: async () =>
-                fingerprintPostgresGeneration(
-                  source,
-                  await inspectPostgresGeneration(client, source, undefined, true),
-                ),
+              readSourceGeneration: async () => {
+                const live = await inspectPostgresGeneration(client, source, undefined, true);
+                const actual = fingerprintPostgresGeneration(source, live);
+                const release = params.reconcile?.release;
+                if (
+                  release?.agentRelease?.generation === actual &&
+                  actual !== release.afterReleaseGeneration &&
+                  (!originalAgentLeases ||
+                    fingerprintPostgresGeneration(source, {
+                      ...live,
+                      tables: { ...live.tables, agent_database_leases: originalAgentLeases },
+                    }) !== release.afterReleaseGeneration)
+                ) {
+                  throw new Error(
+                    "Prepared agent claim release does not match the original source generation",
+                  );
+                }
+                return actual;
+              },
             },
           }
         : {}),
-      verifyImage: async () =>
-        fingerprintPostgresGeneration(
-          destination,
-          await inspectPostgresGeneration(client, destination),
-        ),
+      verifyImage: async () => {
+        const image = await inspectPostgresGeneration(client, destination);
+        originalAgentLeases = image.tables.agent_database_leases;
+        return fingerprintPostgresGeneration(destination, image);
+      },
     });
   });
 }

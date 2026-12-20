@@ -32,6 +32,11 @@ import {
 } from "./openclaw-agent-db-contract.js";
 import { withExistingAgentLeaseWrite } from "./openclaw-agent-db-existing-write.js";
 import {
+  isOpenClawAgentDatabasePathCurrent,
+  readOpenClawAgentDatabaseIdentity,
+} from "./openclaw-agent-db-identity.js";
+import {
+  agentDatabaseLeaseProvenanceForIdentity,
   createAgentDatabaseLeaseStaleReasonReader,
   mayShareAgentDatabaseFile,
   readAgentDatabaseLeaseProvenance,
@@ -138,10 +143,13 @@ export type OpenClawAgentIntegrityVerificationReceiver = (
   liveOwnerProvenance?: string,
 ) => void;
 
+export type PendingAgentDatabaseClaim = AgentLeaseRowIdentity & { provenance: string | null };
+
 export function claimOpenClawAgentDatabaseLease(
   params: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
   leaseId: string = randomUUID(),
   onVerification?: OpenClawAgentIntegrityVerificationReceiver,
+  onClaim?: (claim: PendingAgentDatabaseClaim) => void,
 ): string {
   const agentId = normalizeAgentId(params.agentId);
   const deletionFence = prepareAgentDeletionPathFence(
@@ -149,23 +157,19 @@ export function claimOpenClawAgentDatabaseLease(
     { env: params.env },
   );
   const ownerStartTime = getFileLockProcessStartTime(process.pid);
+  const claim = {
+    leaseId,
+    agentId,
+    path: params.path,
+    ownerPid: process.pid,
+    ownerStartTime,
+    provenance: readAgentDatabaseLeaseProvenance(params.path),
+  };
   runOpenClawStateWriteTransaction(
-    (database) =>
-      claimAgentDatabaseLeaseInDatabase(
-        database,
-        {
-          leaseId,
-          agentId,
-          path: params.path,
-          ownerPid: process.pid,
-          ownerStartTime,
-          provenance: readAgentDatabaseLeaseProvenance(params.path),
-        },
-        deletionFence,
-        onVerification,
-      ),
+    (database) => claimAgentDatabaseLeaseInDatabase(database, claim, deletionFence, onVerification),
     { env: params.env, initializationAgentPaths: [params.path] },
   );
+  onClaim?.(claim);
   return leaseId;
 }
 
@@ -251,7 +255,7 @@ function claimAgentDatabaseLeaseInDatabase(
 
 export function releaseOpenClawAgentDatabaseLease(
   leaseId: string,
-  options: OpenClawStateDatabaseOptions = {},
+  options: OpenClawStateDatabaseOptions & { pendingClaim?: PendingAgentDatabaseClaim } = {},
   closeOutcome?:
     | { path: string; publishSeal: () => boolean }
     | "read-only"
@@ -262,6 +266,24 @@ export function releaseOpenClawAgentDatabaseLease(
   const leaseStartedAt = performance.now();
   const release = (database: EngineConnection) => {
     const db = getNodeSqliteKysely<AgentDatabaseLeaseDatabase>(database);
+    const pending = options.pendingClaim;
+    const pendingMatch = (
+      eb: import("kysely").ExpressionBuilder<AgentDatabaseLeaseDatabase, "agent_database_leases">,
+    ) =>
+      pending
+        ? eb.and([
+            eb("agent_id", "=", pending.agentId),
+            eb("path", "=", pending.path),
+            eb("owner_pid", "=", pending.ownerPid),
+            eb(
+              "owner_start_time",
+              pending.ownerStartTime === null ? "is" : "=",
+              pending.ownerStartTime,
+            ),
+            eb("opened_at", "=", 0),
+            eb("provenance", pending.provenance === null ? "is" : "=", pending.provenance),
+          ])
+        : eb.and([]);
     const held = executeSqliteQueryTakeFirstSync(
       database,
       closeOutcome === undefined
@@ -269,9 +291,11 @@ export function releaseOpenClawAgentDatabaseLease(
             .selectFrom("agent_database_leases")
             .select(["path", "agent_id"])
             .where("lease_id", "=", leaseId)
+            .$if(Boolean(pending), (q) => q.where(pendingMatch))
         : db
             .deleteFrom("agent_database_leases")
             .where("lease_id", "=", leaseId)
+            .$if(Boolean(pending), (q) => q.where(pendingMatch))
             .returning(["path", "agent_id"]),
     );
     if (closeOutcome === undefined) {
@@ -280,7 +304,10 @@ export function releaseOpenClawAgentDatabaseLease(
       }
       executeSqliteQuerySync(
         database,
-        db.deleteFrom("agent_database_leases").where("lease_id", "=", leaseId),
+        db
+          .deleteFrom("agent_database_leases")
+          .where("lease_id", "=", leaseId)
+          .$if(Boolean(pending), (q) => q.where(pendingMatch)),
       );
     }
     let receipt: string;
@@ -407,15 +434,51 @@ function findAgentDatabasePathLease(database: EngineConnection, pathname: string
 export function recordOpenClawAgentDatabaseAdmission(
   leaseId: string,
   params: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
+  admission?: { handle: OpenClawAgentDatabase; claim: PendingAgentDatabaseClaim },
 ): void {
   runOpenClawStateWriteTransaction(
     (database) => {
       ensureOpenClawQuarantineStore(params.env ?? process.env);
+      const start = getFileLockProcessStartTime(process.pid);
+      let openedProvenance: string | null = null;
+      if (admission) {
+        const { handle, claim } = admission;
+        if (
+          claim.leaseId !== leaseId ||
+          claim.agentId !== params.agentId ||
+          claim.path !== params.path ||
+          claim.ownerPid !== process.pid ||
+          claim.ownerStartTime !== start ||
+          handle.agentId !== params.agentId ||
+          handle.path !== params.path ||
+          !isOpenClawAgentDatabasePathCurrent(handle)
+        ) {
+          throw new Error(`Agent database open lost its runtime lease: ${params.path}`);
+        }
+        openedProvenance = agentDatabaseLeaseProvenanceForIdentity(
+          readOpenClawAgentDatabaseIdentity(handle).identity,
+        );
+        if (claim.provenance !== null && claim.provenance !== openedProvenance) {
+          throw new Error(`Agent database open lost its file provenance: ${params.path}`);
+        }
+      }
       const completed = executeSqliteQuerySync(
         database.db,
         getNodeSqliteKysely<AgentDatabaseLeaseDatabase>(database.db)
           .updateTable("agent_database_leases")
-          .set({ opened_at: Date.now() })
+          .set({
+            opened_at: Date.now(),
+            ...(admission && start !== null ? { provenance: openedProvenance } : {}),
+          })
+          .where("opened_at", "=", 0)
+          .where("owner_start_time", start === null ? "is" : "=", start)
+          .$if(Boolean(admission), (q) =>
+            q.where(
+              "provenance",
+              admission?.claim.provenance == null ? "is" : "=",
+              admission?.claim.provenance ?? null,
+            ),
+          )
           .where("lease_id", "=", leaseId)
           .where("agent_id", "=", params.agentId)
           .where("path", "=", params.path)

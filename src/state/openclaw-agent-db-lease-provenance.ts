@@ -84,7 +84,7 @@ export function createAgentDatabaseLeaseStaleReasonReader() {
   };
 }
 
-export function readAgentDatabaseLeaseProvenance(pathname: string): string | null {
+export function agentDatabaseLeaseProvenanceForIdentity(identity: string): string | null {
   try {
     if (boot === undefined && !windowsBootProbe) {
       boot = null;
@@ -100,9 +100,17 @@ export function readAgentDatabaseLeaseProvenance(pathname: string): string | nul
     if (!boot) {
       return null;
     }
+    return `process-v1:${createHash("sha256").update(`${boot}\0${identity}`).digest("hex")}`;
+  } catch {
+    return null;
+  }
+}
+
+export function readAgentDatabaseLeaseProvenance(pathname: string): string | null {
+  try {
     const file = fs.statSync(pathname, { bigint: true });
     return file.isFile()
-      ? `process-v1:${createHash("sha256").update(`${boot}\0${file.dev}:${file.ino}`).digest("hex")}`
+      ? agentDatabaseLeaseProvenanceForIdentity(`${file.dev}:${file.ino}`)
       : null;
   } catch {
     return null;

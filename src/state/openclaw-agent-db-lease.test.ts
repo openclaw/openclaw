@@ -224,6 +224,63 @@ it.each([
   expect(verification).toHaveBeenCalledWith(false, lends ? "process-v1:same" : undefined);
 });
 
+it("binds a first-open claim to the admitted agent database file", async () => {
+  const { params, state } = createLeaseOwner();
+  expect(provenance.readAgentDatabaseLeaseProvenance(params.path)).toBeNull();
+  const database = openOpenClawAgentDatabase(params);
+  try {
+    const expected = provenance.readAgentDatabaseLeaseProvenance(database.path);
+    expect(expected).toMatch(/^process-v1:[a-f0-9]{64}$/);
+    expectRows(state.db, "SELECT provenance FROM agent_database_leases WHERE opened_at > 0", [
+      { provenance: expected },
+    ]);
+  } finally {
+    await closeOpenClawAgentDatabaseByPathAsync(database.path);
+  }
+});
+
+it.each(["admitted", "replaced-owner", "changed-provenance"] as const)(
+  "does not settle or delete a changed pending claim: %s",
+  async (change) => {
+    const { params, state } = createLeaseOwner();
+    const handle = openOpenClawAgentDatabase(params);
+    try {
+      const id = "pending-admission";
+      let pending: import("./openclaw-agent-db-lease.js").PendingAgentDatabaseClaim | undefined;
+      claimOpenClawAgentDatabaseLease(params, id, undefined, (c) => {
+        pending = c;
+      });
+      if (!pending) {
+        throw new Error("missing claim");
+      }
+      const query = state.db.prepare("SELECT * FROM agent_database_leases WHERE lease_id=?");
+      const update =
+        change === "admitted"
+          ? "opened_at=123"
+          : change === "replaced-owner"
+            ? "owner_start_time=7"
+            : "provenance='different'";
+      state.db.exec(
+        "UPDATE agent_database_leases SET " + update + " WHERE lease_id='pending-admission'",
+      );
+      const changed = query.get(id);
+      expect(() =>
+        recordOpenClawAgentDatabaseAdmission(id, params, { handle, claim: pending! }),
+      ).toThrow("lost its runtime lease");
+      expect(
+        releaseOpenClawAgentDatabaseLease(
+          id,
+          { env: params.env, pendingClaim: pending },
+          "read-only",
+        ),
+      ).toBe("lease-not-held");
+      expect(query.get(id)).toEqual(changed);
+    } finally {
+      await closeOpenClawAgentDatabaseByPathAsync(handle.path);
+    }
+  },
+);
+
 it("records admission on its held claim and refuses to resurrect a released claim", () => {
   const { params, state } = createLeaseOwner();
   const leaseId = claimOpenClawAgentDatabaseLease(params);
