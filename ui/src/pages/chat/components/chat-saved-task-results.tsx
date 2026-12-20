@@ -46,22 +46,20 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
       return true;
     }
     const messages = props.recovery?.messages ?? [];
-    const laterRuns = new Set(
-      messages.flatMap((message) => {
+    const reportId = props.item.savedTaskMessageId;
+    const directReplies = new Set<string>();
+    if (reportId) {
+      for (const message of messages) {
         const raw = asOptionalRecord(message);
-        const provenance = asOptionalRecord(raw?.provenance);
-        if (
-          provenance?.kind === "internal_system" &&
-          provenance.sourceTool === "subagent_results_resume"
-        ) {
-          return [];
+        if (asOptionalRecord(raw?.["__openclaw"])?.replyToId !== reportId) {
+          continue;
         }
         const runId = userTurnRunId(message);
-        return runId && typeof raw?.timestamp === "number" && raw.timestamp > props.item.timestamp
-          ? [runId]
-          : [];
-      }),
-    );
+        if (runId) {
+          directReplies.add(runId);
+        }
+      }
+    }
     return messages.some((message) => {
       const raw = asOptionalRecord(message);
       const provenance = asOptionalRecord(raw?.provenance);
@@ -72,7 +70,7 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
       }
       return (
         raw?.role === "assistant" &&
-        laterRuns.has(readChatThreadMessageIdentity(message)?.runId ?? "") &&
+        directReplies.has(readChatThreadMessageIdentity(message)?.runId ?? "") &&
         assistantMessageCanOwnTurnActions(message, true) &&
         !isTranscriptOnlyOpenClawAssistantMessage(message) &&
         typeof raw.timestamp === "number" &&

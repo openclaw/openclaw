@@ -424,7 +424,7 @@ suite.define(() => {
     },
   );
 
-  it("retires recovery after a later completed parent reply, not the user timestamp alone", async () => {
+  it("retires only the report targeted by a completed direct reply", async () => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
       await installMockGateway(page, {
         sessionKey: key,
@@ -436,7 +436,7 @@ suite.define(() => {
             role: "user",
             content: "Please finish the response.",
             timestamp: now + 1,
-            __openclaw: { id: "later-input", runId: "later-turn" },
+            __openclaw: { id: "later-input", runId: "later-turn", replyToId: "saved-results" },
           },
           {
             role: "assistant",
@@ -452,6 +452,44 @@ suite.define(() => {
       expect(await page.locator(".chat-saved-task-results").count()).toBe(0);
     });
   });
+
+  it.each([undefined, "Should the parser accept trailing commas?"])(
+    "keeps a saved task after an unrelated completed conversation turn (question=%s)",
+    async (question) => {
+      await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [session()],
+          historyMessages: [
+            request,
+            notice("unknown", question),
+            {
+              role: "user",
+              content: "What time is it?",
+              timestamp: now + 1,
+              __openclaw: { id: "time-input", runId: "time-turn" },
+            },
+            {
+              role: "assistant",
+              content: "It is noon.",
+              stopReason: "stop",
+              timestamp: now + 2,
+              __openclaw: { id: "time-reply", runId: "time-turn" },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat/main");
+        await page.getByText("It is noon.", { exact: true }).waitFor();
+        const task = page.locator(".chat-saved-task-results");
+        expect(await task.count()).toBe(1);
+        if (question) {
+          await task.getByText(question, { exact: true }).waitFor();
+        } else {
+          await task.getByRole("button", { name: /^Continue from saved results:/u }).waitFor();
+        }
+      });
+    },
+  );
 
   it("does not retire saved work for an unrelated delivered reply", async () => {
     await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {

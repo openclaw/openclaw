@@ -18,6 +18,7 @@ import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-syst
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem, NormalizedMessage } from "../../lib/chat/chat-types.ts";
 import {
+  nativeHistoryMessageSourceId,
   readChatThreadMessageIdentity,
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
@@ -154,6 +155,7 @@ export function projectChatSystemNotice(
           key: item.key,
           text: "",
           timestamp: readMessage()?.timestamp ?? 0,
+          savedTaskMessageId: nativeHistoryMessageSourceId(item.message) ?? undefined,
           savedTaskResults,
         },
       ];
