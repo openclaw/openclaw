@@ -5,6 +5,7 @@ import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { parse as parseDotEnv } from "dotenv";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { isNamedProfile, resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 
 const SELECTOR =
@@ -29,17 +30,19 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
     applyCliProfileEnv({ profile: profile.profile, env });
   }
   const selection = { config: resolveConfigPath(env), stateDir: resolveStateDir(env) };
+  const stateEnvPath = path.join(selection.stateDir, ".env");
+  const gatewayEnvPath = resolveGatewayDotEnvPath(
+    stateEnvPath,
+    resolveRequiredHomeDir(env, os.homedir),
+  );
   const pathsPinned =
     path.isAbsolute(env.OPENCLAW_STATE_DIR?.trim() ?? "") &&
     path.isAbsolute(env.OPENCLAW_CONFIG_PATH?.trim() ?? "");
   for (const [file, kind] of [
     ...(pathsPinned ? [] : [[selection.config, "config"] as const]),
-    [path.join(selection.stateDir, ".env"), "dotenv"],
+    [stateEnvPath, "dotenv"],
     [path.join(path.dirname(selection.config), ".env"), "dotenv"],
-    [
-      path.join(resolveRequiredHomeDir(env, os.homedir), ".config", "openclaw", "gateway.env"),
-      "dotenv",
-    ],
+    ...(gatewayEnvPath ? [[gatewayEnvPath, "dotenv"] as const] : []),
   ] as const) {
     let text: string;
     try {

@@ -674,6 +674,9 @@ describe("resident update launcher", () => {
           new URL("../../.env.example", import.meta.url),
           path.join(profileDir, ".env"),
         );
+        const gatewayEnvPath = path.join(state, ".config", "openclaw", "gateway.env");
+        await fs.mkdir(path.dirname(gatewayEnvPath), { recursive: true });
+        await fs.writeFile(gatewayEnvPath, `OPENCLAW_CONFIG_PATH=${trial.config}\n`);
       }
       const run = start(launcher, args, undefined, {
         OPENCLAW_HOME: selector === "home" ? path.join(state, "other") : state,
