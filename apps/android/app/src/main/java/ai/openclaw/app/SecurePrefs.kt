@@ -496,6 +496,17 @@ class SecurePrefs(
     setupTlsFingerprint: String? = null,
   ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
+  internal fun commitBrowserGatewayCredentials(
+    stableId: String,
+    credentials: GatewayCredentials,
+  ): Boolean =
+    synchronized(gatewayCredentialLock) {
+      val key = gatewayCredentialsKey(stableId)
+      if (!commitSecureStrings(mapOf(key to json.encodeToString(credentials.normalized())))) return@synchronized false
+      gatewayCredentialRevisions[key] = (gatewayCredentialRevisions[key] ?: 0L) + 1L
+      true
+    }
+
   internal fun loadBrowserSessionProfiles(): Map<String, String> =
     plainPrefs.all.entries
       .mapNotNull { (key, value) ->
@@ -512,10 +523,13 @@ class SecurePrefs(
     credentialEpoch: String? = null,
     admittedGateway: String? = null,
     directGateways: Set<String> = emptySet(),
+    pendingSignOut: Boolean = false,
   ): Boolean {
     val key = "gateway.browserProfile.$origin"
+    if (admittedGateway != null && hasStagedProxyEdit(admittedGateway)) return false
     val previous = plainPrefs.getString(key, null)
     val updates = mutableMapOf(key to profileName)
+    if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
     for (id in directGateways) updates[directGatewayKey(id)] = "direct"
     if (!previous.isNullOrEmpty() && previous != profileName) updates["gateway.browserCredentialEpoch.$previous"] = null
     if (admittedGateway != null) updates[directGatewayKey(admittedGateway)] = null
@@ -523,11 +537,23 @@ class SecurePrefs(
     return commitStrings(plainPrefs, updates)
   }
 
+  internal fun hasPendingBrowserSignOut(origin: String): Boolean = plainPrefs.contains("gateway.browserSignOut.$origin")
+
+  internal fun finishBrowserSignOut(origin: String): Boolean = commitStrings(plainPrefs, mapOf("gateway.browserSignOut.$origin" to null))
+
   internal fun loadBrowserCredentialEpoch(profileName: String): String = plainPrefs.getString("gateway.browserCredentialEpoch.$profileName", null) ?: profileName
 
   private fun directGatewayKey(stableId: String): String = "gateway.browserDirect.${stableId.trim()}"
 
-  internal fun usesDirectGatewayLogin(stableId: String): Boolean = plainPrefs.contains(directGatewayKey(stableId))
+  internal fun usesDirectGatewayLogin(stableId: String): Boolean = plainPrefs.getString(directGatewayKey(stableId), null) == "direct"
+
+  private fun hasStagedProxyEdit(stableId: String): Boolean = plainPrefs.getString(directGatewayKey(stableId), null) == "pending"
+
+  internal fun discardInterruptedProxyEdits() {
+    for ((key, value) in plainPrefs.all) {
+      if (key.startsWith("gateway.browserDirect.") && value == "pending") finishBrowserProxyEdit(key.removePrefix("gateway.browserDirect."), activate = false)
+    }
+  }
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -576,16 +602,18 @@ class SecurePrefs(
   private val gatewayProxyLock = Any()
   private val gatewayProxyRevisions = mutableMapOf<String, Long>()
 
+  private fun hasActiveProxyRecord(stableId: String): Boolean = securePrefs.contains(gatewayProxyKey(stableId)) && !hasStagedProxyEdit(stableId)
+
   fun hasGatewayProxyCredentials(stableId: String): Boolean =
     synchronized(gatewayProxyLock) {
       val record = gatewayProxyRecord(stableId)
       // An unreadable record still counts so connecting surfaces its re-entry error.
-      securePrefs.contains(gatewayProxyKey(stableId)) && (record == null || record.password != null)
+      hasActiveProxyRecord(stableId) && (record == null || record.password != null)
     }
 
   fun loadGatewayProxyCredentials(endpoint: GatewayEndpoint): GatewayProxyCredentials? =
     synchronized(gatewayProxyLock) {
-      if (!securePrefs.contains(gatewayProxyKey(endpoint.stableId))) return@synchronized null
+      if (!hasActiveProxyRecord(endpoint.stableId)) return@synchronized null
       val record = gatewayProxyRecord(endpoint.stableId) ?: throw IllegalStateException("Saved proxy login is unavailable. Forget this Gateway and add it again.")
       val password = record.password ?: return@synchronized null
       check(record.version == 1 && record.destination == gatewayProxyDestination(endpoint).toString()) {
@@ -596,7 +624,7 @@ class SecurePrefs(
 
   internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? =
     synchronized(gatewayProxyLock) {
-      if (!securePrefs.contains(gatewayProxyKey(stableId))) return@synchronized null
+      if (!hasActiveProxyRecord(stableId)) return@synchronized null
       val record = gatewayProxyRecord(stableId)
       // Unreadable and mid-Forget bindings fail closed. Otherwise the handshake commits device tokens
       // before markConnected persists asynchronously, so either fact establishes the Gateway.
@@ -608,7 +636,7 @@ class SecurePrefs(
       GatewayProxyPrincipal(record?.username, locked)
     }
 
-  internal fun proxySaveDestination(endpoint: GatewayEndpoint): String {
+  private fun proxySaveDestination(endpoint: GatewayEndpoint): String {
     check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
       "Proxy login conflicts with an existing Authorization header."
     }
@@ -618,8 +646,12 @@ class SecurePrefs(
   internal fun saveGatewayProxyCredentials(
     endpoint: GatewayEndpoint,
     credentials: GatewayProxyCredentials?,
+    stageBrowserExit: Boolean = false,
   ): GatewayProxySaveResult =
     synchronized(gatewayProxyLock) {
+      val id = endpoint.stableId
+      if (hasStagedProxyEdit(id)) return@synchronized GatewayProxySaveResult.FAILED
+      if (stageBrowserExit && (usesDirectGatewayLogin(id) || securePrefs.contains(gatewayProxyKey(id)))) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       if (gatewayProxyPrincipal(endpoint.stableId)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
       val record =
         if (credentials != null) {
@@ -630,12 +662,24 @@ class SecurePrefs(
           gatewayProxyAccountBinding(endpoint.stableId)
         }
       val saved =
-        if (record == null && endpoint.tlsEnabled) {
-          commitStrings(plainPrefs, mapOf(directGatewayKey(endpoint.stableId) to "direct"))
-        } else {
-          commitGatewayProxyRecord(endpoint.stableId, record)
+        when {
+          stageBrowserExit -> commitStrings(plainPrefs, mapOf(directGatewayKey(id) to "pending")) && (record == null || commitGatewayProxyRecord(id, record))
+          record == null && endpoint.tlsEnabled -> commitStrings(plainPrefs, mapOf(directGatewayKey(id) to "direct"))
+          else -> commitGatewayProxyRecord(id, record)
         }
       if (saved) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
+    }
+
+  internal fun finishBrowserProxyEdit(
+    stableId: String,
+    activate: Boolean,
+  ): Boolean =
+    synchronized(gatewayProxyLock) {
+      if (!hasStagedProxyEdit(stableId)) return@synchronized !activate
+      val basic = securePrefs.contains(gatewayProxyKey(stableId))
+      if (!activate && basic && !commitGatewayProxyRecord(stableId, null)) return@synchronized false
+      val direct = if (activate && !basic) "direct" else null
+      commitStrings(plainPrefs, mapOf(directGatewayKey(stableId) to direct))
     }
 
   private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =
@@ -670,7 +714,7 @@ class SecurePrefs(
 
   internal fun clearGatewayProxyCredentials(stableId: String): Boolean =
     synchronized(gatewayProxyLock) {
-      commitGatewayProxyRecord(stableId, null) && (!usesDirectGatewayLogin(stableId) || commitStrings(plainPrefs, mapOf(directGatewayKey(stableId) to null)))
+      commitGatewayProxyRecord(stableId, null) && (!plainPrefs.contains(directGatewayKey(stableId)) || commitStrings(plainPrefs, mapOf(directGatewayKey(stableId) to null)))
     }
 
   internal fun gatewayProxyAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? =

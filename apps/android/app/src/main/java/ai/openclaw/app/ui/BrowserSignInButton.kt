@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +103,7 @@ internal fun BrowserSignInButton(
   val target = remember(endpoint) { runCatching { browserDestination(endpoint) }.getOrNull() } ?: return
   val activity = LocalActivity.current ?: return
   val app = activity.application as NodeApp
+  val pendingSignOuts by app.browserSessions.pendingSignOuts.collectAsState()
   var changing by remember(target) { mutableStateOf(false) }
   var error by remember(target) { mutableStateOf<String?>(null) }
   var confirmation by remember(target) { mutableStateOf<BrowserConfirmation?>(null) }
@@ -114,12 +116,12 @@ internal fun BrowserSignInButton(
     }
   }
 
-  fun signOut() {
+  fun signOut(retry: Boolean = false) {
     changing = true
     error = null
     app.launchRuntimeTask {
       try {
-        viewModel.signOutBrowserSession(target)
+        viewModel.signOutBrowserSession(target, retry)
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
@@ -138,6 +140,15 @@ internal fun BrowserSignInButton(
   }
   Column {
     error?.let { Text(it, color = ClawTheme.colors.warning) }
+    if (target.browserSessionOrigin() in pendingSignOuts && !changing) {
+      ClawSecondaryButton(
+        text = nativeString("Finish signing out"),
+        enabled = enabled,
+        onClick = { signOut(retry = true) },
+        modifier = Modifier.fillMaxWidth(),
+      )
+      return@Column
+    }
     ClawSecondaryButton(
       enabled = enabled && !changing,
       text = nativeString("Sign in with browser"),

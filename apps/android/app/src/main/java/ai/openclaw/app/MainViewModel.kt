@@ -866,10 +866,12 @@ class MainViewModel internal constructor(
       }
     }
 
-  internal suspend fun signOutBrowserSession(target: HttpUrl) {
+  internal suspend fun signOutBrowserSession(
+    target: HttpUrl,
+    retry: Boolean = false,
+  ) {
     gatewayConfigOperationMutex.withLock {
-      withContext(Dispatchers.Main.immediate) { nodeApp.browserSessions.signOut(target) }
-      ensureRuntime().retireBrowserConnections(target.host, target.port, clearComposer = ::clearChatComposerGateway)
+      ensureRuntime().signOutBrowserSession(target, retry, ::clearChatComposerGateway)
     }
   }
 

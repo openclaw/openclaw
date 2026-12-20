@@ -3041,6 +3041,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.83e6cca326636f26","source":"Change proxy login?"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.90af3160ff7b1ba1","source":"Changing login clears this Gateway’s local chats, unsent drafts, queued messages, and device access. Server history stays intact."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.c33ea3285df1f20c","source":"Could not sign out. Try again."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.556a515e97fabf14","source":"Finish signing out"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.efdd070400330c8d","source":"Replace browser sign-in?"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.3cb8869ff105bd7c","source":"Replace sign-in"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/BrowserSignInButton.kt","kind":"ui-call","surface":"android","id":"native.android.1a9d35bf9c7bd995","source":"Sign in"},

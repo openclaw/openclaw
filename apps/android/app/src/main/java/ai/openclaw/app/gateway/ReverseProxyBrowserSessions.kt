@@ -123,9 +123,12 @@ internal class ReverseProxyBrowserSessions(
   private val sessions = ConcurrentHashMap<String, Session>()
   private val _signedInOrigins = MutableStateFlow<Set<String>>(emptySet())
   val signedInOrigins = _signedInOrigins.asStateFlow()
+  private val _pendingSignOuts = MutableStateFlow<Set<String>>(emptySet())
+  val pendingSignOuts = _pendingSignOuts.asStateFlow()
 
   private fun publishSessions() {
     _signedInOrigins.value = sessions.keys.toSet()
+    _pendingSignOuts.value = configuredOrigins.filterTo(mutableSetOf(), prefs::hasPendingBrowserSignOut)
   }
 
   private val configuredOrigins = ConcurrentHashMap.newKeySet<String>()
@@ -134,6 +137,7 @@ internal class ReverseProxyBrowserSessions(
 
   init {
     checkMainThread()
+    prefs.discardInterruptedProxyEdits()
     val saved = prefs.loadBrowserSessionProfiles()
     configuredOrigins.addAll(saved.keys)
     if (isSupported()) {
@@ -174,6 +178,7 @@ internal class ReverseProxyBrowserSessions(
     require(gatewayProxyDestination(endpoint) == target)
     check(isSupported()) { "Update Android System WebView to use browser sign-in." }
     val origin = target.browserSessionOrigin()
+    check(origin !in pendingSignOuts.value) { "Finish signing out before signing in." }
     pendingByOrigin[origin]?.let { cancel(it) }
     val previouslyConfigured = origin in configuredOrigins
     val direct =
@@ -221,12 +226,13 @@ internal class ReverseProxyBrowserSessions(
       if (!current()) return false
       attempt.beforeAdmission = null
     }
-    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, stableId)) { "Could not save the browser session securely." }
-    attempt.replacement?.let { credentials ->
-      prefs.saveGatewayCredentials(stableId, credentials)
-      credentials.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
-      attempt.replacement = null
+    val replacement = attempt.replacement
+    if (replacement != null) {
+      check(prefs.commitBrowserGatewayCredentials(stableId, replacement)) { "Could not save the Gateway login securely." }
     }
+    check(prefs.saveBrowserSessionProfile(origin, attempt.profileName, epoch.id, stableId)) { "Could not save the browser session securely." }
+    replacement?.setupTlsFingerprint?.let { prefs.promoteGatewaySetupTlsFingerprint(stableId, it) }
+    attempt.replacement = null
     pendingByOrigin.remove(origin, attempt)
     attempt.onCancelled = null
     sessions.put(origin, Session(attempt.profileName, attempt.cookies, epoch.id))?.let(::retire)
@@ -260,7 +266,16 @@ internal class ReverseProxyBrowserSessions(
     }
   }
 
-  fun signOut(target: HttpUrl) = retireOrigin(target.browserSessionOrigin(), forget = false)
+  fun signOut(
+    target: HttpUrl,
+    pendingCleanup: Boolean = false,
+  ) = retireOrigin(target.browserSessionOrigin(), forget = false, pendingCleanup = pendingCleanup)
+
+  fun finishSignOut(target: HttpUrl) {
+    checkMainThread()
+    check(prefs.finishBrowserSignOut(target.browserSessionOrigin())) { "Could not finish signing out." }
+    publishSessions()
+  }
 
   suspend fun forgetGateway(
     stableId: String,
@@ -280,11 +295,12 @@ internal class ReverseProxyBrowserSessions(
   private fun retireOrigin(
     origin: String,
     forget: Boolean,
+    pendingCleanup: Boolean = false,
   ) {
     checkMainThread()
     pendingByOrigin[origin]?.let { cancel(it, restoreDirect = false) }
     sessions[origin]?.live?.set(false)
-    check(prefs.saveBrowserSessionProfile(origin, if (forget) null else "")) { "Could not remove the saved browser session. Try again." }
+    check(prefs.saveBrowserSessionProfile(origin, if (forget) null else "", pendingSignOut = pendingCleanup)) { "Could not remove the saved browser session. Try again." }
     sessions.remove(origin)?.let(::retire)
     if (forget) configuredOrigins.remove(origin) else configuredOrigins.add(origin)
     publishSessions()

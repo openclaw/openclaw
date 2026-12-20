@@ -7,17 +7,21 @@ import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.BrowserProfileAccess
 import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
+import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.browserSessionOrigin
+import ai.openclaw.app.gatewayRegistryEntry
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
@@ -254,6 +258,61 @@ class GatewaySettingsScreenTest {
         owner.signOut(other)
         ReflectionHelpers.setField(owner, "profiles", platform)
       }
+    }
+  }
+
+  @Test
+  fun restartFinishesInterruptedSignOutWithoutClearingAnotherGateway() {
+    showGateway()
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val profiles = BrowserSessionLifecycleTest.Profiles()
+    val target = "https://gateway.example.test/".toHttpUrl()
+    val endpoint = GatewayEndpoint.manual(target.host, target.port, true)
+    val other = GatewayEndpoint.manual("other.example.test", 443, true)
+    val tokens = DeviceAuthStore(prefs)
+    try {
+      composeRule.runOnIdle {
+        ReflectionHelpers.setField(owner, "profiles", profiles)
+        for (saved in listOf(endpoint, other)) {
+          prefs.gatewayRegistry.upsert(gatewayRegistryEntry(saved, null))
+          assertTrue(tokens.saveToken(saved.stableId, "device", "operator", "synthetic"))
+        }
+        val login = owner.begin(target)
+        login.cookies.setCookie(target.toString(), "session=synthetic")
+        val grant = checkNotNull(owner.authorization(endpoint))
+        runBlocking {
+          grant.authorizeUpgrade(Request.Builder().url(target).build())
+          assertTrue(grant.admitGatewayRole("operator") { true })
+        }
+        owner.cancel(login)
+      }
+      drainWithMainLooper {
+        val databases = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases")
+        databases.gatewayCacheDatabase().close()
+        assertTrue(runCatching { model.signOutBrowserSession(target) }.isFailure)
+      }
+      assertFalse(owner.hasSession(target))
+      assertEquals("synthetic", tokens.loadToken(endpoint.stableId, "device", "operator"))
+      composeRule.onNodeWithText("Proxy authentication: Browser sign-in (signed out)").performScrollTo()
+      capture("interrupted-browser-cleanup")
+      val reopened = ReverseProxyBrowserSessions(prefs, profiles)
+      assertFalse(reopened.hasSession(target))
+      val restored = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = reopened)
+      try {
+        drainWithMainLooper {
+          withTimeout(5_000) {
+            while (tokens.loadToken(endpoint.stableId, "device", "operator") != null || prefs.hasPendingBrowserSignOut(target.browserSessionOrigin())) delay(10)
+          }
+        }
+        assertNull(tokens.loadToken(endpoint.stableId, "device", "operator"))
+        assertEquals("synthetic", tokens.loadToken(other.stableId, "device", "operator"))
+        assertFalse(reopened.hasSession(target))
+      } finally {
+        closeNodeRuntimeTestFixture(restored)
+      }
+    } finally {
+      composeRule.runOnIdle { ReflectionHelpers.setField(owner, "profiles", platform) }
     }
   }
 
