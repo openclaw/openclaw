@@ -3,6 +3,7 @@ import {
   abortSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   sessionControllerMailboxes,
+  type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import {
@@ -105,6 +106,31 @@ function* subagentControllerInputs(
 
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
+
+export function settleRetiredSubagentControllerInput(input: SessionControllerInput): void {
+  const isCurrent = () =>
+    input.retirementRequested === true &&
+    input.withdrawalHolds > 0 &&
+    !input.custody.rpcAdopted &&
+    !input.custody.adopted &&
+    !input.custody.cancellationRetired &&
+    !input.claim &&
+    !input.injection;
+  if (!isCurrent()) {
+    return;
+  }
+  // The producer retires this input independently of the registry write's unknown outcome.
+  abortSessionControllerInput(
+    input,
+    new Error("Subagent input producer finished before adoption"),
+    () => {
+      if (!isCurrent()) {
+        throw new Error("Subagent input is no longer owned by its retiring producer");
+      }
+    },
+    true,
+  );
+}
 
 export function captureSubagentControllerInputWithdrawal(entry: SubagentRunRecord) {
   const requesterAgentId = resolveControllerRequesterAgentId(entry);

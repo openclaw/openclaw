@@ -10,6 +10,7 @@ import {
 import * as subagentMemory from "./subagent-registry-memory.js";
 import { createSubagentRegistrySweeper } from "./subagent-registry-sweeper.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { captureSubagentChildCleanupSource } from "./subagent-session-cleanup.js";
 
 type SweeperOptions = Parameters<typeof createSubagentRegistrySweeper>[0];
 
@@ -96,7 +97,10 @@ export function createSubagentSweeperHarness(
         (candidate.swarmRequesterSessionKey ?? candidate.requesterSessionKey) ===
           requesterSessionKey,
     );
+  const cleanupSources: Parameters<typeof captureSubagentChildCleanupSource>[0] = new Map();
   const sweeper = createSubagentRegistrySweeper({
+    captureChildCleanupSource: (candidate, currentSession) =>
+      captureSubagentChildCleanupSource(cleanupSources, candidate, currentSession),
     isTerminalTailActive: () => false,
     countPendingDescendantRuns: async () => 0,
     ...callbacks,

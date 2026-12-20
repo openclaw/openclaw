@@ -594,6 +594,177 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(child.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
   });
 
+  it.each(["announcement", "reservation"] as const)(
+    "settles a retired announcement input without replacement registry readback (%s)",
+    async (phase) => {
+      const requesterSessionKey = "agent:main:retired-announcement-requester";
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: requesterSessionKey },
+        {
+          sessionId: "retired-announcement-requester",
+          lifecycleRevision: "requester-revision",
+          updatedAt: Date.now(),
+        },
+      );
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("retired-announcement", {
+        ...adminOwner,
+        requesterSessionKey,
+        completionTarget: "parent",
+        completionRequesterSessionId: "retired-announcement-requester",
+        cleanup: "keep",
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        outcome: { status: "ok" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "completed", capturedAt: endedAt },
+        delivery: { status: "pending" },
+      });
+      const source = captureOpenClawStateWorkerContext();
+      const scratch = fs.mkdtempSync(path.join(path.dirname(fixture.stateDir), "retired-input-"));
+      const replacementDir = path.join(scratch, "replacement");
+      openOpenClawStateDatabase({
+        path: path.join(replacementDir, path.basename(source.admission.databasePath)),
+      });
+      const entered = createDeferred();
+      const release = createDeferred();
+      const producerFinished = createDeferred();
+      const cancel = vi.fn();
+      let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
+      let successor: ReturnType<typeof reserveSessionControllerSource> | undefined;
+      let claim: ReturnType<typeof tryClaimSessionControllerTask>;
+      const actual = await vi.importActual<typeof import("../announce/subagent-announce.js")>(
+        "../announce/subagent-announce.js",
+      );
+      const reserve = announceSources.reserveSubagentCompletionControllerSource;
+      let reservationHeld = false;
+      using reservations = new DisposableStack();
+      reservations.use(
+        vi
+          .spyOn(announceSources, "reserveSubagentCompletionControllerSource")
+          .mockImplementation(async (...args) => {
+            const reserved = await reserve(...args);
+            if (reserved && !input) {
+              input = reserved;
+              reserved.sourceAdapter = { ...reserved.sourceAdapter, cancel };
+            }
+            if (phase === "reservation" && !reservationHeld) {
+              reservationHeld = true;
+              entered.resolve();
+              await release.promise;
+            }
+            return reserved;
+          }),
+      );
+      fixture.announce.mockImplementation(
+        async (params: Parameters<typeof actual.runSubagentAnnounceFlow>[0]) => {
+          try {
+            return await actual.runSubagentAnnounceFlow({
+              ...params,
+              prepareChildSessionEffects: async () => {
+                if (phase === "announcement") {
+                  entered.resolve();
+                  await release.promise;
+                }
+                return (await params.prepareChildSessionEffects?.()) ?? true;
+              },
+            });
+          } finally {
+            producerFinished.resolve();
+          }
+        },
+      );
+      let switched = false;
+      fixture.worker.mockImplementation(async (context, operation, options) => {
+        let retirementCommitted = false;
+        const result = await runSubagentStateWorkerOperation(
+          context,
+          (scope) =>
+            operation({
+              ...scope,
+              execute: async (command, executeOptions) => {
+                const value = await scope.execute(command, executeOptions);
+                if (
+                  isSubagentRegistryWriteCommand(command) &&
+                  command.input.values.some((encodedRow) => {
+                    const row = rowToSubagentRunRecord(encodedRow);
+                    return row?.runId === run.runId && row.delivery?.status === "not_required";
+                  })
+                ) {
+                  retirementCommitted = true;
+                }
+                return value;
+              },
+            }),
+          options,
+        );
+        if (retirementCommitted && !switched) {
+          switched = true;
+          setTestEnvValue("OPENCLAW_STATE_DIR", replacementDir);
+        }
+        return result;
+      });
+      try {
+        subagentRegistry.resumeSubagentRun(run.runId);
+        await withTestTimeout(entered.promise, 10_000, "announcement did not reserve an input");
+        const reserved = input;
+        if (!reserved) {
+          throw new Error("announcement did not supply its reserved input");
+        }
+        await expect(
+          adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
+        ).rejects.toThrow(/original database|admission|identity|source/i);
+        expect(switched).toBe(true);
+        await registryPersistence.restoreUncertainSubagentWrites(subagentRuns);
+        expect(reserved.withdrawalHolds).toBe(1);
+        expect(reserved.custody.rpcAdopted).not.toBe(true);
+        release.resolve();
+        if (phase === "announcement") {
+          await withTestTimeout(producerFinished.promise, 10_000, "announcement did not retire");
+        }
+        await expect(fixture.settle()).rejects.toMatchObject({
+          errors: [
+            expect.objectContaining({ message: expect.stringMatching(/original database/) }),
+          ],
+        });
+        if (phase === "reservation") {
+          expect(fixture.announce).not.toHaveBeenCalled();
+        }
+        successor = reserveSessionControllerSource(requesterSessionKey, {
+          sourceTurnId: "unrelated-successor",
+          policy: { mode: "followup" },
+          target: reserved.target,
+        });
+        await withTestTimeout(reserved.settlement.promise, 1_000, "retired input kept its hold");
+        expect(reserved.withdrawalHolds).toBe(0);
+        expect(cancel).toHaveBeenCalledOnce();
+        claim = tryClaimSessionControllerTask(successor);
+        expect(claim).toBeDefined();
+        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(successor.abortSignal.aborted).toBe(false);
+      } finally {
+        release.resolve();
+        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        for (const reserved of [input, successor]) {
+          if (reserved) {
+            retireSessionControllerInput(reserved);
+            await reserved.settlement.promise;
+          }
+        }
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([
     "unclaimed",
     "claimed",

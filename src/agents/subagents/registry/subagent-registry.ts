@@ -429,6 +429,7 @@ function retireSupersededSubagentRun(
 
 const subagentSweeper = createSubagentRegistrySweeper({
   isTerminalTailActive: subagentLifecycleController.isTerminalTailActive,
+  captureChildCleanupSource: subagentLifecycleController.captureChildCleanupSource,
   countPendingDescendantRuns,
   cleanupCollectorLaunchResources: contextCleanup.cleanupCollectorLaunchResources,
   runContextEngineSubagentEnded: contextCleanup.runContextEngineSubagentEnded,

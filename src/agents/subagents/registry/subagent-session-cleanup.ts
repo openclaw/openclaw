@@ -3,6 +3,8 @@ import { GatewayClientRequestError } from "../../../../packages/gateway-client/s
 import type { SessionsDeleteParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/lifecycle.js";
+import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
 import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
@@ -14,9 +16,115 @@ import {
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
+import type { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
-import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
 import { buildSubagentSessionListReadIndex } from "./subagent-registry-read.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
+
+export type SubagentChildSessionCleanupSource = {
+  source: CapturedSessionEntryReadSource;
+  sessionKey: string;
+  sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+  deleted?: true;
+};
+
+type ChildCleanupSelection =
+  | { status: "changed" }
+  | { status: "deleted" }
+  | {
+      status: "ready";
+      childAgentId: string;
+      sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+      expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
+      assertSourceCurrent(): void;
+      recordDeleted(): void;
+    };
+
+export function captureSubagentChildCleanupSource(
+  sources: Map<object, SubagentChildSessionCleanupSource>,
+  entry: SubagentRunRecord,
+  currentSession: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+): ChildCleanupSelection {
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  if (currentSession.agentId !== childAgentId) {
+    return { status: "changed" };
+  }
+  const key = getSubagentRunRuntimeKey(entry);
+  let captured = sources.get(key);
+  if (captured) {
+    if (!currentSession.source) {
+      throw new Error("Cannot verify the captured child cleanup database.");
+    }
+    if (
+      captured.sessionKey !== currentSession.canonicalKey ||
+      captured.source.agentId !== currentSession.source.agentId ||
+      captured.source.databaseIdentity !== currentSession.source.databaseIdentity ||
+      captured.source.databaseBirthtime !== currentSession.source.databaseBirthtime
+    ) {
+      return { status: "changed" };
+    }
+    if (
+      captured.deleted === true &&
+      !currentSession.entry &&
+      captured.sessionIdentity.sessionId === entry.childSessionIdentity?.sessionId &&
+      captured.sessionIdentity.lifecycleRevision === entry.childSessionIdentity?.lifecycleRevision
+    ) {
+      // Absence only settles a retry after this process deleted the same physical child.
+      assertCapturedSessionEntryReadSource(captured.source);
+      return { status: "deleted" };
+    }
+  }
+  const authority = resolveSubagentChildAuthority(entry, currentSession.entry ?? null);
+  if (authority.status !== "verified") {
+    return { status: "changed" };
+  }
+  if (
+    captured &&
+    (captured.sessionIdentity.sessionId !== authority.sessionIdentity.sessionId ||
+      captured.sessionIdentity.lifecycleRevision !== authority.sessionIdentity.lifecycleRevision)
+  ) {
+    return { status: "changed" };
+  }
+  if (!captured && currentSession.source) {
+    captured = {
+      source: currentSession.source,
+      sessionKey: currentSession.canonicalKey,
+      sessionIdentity: authority.sessionIdentity,
+    };
+    sources.set(key, captured);
+  }
+  const selected = captured;
+  return {
+    status: "ready",
+    childAgentId: authority.childAgentId,
+    sessionIdentity: authority.sessionIdentity,
+    ...(selected
+      ? {
+          expectedSessionMutationTarget: {
+            agentId: authority.childAgentId,
+            sessionKey: selected.sessionKey,
+            storePath: selected.source.path,
+            sessionId: authority.sessionIdentity.sessionId,
+          },
+        }
+      : {}),
+    assertSourceCurrent() {
+      if (selected) {
+        assertCapturedSessionEntryReadSource(selected.source);
+      }
+    },
+    recordDeleted() {
+      if (selected && sources.get(key) === selected) {
+        sources.set(key, { ...selected, deleted: true });
+      }
+    },
+  };
+}
 
 export function isSubagentSessionIdleForCleanup(params: {
   sessionId: string;

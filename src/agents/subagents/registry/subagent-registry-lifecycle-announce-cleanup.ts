@@ -15,6 +15,7 @@ import {
   resolveRecordedRequester,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
+import { settleRetiredSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
   ensureDeliveryState,
   isSubagentDeliveryClosed,
@@ -514,6 +515,7 @@ export const startSubagentAnnounceCleanupFlow = (
       clearTimeout(deadlineTimer);
       if (controllerInput && !controllerInput.custody.rpcAdopted) {
         retireSessionControllerInput(controllerInput);
+        settleRetiredSubagentControllerInput(controllerInput);
       }
     }
     if (childCleanupPending) {

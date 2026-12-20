@@ -32,6 +32,7 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
+import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -582,6 +583,7 @@ async function runSubagentAnnounceFlowBound(
   } finally {
     if (params.controllerInput && !params.controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(params.controllerInput);
+      settleRetiredSubagentControllerInput(params.controllerInput);
     }
     if (
       shouldDeleteChildSession &&

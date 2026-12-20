@@ -27,7 +27,6 @@ import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup
 import { completeSubagentRunAttempt } from "./subagent-registry-lifecycle-completion.js";
 import type {
   CleanupBookkeepingParams,
-  SubagentChildSessionCleanupSource,
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
   SubagentCleanupResume,
@@ -73,6 +72,10 @@ import {
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import {
+  captureSubagentChildCleanupSource,
+  type SubagentChildSessionCleanupSource,
+} from "./subagent-session-cleanup.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 export type { SubagentLifecycleOptions } from "./subagent-registry-lifecycle-context.js";
@@ -111,6 +114,19 @@ export class SubagentLifecycleController {
   private stopRuntimePruning?: () => void;
 
   constructor(readonly options: SubagentLifecycleOptions) {}
+
+  readonly captureChildCleanupSource = (
+    entry: SubagentRunRecord,
+    currentSession: Parameters<typeof captureSubagentChildCleanupSource>[2],
+  ): ReturnType<typeof captureSubagentChildCleanupSource> => {
+    // Archive-only cleanup has no live attempt to enroll this receipt for pruning.
+    this.trackRun(entry);
+    return captureSubagentChildCleanupSource(
+      this.childSessionCleanupSources,
+      entry,
+      currentSession,
+    );
+  };
 
   private trackRun(entry: SubagentRunRecord): object {
     this.stopRuntimePruning ??= subscribeSubagentRunChanges("projection", ({ runIds }) =>

@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { setRuntimeConfigSnapshot } from "../../../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { SessionTranscriptColdError } from "../../../config/sessions/session-transcript-cold-error.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import * as requesterSessions from "../announce/subagent-announce-delivery.runtime.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import * as registryPersistence from "./subagent-registry-persistence.js";
 import {
@@ -18,7 +19,20 @@ import {
 const withSweeperState = (run: () => Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
-    await run();
+    // These cases test scheduling; the recovery suite covers physical session sources.
+    const reads = vi
+      .spyOn(requesterSessions, "loadRequesterSessionEntry")
+      .mockImplementation(async (sessionKey, agentId) => ({
+        cfg: getRuntimeConfig(),
+        agentId: agentId ?? "main",
+        canonicalKey: sessionKey,
+        entry: { ...createSubagentSweeperRun().childSessionIdentity!, updatedAt: Date.now() },
+      }));
+    try {
+      await run();
+    } finally {
+      reads.mockRestore();
+    }
   });
 
 beforeEach(() => {

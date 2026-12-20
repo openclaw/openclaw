@@ -34,6 +34,7 @@ import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
@@ -89,6 +90,8 @@ vi.mock("../../../infra/agent-run-registry.js", async (importOriginal) => ({
 // mock-isolation: Observe session-effect cleanup without touching live session state.
 vi.mock("../../internal-session-effects.js", () => ({ removeInternalSessionEffectsSession }));
 vi.mock("./subagent-control-session.js", { spy: true });
+// Scheduling-only cases provide logical sessions; source-identity cases restore real reads.
+vi.mock("../announce/subagent-announce-delivery.runtime.js", { spy: true });
 vi.mock("./subagent-session-reconciliation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./subagent-session-reconciliation.js")>();
   return {
@@ -124,6 +127,19 @@ describe("subagent registry cleanup scheduling", () => {
     });
     getAgentRunContext.mockReset().mockReturnValue(undefined);
     killSessionEntry.current = makeSessionEntry("session-id", "session-revision");
+    vi.mocked(loadRequesterSessionEntry)
+      .mockReset()
+      .mockImplementation(async (sessionKey, requestedAgentId) => {
+        const cfg = getRuntimeConfig();
+        const agentId = requestedAgentId ?? "main";
+        return {
+          cfg,
+          agentId,
+          canonicalKey: sessionKey,
+          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+          entry: killSessionEntry.current,
+        };
+      });
     removeInternalSessionEffectsSession.mockReset();
   });
 

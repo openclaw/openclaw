@@ -9,12 +9,14 @@ import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-e
 import { assertionSucceeds } from "../../../shared/assertion.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { listAgentIds } from "../../agent-roster.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
 import { isDeliverySuspended, isSubagentRetirementSettled } from "./subagent-delivery-state.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
+import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { getRecordedSubagentChildAuthority, subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -45,6 +47,7 @@ export function createSubagentSweepContext(
   runs: Map<string, SubagentRunRecord>,
   options: {
     callGateway: typeof callGateway;
+    captureChildCleanupSource: SubagentLifecycleCleanupContext["captureChildCleanupSource"];
     isTerminalTailActive: (entry: SubagentRunRecord) => boolean;
     countPendingDescendantRuns: (
       rootSessionKey: string,
@@ -121,8 +124,15 @@ export function createSubagentSweepContext(
     if (childAgentId && !listAgentIds(getRuntimeConfig()).includes(childAgentId)) {
       return "changed" as const;
     }
+    const currentSession = await loadRequesterSessionEntry(entry.childSessionKey, childAgentId);
+    readScope.assertRunCurrent(entry);
+    const selected = options.captureChildCleanupSource(entry, currentSession);
+    if (selected.status !== "ready") {
+      return selected.status;
+    }
     const deletionCurrent = () => {
       readScope.assertRunCurrent(entry);
+      selected.assertSourceCurrent();
       return (
         isCleanupCurrent(runs.get(entry.runId), entry) &&
         isSubagentSessionIdleForCleanup({
@@ -153,12 +163,18 @@ export function createSubagentSweepContext(
       childAgentId,
       expectedSessionId: identity.sessionId,
       expectedLifecycleRevision: identity.lifecycleRevision,
+      ...(selected.expectedSessionMutationTarget
+        ? { expectedSessionMutationTarget: selected.expectedSessionMutationTarget }
+        : {}),
       onError: (error) => {
         failure = error;
       },
     });
     if (outcome === "failed") {
       throw failure;
+    }
+    if (outcome === "deleted") {
+      selected.recordDeleted();
     }
     return outcome === "deferred" ? ("pending" as const) : outcome;
   }

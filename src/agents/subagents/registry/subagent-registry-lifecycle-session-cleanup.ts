@@ -1,12 +1,8 @@
-import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
-import {
-  resolveSubagentChildAgentId,
-  resolveSubagentChildAuthority,
-} from "./subagent-child-owner-match.js";
+import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 import { ensureDeliveryState, loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup.js";
@@ -126,67 +122,19 @@ export function createSubagentChildSessionCleanup(
       const childAgentId = resolveSubagentChildAgentId(entry);
       const currentSession = await loadRequesterSessionEntry(entry.childSessionKey, childAgentId);
       if (await prepareChildSessionEffects()) {
-        const sameAgent = currentSession.agentId === childAgentId;
-        let capturedCleanup = context.childSessionCleanupSources.get(runtimeKey);
-        if (sameAgent && capturedCleanup) {
-          if (!currentSession.source) {
-            throw new Error("Cannot verify the captured child cleanup database.");
-          }
-          if (
-            capturedCleanup.sessionKey !== currentSession.canonicalKey ||
-            capturedCleanup.source.agentId !== currentSession.source.agentId ||
-            capturedCleanup.source.databaseIdentity !== currentSession.source.databaseIdentity ||
-            capturedCleanup.source.databaseBirthtime !== currentSession.source.databaseBirthtime
-          ) {
-            await suppressChildSessionEffects();
-            return true;
-          }
-        }
-        if (
-          sameAgent &&
-          capturedCleanup?.deleted === true &&
-          !currentSession.entry &&
-          capturedCleanup.sessionIdentity.sessionId === entry.childSessionIdentity?.sessionId &&
-          capturedCleanup.sessionIdentity.lifecycleRevision ===
-            entry.childSessionIdentity?.lifecycleRevision
-        ) {
-          // Only this process's successful deletion can confirm absence after bookkeeping retries.
-          assertCapturedSessionEntryReadSource(capturedCleanup.source);
+        const selected = context.captureChildCleanupSource(entry, currentSession);
+        if (selected.status === "deleted") {
           return true;
         }
-        const childAuthority = resolveSubagentChildAuthority(
-          entry,
-          sameAgent ? (currentSession.entry ?? null) : null,
-        );
-        if (childAuthority.status !== "verified") {
+        if (selected.status === "changed") {
           await suppressChildSessionEffects();
         } else {
-          const sessionId = childAuthority.sessionIdentity.sessionId;
-          if (
-            capturedCleanup &&
-            (capturedCleanup.sessionIdentity.sessionId !== sessionId ||
-              capturedCleanup.sessionIdentity.lifecycleRevision !==
-                childAuthority.sessionIdentity.lifecycleRevision)
-          ) {
-            await suppressChildSessionEffects();
-            return true;
-          }
-          if (!capturedCleanup && currentSession.source) {
-            capturedCleanup = {
-              source: currentSession.source,
-              sessionKey: currentSession.canonicalKey,
-              sessionIdentity: childAuthority.sessionIdentity,
-            };
-            context.childSessionCleanupSources.set(runtimeKey, capturedCleanup);
-          }
-          const admittedSource = capturedCleanup?.source;
+          const sessionId = selected.sessionIdentity.sessionId;
           const deletionCurrent = () => {
             if (!childSessionEffectsAllowed()) {
               return false;
             }
-            if (admittedSource) {
-              assertCapturedSessionEntryReadSource(admittedSource);
-            }
+            selected.assertSourceCurrent();
             return isSubagentSessionIdleForCleanup({
               sessionId,
               childSessionKey: entry.childSessionKey,
@@ -234,19 +182,12 @@ export function createSubagentChildSessionCleanup(
             isCurrent: deletionCurrent,
             prepareCurrent: prepareDeletion,
             childSessionKey: entry.childSessionKey,
-            childAgentId: childAuthority.childAgentId,
+            childAgentId: selected.childAgentId,
             spawnMode: entry.spawnMode,
-            expectedSessionId: childAuthority.sessionIdentity.sessionId,
-            expectedLifecycleRevision: childAuthority.sessionIdentity.lifecycleRevision,
-            ...(capturedCleanup
-              ? {
-                  expectedSessionMutationTarget: {
-                    agentId: childAuthority.childAgentId,
-                    sessionKey: capturedCleanup.sessionKey,
-                    storePath: capturedCleanup.source.path,
-                    sessionId,
-                  },
-                }
+            expectedSessionId: selected.sessionIdentity.sessionId,
+            expectedLifecycleRevision: selected.sessionIdentity.lifecycleRevision,
+            ...(selected.expectedSessionMutationTarget
+              ? { expectedSessionMutationTarget: selected.expectedSessionMutationTarget }
               : {}),
             onError: (error, requestDispatched) => {
               cleanupError = error;
@@ -277,11 +218,8 @@ export function createSubagentChildSessionCleanup(
           }
           if (sessionCleanup === "changed") {
             await suppressChildSessionEffects();
-          } else if (capturedCleanup) {
-            context.childSessionCleanupSources.set(runtimeKey, {
-              ...capturedCleanup,
-              deleted: true,
-            });
+          } else {
+            selected.recordDeleted();
           }
         }
       }

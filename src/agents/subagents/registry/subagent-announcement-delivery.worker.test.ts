@@ -667,7 +667,15 @@ it.each([
   },
 );
 
-it.each(["idle", "active child", "pending descendant", "cold cache"] as const)(
+const exhaustedCleanupModes = [
+  "idle",
+  "active child",
+  "pending descendant",
+  "cold cache",
+  "replaced child database",
+] as const;
+
+it.each(exhaustedCleanupModes)(
   "archives a live run after cleanup retries exhaust (%s)",
   async (mode) => {
     vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
@@ -691,9 +699,17 @@ it.each(["idle", "active child", "pending descendant", "cold cache"] as const)(
           throw new Error("temporary child deletion failure");
         }
         deletions += 1;
+        if (mode === "replaced child database") {
+          await removeSubagentSessionEntry({
+            stateDir: fixture.stateDir,
+            sessionKey: run.childSessionKey,
+            agentId: "main",
+          });
+        }
       }
       return {};
     });
+    let replacedDatabase: { path: string; original: string } | undefined;
     let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
     let descendant: Awaited<ReturnType<typeof registerCompletion>> | undefined;
     try {
@@ -704,6 +720,18 @@ it.each(["idle", "active child", "pending descendant", "cold cache"] as const)(
       expect(currentRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
       expect(subagentRuns.isCompletionAuthorityRetired(currentRun(run.runId)!)).toBe(false);
       failing = false;
+      if (mode === "replaced child database") {
+        const child = await announceDelivery.loadRequesterSessionEntry(run.childSessionKey, "main");
+        assert(child.source);
+        const database = child.source.path;
+        const original = `${database}.original-archive`;
+        const replacement = `${database}.replacement-archive`;
+        await closeOpenClawAgentDatabasesAsync(path.dirname(database));
+        await fs.copyFile(database, replacement);
+        await fs.rename(database, original);
+        await fs.rename(replacement, database);
+        replacedDatabase = { path: database, original };
+      }
       if (mode === "active child") {
         activeChild = createEmbeddedRunHandle();
         attachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
@@ -740,10 +768,23 @@ it.each(["idle", "active child", "pending descendant", "cold cache"] as const)(
         await testing.sweepOnceForTests();
         await fixture.settle();
       }
-      expect(deletions).toBe(1);
+      expect(deletions).toBe(mode === "replaced child database" ? 0 : 1);
+      if (mode === "replaced child database") {
+        expect(
+          await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main"),
+        ).toMatchObject({
+          sessionId: `${run.runId}-session`,
+          lifecycleRevision: "original-child",
+        });
+      }
       expect(currentRun(run.runId)).toBeUndefined();
       expect(storedAnnouncement(run.runId)).toBeUndefined();
     } finally {
+      if (replacedDatabase) {
+        await closeOpenClawAgentDatabasesAsync(path.dirname(replacedDatabase.path));
+        await fs.rm(replacedDatabase.path);
+        await fs.rename(replacedDatabase.original, replacedDatabase.path);
+      }
       if (activeChild) {
         await detachActiveEmbeddedRun(`${run.runId}-session`, activeChild, run.childSessionKey);
       }
