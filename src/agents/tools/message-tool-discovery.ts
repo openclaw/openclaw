@@ -480,11 +480,25 @@ function* hasConfiguredSenderSteps(
   return false;
 }
 
+type MessageToolSchemaDiscovery = {
+  actions: string[];
+  available: boolean;
+  channels: ReturnType<typeof resolveMessageToolDiscoveryChannels>;
+  includeThreadId: boolean;
+};
+
 function* resolveMessageToolSchemaActionsSteps(
   params: MessageToolDiscoveryParams,
-): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
+): MessageActionDiscoverySteps<MessageToolSchemaDiscovery> {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
   const actions = new Set<string>();
+  const channels = resolveMessageToolDiscoveryChannels(params);
+  const allowed = resolveAllowedMessageActions(params);
+  const allowedAction = (action: string) => !allowed || allowed.includes(action);
+  const allowAcrossProviders =
+    !currentChannel ||
+    resolveEffectiveMessageToolsConfig(params)?.crossContext?.allowAcrossProviders !== false;
+  let includeThreadId = channels.length === 0;
   let available =
     currentChannel === INTERNAL_MESSAGE_CHANNEL || params.supportsPromptReactions === true;
   if (currentChannel) {
@@ -495,8 +509,10 @@ function* resolveMessageToolSchemaActionsSteps(
       actions.add(action);
     }
   }
-  for (const plugin of resolveMessageToolDiscoveryChannels(params)) {
+  for (const plugin of channels) {
+    const threaded = acceptsThreadId(plugin);
     if (plugin.id === currentChannel) {
+      includeThreadId ||= threaded;
       continue;
     }
     const input = buildMessageActionDiscoveryInput(params, plugin.id);
@@ -506,6 +522,10 @@ function* resolveMessageToolSchemaActionsSteps(
     for (const action of discovered) {
       available = true;
       actions.add(action);
+      includeThreadId ||=
+        threaded &&
+        allowedAction(action) &&
+        (allowAcrossProviders || !resolveChannelMessageActionFacts(action)?.crossContext);
     }
   }
   if (
@@ -531,34 +551,26 @@ function* resolveMessageToolSchemaActionsSteps(
   if (!currentChannel) {
     actions.add("broadcast");
   }
-  return { actions: Array.from(actions), available };
-}
-
-function* resolveMessageToolActionSchemaActionsSteps(
-  params: MessageToolDiscoveryParams,
-): MessageActionDiscoverySteps<{ actions: string[]; available: boolean }> {
-  const discovered = yield* resolveMessageToolSchemaActionsSteps(params);
-  const discoveredActions = discovered.actions;
-  if (params.supportsPromptReactions && !discoveredActions.includes("react")) {
-    discoveredActions.push("react");
+  if (params.supportsPromptReactions) {
+    actions.add("react");
   }
-  const allowedActions = resolveAllowedMessageActions({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
-  if (!allowedActions) {
-    return { actions: sortUniqueStrings(discoveredActions), available: discovered.available };
+  const filtered = Array.from(actions).filter(allowedAction);
+  const advertised = filtered.length > 0 ? filtered : (allowed ?? []);
+  if (
+    !includeThreadId &&
+    allowAcrossProviders &&
+    advertised.some(
+      (action) => resolveChannelMessageActionFacts(action)?.threadTarget === "delivery",
+    )
+  ) {
+    includeThreadId = yield* hasConfiguredSenderSteps(params, true);
   }
-  const allow = new Set(allowedActions);
-  const filtered = discoveredActions.filter((action) => allow.has(action));
-  return {
-    actions: sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions),
-    available: discovered.available,
-  };
+  return { actions: sortUniqueStrings(advertised), available, channels, includeThreadId };
 }
 
 function* resolveIncludeCapabilitySteps(
   params: MessageToolDiscoveryParams,
+  channels: MessageToolSchemaDiscovery["channels"],
   capability: ChannelMessageCapability,
 ): MessageActionDiscoverySteps<boolean> {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
@@ -571,7 +583,7 @@ function* resolveIncludeCapabilitySteps(
       return true;
     }
   }
-  for (const plugin of resolveMessageToolDiscoveryChannels(params)) {
+  for (const plugin of channels) {
     if (plugin.id === currentChannel) {
       continue;
     }
@@ -610,13 +622,16 @@ function resolveIncludeBestEffort(params: MessageToolDiscoveryParams): boolean {
 
 function* buildMessageToolSchemaSteps(
   params: MessageToolDiscoveryParams,
-  actions: string[],
+  { actions, channels, includeThreadId }: MessageToolSchemaDiscovery,
 ): MessageActionDiscoverySteps<ReturnType<typeof buildMessageToolSchemaFromActions>> {
-  const includePresentation = yield* resolveIncludeCapabilitySteps(params, "presentation");
-  const includeDeliveryPin = yield* resolveIncludeCapabilitySteps(params, "delivery-pin");
+  const includePresentation = yield* resolveIncludeCapabilitySteps(
+    params,
+    channels,
+    "presentation",
+  );
+  const includeDeliveryPin = yield* resolveIncludeCapabilitySteps(params, channels, "delivery-pin");
   const includeBestEffort = resolveIncludeBestEffort(params);
   const schemaActions = actions.length > 0 ? actions : ["send"];
-  const channels = resolveMessageToolDiscoveryChannels(params);
   const extraProperties = yield* resolveChannelMessageToolSchemaPropertiesSteps({
     channels,
     advertisedActions: schemaActions,
@@ -630,16 +645,7 @@ function* buildMessageToolSchemaSteps(
       : undefined,
   });
   return buildMessageToolSchemaFromActions(schemaActions, {
-    includeThreadId:
-      channels.length === 0 ||
-      channels.some(acceptsThreadId) ||
-      (schemaActions.some(
-        (action) => resolveChannelMessageActionFacts(action)?.threadTarget === "delivery",
-      ) &&
-        (!params.currentChannelProvider ||
-          resolveEffectiveMessageToolsConfig(params)?.crossContext?.allowAcrossProviders !==
-            false) &&
-        (yield* hasConfiguredSenderSteps(params, true))),
+    includeThreadId,
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,
@@ -675,9 +681,9 @@ function* resolveMessageToolDiscoverySteps(
   available: boolean;
   schema: ReturnType<typeof buildMessageToolSchemaFromActions>;
 }> {
-  const { actions, available } = yield* resolveMessageToolActionSchemaActionsSteps(params);
-  const schema = yield* buildMessageToolSchemaSteps(params, actions);
-  return { actions, schema, available };
+  const discovery = yield* resolveMessageToolSchemaActionsSteps(params);
+  const schema = yield* buildMessageToolSchemaSteps(params, discovery);
+  return { actions: discovery.actions, schema, available: discovery.available };
 }
 
 export function resolveAgentAccountId(value?: string): string | undefined {

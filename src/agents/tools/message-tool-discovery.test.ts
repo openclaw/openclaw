@@ -266,7 +266,7 @@ describe("message tool discovery cache stability", () => {
     );
     expect(discoverFields(denied)).not.toHaveProperty("threadId");
     expect(
-      discoverFields({ ...cfg, agents: { list: [{ id: "main", tools: blocked }] } }),
+      discoverFields({ ...cfg, agents: { entries: { main: { tools: blocked } } } }),
     ).not.toHaveProperty("threadId");
     expect(
       discoverFields({ ...cfg, tools: { message: { actions: { allow: ["react"] } } } }),
@@ -280,15 +280,19 @@ describe("message tool discovery cache stability", () => {
       discoverFields({
         ...denied,
         agents: {
-          list: [
-            { id: "main", tools: { message: { crossContext: { allowAcrossProviders: true } } } },
-          ],
+          entries: {
+            main: { tools: { message: { crossContext: { allowAcrossProviders: true } } } },
+          },
         },
       }),
     ).toHaveProperty("threadId");
     expect(discoverFields(denied)).not.toHaveProperty("threadId");
     expect(foreign).not.toHaveBeenCalled();
     expect(getBootstrapChannelPluginMock).not.toHaveBeenCalled();
+    const bindings = [{ agentId: "main", match: { channel: "slack" } }];
+    expect(discoverFields({ ...denied, bindings })).not.toHaveProperty("threadId");
+    expect(discoverFields({ ...cfg, bindings })).toHaveProperty("threadId");
+    expect(discoverFields({ ...denied, bindings })).not.toHaveProperty("threadId");
   });
 
   it("keeps the Zalo Personal reaction recipient without enabling threaded delivery", async () => {
