@@ -8,7 +8,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { requestActiveCronJobCancellation } from "../active-jobs.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
-import { saveCronStore } from "../store.js";
+import { loadCronStore, saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJob, CronJobExecutionResult } from "../types.js";
 import { abortActiveCronTaskRuns } from "./active-run-cancellation.js";
@@ -190,6 +190,28 @@ it.each(["restart", "timeout", "cancellation"] as const)(
     }
   },
 );
+
+it("keeps a cancelled one-shot stopped when shutdown overtakes runner cleanup", async () => {
+  const f = await fixture(false);
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    expect(requestActiveCronJobCancellation(f.job.id, "cancelled")).toBe(true);
+    await timer;
+    expect(f.receipt()).toBeDefined();
+    f.state.deps.scheduler.beginClose();
+    await vi.waitFor(async () => {
+      const stored = await loadCronStore(f.state.deps.storePath);
+      expect(stored.jobs[0]?.enabled).toBe(false);
+    });
+    expect(f.receipt()).toBeDefined();
+    expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+    expect(f.sendCronFailureAlert).not.toHaveBeenCalled();
+  } finally {
+    await f.cleanup();
+    await timer;
+  }
+});
 
 it("records an effectful result while its webhook is still pending", async () => {
   const f = await fixture(false, { mode: "webhook", to: "https://example.invalid/report" });

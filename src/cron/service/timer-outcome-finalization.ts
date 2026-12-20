@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { raceWithTimeout } from "@openclaw/retry";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -90,10 +91,18 @@ export async function finalizeCompletedCronRunOutcomes(
     isCronActiveJobMarkerCurrent(outcome.activeJobMarker);
   const outcomes: TimedCronRunOutcome[] = [];
   for (const outcome of results) {
+    const shutdown =
+      !outcome.request &&
+      outcome.job.payload.kind === "agentTurn" &&
+      outcome.errorClassification?.kind === "aborted" &&
+      !outcome.interruptedByRestart
+        ? state.deps.scheduler.signal
+        : undefined;
     if (
       !outcome.executionSettlement ||
       outcome.status !== "error" ||
-      outcome.hadPotentialSideEffects
+      outcome.hadPotentialSideEffects ||
+      shutdown?.aborted
     ) {
       outcomes.push(outcome);
       continue;
@@ -109,17 +118,23 @@ export async function finalizeCompletedCronRunOutcomes(
     let receipt: Promise<void> | undefined;
     const terminal = trackAsyncWork(async () => {
       const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
-      const settled = effectReported
-        ? await Promise.race([cleanup, effectReported.then(() => "effect" as const)])
-        : await cleanup;
+      const decision = effectReported
+        ? Promise.race([cleanup, effectReported.then(() => "effect" as const)])
+        : cleanup;
+      const settled = shutdown
+        ? await Promise.race([
+            decision,
+            waitForAbortSignal(shutdown, decision).then(() => "stopped" as const),
+          ])
+        : await decision;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
             ...result,
             runReceiptContext: result.runReceiptContext ?? context,
-            ...(settled === "effect"
-              ? { hadPotentialSideEffects: true, executionSettlement: cleanup }
+            ...(settled === "effect" || settled === "stopped"
+              ? { hadPotentialSideEffects: settled === "effect", executionSettlement: cleanup }
               : {
                   sessionId: settledRestartSessionId(result, settled),
                   hadPotentialSideEffects: settled?.hadPotentialSideEffects === true,

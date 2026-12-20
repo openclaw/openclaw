@@ -93,6 +93,7 @@ export type ExecuteJobCoreOptions = {
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
   onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
   onReplyCommitted?: (result: CronJobExecutionResult) => void;
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;

@@ -617,6 +617,7 @@ async function executeDetachedCronJob(
     admissionSource: resolveCronRunAdmissionSource(job),
     message: job.payload.message,
     abortSignal,
+    onSessionAbort: options?.onSessionAbort,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
     onPotentialSideEffects: options?.onPotentialSideEffects,
