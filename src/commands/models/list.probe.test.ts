@@ -103,24 +103,29 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
-it("skips a private transcription profile with inferred audio capabilities", async () => {
+it("distinguishes private and shared endpoints with inferred audio capabilities", async () => {
   const profile = "groq:transcription";
   await state.writeAuthProfiles({
     version: 1,
     profiles: { [profile]: { type: "token", provider: "groq", token: "synthetic-audio" } },
   });
   const entry = { provider: "groq", profile, baseUrl: "https://transcription.example.test/v1" };
-  const input = probeInput(
-    { tools: { media: { models: [entry] } } },
-    { provider: "groq", profileIds: [profile] },
-  );
-  const report = await probe.runAuthProbes({
-    ...input,
+  const model = "groq/openai/gpt-oss-120b";
+  const input = {
+    ...probeInput(
+      { agents: { defaults: { model } }, tools: { media: { models: [entry] } } },
+      { provider: "groq", profileIds: [profile] },
+    ),
     providers: ["groq"],
-    modelCandidates: ["groq/public-chat"],
-  });
+    modelCandidates: [model],
+  };
+  const report = await probe.runAuthProbes(input);
   expect(report.results).toMatchObject([{ profileId: profile, status: "skipped" }]);
   expect(mocks.runner).not.toHaveBeenCalled();
+  entry.baseUrl = "https://api.groq.com/openai/v1";
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: profile, status: "ok" },
+  ]);
 });
 
 it("checks the automatic chat key unless chat or audio has a separate connection", async () => {

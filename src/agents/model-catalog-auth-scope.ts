@@ -15,6 +15,7 @@ import {
   resolveEffectiveMediaEntryCapabilities,
 } from "../media-understanding/entry-capabilities.js";
 import { buildMediaUnderstandingCapabilityRegistry } from "../media-understanding/provider-capability-registry.js";
+import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import {
   resolveProviderModelPolicySurface,
   resolveProviderModelRoutes,
@@ -27,6 +28,7 @@ import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
+import { resolveEligibleManifestCatalogPlugins } from "./model-catalog-manifest.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
@@ -203,6 +205,17 @@ export function scopeModelCatalogAuth(params: {
           });
           if (routes?.kind === "routes") {
             baseUrl = routes.routes.find((route) => route.authRequirement === "api-key")?.baseUrl;
+          } else if (
+            !routes &&
+            uses.some((entry) => entry.baseUrl || config.tools?.media?.audio?.baseUrl)
+          ) {
+            const snapshot = loadManifestMetadataSnapshot({ config, env: params.env });
+            for (const plugin of resolveEligibleManifestCatalogPlugins(snapshot, config)) {
+              baseUrl = plugin.modelCatalog?.providers?.[chat.provider]?.baseUrl;
+              if (baseUrl) {
+                break;
+              }
+            }
           }
         }
         const configuredModel = findConfiguredProviderModel(connection, chat.provider, chat.model);
