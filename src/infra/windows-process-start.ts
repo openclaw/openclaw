@@ -99,6 +99,35 @@ function parseWindowsProcessStartTime(raw: Buffer | string): number | null {
   return localTimeMs - offsetMs;
 }
 
+function readHandleProcessStartTime(
+  pid: number,
+  deadline: number,
+  env: NodeJS.ProcessEnv,
+): number | null {
+  const budgetMs = Math.ceil(deadline - performance.now());
+  if (budgetMs <= 0) {
+    return null;
+  }
+  const powershell = spawnSync(
+    windowsPowerShellPath(env),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$process = [System.Diagnostics.Process]::GetProcessById(${pid}); try { [Console]::Out.Write($process.StartTime.ToUniversalTime().ToString("o")) } finally { $process.Dispose() }`,
+    ],
+    {
+      encoding: "utf8",
+      env: resolveDiagnosticProcessEnv(env, "win32"),
+      timeout: Math.min(budgetMs, DEFAULT_TIMEOUT_MS),
+      windowsHide: true,
+    },
+  );
+  return !powershell.error && powershell.status === 0
+    ? parseWindowsProcessStartTime(powershell.stdout)
+    : null;
+}
+
 export function readWindowsProcessStartTimeSync(
   pid: number,
   timeoutMs = WINDOWS_PROCESS_START_TIMEOUT_MS,
@@ -112,32 +141,11 @@ export function readWindowsProcessStartTimeSync(
   if (nativeStartTime !== undefined && nativeStartTime !== "access-denied") {
     return nativeStartTime;
   }
-  const powershellBudgetMs = Math.ceil(deadline - performance.now());
-  if (powershellBudgetMs <= 0) {
-    return null;
-  }
-  const powershell =
-    nativeStartTime === "access-denied"
-      ? undefined
-      : spawnSync(
-          windowsPowerShellPath(env),
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `$process = [System.Diagnostics.Process]::GetProcessById(${pid}); try { [Console]::Out.Write($process.StartTime.ToUniversalTime().ToString("o")) } finally { $process.Dispose() }`,
-          ],
-          {
-            encoding: "utf8",
-            env: resolveDiagnosticProcessEnv(env, "win32"),
-            timeout: Math.min(powershellBudgetMs, DEFAULT_TIMEOUT_MS),
-            windowsHide: true,
-          },
-        );
-  if (powershell && !powershell.error && powershell.status === 0) {
-    const startTime = parseWindowsProcessStartTime(powershell.stdout);
-    if (startTime !== null) {
-      return startTime;
+  const handleLast = nativeStartTime === "access-denied";
+  if (!handleLast) {
+    const handleStartTime = readHandleProcessStartTime(pid, deadline, env);
+    if (handleStartTime !== null) {
+      return handleStartTime;
     }
   }
   const remainingMs = Math.ceil(deadline - performance.now());
@@ -179,5 +187,9 @@ export function readWindowsProcessStartTimeSync(
       windowsHide: true,
     },
   );
-  return !cim.error && cim.status === 0 ? parseWindowsProcessStartTime(cim.stdout) : null;
+  const cimStartTime =
+    !cim.error && cim.status === 0 ? parseWindowsProcessStartTime(cim.stdout) : null;
+  return cimStartTime === null && handleLast
+    ? readHandleProcessStartTime(pid, deadline, env)
+    : cimStartTime;
 }

@@ -224,6 +224,27 @@ describe("Windows process start identity", () => {
       expect(cimCommand).toContain("InvariantCulture");
     });
 
+    it("asks the process handle last when CIM gives nothing after a native access-denied", () => {
+      mockProcessPlatform("win32");
+      identity.mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+      });
+      spawn.mockReturnValueOnce({
+        status: null,
+        error: { code: "ENOENT" },
+        stdout: Buffer.alloc(0),
+      });
+      failAfter(800);
+      spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+
+      expect(readWindowsProcessStartTimeSync(6888, 5000, { SystemRoot: "D:\\Native" })).toBe(
+        Date.parse("2026-11-27T15:12:01.404Z"),
+      );
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual([wmicPath, shellPath, shellPath]);
+      expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual([5000, 5000, 4200]);
+      expect(spawn.mock.calls[2]?.[1]?.join(" ")).toContain("GetProcessById(6888)");
+    });
+
     it.each([
       { name: "helper-unavailable", error: new ProcSafeError("helper-unavailable", "No helper") },
       { name: "layout-mismatch", error: new ProcSafeError("layout-mismatch", "Unreadable") },
