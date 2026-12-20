@@ -179,14 +179,8 @@ struct BrowserProfileImportBannerView: View {
 }
 
 extension BrowserProfileImportBannerView {
-    /// Wraps the dashboard web view in a pane that floats the shared import
-    /// banner on top; the banner renders empty (zero height) until the model
-    /// has an offer or outcome to show.
     @MainActor
-    static func makeDashboardPane(webView: NSView) -> NSView {
-        let container = NSView()
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(webView)
+    static func install(in container: NSView) {
         let banner = NSHostingView(rootView: BrowserProfileImportBannerView(model: .shared))
         banner.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(banner)
@@ -194,10 +188,6 @@ extension BrowserProfileImportBannerView {
         let bannerWidth = banner.widthAnchor.constraint(equalToConstant: 560)
         bannerWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             // Float just below the 50px titlebar clearance the native chrome
             // CSS reserves so the card never collides with window controls.
             banner.topAnchor.constraint(equalTo: container.topAnchor, constant: 58),
@@ -205,7 +195,6 @@ extension BrowserProfileImportBannerView {
             banner.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 16),
             bannerWidth,
         ])
-        return container
     }
 }
 

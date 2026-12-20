@@ -75,11 +75,6 @@ export function createProviderProofCapture(getArtifactDir: () => string) {
   };
 }
 
-/**
- * Opens a connected provider row so its accounts, credentials and actions
- * render. Rows that are already open (by the user or because they need
- * attention) stay open.
- */
 export async function expandProvider(page: Page, providerId: string): Promise<Locator> {
   const row = page.locator(`li.provider-row[data-provider-id="${providerId}"]`);
   const summary = row.locator("button.provider-row__summary");

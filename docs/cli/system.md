@@ -38,8 +38,44 @@ openclaw system presence
 
 Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
-legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
-automation for that session; it reports an error if no eligible job exists.
+legacy default mode, `next-heartbeat`, waits for a suitable scheduled
+automation for that session. It reports an error if no eligible automation exists.
+A run-once watcher that is already running cannot receive a new deferred event.
+Another eligible reminder receives it instead, or the command reports the same
+no-eligible-automation error.
+Omit `--session-key` to queue a deferred event before the first main chat.
+Accepting it creates the conversation. If an earlier webhook is waiting for its
+reminder to open main after an upgrade, let that reminder run before retrying.
+If the reminder cannot run, adjust its active hours or schedule. Disabling it discards the waiting notice.
+When that automation is due, your event starts a separate turn with your
+permissions. The scheduled automation keeps its own permissions and instructions.
+A one-shot reminder can receive the event even if it must wait for its active
+hours. If another reminder can run before that window opens, it can receive the
+notice instead. When both one-shots must wait, the one whose window opens first
+can receive the notice even if it was due later. A reminder with an empty window
+(equal start and end) cannot. OpenClaw skips recurring reminders whose schedules
+miss their active hours. When the schedule and active hours use different time
+zones, OpenClaw checks up to 366 upcoming active windows for a scheduled run.
+This can cover several years for monthly reminders. It accounts for seasonal
+clock changes, scheduled seconds and the reminder’s stagger delay.
+For interval reminders, OpenClaw checks both the original
+schedule and the next run. It can still assign the event to a reminder if only
+the original schedule fits. If a delay shifts every later run outside the
+window, the event can wait indefinitely.
+If a cron reminder’s next run is outside its active hours, another reminder can
+receive the notice while the first one is still outside its active hours, even
+if the first reminder skips several scheduled runs. This also works
+when the schedule and active hours use different time zones.
+An interval reminder also lets another reminder carry the notice before its next
+active window opens, without predicting when the interval will next run.
+If the Gateway restarts before that automation runs, the event stays with it
+when the original sign-in can be recovered. If the sign-in was not saved,
+including for events accepted before requester tracking, the Gateway refuses the
+event. The original conversation shows a notice asking you to submit it again.
+The same applies if your permissions or sign-in end before the event starts.
+If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
+Disabling or removing the job discards its pending notices.
+It does not move to another reminder or to the next user message.
 Use an explicit automation schedule when you need delayed work.
 
 The command returns when the Gateway accepts the event, not when execution or
@@ -92,7 +128,7 @@ instances, and similar status lines).
 
 - Requires a running Gateway reachable by your current config (local or
   remote).
-- System events are ephemeral and not persisted across restarts.
+- Ordinary system events are not saved across restarts.
 - Ctrl-C or SIGTERM cancels a pending `system presence` or `system heartbeat last`
   query without printing a late response. The CLI exits with status 130 or 143.
   System events and heartbeat changes already sent to the Gateway keep waiting

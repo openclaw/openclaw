@@ -4,6 +4,7 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import type { UiSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
 import { COMMAND_PALETTE_OPEN_EVENT } from "../../components/command-palette-contract.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
@@ -15,9 +16,11 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentIdentity } from "./chat-agent-id.ts";
 import {
   canLoadChatBranches,
+  chatBranchesScopeKey,
   displayedChatSessionBranches,
   getChatBranchesQueryState,
   loadChatBranches,
@@ -31,8 +34,8 @@ import { ChatPaneHeaderMemo } from "./chat-pane-header-memo.ts";
 import { ChatPaneHeaderPeople } from "./chat-pane-header-people.ts";
 import { resolveChatPanePlacement } from "./chat-pane-placement.ts";
 import type { createChatPaneRails } from "./chat-pane-rails.ts";
-import { isChatRunWorking } from "./chat-run-working.ts";
 import "./components/chat-header-session-menu.ts";
+import { isChatRunWorking } from "./chat-run-working.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { countRunningSubagents } from "./chat-subagent-wait.ts";
 import type { ChatDetails, ChatDetailsViewProps } from "./components/chat-details.tsx";
@@ -88,14 +91,12 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     }
   };
   private readonly onHeaderDetails = (source: HTMLElement) => {
-    if (
-      this.state &&
-      getChatBranchesQueryState(this.state).status === "idle" &&
-      canLoadChatBranches(this.state)
-    ) {
-      void loadChatBranches(this.state);
-    }
     this.headerDetailsRef.value?.open(source);
+  };
+  protected readonly onHeaderVersionsRetry = () => {
+    if (this.state) {
+      void loadChatBranches(this.state, { retry: true });
+    }
   };
   private readonly onHeaderCommandPalette = () =>
     window.dispatchEvent(new Event(COMMAND_PALETTE_OPEN_EVENT));
@@ -110,7 +111,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       if (!discussion) {
         return;
       }
-      // Cached menu actions follow the pane's current desktop/mobile presentation.
       if (
         this.usesMobileHost &&
         this.state &&
@@ -124,7 +124,11 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     },
     changes: () => this.headerWorkspace?.onOpenDiff?.(),
     files: () => this.headerWorkspace?.onToggleCollapsed(),
-    companion: () => this.requestSessionRail("toggle"),
+    companion: () => {
+      if (this.state) {
+        void this.openSessionCompanion(this.state, "");
+      }
+    },
   };
   private readonly onHeaderBoardSelect = (value: string) => this.headerBoardMenu?.onSelect(value);
 
@@ -206,7 +210,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const currentLayout = sidebarLayout ?? this.state?.sidebarLayout;
     const sidePanelOpen = currentLayout?.open === true && !currentLayout.expanded;
     const toggleSidePanel = () => this.setChatSidePanelOpen(!sidePanelOpen, sidebarLayout);
-    const sessionRailVisible = isPanelVisible("companion");
     const subagentsVisible = isPanelVisible("subagents");
     const processesVisible = isPanelVisible("processes");
     const panelMenuActions = this.headerPanelsMemo.read(
@@ -218,7 +221,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         discussion?.active,
         Boolean(sessionWorkspace.onOpenDiff),
         sessionWorkspace.collapsed,
-        sessionRailVisible,
         subagentsVisible,
         processesVisible,
         catalog,
@@ -306,9 +308,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         ) {
           addPanelAction("companion", {
             id: "session-companion",
-            label: t(sessionRailVisible ? "chat.rail.collapse" : "chat.rail.show"),
+            label: t("chat.rail.show"),
             icon: "spark",
-            active: sessionRailVisible,
             onActivate: callbacks.companion,
           });
         }
@@ -351,7 +352,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         return actions;
       },
     );
-    // Mobile projects panel geometry; shared defaults use the retained owner layout.
     const defaultAction =
       !catalog && this.dashboardDefaultMenuAction(row, this.state?.sidebarLayout);
     const layoutMenuActions: HeaderMenuQuickAction[] = defaultAction
@@ -388,12 +388,19 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const sharing = this.prepareSessionSharing(row, {
       personActivity,
       ownerViewing,
-      showOwner: showOwnerChip && !this.mergedChrome && !detailsControl,
+      showOwner: showOwnerChip && !this.viewport?.mergedChrome && !detailsControl,
     });
+    const {
+      narrow = false,
+      mergedChrome = false,
+      navDrawerOpen = false,
+      gatewayStatus,
+      onOpenSplitView,
+    } = this.viewport ?? {};
     const sharingControl =
       sharing &&
       (canManageChatSessionSharing(sharing.session)
-        ? !this.narrow && !sharing.openDisabledReason
+        ? !narrow && !sharing.openDisabledReason
         : sharing.session.visibility === "draft")
         ? sharing
         : undefined;
@@ -436,7 +443,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
                 return undefined;
               }
               try {
-                const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
+                const { requestPlaceCatalog } = await retryControlUiImport(
+                  () => import("../new-session/cloud-target.ts"),
+                );
                 const placeCatalog = await requestPlaceCatalog(scope.client, row?.agentRuntime?.id);
                 if (!this.ownsHeaderOutcomeScope(scope)) {
                   return undefined;
@@ -458,7 +467,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const hasVersions =
       branchQuery?.status === "ready"
         ? displayedChatSessionBranches(this.state!).length > 1
-        : cachedChrome?.hasVersions;
+        : cachedChrome?.hasVersions || undefined;
     if (!catalog && row && !cachedPending && this.state?.client?.recoveryScopeReady) {
       this.cacheSessionState({
         chrome: {
@@ -468,17 +477,36 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         },
       });
     }
+    const sessionMenuView = this.state
+      ? {
+          session: {
+            ...EMPTY_SESSION_MENU_DATA,
+            label: title,
+            target: { key },
+          },
+          onboarding: this.onboarding,
+          preferencesBrowserOnly:
+            this.context.runtimeConfig?.state.connected &&
+            this.context.runtimeConfig.canPatch === false,
+          settings: this.state.settings,
+          bubbleModeEnabled: this.context.config.current.chatBubblesEnabled === true,
+          mainKey: resolveUiConfiguredMainKey({
+            agentsList: this.context.agents.state.agentsList,
+            hello: this.context.gateway.snapshot.hello,
+          }),
+          onSettingsChange: this.onHeaderSettingsChange,
+        }
+      : undefined;
     const header: ChatPaneHeaderProps = {
       onHeaderRef: this.registerHeaderElement,
       paneId: this.paneId,
       presented: { owner: this.element, isPresented: () => this.presented },
-      narrow: this.narrow,
-      mergedChrome: this.mergedChrome,
-      navDrawerOpen: this.navDrawerOpen,
-      // Mobile owns notice placement, including suppression while its drawer is open.
-      gatewayStatus: this.mergedChrome
-        ? this.gatewayStatus
-        : (this.gatewayStatus ?? {
+      narrow,
+      mergedChrome,
+      navDrawerOpen,
+      gatewayStatus: mergedChrome
+        ? (gatewayStatus ?? null)
+        : (gatewayStatus ?? {
             kind: resolveGatewayStatus(sharingSnapshot),
             lastError: sharingSnapshot.lastError,
             onRetry: this.context.gateway.connect,
@@ -520,24 +548,14 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       branches: this.state ? displayedChatSessionBranches(this.state) : [],
       branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,
       mobileVersions:
-        this.state && branchQuery && branchQuery.status !== "idle"
+        this.state && branchQuery
           ? {
-              scopeKey: JSON.stringify([
-                this.connectionGeneration,
-                resolveChatAgentIdentity(this.state, this.context)?.id,
-                key,
-              ]),
+              scopeKey: chatBranchesScopeKey(this.state) ?? "",
               branches: displayedChatSessionBranches(this.state),
-              query: branchQuery,
+              query: branchQuery.status === "idle" ? { status: "loading" } : branchQuery,
               branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,
               onBranchSelect,
-              onRetry: canLoadChatBranches(this.state)
-                ? () => {
-                    if (this.state) {
-                      void loadChatBranches(this.state);
-                    }
-                  }
-                : undefined,
+              onRetry: canLoadChatBranches(this.state) ? this.onHeaderVersionsRetry : undefined,
             }
           : undefined,
       platform: headerState.platform,
@@ -557,15 +575,12 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onLayoutChange: (layout, options) => this.state?.updateSidebarLayout(layout, options),
       onToggleSidePanel: toggleSidePanel,
       onCloseSidePanel: (slot) => panelControls?.closePanelSlot(slot),
-      // Desktop retains the native Details trigger even when a panel occupies main.
-      // Other main panels retain their separate Show chat action below.
       detailsControl:
         detailsControl && this.sessionPresentation === "desktop"
           ? { ...detailsControl, externalTrigger: false }
           : detailsControl,
       onOpenDetails: detailsControl ? this.onHeaderDetails : undefined,
       conversationVisible: detailsControl?.conversationVisible,
-      // Dashboard reveals its retained conversation through the frame's Panels control.
       onToggleConversation:
         currentLayout &&
         detailsControl?.externalTrigger &&
@@ -577,7 +592,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       mobilePeople,
       mobileSharing: sharing,
       onOpenDashboard:
-        this.mergedChrome && this.resolveBoardView().hasBoard && this.isBoardPanelAvailable()
+        mergedChrome && this.resolveBoardView().hasBoard && this.isBoardPanelAvailable()
           ? () => {
               this.showDashboard(false);
               this.navigateMobileHost({ area: "panels", slot: "dashboard" });
@@ -586,7 +601,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       presence: viewers?.length ? { staticUsers: viewers, totalCount, personActivity } : undefined,
       sharingControl,
       sharingPlaceholder: this.headerSharingPlaceholder(row, sharingControl),
-      publicAccessIndicator: this.narrow ? (sharing ?? undefined) : undefined,
+      publicAccessIndicator: narrow ? (sharing ?? undefined) : undefined,
       readMachineName,
       onMobilePlacementStop: row
         ? (name) => this.changeHeaderPlacement(row, "reclaim", undefined, name)
@@ -606,25 +621,18 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         onPlacementReclaim: () => row && void this.changeHeaderPlacement(row, "reclaim"),
         onPlacementRecover: () => row && void this.changeHeaderPlacement(row, "recover"),
       },
-      // The trigger needs its label now; the loaded menu derives management state.
+      sessionMenuView: catalog ? undefined : sessionMenuView,
       sessionMenuAction:
-        row && this.state
+        row && this.state && sessionMenuView
           ? {
-              session: { ...EMPTY_SESSION_MENU_DATA, label: this.resolveHeaderSessionTitle(row) },
+              ...sessionMenuView,
               worktreePath: null,
-              onboarding: this.onboarding,
-              preferencesBrowserOnly:
-                this.context.runtimeConfig?.state.connected &&
-                this.context.runtimeConfig.canPatch === false,
-              compact: this.narrow,
-              mobile: this.mergedChrome,
+              compact: narrow,
+              mobile: mergedChrome,
               copyMarkdownAllowed: false,
               splitAllowed: false,
-              settings: this.state.settings,
-              bubbleModeEnabled: this.context.config.current.chatBubblesEnabled === true,
-              mainKey: "main",
               boardWidgetMenu:
-                this.sessionPresentation === "desktop" && !this.compact && !this.onBackToSubagents
+                this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
                   ? undefined
                   : boardWidgetMenu,
               sessionActions: [],
@@ -646,7 +654,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               onOpen: this.onHeaderMenuOpen,
               onOpenCommandPalette: this.onHeaderCommandPalette,
               onOpenDetails: detailsControl === undefined ? undefined : this.onHeaderDetails,
-              onSettingsChange: this.onHeaderSettingsChange,
             }
           : undefined,
       onBeginRename: () => row && this.beginHeaderRename(row),
@@ -656,6 +663,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onCommitRename: () => this.commitHeaderRename(),
       onCancelRename: () => this.cancelHeaderRename(),
       onMenuOpenChange: (open) => {
+        if (!open) {
+          this.onHeaderVersionsOpenChange(false);
+        }
         if (open && row) {
           void this.loadHeaderMenuData(row, agentWorkspace, workspaceGit);
         }
@@ -668,7 +678,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           pathname: pathForAgentPanel(agentId, null, this.context.basePath),
         }),
       onBranchSelect,
-      onOpenSplitView: this.onOpenSplitView,
+      onVersionsOpenChange: this.onHeaderVersionsOpenChange,
+      onOpenSplitView,
       onSplitDown: this.onSplitDown,
       onSplitRight: this.onSplitRight,
       onClosePane: this.onClosePane,

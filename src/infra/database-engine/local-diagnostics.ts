@@ -7,7 +7,6 @@ type DiagnosticOwner = {
   resolveSchemaVersion?: () => Promise<number>;
 };
 
-// Keep operator-only owners out of the registry used by every SQLite worker.
 const owners: Partial<Record<DatabaseEngineFamily, DiagnosticOwner>> = {
   quarantine: {
     async resolveSchemaVersion() {
@@ -39,7 +38,6 @@ const owners: Partial<Record<DatabaseEngineFamily, DiagnosticOwner>> = {
   },
 };
 
-/** The registry owns enumeration; credentials are intentionally not configurable. */
 export function listLocalDatabaseDiagnosticStores() {
   return [
     ...listDatabaseEngineStores()

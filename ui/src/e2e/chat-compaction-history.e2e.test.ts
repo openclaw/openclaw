@@ -18,8 +18,6 @@ suite.define(() => {
           const now = Date.now();
           const sessionKey = "agent:main:dashboard:compaction-history";
           const runId = "goal-run";
-          // A settled actionless frame owns real sender/time metadata; a streaming one
-          // deliberately reserves an empty footer. Exercise both without opening a tool.
           const toolRunId = scenario === "settled tool before a later run" ? "earlier-read" : runId;
           const row = {
             key: sessionKey,
@@ -193,7 +191,6 @@ suite.define(() => {
               ),
             )
             .toBe(true);
-          // Wait for the authoritative tail, then inspect savings through the activity row.
           await thread.getByText("Compacted context", { exact: true }).waitFor();
           expect(
             await thread.evaluate((element) => element.classList.contains("chat-thread--direct")),
@@ -203,26 +200,41 @@ suite.define(() => {
             .filter({ hasText: /README.md/ })
             .first();
           const compactRow = thread.locator(".chat-compaction-activity > summary");
-          const [readBox, compactBox] = await Promise.all([
-            read.boundingBox(),
-            compactRow.boundingBox(),
-          ]);
-          expect(readBox).not.toBeNull();
-          expect(compactBox).not.toBeNull();
-          const toolGap = await read.evaluate((element) =>
-            Number.parseFloat(
-              getComputedStyle(element.closest(".chat-activity-group__body")!).rowGap,
-            ),
-          );
-          const gap = compactBox!.y - readBox!.y - readBox!.height;
-          console.log("COMPACTION_ACTIVITY_GAP", { gap, toolGap });
-          expect(gap).toBeCloseTo(toolGap, 0);
           const toolFrame = read
             .locator("xpath=ancestor::*[@data-virtual-row-key]")
             .locator(":scope > .chat-group");
           const footer = toolFrame.locator(":scope > .chat-group-footer");
           expect(await footer.count()).toBe(1);
-          const footerBox = await footer.boundingBox();
+          const { readBox, compactBox, footerBox, toolGap } = await read.evaluate((element) => {
+            const measure = (target: Element | null | undefined) => {
+              if (!target?.getClientRects().length) {
+                return null;
+              }
+              const { x, y, width, height } = target.getBoundingClientRect();
+              return { x, y, width, height };
+            };
+            return {
+              readBox: measure(element),
+              compactBox: measure(
+                element
+                  .closest(".chat-thread")
+                  ?.querySelector(".chat-compaction-activity > summary"),
+              ),
+              footerBox: measure(
+                element
+                  .closest("[data-virtual-row-key]")
+                  ?.querySelector(":scope > .chat-group > .chat-group-footer"),
+              ),
+              toolGap: Number.parseFloat(
+                getComputedStyle(element.closest(".chat-activity-group__body")!).rowGap,
+              ),
+            };
+          });
+          expect(readBox).not.toBeNull();
+          expect(compactBox).not.toBeNull();
+          const gap = compactBox!.y - readBox!.y - readBox!.height;
+          console.log("COMPACTION_ACTIVITY_GAP", { gap, toolGap });
+          expect(gap).toBeCloseTo(toolGap, 0);
           expect(footerBox).not.toBeNull();
           expect(footerBox!.x).toBeGreaterThanOrEqual(readBox!.x + readBox!.width);
           expect(footerBox!.y + footerBox!.height).toBeLessThanOrEqual(compactBox!.y);

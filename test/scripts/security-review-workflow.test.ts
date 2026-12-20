@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { evaluateWorkflow } from "./ci-workflow.test-support.js";
 
 type WorkflowStep = {
   name?: string;
@@ -29,6 +30,7 @@ type Workflow = {
   jobs: Record<
     string,
     {
+      name?: string;
       if?: string;
       needs?: string | string[];
       outputs?: Record<string, string>;
@@ -49,6 +51,7 @@ const reviewPermissions = {
   contents: "read",
   "pull-requests": "write",
   actions: "read",
+  checks: "read",
   issues: "write",
   statuses: "write",
 };
@@ -124,7 +127,6 @@ describe("security review workflow trust boundaries", () => {
       mkdirSync(join(failedSource, ".git"), { recursive: true });
       writeFileSync(join(failedSource, ".git/index.lock"), "failed checkout lock");
       materializeJobSources(workspace, name, "checkout_retry");
-      // A timed-out checkout must not change the scripts selected by recovery.
       writeFileSync(
         join(failedSource, "scripts/github/guard-shared.mjs"),
         'throw new Error("late write from failed checkout");',
@@ -153,6 +155,17 @@ describe("security review workflow trust boundaries", () => {
     }
   });
 
+  it("keeps the review job names consumed by prior-CI admission", () => {
+    const name = readWorkflow("security-review").jobs.review!.name;
+    const matrix = { pr: 7, head: "a".repeat(40) };
+    expect(evaluateWorkflow(name, { matrix })).toBe(`review (7, ${matrix.head})`);
+    expect(
+      evaluateWorkflow(name, {
+        matrix: { ...matrix, ciRunId: 50, ciRunNumber: 9, ciRunAttempt: 2 },
+      }),
+    ).toBe(`review (7, ${matrix.head}, 50, 2)`);
+  });
+
   it("executes trusted scripts and limits comment writes to the serialized review job", () => {
     const workflow = readWorkflow("security-review");
     expect(workflow.permissions).toEqual({
@@ -175,6 +188,7 @@ describe("security review workflow trust boundaries", () => {
       OPENCLAW_SECURITY_REVIEW_PR_NUMBER: "${{ matrix.pr }}",
       OPENCLAW_SECURITY_REVIEW_HEAD_SHA: "${{ matrix.head }}",
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: "${{ matrix.ciRunId }}",
+      OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: "${{ matrix.ciRunNumber }}",
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: "${{ matrix.ciRunAttempt }}",
     });
     for (const name of ["resolve", "review"]) {
@@ -208,7 +222,7 @@ describe("security review workflow trust boundaries", () => {
                 name: "Setup supported Node runtime",
                 "timeout-minutes": 3,
                 uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-                with: { "node-version": "24.22.1", "package-manager-cache": false },
+                with: { "node-version": "24.24.0", "package-manager-cache": false },
               },
             ]
           : [],
@@ -239,7 +253,6 @@ describe("security review workflow trust boundaries", () => {
             );
             continue;
           }
-          // Final enforcement is exercised with preparation outputs below.
           if (step.env?.OPENCLAW_SECURITY_REVIEW_MODE !== "enforce") {
             expect(step.run).toBe(
               `node scripts/github/security-review${name === "resolve" ? "-event" : ""}.mjs`,
@@ -535,8 +548,12 @@ describe("security review workflow trust boundaries", () => {
     const membershipSteps = steps.filter((step) =>
       ["membership-token", "membership-token-fallback"].includes(step.id ?? ""),
     );
-    expect(membershipSteps.map((step) => step.with?.["app-id"])).toEqual(["2729701", "2971289"]);
+    expect(membershipSteps.map((step) => step.with?.["client-id"])).toEqual([
+      "Iv23liqHwxPRQvijJgQH",
+      "Iv23ligq9c5OOL43NyqQ",
+    ]);
     for (const step of membershipSteps) {
+      expect(step.with).not.toHaveProperty("app-id");
       expect(step.uses).toMatch(/^actions\/create-github-app-token@[a-f0-9]{40}$/u);
       expect(Object.entries(step.with!).filter(([key]) => key.startsWith("permission-"))).toEqual([
         ["permission-members", "read"],
@@ -619,6 +636,24 @@ describe("security review workflow trust boundaries", () => {
       "${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}",
     );
     expect(commands[2]?.env).not.toHaveProperty("OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN");
+    const handoff = commands[2]?.env?.OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS;
+    expect(handoff).toBeDefined();
+    const snapshot = JSON.stringify({ head: "a".repeat(40), runs: [] });
+    for (const [outcome, ciObservations, expected] of [
+      ["failure", undefined, "unavailable"],
+      ["failure", "", "unavailable"],
+      ["success", undefined, "unavailable"],
+      ["success", snapshot, snapshot],
+      ["failure", snapshot, snapshot],
+      ["skipped", undefined, ""],
+      ["skipped", snapshot, ""],
+    ] as const) {
+      expect(
+        runInNewContext(handoff!.replace(/^\$\{\{|\}\}$/gu, ""), {
+          steps: { detect: { outcome, outputs: { ci_observations: ciObservations } } },
+        }),
+      ).toBe(expected);
+    }
     for (const completed of ["true", "false", ""]) {
       const command = commands[2]!.run!.replace("${{ steps.detect.outputs.completed }}", completed);
       const result = spawnSync("bash", ["-e", "-c", `node() { echo enforced; }\n${command}`], {
@@ -636,7 +671,7 @@ describe("security review workflow trust boundaries", () => {
     const setup = runtimeAction.runs.steps.filter((step) => step.uses);
     expect(setup).toHaveLength(1);
     expect(setup[0]?.uses).toMatch(/^actions\/setup-node@[a-f0-9]{40}$/u);
-    expect(setup[0]?.with).toEqual({ "node-version": "24.22.1", "package-manager-cache": false });
+    expect(setup[0]?.with).toEqual({ "node-version": "24.24.0", "package-manager-cache": false });
     for (const step of runtimeAction.runs.steps) {
       expect(step.env).toBeUndefined();
       expect(JSON.stringify(step)).not.toMatch(/github\.token|secrets\.|github\.event/u);
@@ -663,10 +698,8 @@ describe("security review workflow trust boundaries", () => {
       };
       const installLog = join(root, "install.json");
       const packages = Object.fromEntries(
-        ["yaml", "minimatch"].map((name) => [name, realpathSync(`node_modules/${name}`)]),
+        ["yaml", "minimatch", "semver"].map((name) => [name, realpathSync(`node_modules/${name}`)]),
       );
-      // The external installer is replaced; the composite's shell and Node's ESM
-      // resolution run unchanged against the repository's real installed packages.
       writeFileSync(
         join(bin, "npm"),
         `#!${process.execPath}
@@ -753,6 +786,7 @@ for (const [name, target] of Object.entries(${JSON.stringify(packages)})) {
     expect(manifest.dependencies).toEqual({
       yaml: root.dependencies.yaml,
       minimatch: root.dependencies.minimatch,
+      semver: root.dependencies.semver,
     });
     expect(lock.packages[""]?.dependencies).toEqual(manifest.dependencies);
     for (const [name, version] of Object.entries(manifest.overrides)) {
@@ -788,7 +822,6 @@ const ownerRules = readFileSync(".github/CODEOWNERS", "utf8")
   });
 
 function ownersFor(path: string) {
-  // CODEOWNERS uses gitignore-style patterns with last matching ownership winning.
   return ownerRules.findLast((rule) => rule.matches.ignores(path))?.owners ?? [];
 }
 
@@ -805,11 +838,11 @@ describe("security review ownership", () => {
       "scripts/github/security-review-policy.mjs",
       "scripts/github/security-review-event.mjs",
       "scripts/github/security-review.mjs",
-      "scripts/github/security-review-rollout.mjs",
       "scripts/github/guard-review.mjs",
       "scripts/github/dependency-manifests.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/pnpm-lockfile-documents.mjs",
       "scripts/lib/release-version.mjs",
     ].map((path) => ({ path, owners: ["@openclaw/openclaw-secops"] })),
     ...[
@@ -820,10 +853,13 @@ describe("security review ownership", () => {
       ".gitignore",
       "docs/gateway/secrets.md",
     ].map((path) => ({ path, owners: [] })),
-    {
-      path: ".github/workflows/openclaw-npm-release.yml",
-      owners: ["@openclaw/openclaw-release-managers"],
-    },
+    ...[
+      ".github/workflows/openclaw-npm-release.yml",
+      "contributing/reference/RELEASING.md",
+      "scripts/openclaw-npm-publish.sh",
+      "scripts/openclaw-npm-release-check.ts",
+      "scripts/release-check.ts",
+    ].map((path) => ({ path, owners: ["@openclaw/release-managers-openclaw"] })),
   ])("keeps the designated review authority for $path", ({ path, owners }) => {
     expect(ownersFor(path)).toEqual(owners);
   });

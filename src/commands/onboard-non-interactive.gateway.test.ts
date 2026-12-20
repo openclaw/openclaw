@@ -1,5 +1,3 @@
-// Non-interactive gateway onboarding tests cover local/remote setup, daemon install, and config writes.
-// Gateway credential storage and health probes share the gateway-health-auth suite.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -43,7 +41,7 @@ const localOptions = (stateDir: string) => ({
   ...localDefaults,
   workspace: path.join(stateDir, "openclaw"),
 });
-const setupLocal = (stateDir: string, opts: Partial<OnboardOptions> = {}, env = runtime) =>
+const setupLocal = (stateDir: string, opts: Partial<OnboardOptions>, env = runtime) =>
   runNonInteractiveSetup({ ...localOptions(stateDir), ...opts }, env);
 const makeAgents = () => ({ alpha: { model: "fixture/alpha" }, beta: { model: "fixture/beta" } });
 const routeBinding = (agentId: string, id: string) => ({
@@ -452,18 +450,23 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
 
   it("allows extended health checks for a managed Windows daemon", async () => {
     await withStateDir("state-local-daemon-health-", async (stateDir) => {
-      // Bootstrap shared/client state and runtime pins before spoofing daemon timing.
       const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
       openOpenClawStateDatabase({ env: process.env });
       const { initializeFreshDaemonRuntimePinMigration } =
         await import("../infra/state-migrations.daemon-runtime-pins.js");
       initializeFreshDaemonRuntimePinMigration(process.env);
       gatewayReachableState.mock = vi.fn(async () => ({ ok: true }));
+      using welcome = vi
+        .spyOn(await import("../gateway/call.js"), "callGatewayCli")
+        .mockResolvedValue({ sessionKey: null });
 
       await withMockedPlatform("win32", () =>
         runNonInteractiveSetup(createOnboardLocalDaemonOptions(stateDir), runtime),
       );
 
+      expect(welcome).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "openclaw.setup.welcome" }),
+      );
       expect(healthCommandMock).toHaveBeenCalledWith(
         expect.objectContaining({ timeoutMs: 90_000 }),
         expect.anything(),
@@ -523,10 +526,6 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     await withStateDir("state-local-daemon-health-exit-json-", async (stateDir) => {
       gatewayReachableState.mock = vi.fn(async () => ({ ok: true }));
       healthCommandMock.mockImplementationOnce(async (...args: unknown[]) => {
-        // healthCommand prints its reachable-gateway diagnostic before its
-        // CLI-style exit; the capture runtime must keep it off JSON stdout.
-        // importActual yields the ExitError instance the prod graph sees; the
-        // test file's static import can be a second class instance under Vitest.
         const { ExitError: RuntimeExitError } =
           await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
         const healthRuntime = args[1] as RuntimeEnv;

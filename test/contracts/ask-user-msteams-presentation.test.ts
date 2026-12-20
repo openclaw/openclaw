@@ -32,7 +32,6 @@ describe("question reply guidance", () => {
 
       expect(payload.text).toContain(guidance);
 
-      // Teams supports buttons, but does not encode question actions as native controls.
       const rendered = await msteamsPlugin.outbound?.renderPresentation?.({
         payload,
         presentation,

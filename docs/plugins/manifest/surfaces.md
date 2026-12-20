@@ -552,7 +552,8 @@ the plugin’s backend APIs or the sandboxed dashboard bindings below.
   "controlUi": {
     "entry": "dist/control-ui/<content-hash>/index.js",
     "styles": ["dist/control-ui/<content-hash>/index.css"],
-    "panelIcon": "assets/panel-icon.svg"
+    "panelIcon": "assets/panel-icon.svg",
+    "navigationIcon": "assets/navigation-icon.svg"
   }
 }
 ```
@@ -574,6 +575,24 @@ invalid artwork falls back to the panel's registered `icon` name, or the generic
 Manifest artwork takes precedence over the optional per-panel registry name.
 Icon bytes are captured with the browser revision; rebuild and reload the plugin UI
 after changing the declaration or artwork.
+
+`controlUi.navigationIcon` names an SVG file for the plugin's sidebar entries
+registered with `host.ui.registerNavigation`, under the same path, size, and
+content rules as `panelIcon`, and rendered the same way. The artwork replaces only
+the generic fallback: an entry that registers a built-in icon name or an emoji
+keeps it, and a child entry keeps a built-in name inherited from its parent. To use
+the artwork, omit the entry's `icon`; hosts without this field then show `plug`.
+Invalid artwork falls back to `plug` without disabling the entry.
+
+`controlUi.settingsViews` places a packaged presentation on a host-owned Settings page
+(`{ "section": "memory", "panel": "overview" | "memories" }` or
+`{ "section": "channels", "panel": "detail", "channelId": "<owned channel>" }`). Each view
+declares `settings`: an object mapping every setting ID the view draws to
+`{ "label": "<English row title>" }`. A view without `settings` draws no linkable rows; the
+host refuses any row ID its view did not declare. IDs continue
+`channels.<owned channel>.`, `plugins.entries.<plugin id>.`, or the UI-only
+`plugin.<plugin id>.`; a key may end in `.*` for one row per item. See
+[Setting IDs](/plugins/feature-plugins#setting-ids).
 
 Use `package.json.openclaw.controlUi` for the source entry and let
 `openclaw plugins build` generate this declaration. Native UI executes with the
@@ -663,9 +682,9 @@ If a plugin fails to load, invoking its declared `runtime-slash` command in chat
 {
   "commandAliases": [
     {
-      "name": "dreaming",
+      "name": "notes",
       "kind": "runtime-slash",
-      "cliCommand": "memory"
+      "cliCommand": "notes"
     }
   ]
 }
@@ -728,9 +747,13 @@ account config under `channels.<id>.accounts`.
 
 `canonicalAliasesRequireOwnField` is the name of a string field in the account
 entry. An alias that matches only after account-id normalization is eligible when
-that entry has a nonempty value for this field. Root values do not satisfy it.
-Exact stored keys win; existing case-insensitive matches keep their behavior.
-Readers and writers use the same selected stored key.
+that entry has a nonempty value for this field. Root values do not satisfy it. Exact and
+case-only keys take precedence over aliases that require this field.
+
+A channel can declare `{ "canonicalAliases": "always" }` for configured accounts,
+including those that inherit credentials or have only group settings. Shared lookups
+try the exact requested key first. For an alias they then try the canonical
+key, followed by the first stored key that normalizes to that id. An explicit caller normalizer keeps its own matching rule with this policy.
 
 For Signal, `Work Phone` resolves as `work-phone` when it has its own `account`
 number. Its settings then apply even if the channel root also has a number.
@@ -739,10 +762,10 @@ keeps its inherited settings. Doctor preserves that key and reports the required
 manual change. Doctor also reports normalized-key collisions and preserves both
 entries; an exact `work-phone` key wins at runtime.
 
-Rules for undeclared channels are ignored. Runtime reads use the selected plugin
-metadata snapshot; they do not load plugin code to find the rule. See
-[account lookup arguments](/plugins/sdk-channel-plugins/setup-and-config#stored-account-key-selection)
-for the SDK contract.
+Runtime reads use the selected channel owner's declaration. A scoped view retains an
+enabled owner's unconditional alias policy when that view omits the channel.
+A replacement owner supplies its own rules. Before a snapshot is available,
+the bundled channel manifest supplies the unconditional alias policy.
 
 ## channelConfigs reference
 

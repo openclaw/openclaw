@@ -79,7 +79,6 @@ function containerFixture(options: Parameters<typeof createNodeWorkerContainerFi
       );
     },
     ownOperation<T>(operation: Promise<T>): Promise<T> {
-      // Keep the original result assertable while disposal owns early failures.
       void operation.catch(() => undefined);
       pending.push(operation);
       return operation;
@@ -128,8 +127,6 @@ function delayDaemonRevalidation(fixture: ReturnType<typeof containerFixture>, d
       typeof options === "object" &&
       typeof options.timeoutMs === "number"
     ) {
-      // Scale both sides so the old five-second deadline still loses to the
-      // six-second response. Execa, process signals, and other commands stay real.
       requestedTimeouts.push(options.timeoutMs);
       return runExec(command, args, {
         ...options,
@@ -169,7 +166,7 @@ async function claimFixtureLaunch(
       container: { engine: "docker", engineTarget: fixture.containerEngine.target, containerId },
     });
   }
-  return { input, journal, store };
+  return { store };
 }
 
 describe("node worker supervisor container isolation", () => {
@@ -189,7 +186,6 @@ describe("node worker supervisor container isolation", () => {
     const dispatches: Array<{ data: string; admission: NodeWorkerLaunchReceipt | undefined }> = [];
     const recordAdmission = vi.spyOn(NodeWorkerLaunchStore.prototype, "markRunning");
     const captureAdapter = observeWrites((data) => {
-      // Observe dispatch before the fake engine waits for journal readiness.
       const result = recordAdmission.mock.settledResults.at(-1);
       dispatches.push({
         data,
@@ -279,8 +275,6 @@ describe("node worker supervisor container isolation", () => {
     fixture.hold("hold-start");
     const running = await fixture.supervisor.launch(input, endpoint);
 
-    // The fake engine keeps the container created until this poll inspects it,
-    // so the supervisor must not read startup as an exited worker.
     expect(await fixture.supervisor.status(input.launchId)).toMatchObject({
       state: "running",
       container: running.container,

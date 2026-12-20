@@ -59,8 +59,8 @@ async function ready(fake: ReturnType<typeof fakeRunner>, count = 1) {
   fake.starts[count - 1]!.process.becomeReady();
 }
 
-async function connected(ownerEpoch = 1, options: Parameters<typeof setup>[1] = {}) {
-  const context = setup(fakeRunner(undefined, true), options);
+async function connected(ownerEpoch = 1) {
+  const context = setup(fakeRunner(undefined, true));
   const result = await acquire(context.manager, ownerEpoch, PLAIN_DESKTOP);
   return { ...context, ...result };
 }
@@ -127,7 +127,6 @@ function acquire(
 
 const fixture = createFixtureLifetime();
 afterEach(async () => {
-  // Timeout teardown must join the original body before restoring its shared mocks.
   await fixture.cleanup();
   for (const manager of managers) {
     await manager.stopAll();
@@ -528,7 +527,6 @@ describe("worker desktop tunnels", () => {
     const controller = observer(manager, true, 2, controllerClose);
     expect(controller).toBeDefined();
 
-    // A stale control token must not reach the replacement entry or evict its controller.
     expect(observer(manager, true)).toBeUndefined();
     expect(controllerClose).not.toHaveBeenCalled();
 
@@ -653,7 +651,6 @@ describe("worker desktop tunnels", () => {
 
   it("keeps a same-epoch desktop session alive when an app launch fences replaced owners", async () => {
     const { fake, manager } = setup();
-    // Fencing runs after the same-epoch observer exists; it must not retire it.
     const launching = launchApp(manager, 1);
     const starting = acquire(manager, 1);
     await ready(fake);

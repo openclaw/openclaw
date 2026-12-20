@@ -318,11 +318,15 @@ update-time Doctor pass does the same. Doctor moves `ownerHandles` (or the
 older `whitelistHandles`) to `allowedCallers` and removes the retired
 `helperHost`, `helperPort`, and `realtime.brain` settings.
 
-The old keys made every listed caller the owner. When Doctor moves them, it
-also adds each handle to `commands.ownerAllowFrom` as `facetime:<handle>`, so
-existing callers keep their owner tools. This happens once, because the old key
-is gone afterwards. Then edit owner status in `commands.ownerAllowFrom`; Doctor
-never makes an `allowedCallers` entry an owner.
+The old keys made every listed caller the owner. If `commands.ownerAllowFrom`
+is absent, Doctor preserves that behavior by adding the migrated callers as
+`facetime:<handle>`. An explicit owner list, including an empty list, remains
+authoritative. Doctor never makes an `allowedCallers` entry an owner.
+
+Doctor also copies an existing bare-handle `id:` or `channel:voice:` tool policy
+to `channel:voice:facetime:<handle>` for each configured caller. Existing
+canonical FaceTime policies win, and the old keys remain available to other
+transports. This preserves sender restrictions when upgrading the caller identity.
 
 ## Remove the integration
 
@@ -359,7 +363,7 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 | Voice authentication fails                   | Check the selected realtime provider's credentials in the Gateway process. A text-agent login is not sufficient for every voice provider.              |
 | Voice changes unexpectedly                   | Set `realtime.provider` and a supported `realtime.voice` explicitly.                                                                                   |
 | Voice works but agent tools do not           | Check `realtime.sessionKey`, `realtime.toolPolicy`, and the selected agent's tool credentials and approvals.                                           |
-| Slow tool-backed responses                   | Use [Gateway logs](/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.                      |
+| Slow tool-backed responses                   | Use [Gateway logs](/gateway/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.              |
 | Call does not end                            | Check `facetime.status` before dialing again. Use the Apple call app to end the call if needed.                                                        |
 
 Remove account identifiers, credentials, and private conversation content before
@@ -367,7 +371,6 @@ sharing logs.
 
 ## Related
 
-- [Configuration reference](/plugins/reference/facetime)
 - [FaceTime recovery and removal](/plugins/facetime-recovery)
 - [Plugin management](/plugins/manage-plugins)
 - [Secrets](/gateway/secrets)

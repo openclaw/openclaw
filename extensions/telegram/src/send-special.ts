@@ -84,7 +84,6 @@ export async function sendStickerTelegram(
 
 type TelegramPollOpts = TelegramThreadedSendOpts &
   Pick<TelegramSendOpts, "assertPlatformSendAuthorized" | "onPlatformSendDispatch" | "silent"> & {
-    /** Whether votes are anonymous. Defaults to true (Telegram default). */
     isAnonymous?: boolean;
   };
 
@@ -180,9 +179,6 @@ export async function sendPollTelegram(
         result,
         resultContext: "poll send",
       });
-      // Public poll answers omit chat/thread routing metadata. Record the origin at
-      // the central send boundary so every caller gets the same inbound route.
-      // The poll already exists, so surface storage failure instead of retrying and duplicating it.
       if (pollId && opts.isAnonymous !== false) {
         warning =
           "Poll sent anonymously, so Telegram does not identify voters and answers cannot reach the agent. Send a public poll to route votes into this conversation.";

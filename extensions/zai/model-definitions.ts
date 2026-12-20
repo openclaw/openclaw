@@ -18,14 +18,12 @@ const ZAI_MODEL_CATALOG = new Map(
   ZAI_MANIFEST_PROVIDER.models.map((model) => [model.id, model] as const),
 );
 
-export const ZAI_DEFAULT_COST =
-  ZAI_MODEL_CATALOG.get("glm-5")?.cost ??
-  ({
-    input: 1,
-    output: 3.2,
-    cacheRead: 0.2,
-    cacheWrite: 0,
-  } satisfies ModelDefinitionConfig["cost"]);
+export const ZAI_DEFAULT_COST: ModelDefinitionConfig["cost"] = {
+  input: 1,
+  output: 3.2,
+  cacheRead: 0.2,
+  cacheWrite: 0,
+};
 
 export function resolveZaiBaseUrl(endpoint?: string): string {
   switch (endpoint) {

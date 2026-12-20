@@ -169,7 +169,9 @@ Replace model IDs with exact names from `ollama list` or
     ```
 
     Native chat strips the active provider prefix: `ollama-large/qwen3.5:27b`
-    reaches Ollama as `qwen3.5:27b`. With a custom provider, chat tries a model
+    reaches Ollama as `qwen3.5:27b`. If the installed tag itself starts with
+    `ollama/`, keep that namespace after the provider: for example,
+    `openclaw models set ollama/ollama/team-vision:latest`. With a custom provider, chat tries a model
     name starting with `ollama/` exactly as written. For example,
     `ollama-fast/ollama/team-vision:latest` uses `ollama/team-vision:latest`
     when installed. Only if Ollama reports that exact model missing does chat

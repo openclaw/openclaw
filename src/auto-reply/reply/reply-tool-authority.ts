@@ -1,5 +1,6 @@
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
@@ -21,9 +22,14 @@ import {
 import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
 import {
   captureRequesterOrigin,
+  decodeRequesterOrigin,
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
-import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import {
+  resolveRunSessionSandboxGrant,
+  resolveSandboxRuntimeStatus,
+  type SandboxExecutionGrant,
+} from "../../agents/sandbox/runtime-status.js";
 import {
   prepareSessionCapabilityRead,
   type SessionCapabilityStore,
@@ -42,6 +48,7 @@ import {
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
+import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type {
   ReplyToolAuthorityOverlay,
   ReplyToolAuthorityRequester,
@@ -53,6 +60,7 @@ import {
   type ReplyMessageJoinObservation,
 } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
 import { MessageInjectionPolicyMismatchError } from "./message-injection-authority.js";
@@ -90,7 +98,6 @@ export function resolveReplyToolAuthorityContext(
     operatorAuthority: snapshot.operatorAuthority ?? null,
     config: execution.config,
     sessionId: execution.sessionId,
-    // Capability identity follows execution, not the independent sandbox policy owner.
     sessionKey: execution.sessionKey,
     preparedSessionCapabilityStore,
     sandboxSessionKey: execution.runtimePolicySessionKey ?? execution.sessionKey,
@@ -124,7 +131,6 @@ export function resolveReplyToolAuthorityContext(
   return { provider, model, capabilityProfile: { policy } };
 }
 
-/** Screen needs browser control; theme remains requester-scoped without it. */
 export function resolveReplyPersonalToolTargets(
   input: ReplyToolAuthorityInput,
   preparedProfile: Pick<ResolvedConversationCapabilityProfile, "policy">,
@@ -157,7 +163,6 @@ const operatorAuthorityIdentities = resolveGlobalSingleton(
   () => ({ keys: new WeakMap<object, number>(), nextId: 1 }),
 );
 
-/** Compare original live owners without treating profile labels as authority. */
 export function resolveReplyOperatorAuthorityKey(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): string {
@@ -182,7 +187,6 @@ export function resolveReplyOperatorAuthorityKey(
   ]);
 }
 
-/** Fingerprints the complete model-facing tool authority owned by one queued turn. */
 function resolveFollowupRunToolAuthorityFingerprint(
   snapshot: ReplyToolAuthorityInput,
   preparedContext: ReturnType<typeof resolveReplyToolAuthorityContext>,
@@ -205,8 +209,6 @@ function resolveFollowupRunToolAuthorityFingerprint(
       provider,
       model,
       policy: capabilityProfile.policy,
-      // Main's tools retain originating credit. Without explicit collaboration,
-      // a different requester uses the followup path instead of those closures.
       gitContributorProfileId: isMainGitContributorScope({
         agentId: execution.agentId ?? parseAgentSessionKey(execution.sessionKey)?.agentId ?? "main",
         config: execution.config ?? {},
@@ -242,13 +244,11 @@ function resolveFollowupRunToolAuthorityFingerprint(
       elevatedLevel: execution.elevatedLevel,
       bashElevated: execution.bashElevated,
       traceAuthorized: execution.traceAuthorized === true,
-      // Automatic credential rotation retains the turn; explicit account pins stay exact.
       authProfile:
         execution.authProfileIdSource === "auto"
           ? { source: "auto" }
           : { id: execution.authProfileId },
       clientCaps: [...new Set(execution.clientCaps ?? [])].toSorted(),
-      // Own-profile targets retain the running turn's original bindings.
       gatewayUiCommandTarget:
         authority && screenTarget?.profileId === authority.profileId
           ? { ownProfile: true }
@@ -287,13 +287,13 @@ export type ReplyToolAuthorityNarrow = (
   sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
 ) => ReplyToolAuthorityInput;
 
-/** Capture execution policy once; incoming overlays replace only caller-owned facts. */
 function resolvePreparedReplyToolAuthorityFingerprint(
   input: ReplyToolAuthorityInput,
   route: ReplyToolAuthorityRoute | undefined,
   entry: SessionEntry | undefined,
   narrow?: ReplyToolAuthorityNarrow,
   preparedSessionCapabilityStore?: SessionCapabilityStore,
+  grant?: SandboxExecutionGrant,
 ) {
   const sandbox = resolveSandboxRuntimeStatus({
     cfg: input.run.config,
@@ -301,6 +301,7 @@ function resolvePreparedReplyToolAuthorityFingerprint(
     sessionKey: input.run.sessionKey,
     classificationSessionKey: input.run.runtimePolicySessionKey ?? input.run.sessionKey,
     preparedSessionEntry: entry ?? null,
+    grant,
   });
   const preparedInput = narrow?.(input, sandbox) ?? input;
   return resolveFollowupRunToolAuthorityFingerprint(
@@ -309,7 +310,6 @@ function resolvePreparedReplyToolAuthorityFingerprint(
   );
 }
 
-/** Capture original execution settings when the reply owner admits the turn. */
 export function prepareReplyRunToolAuthority(
   input: ReplyToolAuthorityInput,
   sessionEntry: SessionEntry | undefined,
@@ -339,13 +339,30 @@ export function prepareReplyToolAuthority(
   const channelOwner = getCommandOwnerAuthority(run.run);
   const inputChannel = readReplyInputChannel(run.run);
   const snapshot = captureReplyToolAuthorityInput(run);
+  const rawInternalEventExecution: unknown =
+    snapshot.run.inputProvenance?.kind === "internal_system" &&
+    isRequesterWakeEventSource(snapshot.run.inputProvenance.sourceTool) &&
+    !snapshot.run.conversationId?.trim() &&
+    "internalEventExecution" in run.run
+      ? Reflect.get(run.run, "internalEventExecution")
+      : undefined;
+  const decodedWakeOrigin = isRecord(rawInternalEventExecution)
+    ? decodeRequesterOrigin(rawInternalEventExecution.requesterOrigin)
+    : undefined;
+  const wakeRequesterOrigin = decodedWakeOrigin?.conversationId?.trim()
+    ? decodedWakeOrigin
+    : undefined;
+  const wakeSteerEligible =
+    wakeRequesterOrigin &&
+    isRecord(rawInternalEventExecution) &&
+    rawInternalEventExecution.requesterSteerEligible === true
+      ? (true as const)
+      : undefined;
   const requesterPrincipalKey = resolveRequesterPrincipalKey({
     ...snapshot.run,
     messageChannel: snapshot.originatingChannel,
     operatorAuthority: snapshot.operatorAuthority,
   });
-  // Historical identity follows this selected policy binding, not the browser
-  // connection or causal initiator that may have delegated to another requester.
   const directRequester = readTransferredRequesterProfile(run);
   const selectedProfileId = snapshot.run.requesterOrigin
     ? snapshot.run.requesterOrigin.operatorProfileId
@@ -361,6 +378,7 @@ export function prepareReplyToolAuthority(
       caller,
       requesterPrincipalKey,
       preserveIncumbentAuthority,
+      Boolean(wakeRequesterOrigin),
     );
   const env = { ...process.env };
   const sessionKey = snapshot.run.runtimePolicySessionKey ?? snapshot.run.sessionKey;
@@ -386,6 +404,7 @@ export function prepareReplyToolAuthority(
   const memoryCapabilities = memory?.capabilities;
   let captured: CapturedReplyToolAuthoritySession | undefined;
   let capturedReadPlan: GatewaySessionEntryReadPlan | undefined;
+  let grantRead: { grant?: SandboxExecutionGrant } | undefined;
   const releases = new Set<() => void>();
   let closed = false;
   const assertOpen = () => {
@@ -441,6 +460,7 @@ export function prepareReplyToolAuthority(
         readMemoryEntry ? readMemoryEntry() : entry,
         narrow,
         memoryCapabilities,
+        grantRead?.grant,
       );
     }).catch((error: unknown) => {
       assertEntry?.release();
@@ -489,8 +509,21 @@ export function prepareReplyToolAuthority(
     }
     return prepareEntry(input, route, entry);
   };
-  const prepare = (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) =>
-    memory
+  const readGrant = async () =>
+    (grantRead ??= {
+      grant: await resolveRunSessionSandboxGrant(
+        {
+          cfg: snapshot.run.config,
+          agentId: snapshot.run.agentId,
+          sessionKey: snapshot.run.sessionKey,
+          classificationSessionKey: sessionKey,
+        },
+        { env, cwd: process.cwd(), assertCurrent: assertOpen },
+      ),
+    }).grant;
+  const prepare = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
+    await readGrant();
+    return memory
       ? prepareFresh(input, route)
       : withReplyToolAuthorityCohort({
           reader: resolveReader?.(),
@@ -501,6 +534,7 @@ export function prepareReplyToolAuthority(
           prepare: () => prepareFresh(input, route),
           consume: (entry) => prepareEntry(input, route, entry),
         });
+  };
   type PreparedFingerprint = Awaited<ReturnType<typeof prepare>>;
   let fingerprintRead: PreparedFingerprint | undefined;
   let projectionRead: PreparedFingerprint | undefined;
@@ -528,6 +562,12 @@ export function prepareReplyToolAuthority(
   const result = {
     close,
     requesterPrincipalKey,
+    questionAnswerPrincipalKey:
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel) &&
+      snapshot.run.config?.messages?.queue?.allowCollaborativeSteering === false
+        ? (requesterPrincipalKey ?? null)
+        : undefined,
     personalToolOwner: {
       operatorAuthority: snapshot.operatorAuthority,
       requesterOrigin: captureRequesterOrigin({
@@ -580,6 +620,8 @@ export function prepareReplyToolAuthority(
       requesterProfileId,
       channelOwner,
       inputChannel,
+      wakeRequesterOrigin,
+      wakeSteerEligible,
     });
     const assertCurrent = () => {
       assertActive();
@@ -595,13 +637,24 @@ export function prepareReplyToolAuthority(
       prepare: async () => {
         const projected = projectInput(caller, continuationKind !== undefined);
         const policyInputs = projected === snapshot ? [snapshot] : [snapshot, projected];
+        const callerModelPolicy =
+          caller && "kind" in caller && !continuationKind
+            ? caller.caller.operatorAuthority?.modelPolicy
+            : undefined;
         const assertCallerCurrent = () => {
           assertCurrent();
           const participant = caller && "kind" in caller ? caller.caller : caller;
           if (participant && !("requesterOrigin" in participant)) {
             assertIssuedOperatorAuthority(participant.operatorAuthority);
           }
+          if (callerModelPolicy && (!route || !callerModelPolicy.allows(route))) {
+            throw new MessageInjectionPolicyMismatchError(
+              "tool_authority_mismatch",
+              "The caller's model policy does not allow the active route",
+            );
+          }
         };
+        const grant = await readGrant();
         assertCallerCurrent();
         if (readMemoryEntry) {
           const policy = await prepareSessionCapabilityRead(() => {
@@ -615,6 +668,7 @@ export function prepareReplyToolAuthority(
                     readMemoryEntry(),
                     undefined,
                     memoryCapabilities,
+                    grant,
                   ) === expected,
               )
             ) {
@@ -634,7 +688,6 @@ export function prepareReplyToolAuthority(
           });
           return prepared;
         }
-        // The consuming phase rereads this plan's original sources before checking policy.
         if (!captured) {
           await prepare(snapshot, route);
         }
@@ -662,7 +715,14 @@ export function prepareReplyToolAuthority(
           }
           for (const input of policyInputs) {
             if (
-              resolvePreparedReplyToolAuthorityFingerprint(input, route, entry, narrow) !== expected
+              resolvePreparedReplyToolAuthorityFingerprint(
+                input,
+                route,
+                entry,
+                narrow,
+                undefined,
+                grant,
+              ) !== expected
             ) {
               throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
             }

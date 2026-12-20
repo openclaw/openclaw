@@ -1,13 +1,14 @@
 import "../../test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import type {
-  WorkboardSessionsBoard,
   WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
 } from "@openclaw/workboard-contract";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sessionsPage } from "./workboard-page-sessions.test-support.ts";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
@@ -16,114 +17,9 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function sessionsPage(options: { boardId?: string; gatewayId?: string; profileId?: string } = {}) {
-  const board: WorkboardSessionsBoard = {
-    id: options.boardId ?? "sessions",
-    name: "Team sessions",
-    kind: "sessions",
-    createdAt: 1,
-    updatedAt: 1,
-    sessions: {
-      columns: [
-        {
-          id: "working",
-          label: "Working",
-          description: "Active work",
-          color: "blue",
-          match: { run: ["active"] },
-        },
-        { id: "done", label: "Done", description: "Completed work", fallback: true },
-      ],
-    },
-  };
-  const result: WorkboardSessionsBoardRead = {
-    board,
-    columns: board.sessions.columns,
-    people: [
-      { identity: { type: "profile", id: "viewer" }, label: "Viewer", sessionCount: 2 },
-      { identity: { type: "profile", id: "ada" }, label: "Ada", sessionCount: 1 },
-      { identity: { type: "profile", id: "grace" }, sessionCount: 1 },
-    ],
-    sessions: [
-      {
-        key: "agent:main:working",
-        sessionId: "working-id",
-        agentId: "main",
-        label: "Fix retries",
-        run: "active",
-        observerDigest: { health: "on-track", headline: "Checking reconnects", revision: 2 },
-        pullRequests: [{ number: 42, state: "open" }],
-        archived: false,
-        lastActivityAt: Date.now() - 120_000,
-        columnId: "working",
-        source: "state",
-        reason: "Active run",
-      },
-      {
-        key: "agent:writer:done",
-        sessionId: "done-id",
-        agentId: "writer",
-        derivedTitle: "Write release guide",
-        run: "idle",
-        pullRequests: [{ number: 43, state: "merged" }],
-        archived: false,
-        lastActivityAt: Date.now() - 60_000,
-        columnId: "done",
-        source: "operator",
-        reason: "Reviewed",
-      },
-    ],
-    warning:
-      "Session facts are unavailable for 2 sessions: Gateway disconnected. Showing the last known placement.",
-  };
-  const page = mountPage({ boardId: board.id });
-  const request = expectDefined(page.request.getMockImplementation(), "request");
-  page.request.mockImplementation(async (method, params) => {
-    if (method === "gateway.identity.get") {
-      return { deviceId: options.gatewayId ?? "gateway-one" };
-    }
-    if (method === "users.self") {
-      return { profile: { id: options.profileId ?? "viewer" } };
-    }
-    if (method === "workboard.cards.list") {
-      return { cards: [], boards: [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }] };
-    }
-    if (method === "workboard.sessionsBoard.read") {
-      return structuredClone(result);
-    }
-    if (method === "workboard.sessionsBoard.move") {
-      const view = structuredClone(result);
-      const row = view.sessions.find(
-        (session) => session.key === (params as { sessionKey: string }).sessionKey,
-      );
-      const placement = row && {
-        key: row.key,
-        sessionId: row.sessionId,
-        columnId: row.columnId,
-        source: row.source,
-        reason: row.reason,
-      };
-      return { ...view, placement };
-    }
-    return request(method, params);
-  });
-  return {
-    ...page,
-    board,
-    result,
-    async connect() {
-      page.fixture.connection.connected = true;
-      page.fixture.notify();
-      await vi.advanceTimersByTimeAsync(0);
-    },
-    reads() {
-      return page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.read")
-        .length;
-    },
-  };
-}
+type Page = ReturnType<typeof mountPage>;
 
-function peoplePicker(page: ReturnType<typeof mountPage>) {
+function peoplePicker(page: Page) {
   return expectDefined(
     page.container.querySelector<
       HTMLElement & Parameters<ControlUiHost["components"]["mountSelectPicker"]>[1]
@@ -181,6 +77,35 @@ it("keeps board column order and snapshot order within each column", async () =>
     ),
   ).toEqual([["agent:main:working"], ["agent:writer:reviewed", "agent:writer:done"]]);
   page.dispose();
+});
+
+it("stops a refused Sessions board refresh until access changes", async () => {
+  const page = sessionsPage();
+  await page.connect();
+  const original = page.request.getMockImplementation()!;
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.sessionsBoard.read") {
+      throw new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Board access denied" });
+    }
+    return original(method, params);
+  });
+  page.fixture.emit("plugin.workboard.changed", { epoch: "changes", revision: 1 });
+  await vi.advanceTimersByTimeAsync(5_000);
+  page.fixture.notify();
+  page.fixture.emit("plugin.workboard.changed", { epoch: "changes", revision: 2 });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(page.reads()).toBe(2);
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Board access denied",
+  );
+  page.request.mockImplementation(original);
+  page.fixture.connection.canRead = false;
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  page.fixture.connection.canRead = true;
+  page.fixture.notify();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(page.reads()).toBe(3);
 });
 
 it("keeps unaccepted session results unknown and retains accepted empty results during refresh", async () => {
@@ -284,8 +209,6 @@ it("renders the people facet, rereads the selected view and restores it only for
     expect(peoplePicker(other).value).toBe("everyone");
     other.dispose();
   }
-  // A reconnect within one mount may belong to another viewer: the scope is reloaded,
-  // the stale selection is not carried over, and the previous scope keeps its own choice.
   const reconnecting = sessionsPage();
   await reconnecting.connect();
   expect(peoplePicker(reconnecting).value).toBe("profile:ada");
@@ -416,13 +339,55 @@ it.each(["people", "cards"] as const)(
   },
 );
 
-function button(page: ReturnType<typeof mountPage>, label: string) {
+function button(page: Page, label: string) {
   return expectDefined(
     [...page.container.querySelectorAll<HTMLButtonElement>("button")].find(
       (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
     ),
     label,
   );
+}
+
+async function dragToDone(page: Page, tile: Element | null) {
+  expectDefined(tile, "session tile").dispatchEvent(new Event("dragstart", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expectDefined(
+    page.container.querySelector('[data-session-column="done"]'),
+    "destination",
+  ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+async function openBoardForm(page: Page, action: "Edit board" | "New board") {
+  button(page, action).click();
+  await vi.advanceTimersByTimeAsync(0);
+  return expectDefined(
+    page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
+    action === "New board" ? "new board" : "board editor",
+  );
+}
+
+function setBoardName(form: HTMLFormElement, value: string) {
+  const name = expectDefined(
+    form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
+    "board name",
+  );
+  name.value = value;
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function setWorkingFallback(form: HTMLFormElement) {
+  const fallback = expectDefined(
+    form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
+    "unmatched sessions",
+  );
+  fallback.value = "working";
+  fallback.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function submitBoard(form: HTMLFormElement) {
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  return vi.advanceTimersByTimeAsync(0);
 }
 
 it("recovers empty-board facts through one plugin refresh of the selected people view", async () => {
@@ -537,14 +502,7 @@ it("fences an older conditional read when a session moves", async () => {
     sessionsRevision: 2,
   });
   await vi.advanceTimersByTimeAsync(0);
-  const tile = expectDefined(page.container.querySelector("[data-session-key]"), "session tile");
-  tile.dispatchEvent(new Event("dragstart", { bubbles: true }));
-  await vi.advanceTimersByTimeAsync(0);
-  expectDefined(
-    page.container.querySelector('[data-session-column="done"]'),
-    "destination",
-  ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  await dragToDone(page, page.container.querySelector("[data-session-key]"));
   expect(
     page.container.querySelector('[data-session-column="done"]')?.getAttribute("aria-label"),
   ).toBe("Done, 2");
@@ -618,29 +576,12 @@ it.each([
     const tile = () => page.container.querySelector('[data-session-key="agent:main:working"]');
     const column = () =>
       tile()?.closest("[data-session-column]")?.getAttribute("data-session-column");
-    expectDefined(tile(), "session tile").dispatchEvent(new Event("dragstart", { bubbles: true }));
-    await vi.advanceTimersByTimeAsync(0);
-    expectDefined(
-      page.container.querySelector('[data-session-column="done"]'),
-      "destination",
-    ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
-    await vi.advanceTimersByTimeAsync(0);
+    await dragToDone(page, tile());
     expect(column()).toBe("done");
 
-    button(page, "Edit board").click();
-    await vi.advanceTimersByTimeAsync(0);
-    const form = expectDefined(
-      page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
-      "board editor",
-    );
-    const name = expectDefined(
-      form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
-      "board name",
-    );
-    name.value = "Renamed board";
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await vi.advanceTimersByTimeAsync(0);
+    const form = await openBoardForm(page, "Edit board");
+    setBoardName(form, "Renamed board");
+    await submitBoard(form);
     expect(page.request).toHaveBeenCalledWith("workboard.boards.upsert", {
       id: page.board.id,
       name: "Renamed board",
@@ -732,15 +673,8 @@ it("keeps the tile visible until a scoped read supplies a new fallback column", 
   const tile = () => page.container.querySelector('[data-session-key="agent:main:working"]');
   const column = () =>
     tile()?.closest("[data-session-column]")?.getAttribute("data-session-column");
-  expectDefined(tile(), "session tile").dispatchEvent(new Event("dragstart", { bubbles: true }));
-  await vi.advanceTimersByTimeAsync(0);
-  expectDefined(
-    page.container.querySelector('[data-session-column="done"]'),
-    "destination",
-  ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  await dragToDone(page, tile());
   expect(column()).toBe("done");
-  // The saved destination was replaced before the Gateway projected this acknowledgment.
   moved.resolve({
     ...accepted,
     sessions: [],
@@ -769,14 +703,7 @@ it("pins a dragged session and rereads the selected people view", async () => {
   await page.connect();
   peoplePicker(page).onSelect("me");
   await vi.advanceTimersByTimeAsync(0);
-  const tile = expectDefined(page.container.querySelector("[data-session-key]"), "session tile");
-  tile.dispatchEvent(new Event("dragstart", { bubbles: true }));
-  await vi.advanceTimersByTimeAsync(0);
-  expectDefined(
-    page.container.querySelector('[data-session-column="done"]'),
-    "destination",
-  ).dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  await dragToDone(page, page.container.querySelector("[data-session-key]"));
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.move", {
     boardId: "sessions",
     sessionKey: "agent:main:working",
@@ -877,25 +804,14 @@ it.each(
       }
       return request(method, params);
     });
-    button(page, "New board").click();
-    await vi.advanceTimersByTimeAsync(0);
-    const form = expectDefined(
-      page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
-      "new board",
-    );
+    const form = await openBoardForm(page, "New board");
     expect(form.querySelector<HTMLInputElement>('input[value="cards"]')?.checked).toBe(true);
-    const name = expectDefined(
-      form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
-      "board name",
-    );
-    name.value = "My board";
-    name.dispatchEvent(new Event("input", { bubbles: true }));
+    setBoardName(form, "My board");
     expectDefined(
       form.querySelector<HTMLInputElement>(`input[value="${kind}"]`),
       "board kind",
     ).click();
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await vi.advanceTimersByTimeAsync(0);
+    await submitBoard(form);
     expect(page.request).toHaveBeenCalledWith("workboard.boards.upsert", {
       id: expect.stringMatching(/^board-/),
       name: "My board",
@@ -932,24 +848,34 @@ it.each(
   },
 );
 
-it("does not overwrite concurrent column edits when only renaming a sessions board", async () => {
+it("keeps a picked session's board title when its roster row has no name", async () => {
   const page = sessionsPage();
+  const [working, done] = page.result.sessions;
+  page.board.sessions.scope = { includeSessionKeys: [working!.key, done!.key] };
+  Object.assign(page.fixture.host.sessions, {
+    rows: [
+      { key: working!.key, displayName: "Review retries", kind: "direct", updatedAt: 1 },
+      { key: done!.key, kind: "direct", updatedAt: 1 },
+    ],
+  });
   await page.connect();
   button(page, "Edit board").click();
   await vi.advanceTimersByTimeAsync(0);
-  const form = expectDefined(
-    page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
-    "board editor",
-  );
+  const chips = page.container.querySelectorAll(".workboard-sessions-scope__chip > span");
+  expect(Array.from(chips, (chip) => chip.textContent)).toEqual([
+    "Review retries",
+    "Write release guide",
+  ]);
+  page.dispose();
+});
+
+it("does not overwrite concurrent column edits when only renaming a sessions board", async () => {
+  const page = sessionsPage();
+  await page.connect();
+  const form = await openBoardForm(page, "Edit board");
   expectDefined(page.board.sessions.columns[0], "working column").label = "Newer column label";
-  const name = expectDefined(
-    form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
-    "board name",
-  );
-  name.value = "Renamed board";
-  name.dispatchEvent(new Event("input", { bubbles: true }));
-  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  setBoardName(form, "Renamed board");
+  await submitBoard(form);
 
   expect(page.request).toHaveBeenCalledWith("workboard.boards.upsert", {
     id: "sessions",
@@ -964,20 +890,9 @@ it("does not overwrite concurrent column edits when only renaming a sessions boa
 it("saves a fallback-only edit without changing other session column fields", async () => {
   const page = sessionsPage();
   await page.connect();
-  button(page, "Edit board").click();
-  await vi.advanceTimersByTimeAsync(0);
-  const form = expectDefined(
-    page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
-    "board editor",
-  );
-  const fallback = expectDefined(
-    form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
-    "unmatched sessions",
-  );
-  fallback.value = "working";
-  fallback.dispatchEvent(new Event("change", { bubbles: true }));
-  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  const form = await openBoardForm(page, "Edit board");
+  setWorkingFallback(form);
+  await submitBoard(form);
 
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.update", {
     boardId: "sessions",
@@ -997,12 +912,7 @@ it("validates session columns inline and preserves their ids and rules when labe
     { health: ["on-track"] },
   ];
   await page.connect();
-  button(page, "Edit board").click();
-  await vi.advanceTimersByTimeAsync(0);
-  const form = expectDefined(
-    page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
-    "board editor",
-  );
+  const form = await openBoardForm(page, "Edit board");
   expectDefined(
     form.querySelector<HTMLButtonElement>('[data-column-id="working"]'),
     "working row",
@@ -1038,6 +948,41 @@ it("validates session columns inline and preserves their ids and rules when labe
       ],
     },
   });
+});
+
+it.each([
+  {
+    scenario: "create returns no key",
+    previousSessionKey: undefined,
+    createAttempts: 1,
+    message: "Couldn’t confirm that a session was created for this board.",
+  },
+  {
+    scenario: "the agent for an old board link can’t be identified",
+    previousSessionKey: "agent:unlisted:legacy-board-conversation",
+    createAttempts: 0,
+    message: "The board session didn’t open because OpenClaw couldn’t identify which agent to use.",
+  },
+])("reports when $scenario without saving a link or opening the dock", async (testCase) => {
+  const page = sessionsPage();
+  page.board.sessions.agentSessionKey = testCase.previousSessionKey;
+  const openSession = vi.fn();
+  const { host } = page.fixture;
+  Object.assign(host, { dock: { openSession, close: vi.fn(), openSessionKey: null } });
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  page.request.mockImplementation(async (method, params) =>
+    method === "sessions.describe" ? { session: null } : request(method, params),
+  );
+  await page.connect();
+  button(page, "Board agent").click();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(host.sessions.create).toHaveBeenCalledTimes(testCase.createAttempts);
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.update"),
+  ).toHaveLength(0);
+  expect(openSession).not.toHaveBeenCalled();
+  expect(page.container.querySelector('[role="alert"]')?.textContent).toBe(testCase.message);
 });
 
 it.each([undefined, "agent:main:legacy-board-conversation"])(
@@ -1132,24 +1077,9 @@ it.each(["resolved", "rejected"] as const)(
   async (outcome) => {
     const page = sessionsPage();
     await page.connect();
-    button(page, "Edit board").click();
-    await vi.advanceTimersByTimeAsync(0);
-    const form = expectDefined(
-      page.container.querySelector<HTMLFormElement>(".workboard-board-draft"),
-      "board editor",
-    );
-    const name = expectDefined(
-      form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
-      "board name",
-    );
-    name.value = "Pending rename";
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-    const fallback = expectDefined(
-      form.querySelector<HTMLSelectElement>(".workboard-board-draft__section select"),
-      "unmatched sessions",
-    );
-    fallback.value = "working";
-    fallback.dispatchEvent(new Event("change", { bubbles: true }));
+    const form = await openBoardForm(page, "Edit board");
+    setBoardName(form, "Pending rename");
+    setWorkingFallback(form);
     const pending = createDeferred<unknown>();
     const request = expectDefined(page.request.getMockImplementation(), "request");
     page.request.mockImplementation((method, params) =>
@@ -1158,8 +1088,7 @@ it.each(["resolved", "rejected"] as const)(
     const listsBeforeSave = page.request.mock.calls.filter(
       ([method]) => method === "workboard.cards.list",
     ).length;
-    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await vi.advanceTimersByTimeAsync(0);
+    await submitBoard(form);
     expect(page.request).toHaveBeenCalledWith("workboard.boards.upsert", {
       id: "sessions",
       name: "Pending rename",

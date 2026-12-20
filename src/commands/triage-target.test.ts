@@ -47,7 +47,6 @@ const mocks = vi.hoisted(() => ({
   runEmbeddedAgentEntry: vi.fn(),
 }));
 
-// Exec, config, env filtering and child processes stay real.
 vi.mock("./agent.js", () => ({ agentCommand: mocks.agentCommand }));
 vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: mocks.runEmbeddedAgent }));
 vi.mock("../agents/embedded-agent-runner/run-entry.js", () => ({
@@ -110,7 +109,6 @@ type ChildTarget = ReturnType<typeof resolveInstallationTarget> & {
 };
 
 async function inspectChildTarget(env: NodeJS.ProcessEnv, cwd: string): Promise<ChildTarget> {
-  // Load only the real CLI path owner, never a CLI entrypoint, Doctor, or an agent.
   const source = `
     import { existsSync, readFileSync } from "node:fs";
     import path from "node:path";
@@ -225,8 +223,6 @@ async function inspectInstallation(
       );
 
       expect(opts.sessionId).toEqual(expect.any(String));
-      // Exercise the same preparation and projection used by built-in exec;
-      // no installation selectors are supplied by the probe itself.
       const prepared = resolveExecPreparedRunEnvironment({
         config: runConfig,
         agentId: "diagnostic",
@@ -287,8 +283,6 @@ async function inspectInstallation(
     expect(await fs.readFile(workspaceMarkerPath, "utf8")).toBe(marker);
     expect(JSON.stringify(runtime.log.mock.calls)).not.toContain(secret);
 
-    // Assert after execution cleanup so failed turns preserve the
-    // installation and both shell/child target boundaries.
     expect
       .soft(shellLookup, "shell must find the archive named in the model prompt")
       .toBe(`${archivePath}\npresent\n`);
@@ -497,8 +491,6 @@ describe.skipIf(process.platform === "win32")("embedded triage installation targ
     async (layout, fails, workspaceSelector) => {
       const previousSnapshot = getRuntimeConfigSnapshot();
       const temporaryRoot = os.tmpdir();
-      // Clear inherited credentials and selectors through the tracked helper. Only
-      // synthetic paths and a fake provider key reach the production env boundary.
       const syntheticEnv: Record<string, string | undefined> = Object.fromEntries(
         Object.keys(process.env).map((key) => [key, undefined]),
       );

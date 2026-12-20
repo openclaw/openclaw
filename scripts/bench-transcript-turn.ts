@@ -1,6 +1,3 @@
-// Synthetic persistSessionTranscriptTurn benchmark; no model or live state.
-// Install diagnostics before loading the transcript workers.
-// Count mode needs OPENCLAW_TURN_TRACE; timing: --writers 4 --seconds 10 without a trace.
 import "./bench-transcript-turn-preload.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -219,7 +216,6 @@ try {
   unsubscribe();
 }
 
-// Analyze only timed intervals; setup and shutdown are deliberately outside the budget.
 if (!throughput && trace) {
   type Sample = {
     count: number;

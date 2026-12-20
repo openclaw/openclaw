@@ -1,4 +1,3 @@
-// Vitest extension acpx config wires the extension acpx test shard.
 import { acpxExtensionTestRoots } from "./vitest.extension-acpx-paths.mjs";
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
 

@@ -77,20 +77,21 @@ Every completed or partial job returns a structured report and durable job state
 
 ## Choose an engine
 
-| Engine               | Execution                                                   | Evidence                                                           | Configuration                                             |
-| -------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------- |
-| `portable` (default) | Ordinary API completions plus configured search/fetch tools | Retrieved text, exact quotations, fallible model support audit     | Existing model and web-tool configuration                 |
-| `google`             | Google's managed Deep Research Interactions service         | Provider-attributed report citations; not locally fetched passages | Explicit research enablement and a pinned API-key profile |
+| Engine               | Execution                                                             | Evidence                                                           | Configuration                                             |
+| -------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------- |
+| `portable` (default) | Isolated agent-runtime completions plus configured search/fetch tools | Retrieved text, exact quotations, fallible model support audit     | Existing model and web-tool configuration                 |
+| `google`             | Google's managed Deep Research Interactions service                   | Provider-attributed report citations; not locally fetched passages | Explicit research enablement and a pinned API-key profile |
 
 The portable engine does not require Codex, native function calling, or a
 vendor-specific agent. Foreground and recovered completions use the originating
 agent's configured model and normal credential resolution. Model overrides obey
 existing plugin LLM policy. Recovery does not restore unrecorded session-specific
 model or auth-profile overrides.
-`requiredAuthMode: "oauth"` requires that mode through the existing auth owner;
-it never silently falls back to an API key. This feature does not implement a
-Codex research RPC or a private ChatGPT OAuth client. Codex API-key, Codex OAuth,
-and ChatGPT plan-usage/token-sharing qualification are separate.
+`requiredAuthMode: "oauth"` instead selects the host's `direct-provider` route and
+requires OAuth through the existing auth owner; it never silently falls back to an
+API key. This feature does not implement a Codex research RPC or a private ChatGPT
+OAuth client. Codex API-key, Codex OAuth, and ChatGPT plan-usage/token-sharing
+qualification are separate.
 
 ## Start and inspect research
 
@@ -113,8 +114,9 @@ Call the `deep_research` tool with a stable idempotency key for one request:
 
 Keep the returned `jobId`. Subsequent calls use
 `{ "action": "status" | "result" | "resume" | "cancel", "jobId": "..." }`.
-`{ "action": "capabilities" }` reports the portable route and the explicitly
-activated managed adapter; availability is not a live entitlement check.
+`{ "action": "capabilities" }` reports the default portable route
+(`portable.runtime: "isolated-agent-runtime"`) and the explicitly activated managed
+adapter; availability is not a live entitlement check.
 
 A repeated start with the same key returns the existing job without resubmitting.
 Changing the request under that key is rejected. Results are returned as tool
@@ -127,7 +129,9 @@ All exploration branches share the model/search/fetch counters. Defaults are
 8 model calls, 6 searches, 12 fetches, 2 parallel fetches, and a 180-second global
 deadline starting when an execution slot is admitted. Maximums are 30, 20, 40, 4, and 900 seconds. Each model response requests
 at most 4,096 output tokens. Token totals are observed, not a hard token or dollar
-cap. Search and fetch use the originating session's normal tool policy.
+cap. Model calls, including the evidence audit, can use the job's remaining time
+and stop at the same global deadline. Search and fetch use the originating
+session's normal tool policy.
 
 Use `sources.allowDomains` / `denyDomains` to select accepted evidence.
 Denied domains take precedence. These are evidence filters, not a network
@@ -248,4 +252,4 @@ Deterministic tests cover the controller, evidence ledger, registered provider
 transport, recovery, and cancellation. They do not establish live provider
 access, cancellation latency, billing, retention compliance, or research quality.
 No native-service or OAuth live qualification is implied. See
-[Research adapters](/plugins/research-adapters) for the versioned provider contract.
+[Research adapters](https://github.com/openclaw/openclaw/blob/main/contributing/plugins/research-adapters.md) for the versioned provider contract.

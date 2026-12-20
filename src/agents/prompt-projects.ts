@@ -6,7 +6,6 @@ import { resolveSystemPromptRepoRoot } from "./system-prompt-params.js";
 
 const turnRepoRoots = new AsyncLocalStorage<Map<string, Promise<string | undefined>>>();
 
-/** Hooks and fallback candidates share discovery only for their owning logical turn. */
 export function withAgentPromptProjects<T>(run: () => Promise<T>): Promise<T> {
   return turnRepoRoots.run(new Map(), run);
 }

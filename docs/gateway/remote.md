@@ -141,6 +141,11 @@ keeps its own authentication and permissions:
   Recovery-kit secrets are generated and exported in the browser, not downloaded
   from the Gateway.
 
+**Settings → Profile → Identity** shows the OpenClaw ID linked to your personal
+profile, including when you connect through the OpenClaw ID tunnel. Reading that
+saved link does not enable linking or unlinking over the tunnel; use a personal
+sign-in such as Tailscale to change the link.
+
 **Removing someone in People revokes their OpenClaw ID access only.** It closes
 their OpenClaw ID connections, cancels their active or queued runs from those
 connections, and revokes the associated device tokens. It does not remove them
@@ -379,7 +384,7 @@ only gets the connection through the proxy.
 
 Gateway credential resolution follows one shared contract across call/check/status paths and Discord exec-approval monitoring. Node-host uses the same contract with one local-mode exception (it ignores `gateway.remote.*`).
 
-- Explicit credentials (`--token`, `--password`, or a tool's `gatewayToken`) always win on call paths that accept explicit auth.
+- Explicit credentials (`--token` or `--password`) always win on call paths that accept explicit auth. Agent tools take no per-call URL or credential; they always use the configured connection.
 - URL override safety:
   - CLI `--url` never reuses implicit config/env credentials.
   - Env `OPENCLAW_GATEWAY_URL` may use env credentials only (`OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`).

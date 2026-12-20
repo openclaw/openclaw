@@ -11,9 +11,12 @@ import { t } from "../../i18n/index.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
+import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
+import {
+  isUiGlobalSessionKey,
+  resolveUiDefaultAgentId,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -27,6 +30,7 @@ import {
   setChatRunOwner,
   publishChatSessionProjection,
   reduceChatSessionProjection,
+  setActiveChatRun,
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
@@ -46,6 +50,14 @@ import {
 } from "./terminal-message-identity.ts";
 
 export type { ChatEventPayload } from "./chat-history.ts";
+
+export function readInjectedChatMessageId(payload?: ChatEventPayload): string | null {
+  // chat.inject emits a persisted assistant message with sequence zero. It has
+  // no outgoing user input to retire, even when browser storage is unavailable.
+  return payload?.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
+    ? payload.runId.slice("inject-".length)
+    : null;
+}
 
 function isPendingLocalChatRun(state: ChatState, runId: string): boolean {
   return state.chatQueue.some((item) => item.sendRunId === runId && item.sendState === "sending");
@@ -122,19 +134,28 @@ export function handleChatGatewayEvent(
         : payload.errorDetail?.providerRuntimeFailureKind === "auth_refresh"
           ? "auth_refresh"
           : chatgptUsageLimitKind;
-  const injectedMessageId =
-    payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
-      ? payload.runId.slice("inject-".length)
-      : null;
-  const sessionMatches = visibleSessionMatches(state, payload.sessionKey, payload.agentId);
+  const recoveryProvider = errorKind === "auth_refresh" ? payload.errorDetail?.provider : undefined;
+  const publishError = (message: Record<string, unknown> | null) =>
+    setChatRunError(
+      state,
+      resolveGatewayErrorText(payload, message),
+      payload.runId,
+      errorKind,
+      recoveryProvider,
+    );
+  const injectedMessageId = readInjectedChatMessageId(payload);
+  const sessionMatches = uiConversationMatches(
+    state,
+    state.sessionKey,
+    payload.sessionKey,
+    payload.agentId,
+  );
   const incomingFinalMessage =
     payload.state === "final"
       ? sessionMatches && (!state.chatRunId || payload.runId === state.chatRunId)
         ? withChatReasoning(state, normalizeFinalAssistantMessage(payload.message), payload.runId)
         : normalizeFinalAssistantMessage(payload.message)
       : null;
-  // Only seq-zero inject deliveries encode a row ID: ordinary runs start at one
-  // and may use any client-selected ID. Reconcile with session.message/history.
   const normalizedFinalMessage =
     injectedMessageId && incomingFinalMessage
       ? {
@@ -142,13 +163,11 @@ export function handleChatGatewayEvent(
           __openclaw: { ...asRecord(incomingFinalMessage["__openclaw"]), id: injectedMessageId },
         }
       : incomingFinalMessage;
-  const hasPairingQr = readPairingQrContent(normalizedFinalMessage).length > 0;
+  const hasPrivateDisplay = hasPrivateChatDisplay(normalizedFinalMessage);
   const terminalAfterSequence = (
     messages: unknown[],
     runId: string | null | undefined,
   ): number | null | undefined => {
-    // Display projections own an unpersisted tail; a durable row cannot claim
-    // that occurrence by run identity alone.
     if (displayMessage !== incoming.message) {
       return null;
     }
@@ -159,7 +178,6 @@ export function handleChatGatewayEvent(
             persistedSteerTargetRunId(entry) === runId,
         )
       : undefined;
-    // A known steer with no position still fences earlier same-run answers.
     return latestSteer ? (readSessionMessageIdentity(latestSteer)?.sequence ?? null) : undefined;
   };
   const hadActiveRunBeforeEvent = state.chatRunId !== null;
@@ -229,8 +247,6 @@ export function handleChatGatewayEvent(
     runId: string | null | undefined,
   ): void => {
     const event = payload as ChatEventPayload & { messageId?: unknown; messageSeq?: unknown };
-    // A pre-steer durable reply cannot claim a later final from the same run.
-    // This is an identity fence; the thread builder owns presentation order.
     const afterSequence = terminalAfterSequence(state.chatMessages, runId);
     publishChatSessionProjectionMessages(state, visibleMessages, {
       scope,
@@ -327,11 +343,10 @@ export function handleChatGatewayEvent(
         diagnosticOwnerRunId === payload.runId &&
         payload.errorMessage?.trim() &&
         (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
-          (errorKind && state.chatRunError?.kind !== errorKind))
+          (errorKind && state.chatRunError?.kind !== errorKind) ||
+          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider))
       ) {
-        // Late diagnostics belong to the active, pending, or latest locally terminal run;
-        // publishing them over a newer response falsely marks the new run failed.
-        setChatRunError(state, resolveGatewayErrorText(payload, null), payload.runId, errorKind);
+        publishError(null);
       }
       if (payload.state === "error") {
         reconcileOwnedTerminalRun();
@@ -344,7 +359,8 @@ export function handleChatGatewayEvent(
       (payload.state === "final" &&
         (!incomingFinal ||
           isAssistantHeartbeatAckForDisplay(incomingFinal) ||
-          (!hasPairingQr && hasSessionProjectionAcceptedFinal(previousTerminalRun, incomingFinal))))
+          (!hasPrivateDisplay &&
+            hasSessionProjectionAcceptedFinal(previousTerminalRun, incomingFinal))))
     ) {
       reconcileOwnedTerminalRun();
       return payload.state;
@@ -361,16 +377,13 @@ export function handleChatGatewayEvent(
     if (payload.state === "status") {
       adoptStartedChatRun(state, payload.runId, Date.now());
     } else {
-      state.chatRunId = payload.runId;
+      setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
       state.chatStreamStartedAt ??= Date.now();
     }
   }
 
-  // Terminal events for the active client run carry runId; missing-runId events are unowned.
-  // Final from another run (e.g. sub-agent announce): refresh history to show new message.
-  // See https://github.com/openclaw/openclaw/issues/1909
   if (state.chatRunId && payload.runId !== state.chatRunId) {
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;
@@ -384,7 +397,6 @@ export function handleChatGatewayEvent(
   }
 
   if (activeRunMatches && displayMessage !== incoming.message) {
-    // An empty display tail is authoritative too; do not materialize an older live copy.
     replaceChatStream(state, extractText(displayMessage) ?? null);
   }
 
@@ -408,8 +420,6 @@ export function handleChatGatewayEvent(
   };
   const publishInterruptedStream = () => {
     publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
-    // Message-less terminal events still own the retained partial's outcome
-    // until saved history replaces this live projection.
     rememberLiveTerminalRun(
       state.chatMessages.findLast((message) => transcriptRunId(message) === terminalRunId),
       terminalRunId,
@@ -467,8 +477,6 @@ export function handleChatGatewayEvent(
     }
     if (typeof next === "string") {
       const hidden = isAssistantHeartbeatAckForDisplay(payload.message);
-      // A replacement retires the previous baseline even when its new text is hidden;
-      // ignoring it would keep already-saved text visible beside its durable row.
       if (payload.replace) {
         replaceChatStream(state, hidden ? "" : next);
       } else if (!hidden) {
@@ -476,14 +484,13 @@ export function handleChatGatewayEvent(
       }
     }
   } else if (payload.state === "final") {
-    const finalMessage = normalizedFinalMessage;
-    if (authoritativeTerminalMatches && !hasPairingQr) {
-      // History already owns this run's terminal message. Discard the live
-      // projection; terminal cleanup below clears its remaining stream.
-    } else if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-      publishTerminalStream(finalMessage, materializeVisibleStream());
-    } else {
-      publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+    if (!authoritativeTerminalMatches || hasPrivateDisplay) {
+      const finalMessage = normalizedFinalMessage;
+      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
+        publishTerminalStream(finalMessage, materializeVisibleStream());
+      } else {
+        publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+      }
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "aborted") {
@@ -498,7 +505,7 @@ export function handleChatGatewayEvent(
       publishInterruptedStream();
     }
     if (payload.errorMessage?.trim()) {
-      setChatRunError(state, resolveGatewayErrorText(payload, null), payload.runId, errorKind);
+      publishError(null);
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "error") {
@@ -531,21 +538,12 @@ export function handleChatGatewayEvent(
         publishInterruptedStream();
       }
     }
-    // The shared Gateway projection owns timeout classification; preserve it
-    // when publishing selected-session and sidebar terminal status.
     reconcileOwnedTerminalRun();
     if (!payload.suppressErrorNotice) {
-      setChatRunError(
-        state,
-        resolveGatewayErrorText(payload, projectedErrorMessage ? visiblePayloadMessage : null),
-        payload.runId,
-        errorKind,
-      );
+      publishError(projectedErrorMessage ? visiblePayloadMessage : null);
     }
   }
   if (payload.state !== "delta") {
-    // Terminal materialization transfers ownership into chatMessages; retaining
-    // the stream segments would render the same run output a second time.
     state.chatStreamSegments = [];
   }
   return payload.state;

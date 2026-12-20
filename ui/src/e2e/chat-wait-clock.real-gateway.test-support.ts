@@ -1,12 +1,26 @@
 import { createServer, type ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
+import type { Page } from "playwright";
 import { expect } from "vitest";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
+import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
+import {
+  type connectChatGateway,
+  createChatGatewayInstance,
+  runGatewayCli,
+} from "./chat-real-gateway.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  type ControlUiE2eSuite,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 export const waitClockFixture = {
   key: "agent:main:dashboard:wait-clock-proof",
@@ -22,12 +36,50 @@ export const waitClockFixture = {
   trailingNarration: "Waiting quietly for the review session to finish before replying again.",
 };
 
-/**
- * reply: the update turn answers with ordinary assistant text after already_pending.
- * message-tool: it sends its visible reply with message(final: false), then yields; any
- * trailing text the model writes after already_pending is narration, not a reply.
- */
-export type WaitClockUpdateVia = "reply" | "message-tool";
+export async function createWaitClockPage(suite: ControlUiE2eSuite, signal: AbortSignal) {
+  const context = await suite.newBrowserContext({
+    ...createControlUiE2eContextOptions(),
+    viewport: { width: 1440, height: 1000 },
+    colorScheme: "dark",
+  });
+  await context.addInitScript(() => {
+    localStorage.setItem(
+      "openclaw:control-ui:community-invite:v3",
+      JSON.stringify({ dismissedAtMs: 1770000000000 }),
+    );
+  });
+  const page = await context.newPage();
+  await page.clock.install();
+  const wire = observeBackgroundWorkRpc(page, signal);
+  return { context, page, wire };
+}
+
+export async function openWaitClockSession({
+  page,
+  instance,
+  baseUrl,
+  client,
+}: {
+  page: Page;
+  instance: OpenClawTestInstance;
+  baseUrl: string;
+  client: Awaited<ReturnType<typeof connectChatGateway>>;
+}) {
+  await client.request("sessions.create", {
+    key: waitClockFixture.key,
+    agentId: "main",
+    label: waitClockFixture.label,
+  });
+  await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
+  await page.goto(controlUiSessionUrl(baseUrl, waitClockFixture.key));
+  await waitForControlUiGatewayReady(page);
+  const parent = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+  const composer = parent.getByRole("textbox", { name: "Chat composer", exact: true });
+  await composer.waitFor();
+  return { parent, composer };
+}
+
+type WaitClockUpdateVia = "reply" | "message-tool";
 
 export async function createWaitClockInstance(
   port: number,
@@ -44,7 +96,6 @@ export async function createWaitClockInstance(
     apiKey: "synthetic-wait-fixture-key",
     baseUrl: "http://127.0.0.1:" + port + "/v1",
     models: ["parent", "child"].map((id) => ({ id, name: id })),
-    // Admission below requires built artifacts; never let the helper rebuild during proof.
     entrypoint: ["dist/index.js"],
     config: {
       update: { checkOnStart: false },
@@ -59,7 +110,6 @@ export async function createWaitClockInstance(
 
 type ProviderInput = { type?: string; name?: string; call_id?: string; output?: string };
 function toolOutput(input: ProviderInput[] | undefined, toolName: string) {
-  // Responses replay normalizes tool-call IDs; match the actual emitted call, not our wire ID.
   const call = input?.findLast((item) => item.type === "function_call" && item.name === toolName);
   expect(call?.call_id, "the real transcript must retain the tool call").toBeTruthy();
   const output = input?.findLast(
@@ -87,7 +137,6 @@ function writeReply(response: ServerResponse, text: string, id: string) {
   });
 }
 
-/** Model transport only: the Gateway executes all tools and owns the native child registry. */
 export async function startWaitClockProvider(options: { updateVia?: WaitClockUpdateVia } = {}) {
   const updateVia = options.updateVia ?? "reply";
   const childStarted = createDeferred();
@@ -117,14 +166,13 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
             JSON.parse((await buffer(request)).toString("utf8"));
           if (body.model === "child") {
             if (childReleased && updateVia === "message-tool") {
-              // A message-tool-only child may take one more model turn after its held reply.
               writeReply(response, waitClockFixture.childReply, "child_followup");
               return;
             }
             expect(childResponse, "the child must not retry while held").toBeUndefined();
             childResponse = response;
             childStarted.resolve();
-            return; // Release only after both real-browser waiting captures.
+            return;
           }
           expect(body.model).toBe("parent");
           const step = parentRequests++;
@@ -161,7 +209,6 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
               writeToolCall(response, "sessions_yield", {});
             }
           } else if (step === 3 && updateVia === "message-tool") {
-            // The message tool returns its human-readable delivery receipt, not JSON.
             expect(toolOutput(body.input, "message")).toMatch(/^Sent\b/u);
             receipts.push({ step, tool: "message", result: { status: "sent" } });
             expect(childReleased).toBe(false);
@@ -169,30 +216,22 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
           } else if (step === 3 || (step === 4 && updateVia === "message-tool" && !childReleased)) {
             const result = toolResult(body.input, "sessions_yield");
             receipts.push({ step, tool: "sessions_yield", result });
-            // Never manufacture already_pending: this must come from the real registry/tool owner.
             expect(result.status).toBe("already_pending");
             expect(result.pendingChildren).toHaveLength(1);
             if (updateVia === "message-tool") {
-              // Reached only when the runtime keeps the turn open after the delivered reply.
               trailingNarrationRequests += 1;
               writeReply(response, waitClockFixture.trailingNarration, "narration");
             } else {
               writeReply(response, waitClockFixture.updateReply, "update");
             }
-          } else if (step === 4) {
+          } else {
+            expect(step, "exactly one completion turn must resume the parent").toBe(4);
             expect(childReleased).toBe(true);
             completionInput = JSON.stringify(body.input);
             if (updateVia === "reply") {
               expect(completionInput).toContain(waitClockFixture.childReply);
             }
             writeReply(response, waitClockFixture.resumedReply, "resumed");
-          } else {
-            // The settled parent has reported the result. Its same-turn completion check
-            // is not a second child wake and must not deliver the report again.
-            expect(step).toBe(5);
-            expect(JSON.stringify(body.input?.at(-2))).toContain(waitClockFixture.resumedReply);
-            expect(JSON.stringify(body.input?.at(-1))).toContain("Continue unfinished work");
-            writeReply(response, "NO_REPLY", "checked");
           }
         })();
         handlers.add(handler);

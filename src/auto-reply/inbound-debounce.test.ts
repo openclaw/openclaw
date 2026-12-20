@@ -49,7 +49,7 @@ describe("createInboundDebouncer", () => {
   type FlushOptions = Parameters<Parameters<KeyedOptions["onFlush"]>[1]>[0];
   function lifecycleDebouncer(
     dispatch: (id: string, lifecycle: Parameters<FlushOptions["dispatch"]>[0]) => Promise<void>,
-    options: Omit<KeyedOptions, "onFlush"> & Pick<FlushOptions, "lifecycle"> = {},
+    options: Omit<KeyedOptions, "onFlush"> & Pick<FlushOptions, "lifecycle">,
   ) {
     const { lifecycle, ...debounce } = options;
     return keyedDebouncer({
@@ -395,7 +395,6 @@ describe("createInboundDebouncer", () => {
         if (phase === "suspended") {
           const suspension = tryBeginGatewaySuspendAdmission(() => {});
           expect(suspension).not.toBeNull();
-          // New requests are refused while this already-adopted turn finishes.
           expect(tryBeginGatewayRootWorkAdmission("http:request")).toBeNull();
         } else if (phase === "restarting") {
           markGatewayRestartDraining();
@@ -547,7 +546,6 @@ describe("createInboundDebouncer", () => {
     expect(started).toEqual(["2"]);
     const buffered = debouncer.enqueue({ key: "b", id: "3" });
     expect(vi.getTimerCount()).toBe(2);
-    // Cancel the unrelated key so advancing the clock isolates the overflow chain.
     debouncer.cancelKey("a");
     await vi.advanceTimersByTimeAsync(50);
     expect({ started, finished }).toStrictEqual({ started: ["2"], finished: [] });

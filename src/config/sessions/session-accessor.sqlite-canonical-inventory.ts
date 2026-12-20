@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { InferResult } from "kysely";
 import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -55,7 +56,6 @@ type CanonicalSessionRepairEntry = SessionEntrySummary &
     | { rawEntryJson?: never; rawSnapshotRevision?: never }
   );
 
-/** Doctor inventory hydrates rejected legacy blobs from promoted node/window columns. */
 function hydrateCanonicalRepairEntry(row: CanonicalRepairRow): SessionEntry {
   let record: Record<string, unknown> = {};
   try {
@@ -63,9 +63,7 @@ function hydrateCanonicalRepairEntry(row: CanonicalRepairRow): SessionEntry {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       record = parsed as Record<string, unknown>;
     }
-  } catch {
-    // Doctor owns malformed legacy repair; promoted identity columns keep the row reachable.
-  }
+  } catch {}
   attachSessionEntrySnapshots(record, row);
   const createdActor = row.created_actor_type
     ? {
@@ -80,6 +78,10 @@ function hydrateCanonicalRepairEntry(row: CanonicalRepairRow): SessionEntry {
           sessionKey: row.fork_source_session_key,
           sessionId: row.fork_source_session_id,
           ...(row.fork_source_entry_id ? { entryId: row.fork_source_entry_id } : {}),
+          // The room lives only in entry_json; repairs must not drop it.
+          ...(isRecord(record.forkSource) && record.forkSource.conversationScope
+            ? { conversationScope: record.forkSource.conversationScope }
+            : {}),
         }
       : undefined;
   const delivery =
@@ -123,8 +125,6 @@ function hydrateCanonicalRepairEntry(row: CanonicalRepairRow): SessionEntry {
     ...(row.last_read_at !== null ? { lastReadAt: row.last_read_at } : {}),
     ...(row.last_interaction_at !== null ? { lastInteractionAt: row.last_interaction_at } : {}),
     ...(row.last_activity_at !== null ? { lastActivityAt: row.last_activity_at } : {}),
-    // The canonical parser rejected this blob, so duplicate or malformed identity fields are
-    // untrusted. Promoted columns remain the durable transcript identity for doctor repair.
     sessionId: row.current_session_id,
     updatedAt: row.updated_at,
   });
@@ -248,8 +248,6 @@ function loadCanonicalRepairEntriesFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   facts: readonly CanonicalSessionRepairFact[],
 ): CanonicalSessionRepairEntry[] {
-  // Selection and hydration are synchronous under offline Doctor ownership. Recheck
-  // the selected rows at mutation, not the whole inventory between these steps.
   const rows = new Map(
     Array.from(
       iterateSqliteQuerySync(
@@ -311,7 +309,6 @@ export function loadCanonicalSessionRepairEntries(
   return result.value;
 }
 
-/** Strict Doctor scan of canonical rows, ordered by durable session key. */
 export function scanDoctorSessionEntriesStrict(
   scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,
@@ -331,21 +328,18 @@ export function scanDoctorSessionEntriesStrict(
   return result.found ? result.value : 0;
 }
 
-/** Tolerant Doctor preview scan with canonical-repair tombstone eligibility. */
 export function scanDoctorSessionEntriesTolerant(
   scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,
 ): number {
   const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
-    // Eligibility uses hot identity/delivery fields; load cold snapshots only in the visitor pass.
     const eligible = new Set(
       scanCanonicalSessionFactsFromDatabase(database, false).map((fact) => fact.sessionKey),
     );
     let count = 0;
     for (const row of iterateSqliteQuerySync(database.db, canonicalRepairQuery(database))) {
       const persistedEntry = parseSessionEntryJson(row);
-      // Excluded tombstones still participate in malformed-snapshot refusal.
       const entry = persistedEntry ?? hydrateCanonicalRepairEntry(row);
       if (!eligible.has(row.session_key) || isInternalSessionEffectsKey(row.session_key)) {
         continue;

@@ -2,7 +2,6 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { loadPersistedPluginModelCatalogs } from "../agents/plugin-model-catalog-execution.js";
 import { preparePluginModelCatalogSave } from "../agents/plugin-model-catalog-save.js";
 import {
@@ -133,7 +132,6 @@ async function accepted<T extends Record<string, unknown>>(
 
 function captureInitial(key: string) {
   let initial: GatewayRequestHandlerOptions | undefined;
-  const settled = createDeferred();
   const send = chatSendOwner.handleDirectExternalChatSend;
   const intercept = vi
     .spyOn(chatSendOwner, "handleDirectExternalChatSend")
@@ -141,13 +139,7 @@ function captureInitial(key: string) {
       if (options.params.sessionKey === key) {
         initial = options;
       }
-      try {
-        await send(options);
-      } finally {
-        if (options.params.sessionKey === key) {
-          settled.resolve();
-        }
-      }
+      await send(options);
     });
   return {
     get options() {
@@ -156,7 +148,6 @@ function captureInitial(key: string) {
     get runId() {
       return String(this.options.params.idempotencyKey);
     },
-    settled: settled.promise,
     restore: () => intercept.mockRestore(),
   };
 }
@@ -185,8 +176,8 @@ async function inputFixture(key: string, options?: Parameters<typeof openClient>
         runStarted === undefined ? {} : { runStarted },
       ),
     send,
-    retry: (message: string, runId: string, status = "started") =>
-      accepted(send(message, runId), { status }),
+    retry: (message: string, runId: string) =>
+      accepted(send(message, runId), { status: "started" }),
     history: () =>
       rpcReq<{
         messages: unknown[];
@@ -264,7 +255,6 @@ test("persists and dispatches concurrent Gateway inputs while participant writes
         await recordParticipant(1);
         intervenedInputs.add(input.actor.target.sessionKey);
         const pending = accept(...command);
-        // This independent writer must wait behind the complete input admission.
         competingWrites.push(runOutsideStoreWriterContext(() => recordParticipant(2)));
         return pending;
       });
@@ -328,7 +318,6 @@ test.for([
     }),
   };
   if (fault === "idle-commit-refused") {
-    // Warm this independent database before the fault hook observes worker admissions.
     await replacePersistedPluginModelCatalogs({
       agentDir: catalogAgentDir,
       pluginCatalogWrites: {
@@ -341,15 +330,12 @@ test.for([
     const saveCatalog = await preparePluginModelCatalogSave(catalogAgentDir, process.env);
     turnBoundary.afterPrepare = async () => {
       turnBoundary.afterPrepare = undefined;
-      // Reproduce discovery settling inside the input-command interval, without timing sleeps.
       await saveCatalog([catalog]);
     };
   }
   const initial = captureInitial(key);
   const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
     const facts = isRecord(request.facts) ? request.facts.publication : undefined;
-    // Model-catalog and other worker writes may settle while the input command waits.
-    // Refuse only this session actor, not every commit during that interval.
     const committingInput =
       turnBoundary.committing &&
       isRecord(facts) &&
@@ -403,7 +389,6 @@ test.for([
     });
     expect(described.ok, JSON.stringify(described)).toBe(true);
 
-    // Same source identity remains retryable: no ACK transferred custody before the failure.
     refuse.mockRestore();
     initial.restore();
     const runId = fault === "idle-commit-refused" ? fault : initial.runId;

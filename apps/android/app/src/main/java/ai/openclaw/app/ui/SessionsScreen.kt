@@ -116,6 +116,7 @@ internal fun SessionsScreen(
   val keyboardController = LocalSoftwareKeyboardController.current
   var filter by rememberSaveable { mutableStateOf(SessionFilter.Recent) }
   var compactLayout by rememberSaveable { mutableStateOf(false) }
+  val layoutDescription = if (compactLayout) nativeString("Layout: Compact") else nativeString("Layout: Detailed")
   var recentFirst by rememberSaveable { mutableStateOf(true) }
   var sessionStatusNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var collapsedSessionKeys by
@@ -332,7 +333,7 @@ internal fun SessionsScreen(
           }
           Surface(
             onClick = { compactLayout = !compactLayout },
-            modifier = Modifier.size(ClawTheme.spacing.touchTarget),
+            modifier = Modifier.size(ClawTheme.spacing.touchTarget).semantics { stateDescription = layoutDescription },
             shape = RoundedCornerShape(7.dp),
             color = Color.Transparent,
             contentColor = ClawTheme.colors.text,
@@ -346,7 +347,7 @@ internal fun SessionsScreen(
       }
 
       item {
-        Text(text = if (compactLayout) nativeString("Layout: Compact") else nativeString("Layout: Detailed"), style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
+        Text(text = layoutDescription, style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
       }
 
       if (visibleSessions.isEmpty()) {
@@ -1168,17 +1169,11 @@ internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
   val key = session.key.trim().lowercase()
   val agentKey = key.split(':', limit = 3).takeIf { it.size == 3 && it[0] == "agent" }
   val agentRest = agentKey?.get(2)
-  val parentKey = session.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
-  // Dashboard rows can auto-parent to their agent's main root and remain pinnable.
-  val rootParent = agentKey?.let { "agent:${it[1]}:main" }
   return !session.sessionId.isNullOrBlank() &&
     session.archived != true &&
     session.isMain != true &&
     key !in setOf("main", "global", "unknown") &&
-    agentRest != "main" &&
-    !(agentRest ?: key).startsWith("subagent:") &&
-    (parentKey == null || parentKey == rootParent) &&
-    session.spawnedBy.isNullOrBlank()
+    agentRest != "main"
 }
 
 private fun isAutomationSession(session: ChatSessionEntry): Boolean {

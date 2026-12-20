@@ -1,4 +1,3 @@
-// Cron service regression fixtures build reusable scheduled job states.
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";

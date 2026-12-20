@@ -20,24 +20,28 @@ extension ChatTranscriptPresentation {
     func toolItems(in messages: some Sequence<OpenClawChatMessage>, live: [OpenClawChatPendingToolCall])
         -> [ChatToolActivityItem]
     {
+        let liveByRun = Dictionary(grouping: live, by: \.runID)
         var seen = Set<String>()
         return messages.flatMap { message in
-            ChatToolActivity.items(message: message, liveTools: live.filter { $0.runID == message.workRunID })
-                .flatMap { self.tools.repeats.attempts[$0.id] ?? [$0] }
+            let pending = live.isEmpty ? [] : liveByRun[message.workRunID] ?? []
+            return ChatToolActivity.items(message: message, liveTools: pending)
+                .flatMap { self.repeats.attempts[$0.id] ?? [$0] }
         }.filter { $0.isVisible && seen.insert($0.id).inserted }
     }
 
     func toolItems(for run: String, live: [OpenClawChatPendingToolCall]) -> [ChatToolActivityItem] {
+        let start = self.activeTurnStart.flatMap { $0.run == run ? $0 : nil }
         var joined = self.narratedStretch.flatMap { $0.run == run ? $0.messages : nil } ?? []
         // An open live sheet follows its stretch when history replaces it with a settled disclosure.
-        for row in self.rows {
-            if case let .completedWork(work) = row, work.isActivityRun,
+        for index in self.rows.indices.dropFirst(start?.row ?? 0) {
+            if case let .completedWork(work) = self.rows[index], work.isActivityRun,
                work.messages.contains(where: { $0.workRunID == run })
             { joined.formUnion(work.messages.map(\.id)) }
         }
         return self.toolItems(
-            in: self.inspectionRows.lazy.compactMap(\.workMessage)
-                .filter { $0.workRunID == run || joined.contains($0.id) },
+            in: self.inspectionRows.indices.dropFirst(start?.inspectionRow ?? 0).lazy.compactMap { index in
+                self.inspectionRows[index].workMessage
+            }.filter { $0.workRunID == run || joined.contains($0.id) },
             live: live)
     }
 }
@@ -65,7 +69,7 @@ struct ChatToolGroupPresentation: View {
             liveTools: self.viewModel.toolActivities,
             displayOptions: self.displayOptions,
             openChat: self.openChat)
-            .environment(\.openClawToolRowContext, self.transcript.tools)
+            .environment(\.openClawToolRepeats, self.transcript.repeats)
     }
 
     private var currentSelection: ChatToolSheetSelection {
@@ -150,9 +154,9 @@ struct ChatToolGroupRow: View {
     let open: () -> Void
     var body: some View {
         Button(action: self.open) {
-            ChatToolRowLabel(asset: "wrench", disclosure: .zero) {
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .lineLimit(1)
+                    .font(OpenClawChatTypography.callout)
             }
             // Keep the settled label on the working line’s baseline without moving the answer below it.
             .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
@@ -171,7 +175,8 @@ struct ChatToolGroupSheet: View {
     let displayOptions: OpenClawChatDisplayOptions
     let openChat: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openClawToolRowContext) private var toolContext
+    @Environment(\.openClawToolRepeats) private var repeats
+    @Environment(OpenClawChatViewModel.self) private var chatModel: OpenClawChatViewModel?
     @State private var detent: PresentationDetent = .medium
     let focusedCallID: String?
     @State private var path: [String]
@@ -205,7 +210,7 @@ struct ChatToolGroupSheet: View {
 
     private var steps: [Step] {
         func tool(_ item: ChatToolActivityItem, id: String) -> Step {
-            let chat = item.addressedSessionKey.flatMap(self.toolContext.names.name(for:))
+            let chat = item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
             return .tool(id, ToolSheetStep(item: item, chatName: chat))
         }
         guard case let .work(work) = self.selection else {
@@ -231,7 +236,7 @@ struct ChatToolGroupSheet: View {
             }
             guard self.displayOptions.contains(.toolActivity) else { continue }
             let items = ChatToolActivity.items(message: message, liveTools: self.liveTools)
-                .flatMap { self.toolContext.repeats.attempts[$0.id] ?? [$0] }
+                .flatMap { self.repeats.attempts[$0.id] ?? [$0] }
             for item in items {
                 let id = "\(message.workRunID ?? ""):\(item.id)"
                 guard seen.insert(id).inserted else { continue }
@@ -293,6 +298,7 @@ struct ChatToolGroupSheet: View {
                     .navigationDestination(for: String.self) { id in
                         if let step = steps.first(where: { $0.id == id }), case let .tool(_, tool) = step {
                             ChatToolStepDetail(step: tool, openChat: self.openChat)
+                                .containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
                         }
                     }
                 }
@@ -418,7 +424,7 @@ private struct ToolSheetStep {
     }
 
     var subtitle: String? {
-        if self.item.commandPreview != nil { return nil }
+        if self.item.commandText != nil { return nil }
         if self.item.addressedSessionKey != nil {
             return self.item.namesChatInTitle ? nil : self.chatName ?? self.item.callLabel
         }
@@ -439,6 +445,15 @@ private struct ToolSheetStep {
     var output: String? {
         if let result = self.item.resultText ?? self.item.outcomeText, !result.isEmpty { return result }
         guard let details = self.item.details ?? self.item.outcomeDetails else { return self.item.failureReason }
+        if !self.item.reviews.isEmpty, var fields = details.dictionaryValue {
+            fields.removeValue(forKey: "approvalReviews")
+            fields.removeValue(forKey: "approvalReviewOutcome")
+            return fields.isEmpty ? nil : Self.json(AnyCodable(fields))
+        }
+        return Self.json(details)
+    }
+
+    private static func json(_ details: AnyCodable) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(details)).flatMap { String(data: $0, encoding: .utf8) }
@@ -458,12 +473,16 @@ private struct ChatToolStepDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(verbatim: self.step.title)
-                    .font(OpenClawChatTypography.body)
+                let status = self.step.item.reviewStatus
+                if let status {
+                    Text(status.outcome ?? status.title).font(OpenClawChatTypography.body)
+                } else {
+                    Text(verbatim: self.step.title).font(OpenClawChatTypography.body)
+                }
                 if let purpose = self.step.item.commandPurpose, purpose != self.step.title {
                     Text(verbatim: purpose).font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                 }
-                if self.step.item.isError {
+                if self.step.item.isError, status == nil || status == .approved {
                     Label { Text(self.step.item.statusTitle) } icon: { Image(systemName: "exclamationmark.circle") }
                         .font(OpenClawChatTypography.footnote)
                         .foregroundStyle(.secondary)
@@ -474,7 +493,11 @@ private struct ChatToolStepDetail: View {
                         copyLabel: self.step.isCommand ? "Copy command" : "Copy input",
                         text: input)
                 }
-                if let output = self.step.output { self.block(title: "Output", copyLabel: "Copy output", text: output) }
+                ChatToolReviewSections(reviews: self.step.item.reviews)
+                if let output = self.step.output {
+                    self.block(title: "Output", copyLabel: "Copy output", text: output)
+                    if self.step.item.isCatalogTruncated { ChatCatalogCutoffLabel() }
+                }
                 if let launch = self.step.item.sessionLaunch, launch.phase == .succeeded, let key = launch.childKey {
                     Button { self.openChat(key) } label: { Text("Open chat").font(OpenClawChatTypography.body) }
                 }
@@ -487,19 +510,14 @@ private struct ChatToolStepDetail: View {
     }
 
     private func block(title: LocalizedStringKey, copyLabel: LocalizedStringKey, text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(OpenClawChatTypography.footnote)
-                Spacer()
-                ChatCopyButton(text: text, label: copyLabel, symbolSize: 15)
-            }
-            .foregroundStyle(.secondary)
+        ChatSection(title) {
+            ChatCopyButton(text: text, label: copyLabel, symbolSize: 15).padding(.trailing, -14)
+        } content: {
             Text(verbatim: text)
                 .font(OpenClawChatTypography.mono(size: 14, relativeTo: .footnote))
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .chatReadingText()
+                .chatSectionSurface()
         }
     }
 }

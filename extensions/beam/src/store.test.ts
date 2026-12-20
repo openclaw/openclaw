@@ -220,7 +220,6 @@ it("upgrades a persisted owned snapshot through refresh, release, and one destin
   const { store, keyedStore, close } = await persistentBeamTestStore();
   const releases: Array<() => void> = [];
   try {
-    // Pre-handoff receivers stored owned snapshots without generation or binding fields.
     const upload = sampleUpload();
     const original = {
       ...upload,
@@ -326,7 +325,6 @@ it.each(["complete", "rollback"] as const)(
       const reconciled = await store.reserveContinuation(retained, "main", () => {});
       releases.push(reconciled.release);
       if (action === "complete") {
-        // A new lease completes only after core verifies the existing destination's provenance.
         await reconciled.complete(() => {});
         expect((await store.get(source.beamId))?.continuation?.ready).toBe(true);
         await expect(reconciled.rollback()).rejects.toThrow("did not create");

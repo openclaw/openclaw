@@ -223,8 +223,8 @@ describe("runConfigureWizard", () => {
       }),
     );
     expect(
-      mocks.clackSelect.mock.calls.filter(
-        ([params]) => params.message === "Which agent do you want to configure?",
+      mocks.clackSelect.mock.calls.filter(([params]) =>
+        params.options.some(({ value }: { value: unknown }) => value === "beta"),
       ),
     ).toHaveLength(1);
     expect(hook).toHaveBeenCalledOnce();

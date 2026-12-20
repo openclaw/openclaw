@@ -1,13 +1,9 @@
-// Keep authored shared guidance in one place while making each host-exported
-// skill directory self-contained. No symlinks or references outside its bundle.
 import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../skills/", import.meta.url));
 const check = process.argv.includes("--check");
-// Small topic references that skills link on demand. They link only to each
-// other and the worked example, so every skill receives the complete set.
 const topics = [
   "setup.md",
   "sources.md",
@@ -27,7 +23,6 @@ const topics = [
   "meeting-entity-example.md",
 ];
 for (const name of (await readdir(root)).filter((entry) => entry.startsWith("knowledge-"))) {
-  // Automation setup routes to ingestion skills; it does not publish content.
   if (name === "knowledge-automation") {
     continue;
   }

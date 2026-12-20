@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -415,11 +416,36 @@ describe("automatic client credential preparation", () => {
           db.prepare("SELECT * FROM daemon_runtime_pins").all(),
         ),
       ).toEqual(pinned ? [pin] : []);
-      // A second native launch must not re-import or replace explicit runtime intent.
       await fixture.prepare({ config: {}, prepareRuntimePins: true });
       expect((await status()).runtimeIntent.status).toBe("known");
     },
   );
+
+  it("admits a released prompt permission for native startup and leaves its migration to Doctor", async () => {
+    const fixture = await bootstrap();
+    const config = JSON.stringify({
+      plugins: { entries: { "memory-core": { hooks: { allowPromptInjection: false } } } },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await fixture.prepare({ prepareRuntimePins: true });
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
+
+  it("refuses native startup when the retired permission conflicts with the current grant", async () => {
+    const fixture = target();
+    const config = JSON.stringify({
+      plugins: {
+        entries: {
+          "memory-core": { hooks: { allowPromptInjection: false, allowPromptModification: true } },
+        },
+      },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await expect(fixture.prepare({ prepareRuntimePins: true })).rejects.toThrow(
+      /allowPromptInjection must be a boolean and must agree/,
+    );
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
 
   it("refuses conflicting runtime intent even when credential preparation already completed", async () => {
     const fixture = await bootstrap();
@@ -449,6 +475,32 @@ describe("automatic client credential preparation", () => {
       ).toEqual({ value_json: "source" });
     }
     await expectCredentials(fixture);
+  });
+
+  it("names the invalid config fields without echoing their values", async () => {
+    const fixture = target();
+    fs.writeFileSync(
+      fixture.env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ meta: { migrations: { unsupportedMarker: "synthetic-config-value" } } }),
+    );
+
+    const error = await fixture
+      .prepare({ prepareRuntimePins: true })
+      .catch((cause: unknown) => cause);
+    // The native app only receives what the CLI prints without debug output.
+    const failure = formatCliFailureLines({
+      title: "The CLI command failed.",
+      error,
+      argv: ["node", "openclaw", "doctor"],
+      env: fixture.env,
+    }).join("\n");
+
+    expect(failure).toContain(
+      `Cannot prepare client credentials with invalid config at ${fixture.env.OPENCLAW_CONFIG_PATH}`,
+    );
+    expect(failure).toContain("meta.migrations");
+    expect(failure).toContain("unsupportedMarker");
+    expect(failure).not.toContain("synthetic-config-value");
   });
 
   it("leaves a fresh profile empty", async () => {
@@ -566,7 +618,6 @@ describe("automatic client credential preparation", () => {
             ? JSON.parse(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8"))
             : undefined;
           if (recoveryPreview) {
-            // The Gateway's recovery owner has selected this backup but has not applied it.
             fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, '{"update":{"channel":"stable"}}');
           }
           const originalConfig = fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH);
@@ -615,7 +666,6 @@ describe("automatic client credential preparation", () => {
       };
       const failure = failures[failureKind];
       vi.spyOn(doctorMaintenance, "beginDoctorMaintenance").mockImplementationOnce(async () => {
-        // The peer performs real recovery; only the losing owner's failure is injected.
         await fixture.prepare();
         if (failureKind === "cancellation") {
           controller.abort(failure);

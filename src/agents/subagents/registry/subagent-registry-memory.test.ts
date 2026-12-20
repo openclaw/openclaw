@@ -140,6 +140,13 @@ describe("completed subagent payload residency", () => {
     expect(getGatewayContextResolver(resident)).toBe(resolver);
   });
 
+  it("drops a task character instead of splitting an astral character at the preview limit", () => {
+    const resident = compactSubagentRunForMemory(
+      completedRun({ task: `${"y".repeat(159)}\u{1F9EA}tail` }),
+    );
+    expect(resident.task).toBe("y".repeat(159));
+  });
+
   it("keeps settled collector payloads cold while retaining their spawning turn identity", () => {
     const entry = completedRun({
       collect: true,
@@ -163,6 +170,7 @@ describe("completed subagent payload residency", () => {
     ["unfinished cleanup", { cleanupCompletedAt: undefined }],
     ["spawning parent turn", { requesterTurnRunId: "parent-turn" }],
     ["requester wake", { requesterSettleWake: { status: "pending", attemptCount: 0 } }],
+    ["late command correction", { lateExecCompletion: { runId: "command-continuation" } }],
     ["yielded child", { pauseReason: "sessions_yield" }],
     ["kill intent", { killIntent: { requestedAt: 2, reason: "cancel" } }],
     ["kill reconciliation", { killReconciliation: { killedAt: 2 } }],

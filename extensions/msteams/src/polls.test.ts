@@ -200,7 +200,6 @@ describe("msteams polls", () => {
   it("bounds vote bucket scans while pruning 1003 existing polls", async () => {
     const expired = ["poll-expired-a", "poll-expired-b"];
     const removed = ["poll-old", ...Array.from({ length: 4 }, (_, i) => `poll-existing-${i}`)];
-    // Pruning consumes only identity and timestamps, not poll/card/vote content.
     const metadataStore = pluginStore<Pick<Poll, "id" | "createdAt">>("polls", 2000);
     const voteBucketStore = pluginStore<{ pollId: string }>("poll-vote-buckets", 32_032);
     const baseMs = Date.now() - 60_000;
@@ -222,7 +221,6 @@ describe("msteams polls", () => {
       });
       await voteBucketStore.register(`${pollStateKey(id)}:0000`, { pollId: id });
     }
-    // SHA-256("poll-old\0user-old") selects bucket 2 of 32.
     await voteBucketStore.register(`${pollStateKey(oldPollId)}:0002`, { pollId: oldPollId });
 
     let bucketScans = 0;
@@ -281,7 +279,6 @@ describe("msteams polls", () => {
               async delete(...args: Parameters<typeof backing.delete>) {
                 const deleted = await backing.delete(...args);
                 if (args[0] === "expired-a" && failure !== "delete") {
-                  // The trigger injects an offline fault outside committed writer facts.
                   await closeOpenClawStateDatabaseAsync();
                 }
                 return deleted;
@@ -308,7 +305,6 @@ describe("msteams polls", () => {
             WHEN 'first' THEN 1 WHEN 'failing' THEN 2 ELSE 3 END
           WHERE plugin_id = 'msteams' AND namespace = 'poll-vote-buckets';
         `);
-        // The next ordinary vote writes its bucket before pruning these rows.
         database.exec(
           failure === "delete"
             ? `
@@ -326,7 +322,6 @@ describe("msteams polls", () => {
               AND entry_key = 'failing'; END;
         `,
         );
-        // Reload the deliberately rewritten timestamps before the real mutation.
         await closeOpenClawStateDatabaseAsync();
         await expect(
           store.recordVote({ pollId: "new", voterId: "voter", selections: ["1"] }),
@@ -344,7 +339,6 @@ describe("msteams polls", () => {
           )
           .all();
         expect(remaining).toEqual([
-          // SHA-256("new\0voter") selects bucket 8 of 32.
           { namespace: "poll-vote-buckets", entry_key: `${newPollKey}:0008` },
           { namespace: "poll-vote-buckets", entry_key: "failing" },
           ...(failure === "invalid JSON"

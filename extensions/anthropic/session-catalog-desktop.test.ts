@@ -3,6 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readDesktopOverlay } from "./session-catalog-desktop.js";
+import {
+  desktopFixtureDataDir,
+  writeDesktopMetadata,
+} from "./session-catalog-desktop.test-support.js";
 import type { DirtyDirectoryWatch } from "./session-catalog-tree-watch.js";
 
 const createWatch = vi.hoisted(() => vi.fn());
@@ -11,21 +15,8 @@ vi.mock("./session-catalog-tree-watch.js", () => ({
   createDirtyDirectoryWatch: createWatch,
 }));
 
-async function writeDesktopMetadata(home: string, title: string): Promise<void> {
-  const directory = path.join(
-    home,
-    "Library",
-    "Application Support",
-    "Claude",
-    "claude-code-sessions",
-    "account",
-    "workspace",
-  );
-  await fs.mkdir(directory, { recursive: true });
-  await fs.writeFile(
-    path.join(directory, "local_fixture.json"),
-    JSON.stringify({ cliSessionId: "fixture-session", title }),
-  );
+function writeTitle(dataDir: string, title: string): Promise<void> {
+  return writeDesktopMetadata(dataDir, "fixture", { cliSessionId: "fixture-session", title });
 }
 
 describe("Claude Desktop overlay cache", () => {
@@ -37,6 +28,7 @@ describe("Claude Desktop overlay cache", () => {
 
   beforeEach(async () => {
     home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-desktop-overlay-"));
+    vi.stubEnv("LOCALAPPDATA", path.join(home, "other-profile"));
     now = Date.UTC(2026, 0, 1);
     dirty = new Set();
     closeWatch = vi.fn(async () => {});
@@ -51,15 +43,17 @@ describe("Claude Desktop overlay cache", () => {
   afterEach(async () => {
     await watch.close();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await fs.rm(home, { recursive: true, force: true });
   });
 
   it("retains clean coverage but refreshes metadata when watch coverage becomes unknown", async () => {
-    await writeDesktopMetadata(home, "Before");
+    const dataDir = desktopFixtureDataDir(home);
+    await writeTitle(dataDir, "Before");
     const first = await readDesktopOverlay(home);
     expect(first.active.get("fixture-session")?.title).toBe("Before");
 
-    await writeDesktopMetadata(home, "After");
+    await writeTitle(dataDir, "After");
     expect(await readDesktopOverlay(home)).toBe(first);
     expect(first.active.get("fixture-session")?.title).toBe("Before");
 
@@ -68,12 +62,19 @@ describe("Claude Desktop overlay cache", () => {
     expect(refreshed.active.get("fixture-session")?.title).toBe("After");
   });
 
-  it("keeps an absent Desktop store cached until the sixty-second backstop", async () => {
+  it("discovers a new Windows Desktop store at the sixty-second backstop", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.spyOn(os, "homedir").mockReturnValue(home);
+    const localAppData = path.join(home, "redirected-local-app-data");
+    vi.stubEnv("LOCALAPPDATA", localAppData);
     const absent = await readDesktopOverlay(home);
     expect(absent.active.size).toBe(0);
-    expect(closeWatch).toHaveBeenCalledOnce();
+    expect(closeWatch.mock.calls).toHaveLength(createWatch.mock.calls.length);
 
-    await writeDesktopMetadata(home, "Created");
+    await writeTitle(
+      path.join(localAppData, "Claude-Data", "anthropicpbc.claude_fnn82j28hfe8t"),
+      "Created",
+    );
     now += 59_999;
     expect(await readDesktopOverlay(home)).toBe(absent);
 

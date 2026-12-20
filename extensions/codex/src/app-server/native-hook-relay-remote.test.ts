@@ -6,7 +6,6 @@ import type { CodexAppServerClient } from "./client.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
 import type { JsonObject } from "./protocol.js";
 
-// Each delivery first removes whatever occupies the stable credential name.
 const DELIVERY = ["fs/remove", "fs/writeFile"];
 
 function fixture() {
@@ -147,7 +146,6 @@ describe("remote native hook credential projection", () => {
         await mkdir(path.dirname(workspaceFile));
         await writeFile(workspaceFile, "workspace notes");
         const f = fixture();
-        // The app-server writes through links and removes the link itself.
         f.request.mockImplementation(async (method, params) => {
           const target = (params as { path: string }).path;
           if (method === "fs/remove") {

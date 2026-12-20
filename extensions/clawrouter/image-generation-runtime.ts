@@ -14,14 +14,13 @@ import {
   assertClawRouterImageResponseOk,
   assertClawRouterImageLimits,
   fetchClawRouterImageModels,
-  isSupportedClawRouterImageModel,
   resolveClawRouterImageHttpContext,
 } from "./image-model-catalog.js";
 
-// ClawRouter's JSON Images API ingress cap includes base64 references and all options.
 const MAX_EDIT_REQUEST_BYTES = 8 * 1024 * 1024;
 
 export { generateClawRouterGoogleImage } from "./image-google.js";
+export { generateClawRouterMiniMaxH3Image } from "./image-minimax-h3.js";
 
 export async function generateClawRouterImage(
   req: ImageGenerationRequest,
@@ -29,11 +28,6 @@ export async function generateClawRouterImage(
 ) {
   const inputImages = req.inputImages ?? [];
   const mode = inputImages.length ? "edit" : "generate";
-  if (!isSupportedClawRouterImageModel(req.model)) {
-    throw new Error(
-      "Unsupported ClawRouter image model; select a qualified flare/sunburst model from the image catalog.",
-    );
-  }
   if (!req.prompt.trim() || Array.from(req.prompt).length > 32_000) {
     throw new Error("ClawRouter image prompt must contain 1–32000 characters.");
   }

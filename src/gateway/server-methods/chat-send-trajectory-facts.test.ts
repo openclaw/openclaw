@@ -80,7 +80,6 @@ it("reuses trajectory facts through chat admission, metadata notices, and anothe
   });
   try {
     await append(first, 0);
-    // First admission's retention sweep deliberately drops the initial window.
     await append(first, 1);
     await fixture.send();
     await withinTest(completed.promise, signal);

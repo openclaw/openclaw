@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
+import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
+
+export { isObservationDependencyPath, isObservationPath };
 
 const auditCliConfig = "test/vitest/vitest.cli-process.config.ts";
 const auditMethodsConfig = "test/vitest/vitest.gateway-methods.config.ts";
@@ -19,8 +22,6 @@ const auditConfigGroups = [
   ],
 ];
 
-// Mixed commands run one process per config. Only the named failure-bearing
-// config may publish to their shared audit directory.
 export function resolveCiTestAuditConfig(configs) {
   return auditConfigGroups.find(
     ([expected]) =>
@@ -31,15 +32,18 @@ export function resolveCiTestAuditConfig(configs) {
 }
 
 const digest = /^[a-f0-9]{64}$/iu;
+export const maxDependencyEdges = 8 * 1024 * 1024;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 export const observationFileId = ({ project, pool, file }) => JSON.stringify([project, pool, file]);
-export const isObservationPath = (value) =>
-  typeof value === "string" &&
-  value.length > 0 &&
-  !value.includes("\\") &&
-  !value.startsWith("/") &&
-  !/^[A-Za-z]:/u.test(value) &&
-  value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+export const dependencyUnavailableReasons = Object.freeze([
+  "record-unavailable",
+  "project-unavailable",
+  "file-unavailable",
+  "invalid-record",
+  "compiled-worker",
+  "ambiguous-runtime",
+  "export-limit",
+]);
 
 export function observationFile(value) {
   assert(object(value) && isObservationPath(value.file), "Invalid observation file path");
@@ -72,16 +76,19 @@ export function observationContext(context) {
   };
 }
 
-function dependenciesFor(record, file, root) {
+function dependenciesFor(record, file, root, projection) {
+  if (record == null) {
+    return { dependencies: null, dependencyReason: "record-unavailable" };
+  }
   if (!object(record) || record.version !== 1 || !object(record.projects)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   if (!Object.hasOwn(record.projects, file.project)) {
-    return null;
+    return { dependencies: null, dependencyReason: "project-unavailable" };
   }
   const project = record.projects[file.project];
   if (!object(project) || !Array.isArray(project.modules) || !object(project.files)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   const nativeFile = root
     ? file.file.startsWith(`${root}/`)
@@ -89,23 +96,33 @@ function dependenciesFor(record, file, root) {
       : null
     : file.file;
   if (!nativeFile || !Object.hasOwn(project.files, nativeFile)) {
-    return null;
+    return { dependencies: null, dependencyReason: "file-unavailable" };
   }
   const fileIndexes = project.files[nativeFile];
   const setupIndexes = project.globalSetup ?? [];
   if (!Array.isArray(fileIndexes) || !Array.isArray(setupIndexes)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   const indexes = [...fileIndexes, ...setupIndexes];
   const paths = indexes.map((index) =>
     Number.isSafeInteger(index) && index >= 0 ? project.modules[index] : undefined,
   );
   if (!paths.every(isObservationPath)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
-  return [
-    ...new Set([file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))]),
-  ].toSorted((a, b) => a.localeCompare(b));
+  let dependencies = [file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))];
+  if (projection && dependencies.some((entry) => projection.outputs.has(entry))) {
+    dependencies = dependencies.filter((entry) => !projection.outputs.has(entry));
+    if (dependencies.every(isObservationDependencyPath)) {
+      return { dependencies: [...new Set(dependencies)], projected: true };
+    }
+  }
+  return dependencies.every(isObservationDependencyPath)
+    ? {
+        dependencies: [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b)),
+        dependencyReason: undefined,
+      }
+    : { dependencies: null, dependencyReason: "compiled-worker" };
 }
 
 /**
@@ -113,9 +130,29 @@ function dependenciesFor(record, file, root) {
  * @param {string} log
  * @param {unknown} context
  * @param {unknown} [dependencyRecord]
+ * @param {unknown} [sourceDependencies]
  */
-export function collectTestObservations(log, context, dependencyRecord = null) {
+export function collectTestObservations(
+  log,
+  context,
+  dependencyRecord = null,
+  sourceDependencies = null,
+) {
   const identity = observationContext(context);
+  const projection =
+    object(sourceDependencies) &&
+    Array.isArray(sourceDependencies.inputs) &&
+    sourceDependencies.inputs.length > 0 &&
+    sourceDependencies.inputs.every(isObservationDependencyPath) &&
+    Array.isArray(sourceDependencies.outputs) &&
+    sourceDependencies.outputs.every(
+      (entry) => isObservationPath(entry) && entry.startsWith(".artifacts/vitest-workers/"),
+    )
+      ? {
+          inputs: new Set(sourceDependencies.inputs),
+          outputs: new Set(sourceDependencies.outputs),
+        }
+      : null;
   const invocations = new Map();
   for (const raw of stripVTControlCharacters(log).split("\n")) {
     const line = raw.replace(/^\d{4}-\d{2}-\d{2}T\S+\s+/u, "").replace(/^\[shard:[^\]]+\]\s*/u, "");
@@ -185,6 +222,22 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
       cacheBindings.set(key, bindings);
     }
   }
+  const preparedDependencies = new Map();
+  let nativeEdges = 0;
+  for (const { event, files } of invocations.values()) {
+    for (const file of files) {
+      const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
+      const dependency = unambiguous
+        ? dependenciesFor(dependencyRecord, file, event.dependencyRoot, projection)
+        : { dependencies: null, dependencyReason: "ambiguous-runtime" };
+      preparedDependencies.set(file, dependency);
+      if (!dependency.projected) {
+        nativeEdges += dependency.dependencies?.length ?? 0;
+      }
+    }
+  }
+  let remainingEdges = Math.max(0, maxDependencyEdges - nativeEdges);
+  let sortedInputs;
   return {
     version: 1,
     context: identity,
@@ -211,11 +264,24 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
           counts.pending === 0 &&
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
-        // Native caches omit pool/runtime identity. Never share edges across incompatible runs.
-        const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
-        const dependencies = unambiguous
-          ? dependenciesFor(dependencyRecord, file, event.dependencyRoot)
-          : null;
+        const prepared = preparedDependencies.get(file);
+        let dependency = prepared;
+        if (prepared.projected) {
+          const native = prepared.dependencies.filter((entry) => !projection.inputs.has(entry));
+          const edges = projection.inputs.size + native.length;
+          if (edges > remainingEdges) {
+            dependency = { dependencies: null, dependencyReason: "export-limit" };
+          } else {
+            remainingEdges -= edges;
+            dependency = {
+              dependencies: [
+                ...native.toSorted((a, b) => a.localeCompare(b)),
+                ...(sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
+              ],
+              dependencyReason: undefined,
+            };
+          }
+        }
         return {
           ...file,
           complete,
@@ -232,7 +298,15 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
             Number.isFinite(outcome?.diagnostic?.duration) && outcome.diagnostic.duration >= 0
               ? outcome.diagnostic.duration
               : null,
-          dependencies,
+          ...dependency,
+          ...(dependency.dependencies === null
+            ? {}
+            : {
+                dependencySource: prepared.projected
+                  ? "vitest-with-compiler-build-inputs"
+                  : "vitest-module-graph",
+              }),
+          dependencyReason: end ? dependency.dependencyReason : undefined,
         };
       });
       return {
@@ -250,12 +324,10 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
   };
 }
 
-// Large native graphs repeat the same paths across many files. Compact only the
-// exchange representation; selection and model code keep resolved path arrays.
 export function compactTestObservations(observations) {
   const indexes = new Map();
   const dependencyPaths = [];
-  return {
+  const compact = {
     ...observations,
     version: 2,
     dependencyPaths,
@@ -265,15 +337,81 @@ export function compactTestObservations(observations) {
         ...file,
         dependencies:
           file.dependencies?.map((dependency) => {
-            if (!indexes.has(dependency)) {
-              indexes.set(dependency, dependencyPaths.length);
+            let index = indexes.get(dependency);
+            if (index === undefined) {
+              index = dependencyPaths.length;
+              indexes.set(dependency, index);
               dependencyPaths.push(dependency);
             }
-            return indexes.get(dependency);
+            return index;
           }) ?? null,
       })),
     })),
   };
+  const lists = compact.invocations.flatMap((invocation) =>
+    invocation.files.flatMap((file) => (file.dependencies === null ? [] : [file.dependencies])),
+  );
+  if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
+    return compact;
+  }
+  const uniqueByContent = new Map();
+  let serializedListLength = 0;
+  const canonicalLists = new Map();
+  for (const list of lists) {
+    const key = JSON.stringify(list);
+    serializedListLength += key.length;
+    const canonical = uniqueByContent.get(key) ?? list;
+    uniqueByContent.set(key, canonical);
+    canonicalLists.set(list, canonical);
+  }
+  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (left[index] !== right[index]) {
+        return left[index] - right[index];
+      }
+    }
+    return left.length - right.length;
+  });
+  const references = new Map(unique.map((list, index) => [list, index]));
+  let previous = [];
+  const dependencySets = unique.map((list) => {
+    let prefix = 0;
+    while (prefix < Math.min(previous.length, list.length) && previous[prefix] === list[prefix]) {
+      prefix++;
+    }
+    let suffix = 0;
+    while (
+      suffix < Math.min(previous.length, list.length) - prefix &&
+      previous[previous.length - suffix - 1] === list[list.length - suffix - 1]
+    ) {
+      suffix++;
+    }
+    previous = list;
+    return [prefix, suffix].concat(list.slice(prefix, list.length - suffix));
+  });
+  let sharedLengthDelta =
+    JSON.stringify({ version: 2, dependencySets }).length -
+    JSON.stringify({ version: 2, dependencySets: compact.dependencySets }).length +
+    lists.length * 4 -
+    serializedListLength;
+  const shared = {
+    ...compact,
+    dependencySets,
+    invocations: compact.invocations.map((invocation) => ({
+      ...invocation,
+      files: invocation.files.map((file) => {
+        if (file.dependencies === null) {
+          return file;
+        }
+        const dependencySet = references.get(canonicalLists.get(file.dependencies));
+        sharedLengthDelta +=
+          JSON.stringify({ dependencies: null, dependencySet }).length -
+          JSON.stringify({ dependencies: null, dependencySet: file.dependencySet }).length;
+        return { ...file, dependencies: null, dependencySet };
+      }),
+    })),
+  };
+  return sharedLengthDelta < 0 ? shared : compact;
 }
 
 /** @returns {ReturnType<typeof collectTestObservations>} */
@@ -289,6 +427,38 @@ export function decodeTestObservations(observations) {
     "Invalid dependency path table",
   );
   assert(Array.isArray(observations.invocations), "Missing observation invocations");
+  let setEdges = 0;
+  let fileEdges = 0;
+  const sets = [];
+  if (observations.dependencySets !== undefined) {
+    assert(Array.isArray(observations.dependencySets), "Invalid dependency sets");
+    for (const encoded of observations.dependencySets) {
+      const previous = sets.at(-1) ?? [];
+      assert(
+        Array.isArray(encoded) &&
+          encoded.length >= 2 &&
+          Number.isSafeInteger(encoded[0]) &&
+          encoded[0] >= 0 &&
+          Number.isSafeInteger(encoded[1]) &&
+          encoded[1] >= 0 &&
+          encoded[0] + encoded[1] <= previous.length,
+        "Invalid dependency set",
+      );
+      for (const index of encoded.slice(2)) {
+        assert(
+          Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+          "Invalid dependency set",
+        );
+      }
+      setEdges += encoded[0] + encoded[1] + encoded.length - 2;
+      assert(setEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
+      sets.push([
+        ...previous.slice(0, encoded[0]),
+        ...encoded.slice(2),
+        ...previous.slice(previous.length - encoded[1]),
+      ]);
+    }
+  }
   return {
     version: 1,
     context: observations.context,
@@ -298,16 +468,30 @@ export function decodeTestObservations(observations) {
         ...invocation,
         files: invocation.files.map((file) => {
           assert(object(file), "Invalid observation file");
-          const indexes = file.dependencies;
-          assert(
-            indexes === null ||
-              (Array.isArray(indexes) &&
-                indexes.every(
-                  (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
-                )),
-            "Invalid dependency path index",
-          );
-          return { ...file, dependencies: indexes?.map((index) => paths[index]) ?? null };
+          const { dependencySet, ...rest } = file;
+          let indexes = file.dependencies;
+          if (dependencySet !== undefined) {
+            assert(
+              indexes === null &&
+                Number.isSafeInteger(dependencySet) &&
+                dependencySet >= 0 &&
+                dependencySet < sets.length,
+              "Invalid dependency set reference",
+            );
+            indexes = sets[dependencySet];
+          } else {
+            assert(
+              indexes === null ||
+                (Array.isArray(indexes) &&
+                  indexes.every(
+                    (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+                  )),
+              "Invalid dependency path index",
+            );
+          }
+          fileEdges += indexes?.length ?? 0;
+          assert(fileEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
+          return { ...rest, dependencies: indexes?.map((index) => paths[index]) ?? null };
         }),
       };
     }),

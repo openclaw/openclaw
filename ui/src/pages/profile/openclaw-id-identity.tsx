@@ -1,10 +1,8 @@
-// Settings → Profile → Identity: link this profile to an OpenClaw ID (OCF-510). Shown while the
-// OpenClaw ID Labs switch is on; linking is offered only on a connection with a verified
-// personal sign-in. Signing in there proves both sides on one connection, so the Gateway links
-// that account to this profile with no picker. Owner devices of a linked account then arrive
-// as this person. Linking grants nothing; owner authority still comes from each device's
-// certificate.
 import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import {
+  GatewayRequestError,
+  resolveGatewayErrorDetailCode,
+} from "../../api/gateway-connect-errors.ts";
 import { clawNameFromHostname } from "../../components/openclaw-id/claw-name.ts";
 import { RetryAction, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
@@ -18,14 +16,12 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 registerEnglishCatalog(registerProfileEnglish);
 
 type Link = { email: string | null; owner: boolean };
-// The row keeps its place from first paint while Labs is on: it loads, then offers linking,
-// says where linking works, or reports a failed load with a retry.
 type RowState =
   | { kind: "loading" }
   | { kind: "off" }
   | { kind: "unavailable" }
   | { kind: "failed" }
-  | { kind: "ready"; links: Link[]; claw: string | null };
+  | { kind: "ready"; links: Link[]; claw: string | null; canLink: boolean };
 
 export function OpenClawIdIdentity() {
   const context = useApplication();
@@ -46,22 +42,32 @@ export function OpenClawIdIdentity() {
       setState({ kind: "off" });
       return;
     }
-    if (status.accountSignIn !== "device") {
-      setState({ kind: "unavailable" });
-      return;
-    }
+    const canLink = status.accountSignIn === "device";
     const { linked } = await current.request<{ linked: Link[] }>("openclawId.account", {
       action: "link_status",
     });
+    if (!canLink && linked.length === 0) {
+      setState({ kind: "unavailable" });
+      return;
+    }
     setState({
       kind: "ready",
       links: linked,
+      canLink,
       claw: status.link.hostname ? clawNameFromHostname(status.link.hostname) : null,
     });
   };
   const reload = () => {
     setState({ kind: "loading" });
-    void load().catch(() => setState({ kind: "failed" }));
+    void load().catch((cause: unknown) =>
+      setState({
+        kind:
+          cause instanceof GatewayRequestError &&
+          resolveGatewayErrorDetailCode(cause) === "not_personal_connection"
+            ? "unavailable"
+            : "failed",
+      }),
+    );
   };
   const run = async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -86,6 +92,8 @@ export function OpenClawIdIdentity() {
       const outcome = await linkOpenClawIdToProfile(current);
       if (outcome === "linked_elsewhere") {
         setError(t("profilePage.openclawId.linkedElsewhere"));
+      } else if (outcome === "link_approval_required") {
+        setError(t("profilePage.openclawId.approvalRequired"));
       } else if (outcome === "profile_linked") {
         setError(t("profilePage.openclawId.profileLinked"));
       } else if (outcome === "owner_profile" || outcome === "profile_changed") {
@@ -118,6 +126,7 @@ export function OpenClawIdIdentity() {
   return (
     <Show when={state().kind !== "off"}>
       <SettingsRow
+        setting="profile.openclawId"
         title={t("profilePage.openclawId.title")}
         description={
           <Switch>
@@ -135,7 +144,10 @@ export function OpenClawIdIdentity() {
                 <Show
                   when={current().links.length > 0}
                   fallback={
-                    <SettingsStatus kind="muted" label={t("profilePage.openclawId.notLinked")} />
+                    <>
+                      <SettingsStatus kind="muted" label={t("profilePage.openclawId.notLinked")} />
+                      <span> {t("profilePage.openclawId.notLinkedHelp")}</span>
+                    </>
                   }
                 >
                   <span class="identity-emails">
@@ -158,10 +170,12 @@ export function OpenClawIdIdentity() {
             <Match when={state().kind === "unavailable"}>{null}</Match>
             <Match when={ready()}>
               {(current) => (
-                <Show when={current().links.length > 0} fallback={linkButton(busy())}>
-                  <button class="btn btn--sm" disabled={busy()} onClick={() => void unlink()}>
-                    {t("profilePage.openclawId.unlink")}
-                  </button>
+                <Show when={current().canLink}>
+                  <Show when={current().links.length > 0} fallback={linkButton(busy())}>
+                    <button class="btn btn--sm" disabled={busy()} onClick={() => void unlink()}>
+                      {t("profilePage.openclawId.unlink")}
+                    </button>
+                  </Show>
                 </Show>
               )}
             </Match>
@@ -169,7 +183,7 @@ export function OpenClawIdIdentity() {
         }
       />
       <Show when={error()}>
-        <div class="settings-row identity-error" role="alert">
+        <div class="settings-row identity-error" role="alert" data-settings-info>
           <span class="settings-row__desc">{error()}</span>
         </div>
       </Show>

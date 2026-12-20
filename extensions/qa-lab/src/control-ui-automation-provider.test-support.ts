@@ -40,9 +40,6 @@ export async function startAutomationProvider() {
       }
       const input = body.input.filter(isRecord);
       const userText = extractLastUserText(input);
-      const completionCheck =
-        userText ===
-        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
       marker =
         /\[automation-proof:([a-z-]+)\]/u.exec(userText)?.[1] ??
         (restartHold && JSON.stringify(input).includes(`[automation-proof:${restartHold.marker}]`)
@@ -50,16 +47,13 @@ export async function startAutomationProvider() {
           : undefined);
       if (restartHold && marker === restartHold.marker && !restartHold.recovering) {
         restartHold.reached = true;
-        // The original request remains effect-free until its owned Gateway dies.
-        // Closing that connection releases the hold; no response is replayed.
         await new Promise<void>((resolve) => {
           response.once("close", resolve);
         });
         return;
       }
-      const script = marker && !completionCheck ? requests.get(marker) : undefined;
+      const script = marker ? requests.get(marker) : undefined;
       const output = extractToolOutput(input);
-      // Responses continuations carry the completed calls from the same turn.
       const completed = countCurrentToolOutputs(input);
       const hasOutput = completed > 0;
       const args = Array.isArray(script) ? script[completed] : hasOutput ? undefined : script;
@@ -67,7 +61,6 @@ export async function startAutomationProvider() {
       const inputTypes = input.map((item) => item.type ?? item.role);
       observedRequests.push({ marker: marker ?? null, inputTypes, hasOutput });
       if (marker && script && !hasOutput) {
-        // A retry must not erase an earlier exposure of an owner-only tool.
         toolAvailability.set(marker, toolAvailability.get(marker) === true || toolAvailable);
       }
       if (marker && script && hasOutput && !args) {
@@ -76,9 +69,7 @@ export async function startAutomationProvider() {
       const reply =
         marker && script
           ? `${marker}:\n\n\`\`\`json\n${output}\n\`\`\``
-          : completionCheck
-            ? "NO_REPLY"
-            : "Scheduled reminder completed.";
+          : "Scheduled reminder completed.";
       const events = args
         ? toolAvailable
           ? buildToolCallEventsWithArgs("automations", args)

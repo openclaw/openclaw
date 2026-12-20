@@ -1,5 +1,4 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
-import { withOpenClawIdAccessAllowed } from "../gateway/openclaw-id/access-plugin.js";
 import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
@@ -20,7 +19,6 @@ export type ConfigWriteSourceProjectionParams = {
   explicitSetValueSource?: unknown;
 };
 
-/** Keep reference identity for persistence separate from values used by physical owners. */
 export function prepareProjectedConfigWriteValues(
   params: {
     snapshot: ConfigFileSnapshot;
@@ -44,8 +42,6 @@ export function prepareProjectedConfigWriteValues(
     expectedConfigPath: params.writeOptions?.expectedConfigPath,
     envSnapshotForRestore: params.writeOptions?.envSnapshotForRestore,
   });
-  // Incoming values belong to the acquisition read. The locked snapshot still
-  // owns the baseline and current-env resolution used by physical owners.
   const inputSource = inputEnv
     ? resolveConfigEnvVars(authored, inputEnv, { onMissing: () => {} })
     : source;
@@ -71,12 +67,10 @@ export function prepareProjectedConfigWriteValues(
       ),
     );
   };
-  // Only an authored off→on write consents to feature dependencies. Reads and
-  // watcher reloads never run this transform; existing installations use Doctor.
   const nextConfig =
     !isOpenClawIdEnabled(snapshot.sourceConfig.gateway?.openclawId) &&
     isOpenClawIdEnabled(params.nextConfig.gateway?.openclawId)
-      ? withMissingMemberRolePresets(withOpenClawIdAccessAllowed(params.nextConfig))
+      ? withMissingMemberRolePresets(params.nextConfig)
       : params.nextConfig;
   const authoredConfig = restore(nextConfig, params.explicitSetPaths, inputSource);
   const resolution = resolveConfigForRead(

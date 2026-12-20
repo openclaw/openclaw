@@ -205,6 +205,9 @@ struct ChatSessionInspectorSheet: View {
                     }
                     .disabled(self.isMutatingGroup)
                     Toggle("Pinned", isOn: self.pinnedBinding)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
                         .font(OpenClawChatTypography.body)
                         #if os(macOS)
                         .disabled(self.windowCommands?.sessionMenuActions.canTogglePin(
@@ -212,6 +215,9 @@ struct ChatSessionInspectorSheet: View {
                             at: self.viewModel.sidebarRosterClock.gatewayDate()) != true)
                         #endif
                     Toggle("Archived", isOn: self.archivedBinding)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
                         .font(OpenClawChatTypography.body)
                         .disabled(!ChatSessionSidebarModel.canArchiveSession(
                             self.displayedSession,
@@ -281,6 +287,8 @@ struct ChatSessionInspectorSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 620)
+        #elseif os(iOS)
+            .tint(.primary)
         #endif
     }
 
@@ -479,6 +487,8 @@ struct ChatSessionGroupsSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 420)
+        #elseif os(iOS)
+            .tint(.primary)
         #endif
     }
 
@@ -592,7 +602,7 @@ final class ChatNewSessionAgentOptions {
 }
 
 @MainActor
-public struct ChatNewSessionOptionsPopover: View {
+struct ChatNewSessionOptionsPopover: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let onComplete: () -> Void
 
@@ -601,7 +611,7 @@ public struct ChatNewSessionOptionsPopover: View {
     @State private var baseRef = ""
     @State private var isCreating = false
 
-    public init(viewModel: OpenClawChatViewModel, onComplete: @escaping () -> Void) {
+    init(viewModel: OpenClawChatViewModel, onComplete: @escaping () -> Void) {
         self.viewModel = viewModel
         self.onComplete = onComplete
     }
@@ -612,7 +622,7 @@ public struct ChatNewSessionOptionsPopover: View {
         }
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("New Thread")
                 .font(OpenClawChatTypography.headline)
@@ -645,6 +655,9 @@ public struct ChatNewSessionOptionsPopover: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .toggleStyle(.switch)
+                #if os(iOS)
+                .tint(OpenClawChatTheme.switchOn)
+                #endif
                 .disabled(self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgent?
                     .workspaceGit == false)
                 Text(self.agentOptions.selectedAgent?.workspaceGit == false

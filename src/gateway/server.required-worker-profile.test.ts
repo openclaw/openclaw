@@ -45,6 +45,7 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
 import { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
+import { createDispatchEnvironmentFixtures } from "./worker-environments/placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementDispatchService } from "./worker-environments/placement-dispatch.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import {
@@ -73,7 +74,14 @@ function createRequiredWorkerSessionPreparation(
     undefined,
     options,
   );
-  return createRequiredPreparation({ getConfig: options.getConfig, dispatch });
+  const { sandboxExecTargetError } = options.environments as {
+    sandboxExecTargetError?: (profileId: string) => string | undefined;
+  };
+  return createRequiredPreparation({
+    getConfig: options.getConfig,
+    dispatch,
+    ...(sandboxExecTargetError ? { targetError: sandboxExecTargetError } : {}),
+  });
 }
 
 const skipPlacement: NonNullable<SessionPlacementAdmissionProvider["withRequiredSession"]> = async (
@@ -93,8 +101,6 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-// Real handler, config/session persistence and managed worktree lifecycle. Physical
-// worker preparation is the boundary fixture; this is not provider execution proof.
 test("a write-only ordinary create retains its owned workspace and unsent message when required preparation fails", async () => {
   const { storePath } = await createSessionStoreDir();
   const config = await getGatewayConfigModule();
@@ -226,7 +232,7 @@ test.each(["channel", "incognito", "shared"] as const)(
         profiles: {
           "dedicated-native": {
             provider: "device",
-            settings: { device: "test-node", inference: "worker" },
+            settings: { device: "test-node", inference: "gateway" },
           },
         },
       },
@@ -293,8 +299,6 @@ test.each(["channel", "incognito", "shared"] as const)(
     let pending: ReturnType<typeof stagePlacementTurnClaimWorkerPublication> | undefined;
     let dispatchAssertion: (() => void) | undefined;
     const warn = vi.fn();
-    // Dispatch is the existing coordinator boundary: this fixture records its real
-    // durable admission and pauses provider work. No remote worker is simulated as live.
     const dispatch = vi.fn<
       Parameters<typeof createRequiredWorkerSessionPreparation>[0]["dispatch"]["dispatch"]
     >(async (request, onTransition, assertCurrent, signal, awaitRequestedHandoff) => {
@@ -372,7 +376,7 @@ test.each(["channel", "incognito", "shared"] as const)(
       });
       expect(placements.get(identity.sessionId)).toMatchObject({
         state: "requested",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         sessionKey: key,
       });
       expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
@@ -386,7 +390,6 @@ test.each(["channel", "incognito", "shared"] as const)(
       });
       expect(dispatch).toHaveBeenCalledOnce();
       expect((await managedWorktrees.findLiveByOwner("session", key))?.id).toBe(worktree.id);
-      // Coordinator custody survives RPC completion, not a runtime selection change.
       expect(() => dispatchAssertion!()).not.toThrow();
       await patchSessionEntryCore({ ...identity, storePath }, () => ({ execNode: "other-node" }));
       expect(() => dispatchAssertion!()).toThrow("Session changed during worker admission");
@@ -397,7 +400,6 @@ test.each(["channel", "incognito", "shared"] as const)(
       }
       finish.resolve();
       if (dispatch.mock.results.length > 0) {
-        // Await the actual retained operation, so cleanup cannot close its source early.
         await dispatch.mock.results[0]?.value.catch(() => undefined);
         const failed = placements.get(identity.sessionId)!;
         expect(failed).toMatchObject({
@@ -411,6 +413,134 @@ test.each(["channel", "incognito", "shared"] as const)(
         });
       }
     }
+  },
+);
+
+test.each(["device", "Device"])(
+  "required preparation refuses a paired device (%s) for a sandbox-required session before setup",
+  async (provider) => {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    await config.writeConfigFile({
+      cloudWorkers: {
+        requiredProfile: "dedicated-native",
+        profiles: {
+          "dedicated-native": {
+            provider,
+            settings: { device: "node", inference: "gateway" },
+          },
+        },
+      },
+    });
+    const identity = {
+      agentId: "main",
+      sessionKey: "agent:main:required-sandbox",
+      sessionId: "required-sandbox",
+    };
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
+    );
+    const ensurePlacement = vi.fn(async () => ({ assertCurrent() {}, release() {} }));
+    const prepare = createRequiredPreparation({
+      getConfig: config.getRuntimeConfig,
+      dispatch: { ensurePlacement },
+    });
+    const task = vi.fn();
+    await expect(prepare(identity, task)).rejects.toThrow("Ask the Gateway operator");
+    expect(ensurePlacement).not.toHaveBeenCalled();
+    expect(task).not.toHaveBeenCalled();
+  },
+);
+
+test.each([
+  { state: "active", providerId: "device", allowed: false },
+  { state: "reclaimed", providerId: "device", allowed: false },
+  { state: "active", providerId: "fake", allowed: true },
+] as const)(
+  "required preparation checks the recorded $state $providerId environment",
+  async ({ state, providerId, allowed }) => {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    await config.writeConfigFile({
+      cloudWorkers: {
+        requiredProfile: "required-worker",
+        profiles: { "required-worker": { provider: "fake" } },
+      },
+    });
+    const identity = {
+      agentId: "main",
+      sessionKey: "agent:main:recorded-sandbox",
+      sessionId: "recorded-sandbox",
+    };
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
+    );
+    const database = openOpenClawStateDatabase();
+    const placements = createWorkerSessionPlacementStore({ database });
+    const { attached } = createDispatchEnvironmentFixtures();
+    const environment = {
+      ...attached,
+      environmentId: "recorded-sandbox-environment",
+      state: "attached" as const,
+      ownerEpoch: 7,
+      attachedSessionIds: [identity.sessionId],
+      providerId,
+      profileId: "required-worker",
+      nodeDeviceId: providerId === "device" ? "original-node" : null,
+      sshEndpoint: providerId === "device" ? null : attached.sshEndpoint,
+      profileSnapshot: { settings: { device: "original-node", inference: "gateway" } },
+      bootstrapReceipt: { ...attached.bootstrapReceipt, bundleHash: "a".repeat(64) },
+    };
+    writePlacementEnvironmentFixture(database, environment);
+    const active = await advancePlacementFixtureToActive(
+      placements,
+      database,
+      { ...identity, executionMode: "remote-exec" },
+      { environmentId: environment.environmentId, seedEnvironment: false },
+    );
+    if (state === "reclaimed") {
+      const owner = {
+        sessionId: identity.sessionId,
+        environmentId: active.environmentId,
+        ownerEpoch: active.activeOwnerEpoch,
+      };
+      const draining = await placements.startDrain({
+        ...owner,
+        expectedGeneration: active.generation,
+      });
+      const reconciling = await placements.startReconcile({
+        ...owner,
+        expectedGeneration: draining.generation,
+      });
+      await placements.transition({
+        sessionId: identity.sessionId,
+        from: "reconciling",
+        to: "reclaimed",
+        expectedGeneration: reconciling.generation,
+      });
+    }
+    const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+    const redispatchPlacement = vi.fn();
+    const prepare = createRequiredWorkerSessionPreparation({
+      getConfig: config.getRuntimeConfig,
+      placements,
+      environments: { get: () => environment },
+      warn: vi.fn(),
+      redispatchPlacement,
+      dispatch: { dispatch },
+    });
+    const task = vi.fn(async () => "started");
+    const operation = prepare(identity, task);
+    if (allowed) {
+      await expect(operation).resolves.toBe("started");
+    } else {
+      await expect(operation).rejects.toThrow("This session requires a sandbox");
+    }
+    expect(task).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(redispatchPlacement).not.toHaveBeenCalled();
   },
 );
 
@@ -510,9 +640,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
         }
         preparedWorktreePath = result.value.sessionRoot;
         expect(preparedWorktreePath).toEqual(expect.any(String));
-        // A separate connection cannot publish into either admitted source's host projection.
         if (change !== "unchanged") {
-          // Another thread (e.g. a WAL checkpoint owner) may briefly hold the write lock.
           const foreign = new (requireNodeSqlite().DatabaseSync)(storePath, { timeout: 5_000 });
           try {
             const sessionKey = change === "caller" ? caller.sessionKey : identity.sessionKey;
@@ -539,7 +667,6 @@ test.each(["unchanged", "caller", "runtime"] as const)(
               if (!row) {
                 throw new Error("Foreign entry mutation lost its existing row");
               }
-              // Validate the synthetic external writer's stored bytes; publish no host authority.
               validateCanonicalSessionRowEntry(row, parseSessionEntryJson(row, "list"), "read");
               foreign
                 .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
@@ -580,7 +707,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
       } else {
         await expect(pending).rejects.toThrow(
           change === "runtime"
-            ? "SQLite session state changed while preparing session-entry.patch"
+            ? "Session state changed while preparing session-entry.patch"
             : "Session changed during worker admission",
         );
         expect(dispatch).not.toHaveBeenCalled();
@@ -604,6 +731,111 @@ test.each(["unchanged", "caller", "runtime"] as const)(
   },
 );
 
+test("required worker-inference profiles are refused before dispatch", async () => {
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-native",
+      profiles: {
+        "dedicated-native": {
+          provider: "device",
+          settings: { device: "new-node", inference: "worker" },
+        },
+      },
+    },
+  });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements: createWorkerSessionPlacementStore(),
+    environments: { get: () => undefined } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(
+    prepare(
+      { agentId: "main", sessionKey: "agent:main:worker-inference", sessionId: "worker-inference" },
+      task,
+    ),
+  ).rejects.toThrow('Required profile "dedicated-native" uses worker-local inference');
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("required profiles on a native Windows target are refused before provisioning", async () => {
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-windows",
+      profiles: {
+        "dedicated-windows": {
+          provider: "device",
+          settings: { device: "windows-node", inference: "gateway" },
+        },
+      },
+    },
+  });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const sandboxExecTargetError = vi.fn(() => "targets native Windows");
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements: createWorkerSessionPlacementStore(),
+    environments: { get: () => undefined, sandboxExecTargetError } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(
+    prepare({ agentId: "main", sessionKey: "agent:main:windows", sessionId: "windows" }, task),
+  ).rejects.toThrow("targets native Windows");
+  expect(sandboxExecTargetError).toHaveBeenCalledWith("dedicated-windows");
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("required preparation asks for the Doctor fix on an unmigrated placement", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-native",
+      profiles: {
+        "dedicated-native": {
+          provider: "device",
+          settings: { device: "new-node", inference: "gateway" },
+        },
+      },
+    },
+  });
+  const identity = {
+    agentId: "main",
+    sessionKey: "agent:main:required-legacy",
+    sessionId: "required-legacy",
+  };
+  await upsertSessionEntryCore(
+    { ...identity, storePath },
+    { sessionId: identity.sessionId, updatedAt: Date.now() },
+  );
+  const placements = createWorkerSessionPlacementStore();
+  await placements.startDispatch({ ...identity, executionMode: "worker-turn" });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements,
+    environments: { get: () => undefined } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(prepare(identity, task)).rejects.toThrow("openclaw doctor --fix");
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 test.each(["unallocated", "missing", "different", "matching"] as const)(
   "required retry respects a failed placement with %s recorded environment",
   async (record) => {
@@ -615,7 +847,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
         profiles: {
           "dedicated-native": {
             provider: "device",
-            settings: { device: "new-node", inference: "worker" },
+            settings: { device: "new-node", inference: "gateway" },
           },
         },
       },
@@ -630,7 +862,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       { sessionId: identity.sessionId, updatedAt: Date.now() },
     );
     const placements = createWorkerSessionPlacementStore();
-    const requested = await placements.startDispatch({ ...identity, executionMode: "worker-turn" });
+    const requested = await placements.startDispatch({ ...identity, executionMode: "remote-exec" });
     const provisioning = await placements.transition({
       sessionId: identity.sessionId,
       from: "requested",
@@ -647,7 +879,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
     const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(async () => {
       throw reached;
     });
-    const profileSnapshot = { settings: { device: "original-node", inference: "worker" } };
+    const profileSnapshot = { settings: { device: "original-node", inference: "gateway" } };
     const prepare = createRequiredWorkerSessionPreparation({
       getConfig: config.getRuntimeConfig,
       placements,
@@ -731,7 +963,7 @@ test.each(["failed", "reclaimed"] as const)(
     );
     const database = openOpenClawStateDatabase();
     const placements = createWorkerSessionPlacementStore({ database });
-    const profileSnapshot = { settings: { device: "original-node", inference: "worker" } };
+    const profileSnapshot = { settings: { device: "original-node", inference: "gateway" } };
     const originalEnvironment = {
       environmentId: "environment-placement-claim-close",
       state: "attached" as const,
@@ -743,8 +975,6 @@ test.each(["failed", "reclaimed"] as const)(
       nodeDeviceId: "original-node",
       profileSnapshot,
     };
-    // Allocation records the immutable profile before activation; later state updates
-    // deliberately cannot rewrite that snapshot to the currently configured device.
     writePlacementEnvironmentFixture(database, originalEnvironment);
     const active = await advancePlacementFixtureToActive(placements, database, identity);
     const owner = {

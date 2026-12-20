@@ -126,9 +126,17 @@ it.each(["contention", "cleanup", "data-at-risk", "revoked"] as const)(
 );
 
 it.each([
-  { kind: "unknown key", config: { unknownSetting: true } },
-  { kind: "malformed source", config: "{" },
-])("identifies $kind during a preview", async ({ config }) => {
+  {
+    kind: "unknown key",
+    config: { unknownSetting: true },
+    note: /configuration is invalid[\s\S]*openclaw doctor --fix/,
+  },
+  {
+    kind: "malformed source",
+    config: "{",
+    note: /configuration is invalid[\s\S]*JSON5 parse failed[\s\S]*Fix the syntax error in /,
+  },
+])("identifies $kind during a preview", async ({ config, note }) => {
   const migrations = vi.spyOn(deferredMigrations, "readDeferredPluginMigrationsAsync");
   const history = vi.spyOn(updateRuns, "getUpdateRun");
   const configPath = process.env.OPENCLAW_CONFIG_PATH!;
@@ -148,7 +156,7 @@ it.each([
   expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
     expect.objectContaining({
       dryRun: true,
-      notes: [expect.stringMatching(/configuration is invalid[\s\S]*openclaw doctor --fix/)],
+      notes: [expect.stringMatching(note)],
     }),
   );
   expect(fs.readFileSync(configPath, "utf8")).toBe(original);

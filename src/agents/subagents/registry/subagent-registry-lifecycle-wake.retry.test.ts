@@ -156,7 +156,6 @@ describe("requester settle retry lifetime", () => {
           "sessions.json",
         ),
       };
-      // A compaction successor replaced the transcript that admitted the yield.
       await upsertSessionEntryCore(requester, {
         sessionId: "successor",
         lifecycleRevision: "rev-2",
@@ -337,6 +336,66 @@ describe("requester settle retry lifetime", () => {
           driver.controller.clearRuntimeState();
           vi.useRealTimers();
           resetGatewayWorkAdmission();
+        }
+      });
+    },
+  );
+
+  it.each([
+    {
+      name: "a committed owed result",
+      status: "pending",
+      expects: true,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "an uncommitted owed result",
+      status: "pending",
+      expects: true,
+      consumed: false,
+      expected: "pending",
+    },
+    {
+      name: "a committed result with no owed flag",
+      status: "pending",
+      expects: undefined,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "a committed result that was never owed",
+      status: "not_required",
+      expects: false,
+      consumed: true,
+      expected: "not_required",
+    },
+  ] as const)(
+    "settles $name as $expected when a Stop retires its wake",
+    async ({ status, expects, consumed, expected }) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.expectsCompletionMessage = expects;
+        input.subagent.delivery = {
+          status,
+          ...(consumed
+            ? { requesterDelivery: { state: "consumed" as const, runId: "settle-run", at: 5_000 } }
+            : {}),
+        };
+        const driver = seedDriver(database, input);
+        try {
+          await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
+            requesterNotified: true,
+          });
+          const stored = storedRun(input);
+          expect(stored?.requesterSettleWake).toBeUndefined();
+          expect(stored?.delivery?.status).toBe(expected);
+          const delivered = expected === "delivered";
+          expect(stored?.delivery?.disposition).toBe(delivered ? "delivered" : undefined);
+          expect(typeof stored?.delivery?.deliveredAt).toBe(delivered ? "number" : "undefined");
+          expect(stored?.suppressCompletionDelivery).toBe(true);
+        } finally {
+          driver.controller.clearRuntimeState();
         }
       });
     },
@@ -531,7 +590,6 @@ describe("requester settle retry lifetime", () => {
               batchRunIds,
             });
           }
-          // No child changes again; the existing sweep must adopt the retained receipt.
           await driver.sweep();
         }
         expect(settlementWrites).toBe(failures + 1);

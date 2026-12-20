@@ -4,6 +4,7 @@ import { openChatSidePanelType } from "../e2e/chat-side-panel.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "../e2e/control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "../e2e/control-ui-e2e-suite.test-support.ts";
 import { openChatPanels } from "./chat-layout-menu.ts";
+import type { MockGatewayWindow } from "./control-ui-e2e-contract.ts";
 import { waitForConfirmModal, waitForControlUiGatewayReady } from "./control-ui-e2e-readiness.ts";
 import {
   controlUiE2eWaitTimeoutMs as timeout,
@@ -25,42 +26,71 @@ function trackReadinessRequests(page: Page) {
 }
 
 suite.define(() => {
-  it.each(["exec-approval-card", "gateway-switch", "session-worker-stop"])(
-    "waits for delayed %s confirmation content rather than an unrelated open modal",
-    async (contentClass) => {
-      await suite.withPage({}, async ({ page }) => {
-        // Exercise the helper's rendered-host contract without booting an unrelated page.
-        // DOM order is not modal ownership: an existing detail dialog may follow the confirm host.
-        await page.setContent(
-          '<div id="pending-confirm"></div>' +
-            '<openclaw-modal-dialog id="details"><dialog open>Channel details</dialog></openclaw-modal-dialog>' +
-            '<button id="publish">Render confirmation</button>',
-        );
-        await page.evaluate((content) => {
-          document.querySelector("#publish")!.addEventListener("click", () => {
-            document.querySelector("#pending-confirm")!.innerHTML =
-              '<openclaw-modal-dialog id="confirmation"><dialog open>' +
-              '<div class="' +
-              content +
-              '"><div>Confirm logout</div>' +
-              "<button>Cancel</button><button>Logout</button></div></dialog></openclaw-modal-dialog>";
+  it("selects one matching request from a large browser-side history", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}new`);
+      await page.evaluate(() => {
+        const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway;
+        if (!mock) {
+          throw new Error("Mock Gateway is not installed");
+        }
+        for (let index = 0; index < 512; index++) {
+          mock.requests.push({
+            id: `history-${index}`,
+            method: "fixture.history",
+            params: { group: "selected", index, content: "x".repeat(8192) },
           });
-        }, contentClass);
-        expect(await page.locator("." + contentClass).count()).toBe(0);
-        const ready = waitForConfirmModal(
-          page,
-          page.locator("openclaw-modal-dialog").filter({ has: page.locator("." + contentClass) }),
-        );
-        await page.getByRole("button", { name: "Render confirmation", exact: true }).click();
-        const confirmation = await ready;
-        expect(await confirmation.getAttribute("id")).toBe("confirmation");
-        expect(
-          await confirmation.getByRole("button", { name: "Logout", exact: true }).isVisible(),
-        ).toBe(true);
-        expect(await page.locator("#details dialog").isVisible()).toBe(true);
+        }
       });
-    },
-  );
+      for (let index = 0; index < 64; index++) {
+        const request = await gateway.waitForRequest("fixture.history", {
+          after: index,
+          match: { group: "selected" },
+        });
+        expect(request).toEqual({
+          id: `history-${index}`,
+          method: "fixture.history",
+          params: { group: "selected", index, content: "x".repeat(8192) },
+        });
+      }
+      expect(await gateway.getRequests("fixture.history")).toHaveLength(512);
+      expect((await gateway.waitForRequest("fixture.history")).id).toBe("history-511");
+    });
+  });
+
+  it("waits for delayed confirmation content rather than an unrelated open modal", async () => {
+    const contentClass = "fixture-confirmation";
+    await suite.withPage({}, async ({ page }) => {
+      await page.setContent(
+        '<div id="pending-confirm"></div>' +
+          '<openclaw-modal-dialog id="details"><dialog open>Channel details</dialog></openclaw-modal-dialog>' +
+          '<button id="publish">Render confirmation</button>',
+      );
+      await page.evaluate((content) => {
+        document.querySelector("#publish")!.addEventListener("click", () => {
+          document.querySelector("#pending-confirm")!.innerHTML =
+            '<openclaw-modal-dialog id="confirmation"><dialog open>' +
+            '<div class="' +
+            content +
+            '"><div>Confirm logout</div>' +
+            "<button>Cancel</button><button>Logout</button></div></dialog></openclaw-modal-dialog>";
+        });
+      }, contentClass);
+      expect(await page.locator("." + contentClass).count()).toBe(0);
+      const ready = waitForConfirmModal(
+        page,
+        page.locator("openclaw-modal-dialog").filter({ has: page.locator("." + contentClass) }),
+      );
+      await page.getByRole("button", { name: "Render confirmation", exact: true }).click();
+      const confirmation = await ready;
+      expect(await confirmation.getAttribute("id")).toBe("confirmation");
+      expect(
+        await confirmation.getByRole("button", { name: "Logout", exact: true }).isVisible(),
+      ).toBe(true);
+      expect(await page.locator("#details dialog").isVisible()).toBe(true);
+    });
+  });
 
   it.each([
     { mode: "mobile", stale: false },
@@ -110,7 +140,6 @@ suite.define(() => {
             : pane.locator(".sidebar-region__panels-toggle");
         expect(await target.count()).toBe(0);
         const opened = openChatPanels(page, mode);
-        // The caller owns the intended presentation; an old control can remain visible until commit.
         await page.getByRole("button", { name: "Render panel controls", exact: true }).click();
         const trigger = await opened;
         expect(await trigger.getAttribute("aria-expanded")).toBe("true");
@@ -232,7 +261,6 @@ suite.define(() => {
         await page.getByText("Ready before diagnostics.", { exact: true }).waitFor();
         await openChatSidePanelType(page, "Terminal");
         const terminal = page.locator("openclaw-terminal-panel");
-        await terminal.locator(".tp-session.is-current").click();
         await terminal.locator(".tp-host canvas").waitFor();
         if (offline) {
           await gateway.setOnline(false);

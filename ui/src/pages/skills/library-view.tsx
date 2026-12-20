@@ -28,13 +28,11 @@ export function SkillLibrary(props: {
 }) {
   const current = () => props.library.state;
   const busy = () => props.library.saving() || current().busy;
-  // List receipts replace the snapshot; mutable editor drafts and feedback do not.
   const acceptedList = createMemo(() => current().list);
   const completion = createMemo(() => current().listRead);
   const read = createMemo(
     () => completion()?.completion ?? Promise.resolve({ list: acceptedList(), error: null }),
   );
-  // Accepted rows stay live; the shared feedback also owns refresh errors.
   const readError = () => {
     const error = acceptedList() ? null : read().error;
     if (error) {
@@ -44,7 +42,6 @@ export function SkillLibrary(props: {
   };
   const Entries = () => {
     const list = createMemo(() => acceptedList() ?? read().list);
-    // Canonical-form comparison: a composed (NFC) query must match decomposed (NFD) copy.
     const query = createMemo(() =>
       foldSearchCase(props.library.local.query.trim()).normalize("NFC"),
     );
@@ -77,7 +74,7 @@ export function SkillLibrary(props: {
         >
           <For each={entries()} keyed={(entry) => entry.skillId}>
             {(entry) => (
-              <div class="settings-row">
+              <div class="settings-row" id={`skillSettings.library.${entry().skillId}`}>
                 <button
                   type="button"
                   class="settings-row__text plugins-item__detail-button"
@@ -150,7 +147,7 @@ export function SkillLibrary(props: {
           </span>
           {props.pageMenu?.()}
         </div>
-        {/* A stable list host keeps async replacement from reparenting the focused search field. */}
+        {}
         <div>
           <Loading on={acceptedList() ? null : completion()} fallback={<SettingsLoadingSkeleton />}>
             <Errored fallback={() => null}>{readError()}</Errored>
@@ -233,7 +230,6 @@ function LibraryDetailRead(props: { completion: Promise<LibraryDetailOutcome> })
     }
     return null;
   };
-  // The existing owner feedback displays errors without replacing an accepted draft.
   return (
     <Loading>
       <Errored fallback={() => null}>{readError()}</Errored>

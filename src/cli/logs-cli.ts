@@ -1,4 +1,3 @@
-// Gateway logs CLI with RPC tailing, local file fallback, and systemd journal fallback.
 import { setTimeout as delay } from "node:timers/promises";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import {
@@ -19,6 +18,7 @@ import {
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import type { LogsTailResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
@@ -93,8 +93,8 @@ const LOCAL_FALLBACK_NOTICE = "Local Gateway RPC unavailable; reading configured
 const JOURNAL_FALLBACK_NOTICE =
   "Local Gateway RPC unavailable; reading active systemd gateway journal instead.";
 const JOURNAL_CURSOR_PREFIX = "-- cursor: ";
-const JOURNAL_MAX_LIMIT = 5000;
-const JOURNAL_MAX_BYTES = 1_000_000;
+const LOGS_MAX_LIMIT = 5000;
+const LOGS_MAX_BYTES = 1_000_000;
 
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
@@ -126,7 +126,6 @@ async function fetchGatewayLogs(
 }
 
 function shouldUseLocalLogsFallback(opts: LogsRequestOptions, error: unknown): boolean {
-  // Fallback reads local files only for implicit loopback Gateway RPC failures.
   if (!isLocalGatewayRpcUnavailableError(error)) {
     return false;
   }
@@ -156,7 +155,6 @@ function isLocalGatewayRpcUnavailableError(error: unknown): boolean {
   if (readConnectPairingRequiredMessage(message)) {
     return true;
   }
-  // GatewayClient pending request failures are still plain Error instances.
   return isPlainGatewayRequestUnavailableError(message);
 }
 
@@ -182,8 +180,8 @@ async function readSystemdJournalFallback(params: {
   if (service.status !== "running" || typeof service.pid !== "number") {
     return null;
   }
-  const limit = resolveIntegerOption(params.limit, 1, { min: 1, max: JOURNAL_MAX_LIMIT });
-  const maxBytes = resolveIntegerOption(params.maxBytes, 1, { min: 1, max: JOURNAL_MAX_BYTES });
+  const limit = resolveIntegerOption(params.limit, 1, { min: 1, max: LOGS_MAX_LIMIT });
+  const maxBytes = resolveIntegerOption(params.maxBytes, 1, { min: 1, max: LOGS_MAX_BYTES });
   const unitOverride = process.env.OPENCLAW_SYSTEMD_UNIT?.trim();
   const unitName = unitOverride
     ? unitOverride.endsWith(".service")
@@ -203,7 +201,6 @@ async function readSystemdJournalFallback(params: {
   if (typeof params.cursor === "string" && params.cursor.trim().length > 0) {
     args.push(`--after-cursor=${params.cursor}`);
   } else if (params.since) {
-    // journalctl requires its own timestamp syntax, not the ISO poll timestamp.
     args.push(`--since=${params.since.replace("T", " ").replace("Z", " UTC")}`);
   } else {
     args.push("-n", String(limit));
@@ -260,16 +257,12 @@ const MAX_FOLLOW_RETRIES = 8;
 
 const FOLLOW_BACKOFF_POLICY = { initialMs: 1_000, maxMs: 30_000, factor: 2, jitter: 0.2 };
 
-// Returns true only for transport-level disconnects that are worth retrying.
-// Auth errors (4xxx), policy violations (1008), and pairing-required messages are
-// non-recoverable without user action and must not loop.
 function isTransientFollowError(error: unknown): boolean {
   if (isGatewayTransportError(error)) {
     if (error.kind === "timeout") {
       return true;
     }
     const code = error.code ?? 0;
-    // 1008 = policy violation (pairing required); 4xxx = app-defined (auth, rate-limit)
     return code !== 1008 && !(code >= 4000 && code <= 4999);
   }
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
@@ -283,8 +276,8 @@ export function registerLogsCli(program: Command) {
   const logs = program
     .command("logs")
     .description("Tail gateway file logs via RPC")
-    .option("--limit <n>", "Max lines to return", "200")
-    .option("--max-bytes <n>", "Max bytes to read", "250000")
+    .option("--limit <n>", `Max lines to return (up to ${LOGS_MAX_LIMIT})`, "200")
+    .option("--max-bytes <n>", `Max bytes to read (up to ${LOGS_MAX_BYTES})`, "250000")
     .option("--follow", "Follow log output", false)
     .option("--interval <ms>", "Polling interval in ms", "1000")
     .option("--json", "Emit JSON log lines", false)
@@ -307,7 +300,6 @@ export function registerLogsCli(program: Command) {
       config = {};
       configUnavailable = true;
     }
-    // Client identity, fallback, and diagnostics must describe the same selected target.
     const connection = buildGatewayConnectionDetails({
       config,
       url: rawOpts.url,
@@ -324,7 +316,6 @@ export function registerLogsCli(program: Command) {
     let gatewayRecovery: GatewayRecoveryState = { kind: "idle" };
     const abortGatewayRecoveryProbe = () => {
       if (gatewayRecovery.kind === "probing") {
-        // Keep custody until the admitted RPC has settled, including broken output.
         gatewayRecovery.abortController.abort();
         return gatewayRecovery.promise;
       }
@@ -338,9 +329,7 @@ export function registerLogsCli(program: Command) {
       try {
         clearActiveProgressLine();
         process.stderr.write(`${message}\n`);
-      } catch {
-        // ignore secondary failures while reporting the broken pipe
-      }
+      } catch {}
     });
     const logLine = (text: string) => writer.writeLine(process.stdout, text);
     const errorLine = (text: string) => writer.writeLine(process.stderr, text);
@@ -350,8 +339,20 @@ export function registerLogsCli(program: Command) {
       parseLogsPositiveInt(opts.interval, 1000, "--interval"),
       1000,
     );
-    const limit = parseLogsPositiveInt(opts.limit, 200, "--limit");
-    const maxBytes = parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes");
+    const limit = Math.min(parseLogsPositiveInt(opts.limit, 200, "--limit"), LOGS_MAX_LIMIT);
+    const maxBytes = Math.min(
+      parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes"),
+      LOGS_MAX_BYTES,
+    );
+    const adjustableLimits = [
+      limit < LOGS_MAX_LIMIT && "--limit",
+      maxBytes < LOGS_MAX_BYTES && "--max-bytes",
+    ]
+      .filter(Boolean)
+      .join(" or ");
+    const truncationNotice = adjustableLimits
+      ? `Log tail truncated (increase ${adjustableLimits}).`
+      : "Log tail truncated at the maximum line and byte limits.";
     let gatewayCursor: number | undefined;
     let gatewayFile: string | undefined;
     let journalCursor: string | undefined;
@@ -371,10 +372,10 @@ export function registerLogsCli(program: Command) {
     const formatLogLine = (raw: string): string => {
       const parsed = parseLogLine(raw);
       if (!parsed) {
-        return raw;
+        return sanitizeTerminalText(raw);
       }
-      const label = parsed.subsystem ?? parsed.module ?? parsed.plugin ?? "";
-      let time = parsed.time ?? "";
+      const label = sanitizeTerminalText(parsed.subsystem ?? parsed.module ?? parsed.plugin ?? "");
+      let time = sanitizeTerminalText(parsed.time ?? "");
       if (time) {
         const date = new Date(time);
         if (!Number.isNaN(date.getTime())) {
@@ -385,12 +386,9 @@ export function registerLogsCli(program: Command) {
               : date.toISOString();
         }
       }
-      const level = parsed.level ?? "";
+      const level = sanitizeTerminalText(parsed.level ?? "");
       let message = parsed.message;
       if (message === "") {
-        // When every positional log argument is empty (for example a blank console line), show an empty
-        // message. Records without positional arguments (for example single-object logger records) keep
-        // the raw line.
         const positional = Object.entries(safeParseJsonRecord(raw) ?? {}).filter(([key]) =>
           /^\d+$/.test(key),
         );
@@ -398,6 +396,7 @@ export function registerLogsCli(program: Command) {
           positional.length > 0 && positional.every(([, value]) => value === "" || value === null);
         message = blank ? "" : raw;
       }
+      message = sanitizeTerminalText(message);
       if (!pretty) {
         return [time, level, label, message].filter(Boolean).join(" ").trim();
       }
@@ -533,7 +532,6 @@ export function registerLogsCli(program: Command) {
                 }
                 payload = journalPayload;
               } else {
-                // Match the Gateway logs.tail source when implicit local RPC is unavailable.
                 payload = {
                   ...(await readConfiguredLogTail({ cursor: gatewayCursor, limit, maxBytes })),
                   sourceKind: "file",
@@ -548,8 +546,6 @@ export function registerLogsCli(program: Command) {
             payload.file !== undefined &&
             payload.file !== gatewayFile
           ) {
-            // Byte cursors belong to one file, including across journal recovery.
-            // Discard the stale cursor before retrying so a failed reread stays cursorless.
             gatewayCursor = undefined;
             gatewayPollStartedAt = new Date().toISOString();
             payload = opts.localConfigUnavailable
@@ -597,8 +593,6 @@ export function registerLogsCli(program: Command) {
           ) {
             errorLine(colorize(rich, theme.muted, hint));
           }
-          // Route terminal reset to stderr in JSON mode so structured
-          // stdout stays parseable. Text mode resets to stdout by default.
           defaultRuntime.exit(1, {
             resetStream: jsonMode ? process.stderr : undefined,
           });
@@ -661,21 +655,24 @@ export function registerLogsCli(program: Command) {
           if (shouldEmitSourceMetadata) {
             if (payload.sourceKind === "journal" && payload.source) {
               const prefix = pretty ? colorize(rich, theme.muted, "Log source:") : "Log source:";
-              if (!logLine(`${prefix} ${payload.source}`)) {
+              if (!logLine(`${prefix} ${sanitizeTerminalText(payload.source)}`)) {
                 return;
               }
               if (
                 payload.service?.pid !== undefined &&
-                !logLine(`Service PID: ${payload.service.pid}`)
+                !logLine(`Service PID: ${sanitizeTerminalText(String(payload.service.pid))}`)
               ) {
                 return;
               }
-              if (payload.service?.unit && !logLine(`Service Unit: ${payload.service.unit}`)) {
+              if (
+                payload.service?.unit &&
+                !logLine(`Service Unit: ${sanitizeTerminalText(payload.service.unit)}`)
+              ) {
                 return;
               }
             } else if (payload.file) {
               const prefix = pretty ? colorize(rich, theme.muted, "Log file:") : "Log file:";
-              if (!logLine(`${prefix} ${payload.file}`)) {
+              if (!logLine(`${prefix} ${sanitizeTerminalText(payload.file)}`)) {
                 return;
               }
             }
@@ -686,19 +683,13 @@ export function registerLogsCli(program: Command) {
             }
           }
         }
-        if (
-          payload.truncated &&
-          !emitNotice("Log tail truncated (increase --limit or --max-bytes).")
-        ) {
+        if (payload.truncated && !emitNotice(truncationNotice)) {
           return;
         }
         if (payload.reset && !emitNotice(formatLogResetNotice(payload.skippedBytes))) {
           return;
         }
         if (payload.sourceKind === "journal") {
-          // The journal is an at-least-once bridge: retain its cursor, leave the
-          // Gateway cursor unchanged, and probe RPC alongside the next journal read.
-          // Recovery may replay overlap; reconciling unrelated cursors could drop lines.
           preferJournal = true;
           if (typeof payload.cursor === "string" && payload.cursor.trim().length > 0) {
             journalCursor = payload.cursor;
@@ -711,8 +702,6 @@ export function registerLogsCli(program: Command) {
             gatewayCursor = payload.cursor;
             gatewayFile = payload.file;
             if (opts.follow) {
-              // A recovered Gateway cursor supersedes the prior journal bridge.
-              // A later fallback must start from this poll, not replay the old outage.
               journalCursor = undefined;
               journalSince = gatewayPollStartedAt;
             }
@@ -734,7 +723,6 @@ export function registerLogsCli(program: Command) {
       if (!signal?.aborted) {
         throw error;
       }
-      // The command signal owner records SIGINT/SIGTERM/output status after teardown.
     } finally {
       await abortGatewayRecoveryProbe();
       follow?.close?.();

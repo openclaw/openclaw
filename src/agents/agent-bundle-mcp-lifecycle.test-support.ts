@@ -53,6 +53,10 @@ export async function startMcpLifecycleServer(options: {
       return;
     }
     const message = await readMcpFixtureMessage(request);
+    if (message.method === "server/discover") {
+      response.writeHead(400).end();
+      return;
+    }
     let result;
     if (message.method === "initialize") {
       response.setHeader("mcp-session-id", String(++initialized));

@@ -15,7 +15,6 @@ export type ProviderReviewTarget = {
 };
 
 declare const acknowledgmentBrand: unique symbol;
-/** Host-issued capability; serialized request metadata cannot create one. */
 export interface ProviderReviewAcknowledgment {
   readonly [acknowledgmentBrand]: true;
   readonly read: () => Readonly<{
@@ -51,7 +50,6 @@ const acknowledgments = resolveGlobalSingleton(
   () => new WeakMap<object, AcknowledgmentState>(),
 );
 
-/** Both continuation and terminal owners publish the same borrowed, immutable review facts. */
 export function snapshotSessionProviderReview(
   review: SessionProviderReview,
 ): Readonly<SessionProviderReview> {
@@ -84,7 +82,6 @@ export function createSessionProviderReview(params: {
   };
 }
 
-/** The admitted runtime records its refusal before releasing the logical turn. */
 export async function recordSessionProviderReview(params: {
   target: ProviderReviewTarget;
   refusal: Omit<SessionProviderReview, "id" | "sessionId">;
@@ -110,7 +107,6 @@ export async function recordSessionProviderReview(params: {
   ) {
     return previous;
   }
-  // Repeated terminal notifications retain the same displayed review identity.
   if (previous && isDeepStrictEqual({ ...previous, id: undefined }, { ...review, id: undefined })) {
     return previous;
   }
@@ -253,7 +249,6 @@ export function retireProviderReviewAcknowledgment(
   }
 }
 
-/** Retries and fallback runtimes cannot turn one acknowledgment into another physical attempt. */
 export function claimProviderReviewAttempt(
   acknowledgment: ProviderReviewAcknowledgment,
   runId: string,
@@ -299,12 +294,11 @@ export async function assertSessionProviderReviewWorkStart(params: {
     }
   } else if (entry?.providerReview) {
     throw new Error(
-      "This session is paused as a precaution. Review the provider findings in chat before continuing.",
+      "This session is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
     );
   }
 }
 
-/** Entry is freshly read by the admission owner; retained capabilities never override replacement. */
 export function assertProviderReviewAcknowledgment(
   acknowledgment: ProviderReviewAcknowledgment,
   current: {
@@ -328,7 +322,6 @@ export function assertProviderReviewAcknowledgment(
   }
 }
 
-/** Called by the transport owner only after the provider accepts a distinct new turn. */
 export async function acceptProviderReviewAcknowledgment(
   acknowledgment: ProviderReviewAcknowledgment,
   accepted: {

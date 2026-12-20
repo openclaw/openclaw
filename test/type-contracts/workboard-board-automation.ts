@@ -4,8 +4,6 @@ import type {
   WorkboardBoardSummary,
 } from "../../packages/workboard-contract/src/index.js";
 
-// workboard board automation contract
-// carries the owning automation job reference in metadata and summaries
 const metadata: WorkboardBoardMetadata = {
   id: "planning",
   automationJobId: "job-categorize-planning",
