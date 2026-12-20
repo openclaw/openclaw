@@ -380,7 +380,7 @@ a request. Its returned payload is what OpenClaw sends.
 
 Not intercepted: external harnesses such as Codex (including their side questions and
 background completions), isolated CLI completions,
-cloud-worker turns, compaction a CLI runs itself, other control
+cloud-worker turns, native PDF requests, compaction a CLI runs itself, other control
 operations, tool results a CLI reads inside its own loop, custom provider transports
 that bypass both `onPayload` and host encoding, and provider-hosted tool results that
 never return to the client.
@@ -421,7 +421,8 @@ The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`
 `runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
 
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
-original payload is never sent. On CLI runs the turn does not start, or the steered
+original payload is never sent. Policy denials also stop model fallback.
+On CLI runs the turn does not start, or the steered
 input is refused. A scanner that should pass traffic through during an outage must catch
 its own failures and return nothing.
 

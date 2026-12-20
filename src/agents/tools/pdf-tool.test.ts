@@ -358,14 +358,26 @@ it("stops PDF provider fallback after a model-request policy denial", async () =
   }
 });
 
-it("reuses successful extraction after a genuine provider failure", async () => {
+it.each(["transport error", "provider refusal"] as const)(
+  "reuses successful extraction after a genuine provider failure (%s)",
+  async (failure) => {
   const { pdf, extract } = await extraction("openai-responses", {
     agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK] } } },
   });
   extract.mockResolvedValue({ text: "Recovered document content", images: [] });
-  completeMock
-    .mockRejectedValueOnce(Object.assign(new Error("temporary provider failure"), { status: 503 }))
-    .mockResolvedValue(summary("Recovered PDF summary"));
+  if (failure === "transport error") {
+    completeMock.mockRejectedValueOnce(
+      Object.assign(new Error("temporary provider failure"), { status: 503 }),
+    );
+  } else {
+    completeMock.mockResolvedValueOnce({
+      ...summary(),
+      stopReason: "error",
+      errorCode: "cyber_policy",
+      errorMessage: "Provider declined the request",
+    });
+  }
+  completeMock.mockResolvedValue(summary("Recovered PDF summary"));
 
   const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" });
   expect(result.content).toEqual(textContent("Recovered PDF summary"));
@@ -373,7 +385,8 @@ it("reuses successful extraction after a genuine provider failure", async () => 
   expect(contextText()).toContain("Recovered document content");
   expect(extract).toHaveBeenCalledOnce();
   expect(completeMock).toHaveBeenCalledTimes(2);
-});
+  },
+);
 
 it.each(["bedrock-converse-stream", "openai-completions"])(
   "allows keyless AWS SDK auth only for the Bedrock transport (%s)",
