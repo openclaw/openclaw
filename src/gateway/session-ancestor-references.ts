@@ -176,6 +176,7 @@ export class ConnectionSessionRows {
     diff: ReturnType<typeof createSessionRowDeltaDiffer>,
     ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined,
     publication: PublicationRows | undefined,
+    admission: "primary" | "roster",
   ) {
     const updates = new Map<string, SessionEventRowBaseline | undefined>();
     let count = this.#wireRows.size;
@@ -183,6 +184,7 @@ export class ConnectionSessionRows {
     let bytes = this.#wireBytes;
     let version = this.#version;
     let lastMiss = this.#lastMiss;
+    let allowAncestorMiss = admission === "roster";
     let generations = 0;
     let evictions = 0;
     const encoded: Array<string | undefined> = [];
@@ -199,18 +201,24 @@ export class ConnectionSessionRows {
       const previous = updates.has(identity) ? updates.get(identity) : this.#wireRows.get(identity);
       const previousFields = previous?.fields;
       const primary = index === 0;
+      const candidate = primary || allowAncestorMiss;
+      if (!previous) {
+        allowAncestorMiss = false;
+      }
       const header = { key: row.key, agentId: row.agentId, version: ++version };
       const missVersion = lastMiss?.identity === identity ? lastMiss.version : 0;
       const oldest =
-        primary && !previous && (missVersion || count !== vectors)
+        candidate && !previous && (missVersion || (primary && count !== vectors))
           ? leastRecentlyUsedForAdmission(this.#wireRows, missVersion)
           : undefined;
       const victim =
-        oldest && !ancestors?.some((ancestor) => ancestor.identity === oldest[0])
+        oldest &&
+        !updates.has(oldest[0]) &&
+        !ancestors?.some((ancestor) => ancestor.identity === oldest[0])
           ? oldest
           : undefined;
       if (!previous && !victim && count === SESSION_ROW_DELTA_MAX_ENTRIES) {
-        if (primary) {
+        if (candidate) {
           lastMiss = { identity, version };
         }
         encoded.push(undefined);
@@ -275,7 +283,7 @@ export class ConnectionSessionRows {
       if (retain || previous) {
         update(identity, retain ? { version, fields, bytes: charge } : undefined);
       }
-      if (primary && !retain) {
+      if (candidate && !retain) {
         lastMiss = { identity, version };
       }
       return result ?? { ...header, full: row, ...(!retain ? { retain: false as const } : {}) };
@@ -339,11 +347,18 @@ export class ConnectionSessionRows {
     diff?: ReturnType<typeof createSessionRowDeltaDiffer>,
     certifyAncestors = true,
     publication?: PublicationRows,
+    admission: "primary" | "roster" = "primary",
   ) {
     const ancestor = ancestors && this.#prepareAncestors(ancestors, revision, Boolean(diff));
     const rows =
       diff &&
-      this.#prepareRows([row, ...(ancestor?.ancestorSessions ?? [])], diff, ancestors, publication);
+      this.#prepareRows(
+        [row, ...(ancestor?.ancestorSessions ?? [])],
+        diff,
+        ancestors,
+        publication,
+        admission,
+      );
     return {
       ancestor,
       rows,

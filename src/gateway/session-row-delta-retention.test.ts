@@ -191,6 +191,55 @@ it("releases a newer row without overwriting a slot still occupied on the client
   }
 });
 
+it("recovers a repeatedly delivered roster parent after the row table fills", async () => {
+  const { owner, resets, read, before, close } = await fixture();
+  const decoder = new GatewaySessionRowEvents();
+  const diff = createSessionRowDeltaDiffer();
+  const child = row("agent:main:child");
+  const parent = row("agent:main:parent", {
+    snapshotAt: 1,
+    childSessions: Array.from({ length: 5000 }, (_, i) => `agent:main:subagent:synthetic-${i}`),
+  });
+  const send = (value: GatewaySessionRow, ancestor?: GatewaySessionRow) => {
+    const plan = owner.prepareDelivery(
+      value,
+      ancestor && [prepareSessionAncestor(ancestor)],
+      undefined,
+      diff,
+      true,
+      undefined,
+      "roster",
+    );
+    const wire = plan.rows!.wire;
+    owner.deliver(plan);
+    const decoded = decoder.project({
+      event: "session.message",
+      payload: { session: wire[0], ancestorSessions: wire.slice(1) },
+    });
+    expect(decoded.missingBaseline).toBe(false);
+    if (ancestor) {
+      expect(decoded.event.payload.ancestorSessions[0]).toMatchObject(ancestor);
+    }
+    return wire;
+  };
+  try {
+    send(child);
+    for (let i = 1; i < SESSION_ROW_DELTA_MAX_ENTRIES; i++) {
+      send(row(`agent:main:slot-${i}`));
+    }
+    expect(send(child, parent)[1]).toHaveProperty("retain", false);
+    expect(send(child, parent)[1]).toHaveProperty("full");
+    const changed = send(child, { ...parent, snapshotAt: 2, unread: true });
+    expect(changed[1]).toHaveProperty("base");
+    expect(changed[1]).not.toHaveProperty("set.childSessions");
+    expect(send(row("agent:main:slot-2"))[0]).toHaveProperty("base");
+    expect((await read()).entries - before.entries).toBe(SESSION_ROW_DELTA_MAX_ENTRIES);
+    expect(resets).toEqual([{ cause: "evicted", count: 1 }]);
+  } finally {
+    await close();
+  }
+});
+
 it("resends an unchanged ancestor after its socket row baseline is evicted", async () => {
   const { owner, prepare, deliver, close } = await fixture();
   const parent = row("agent:main:parent", { snapshotAt: 1 });

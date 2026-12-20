@@ -265,7 +265,7 @@ export function prepareSessionEventProjection(
         ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined;
         hiddenAncestors: Array<{ key: string; histories: Map<object, object> }>;
         ancestorInvalidations: Map<object, object> | undefined;
-        deliveries: [WeakMap<object, PublicationDelivery>, WeakMap<object, PublicationDelivery>];
+        deliveries: Array<WeakMap<object, PublicationDelivery>>;
         sessionEncodings: Map<string, Buffer>;
       }
     >();
@@ -354,7 +354,7 @@ export function prepareSessionEventProjection(
           ancestors: ancestorRows,
           hiddenAncestors,
           ancestorInvalidations: ancestorRows ? undefined : new Map(),
-          deliveries: [new WeakMap(), new WeakMap()],
+          deliveries: [],
           sessionEncodings: new Map(),
         };
         if (contentKey !== undefined) {
@@ -373,7 +373,12 @@ export function prepareSessionEventProjection(
       if (!audience.ancestors) {
         references.clearAncestors(audience.ancestorInvalidations);
       }
-      const deliveries = audience.deliveries[rowDeltas ? 1 : 0];
+      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
+      const roster = rowDeltas && omitMessage && audience.ancestors?.length;
+      const deliveries = (audience.deliveries[roster ? 2 : rowDeltas ? 1 : 0] ??= new WeakMap<
+        object,
+        PublicationDelivery
+      >());
       let delivery = deliveries.get(references.history);
       if (!delivery) {
         const { row } = audience;
@@ -384,6 +389,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           event !== "sessions.changed" || source.reason !== "activity-summary",
           publicationRows,
+          roster ? "roster" : "primary",
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
@@ -445,7 +451,6 @@ export function prepareSessionEventProjection(
       const fieldRefs =
         rowDeltas &&
         hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
-      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
       const variant = Number(fieldRefs) + (omitMessage ? 2 : 0);
       let projected = delivery.variants[variant];
       if (!projected) {

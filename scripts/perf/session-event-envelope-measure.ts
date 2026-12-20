@@ -13,6 +13,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
+import { SESSION_ROW_DELTA_MAX_ENTRIES } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import type { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import {
@@ -33,6 +34,7 @@ const { values } = parseArgs({
     "skip-viewers": { type: "boolean", default: false },
     "fragmented-histories": { type: "boolean", default: false },
     "mixed-events": { type: "boolean", default: false },
+    "roster-overflow": { type: "boolean", default: false },
     port: { type: "string", default: "41872" },
     "cpu-profile": { type: "string" },
     "start-at": { type: "string" },
@@ -67,6 +69,12 @@ assert(Number.isSafeInteger(events) && events > 0);
 assert(Number.isSafeInteger(clients) && clients > 0);
 assert(Number.isSafeInteger(sessions) && sessions > 0);
 assert(Number.isSafeInteger(audiences) && audiences > 0 && audiences <= clients);
+const overflow = values["roster-overflow"];
+const coldEvents = 8;
+if (overflow) {
+  assert(values["mixed-events"] && values["reuse-envelope"] && values.compression);
+  assert(clients === 2 && audiences === 2 && sessions === 1 && events > coldEvents);
+}
 const owner = path.resolve(values.owner);
 const ownerSha256 = createHash("sha256").update(readFileSync(owner)).digest("hex");
 const fieldsOwner = path.resolve(values["fields-owner"]);
@@ -95,6 +103,15 @@ const ancestors = ["root", "parent"].map((name) => {
       agentId: "main",
       kind: "direct",
       label: `Synthetic ${name}`,
+      ...(overflow && name === "root"
+        ? {
+            childSessions: Array.from(
+              { length: 5200 },
+              (_, index) =>
+                `agent:main:dashboard:${createHash("sha256").update(String(index)).digest("hex").slice(0, 36)}`,
+            ),
+          }
+        : {}),
       sessionId: name,
       updatedAt: 1,
       snapshotAt: 1,
@@ -295,6 +312,14 @@ let failBroadcast: ((error: Error) => void) | undefined;
 const sockets: WebSocket[] = [];
 let measuredBroadcastCpuUs = 0;
 let measuredBroadcastMs: number[] = [];
+const overflowSamples: Array<{
+  raw: number[];
+  wire: number[];
+  cpuUs: number;
+  elapsedMs: number;
+  rss: number;
+}> = [];
+let sample: (typeof overflowSamples)[number] | undefined;
 const peers = Array.from({ length: clients }, (_, index) => ({
   client: {
     connId: `synthetic-${index}`,
@@ -331,11 +356,17 @@ const peers = Array.from({ length: clients }, (_, index) => ({
         }
         const transport = transports.get(index);
         if (transport) {
-          transport.send(
+          const wire = transport.send(
             typeof frame === "string" ? Buffer.from(frame) : frame,
             { binary: false },
             typeof options === "function" ? options : done,
           );
+          if (sample) {
+            assert(wire !== undefined);
+            sample.raw[index] =
+              typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
+            sample.wire[index] = wire;
+          }
         } else {
           (typeof options === "function" ? options : done)?.();
         }
@@ -468,8 +499,8 @@ async function publish(
   audienceRows = Array.from({ length: audiences }, (_, audience) =>
     freezeTrustedJsonSnapshot({ ...row, sharingRole: audience === 0 ? "owner" : "viewer" }),
   );
-  const event = mixed && index % 10 < 6 ? "session.message" : "sessions.changed";
-  includeAncestors = mixed && index % 3 === 0;
+  const event = overflow || (mixed && index % 10 < 6) ? "session.message" : "sessions.changed";
+  includeAncestors = overflow || (mixed && index % 3 === 0);
   const payload = {
     ...fields,
     ...row,
@@ -602,6 +633,25 @@ try {
       references.set(peer.client, peer.rows);
     }
   }
+  const fillRoster = async () => {
+    if (!overflow) {
+      return;
+    }
+    const { createSessionRowDeltaDiffer } =
+      await import("../../src/gateway/session-row-delta-fields.ts");
+    const diff = createSessionRowDeltaDiffer();
+    const roster = peers[1]!.rows;
+    for (let index = 0; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
+      const slot = {
+        key: "agent:main:slot-" + index,
+        agentId: "main",
+        kind: "direct" as const,
+        updatedAt: 1,
+      };
+      roster.deliver(roster.prepareDelivery(slot, undefined, undefined, diff));
+    }
+  };
+  await fillRoster();
   envelopeEncodings = 0;
   deliveries = 0;
   if (receiver) {
@@ -632,9 +682,20 @@ try {
   const cpuStart = process.threadCpuUsage();
   const start = performance.now();
   for (let index = 0; index < events; index++) {
+    const cpuBefore = measuredBroadcastCpuUs;
+    if (overflow) {
+      sample = { raw: [], wire: [], cpuUs: 0, elapsedMs: 0, rss: 0 };
+    }
     const publicationStart = performance.now();
     await publish(index);
     publicationMs.push(performance.now() - publicationStart);
+    if (sample) {
+      sample.cpuUs = measuredBroadcastCpuUs - cpuBefore;
+      sample.elapsedMs = publicationMs.at(-1)!;
+      sample.rss = process.memoryUsage.rss();
+      overflowSamples.push(sample);
+      sample = undefined;
+    }
     if (values["yield-events"]) {
       await setImmediate();
     }
@@ -678,6 +739,7 @@ try {
       references.set(peer.client, peer.rows);
     }
   }
+  await fillRoster();
   const digest = createHash("sha256");
   const wireDigest = createHash("sha256");
   const utf8 = { encodings: 0, bytes: 0, sessionEncodings: 0, sessionBytes: 0 };
@@ -778,6 +840,7 @@ try {
       skipViewers,
       received,
       broadcastCpuMs,
+      ...(overflow ? { coldEvents, overflowSamples } : {}),
       utf8,
       ownedCopies,
       patchEncoding,
