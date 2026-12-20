@@ -326,6 +326,7 @@ export class ConnectionSessionRows {
   ) {
     const ancestorSessions: SessionRow[] = [];
     const ancestorSessionRefs: SessionAncestorRef[] = [];
+    let oversizedIndex: number | undefined;
     let updates: Map<string, DeliveredAncestor | undefined> | undefined;
     for (const prepared of rows) {
       const { row, identity, content, chars } = prepared;
@@ -353,6 +354,9 @@ export class ConnectionSessionRows {
       if (requireWireBaseline) {
         prepareSessionRowDeltaFields(certified, undefined, row);
       }
+      if (chars > MAX_CONTENT_CHARS) {
+        oversizedIndex ??= ancestorSessions.length;
+      }
       ancestorSessions.push(certified);
       (updates ??= new Map()).set(
         identity,
@@ -363,6 +367,7 @@ export class ConnectionSessionRows {
     }
     return {
       ancestorSessions,
+      oversizedIndex,
       ...(ancestorSessionRefs.length ? { ancestorSessionRefs } : {}),
       updates,
     };
