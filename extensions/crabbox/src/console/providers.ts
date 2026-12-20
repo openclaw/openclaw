@@ -1,4 +1,4 @@
-import { record } from "./lease.js";
+import { instant, record } from "./lease.js";
 import { identifier } from "./plan.js";
 
 export const MAX_AVAILABLE_PROVIDERS = 6;
@@ -24,19 +24,6 @@ function normalizeProvider(value: unknown): string | undefined {
 function canonicalProvider(value: string): string {
   const lower = value.toLowerCase();
   return PROVIDER_ALIASES[lower] ?? lower;
-}
-
-function timestampMs(value: unknown): number {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return 0;
 }
 
 function arrayField(data: unknown, keys: readonly string[]): unknown[] {
@@ -78,7 +65,8 @@ function rankRecords(
     }
     let latest = 0;
     for (const key of timeKeys) {
-      const ts = timestampMs(item[key]);
+      const iso = instant(item[key]);
+      const ts = iso ? Date.parse(iso) : 0;
       if (ts > latest) {
         latest = ts;
       }
@@ -198,7 +186,14 @@ export function mergeProviderLeases(
       const existingProvider =
         typeof row.provider === "string" && row.provider.trim() ? row.provider.trim() : "";
       const provider = existingProvider || entry.provider;
-      const id = typeof row.id === "string" ? row.id.trim() : "";
+      const id =
+        typeof row.id === "string"
+          ? row.id.trim()
+          : typeof row.leaseId === "string"
+            ? row.leaseId.trim()
+            : typeof row.lease_id === "string"
+              ? row.lease_id.trim()
+              : "";
       if (id) {
         const key = canonicalProvider(provider) + ":" + id;
         if (seen.has(key)) {
