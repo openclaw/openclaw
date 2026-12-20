@@ -18,6 +18,7 @@ import {
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
+import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   createFollowupRun,
@@ -66,6 +67,13 @@ function createEventExecution(): SessionEventExecution {
   return { onStarted: vi.fn(), onTerminal: vi.fn() };
 }
 
+function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
+  return {
+    inputProvenance: { kind: "internal_system" as const, sourceTool: "tool_handoff" },
+    internalEventExecution: { ...createEventExecution(), handoffLane },
+  };
+}
+
 function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
   followupRun.run.provider = "claude-cli";
   followupRun.run.model = "claude-opus-4-6";
@@ -84,6 +92,9 @@ describe("ordinary session event execution", () => {
   it.for([
     ["user turn", "main", () => ({})],
     ["internal event", "main", () => ({ internalEventExecution: createEventExecution() })],
+    ["interactive handoff", "main", () => handoff(CommandLane.Main)],
+    ["scheduled handoff", "cron-nested", () => handoff(CommandLane.CronNested)],
+    ["restart handoff", "restart-recovery", () => handoff(CommandLane.RestartRecovery)],
     [
       "restart event",
       "restart-recovery",

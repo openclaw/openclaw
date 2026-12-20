@@ -287,7 +287,7 @@ export function PaletteSessionSettingsView(properties: {
     properties.options.onChange();
   });
   const projectLabel = () =>
-    view().placementLocked || place().execNode
+    view().placementLocked
       ? view().machineLabel
       : place().hostedEnvironment
         ? t("newSession.hostedWorkspace")
@@ -295,7 +295,7 @@ export function PaletteSessionSettingsView(properties: {
   const projectDescription = () =>
     [
       projectLabel(),
-      !view().placementLocked && !place().execNode && view().machineLabel,
+      !view().placementLocked && view().machineLabel,
       view().cloudSummary,
       place().worktree && t("newSession.checkoutWorktree"),
     ]

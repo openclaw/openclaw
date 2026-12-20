@@ -113,6 +113,10 @@ To bill audio to an API key while keeping OAuth first for text, create a
 dedicated API-key profile and select it only on the audio model entry. This is
 optional.
 
+Chat model discovery and connection checks skip API keys used only for audio.
+In **Settings → Models**, select **Test access** to see **Not checked** next
+to the audio profile. You can still save the key and use it for transcription.
+
 Repeat these steps for every agent that can receive audio. For a single-agent
 installation, run them once for that agent.
 
@@ -135,19 +139,21 @@ installation, run them once for that agent.
    openclaw models auth paste-api-key --agent smith --provider openai --profile-id openai:audio
    ```
 
-3. Put the OAuth profile first and the audio API-key profile second in the agent's
-   OpenAI auth order. Replace the first profile ID with the exact OAuth profile ID
-   reported by the list command:
+3. Keep only the chat profiles in the agent's OpenAI auth order. Replace the
+   profile ID below with the exact OAuth profile ID reported by the list command:
 
    ```bash
-   openclaw models auth order set --agent AGENT_NAME_HERE --provider openai openai:YOUR_OPENAI_ACCOUNT_EMAIL_ADDRESS openai:CUSTOM_PROFILE_NAME_HERE
+   openclaw models auth order set --agent AGENT_NAME_HERE --provider openai openai:YOUR_OPENAI_ACCOUNT_EMAIL_ADDRESS
    ```
 
    Example:
 
    ```bash
-   openclaw models auth order set --agent smith --provider openai openai:youremailaddress@email.com openai:audio
+   openclaw models auth order set --agent smith --provider openai openai:youremailaddress@email.com
    ```
+
+   Including the audio profile in this order also allows chat to use it.
+   Keep it in the order only if you want that shared fallback.
 
 4. Configure the OpenAI transcription model and explicitly select the API-key
    profile:
@@ -174,10 +180,9 @@ installation, run them once for that agent.
    If you chose a different custom profile name, use that exact profile ID in
    `profile`. You can also substitute `gpt-4o-mini-transcribe` for the model.
 
-`profile` is optional when OpenClaw can select a single compatible API-key
-profile, but recommended: it keeps audio routing fixed if another OpenAI API-key
-profile is added later. A rate-limited pinned key reports the rate limit instead
-of retrying with an environment key.
+Keep `profile` in this setup so transcription uses the dedicated key even
+though it is outside the chat order. If the key reaches its rate limit,
+OpenClaw reports the limit without retrying with an environment key.
 
 <Warning>
 Do not set `models.providers.openai.apiKey` merely to enable transcription on an
