@@ -29,6 +29,45 @@ import {
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
 
+test("only an explicit side chat fork carries its origin into the session store", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "side-parent";
+  const parentSessionKey = "agent:main:dashboard:side-parent";
+  await writeSessionStore({ entries: { [parentSessionKey]: sessionStoreEntry(sessionId) } });
+  await seedSessionTranscript({
+    storePath,
+    sessionId,
+    sessionKey: parentSessionKey,
+    messages: [{ role: "user", content: "Plan a launch" }],
+  });
+  const { ws } = await openClient();
+  onTestFinished(() => closeGatewayTestWebSocket(ws));
+  const params = { agentId: "main", parentSessionKey, surface: "side-chat" };
+  expect(await rpcReq(ws, "sessions.create", params)).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_REQUEST" },
+  });
+  const created = await rpcReq<{ key: string }>(ws, "sessions.create", { ...params, fork: true });
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const key = requireNonEmptyString(created.payload?.key, "side fork");
+  expect(loadSessionEntry({ storePath, sessionKey: key })).toMatchObject({
+    createdSurface: "side-chat",
+    forkSource: { sessionKey: parentSessionKey, sessionId },
+  });
+  const normal = await rpcReq<{ key: string }>(ws, "sessions.create", {
+    agentId: "main",
+    parentSessionKey: key,
+    fork: true,
+  });
+  expect(normal.ok, JSON.stringify(normal.error)).toBe(true);
+  expect(
+    loadSessionEntry({
+      storePath,
+      sessionKey: requireNonEmptyString(normal.payload?.key, "regular fork"),
+    })?.createdSurface,
+  ).toBeUndefined();
+});
+
 test("an explicit API chat fork preserves searchable history larger than its model window", async () => {
   registerForkableCliBackend();
   const model = "fork-test";

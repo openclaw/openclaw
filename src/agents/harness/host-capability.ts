@@ -200,6 +200,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
       ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
       : undefined;
+  const getCurrentUserMessages = () => {
+    if (loopbackAttempt.skipPreparedUserTurnMessage || loopbackAttempt.trigger === "memory") {
+      return [];
+    }
+    const message = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return message ? [message] : [];
+  };
   const callerSource = {
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
@@ -721,6 +728,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
           skillsSnapshot,
           userTurnEntryId: userTurnEntryId(),
+          getCurrentUserMessages,
           nativeTools,
           options,
         }),

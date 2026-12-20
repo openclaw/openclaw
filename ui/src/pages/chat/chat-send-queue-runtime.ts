@@ -23,7 +23,11 @@ import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { deliveryStateWriter, updateQueuedSendItem } from "./chat-send-queue-state.ts";
+import {
+  deliveryStateWriter,
+  queuedChatRejectionState,
+  updateQueuedSendItem,
+} from "./chat-send-queue-state.ts";
 import {
   surfaceChatDeliveryFailure,
   chatOfflineQueueStorageError,
@@ -61,7 +65,8 @@ export function settleQueuedChatSendFailure(
   const routingSessionKey = prepared.routingSessionKey;
   const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
-  const setState = deliveryStateWriter(host, storageMode, id);
+  const setState = deliveryStateWriter(host, storageMode, id, queued);
+  const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
@@ -86,7 +91,7 @@ export function settleQueuedChatSendFailure(
   }
   if (err instanceof GatewayPayloadLimitError) {
     if (!restoreComposer()) {
-      if (!setState("failed", error)) {
+      if (!setState(rejectionState, error)) {
         return storageFailed();
       }
     }
@@ -110,19 +115,22 @@ export function settleQueuedChatSendFailure(
     (err instanceof GatewayRequestError
       ? err.retryable
       : /gateway (?:not connected|closed)|websocket|disconnected/i.test(error));
-  if (recoverable) {
-    const failedBeforeTransport =
-      err instanceof Error &&
-      !(err instanceof GatewayRequestError) &&
-      err.message === "gateway not connected";
-    const retryDelayMs = retryableGatewayDelayMs(err);
-    const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
+  const failedBeforeTransport =
+    err instanceof Error &&
+    !(err instanceof GatewayRequestError) &&
+    err.message === "gateway not connected";
+  const retryDelayMs = retryableGatewayDelayMs(err);
+  const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
+  const rejectedRetry =
+    safelyRejected && queued.retryLifecycleRevision !== undefined && !queued.sendAttempts;
+  if (recoverable && !rejectedRetry) {
     if (!readQueuedMessageById(host, id)) {
       finishSending();
       return "pending";
     }
     const rollbackAttempt = safelyRejected
       ? {
+          offlineTarget: queued.offlineTarget,
           sendAttempts: queued.sendAttempts,
           sendRequestStartedAtMs: queued.sendRequestStartedAtMs,
         }
@@ -180,7 +188,7 @@ export function settleQueuedChatSendFailure(
   finishSending();
   const restoreCommand = options?.restoreOnTerminalFailure === true && restoreComposer();
   if (!restoreCommand) {
-    if (!setState("failed", error)) {
+    if (!setState(rejectionState, error)) {
       return storageFailed();
     }
   }

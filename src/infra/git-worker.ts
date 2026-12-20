@@ -35,7 +35,12 @@ import type {
   GitWorkerReply,
   GitWorkerResult,
 } from "./git-worker-contract.js";
-import { GIT_WORKER_HOST_BATCH_LIMIT, WORKSPACE_GIT_INPUT_REFUSED } from "./git-worker-contract.js";
+import {
+  captureGitCheckoutDiscovery,
+  GIT_WORKER_HOST_BATCH_LIMIT,
+  WORKSPACE_GIT_INPUT_REFUSED,
+} from "./git-worker-contract.js";
+import { resolveEnvironmentValue } from "./process-env.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
@@ -223,6 +228,25 @@ export type GitWorkerOperationOptions = {
   ) => Promise<GitWorktreeEffectResult> | GitWorktreeEffectResult;
 };
 
+function checkoutConfigPaths(env: NodeJS.ProcessEnv) {
+  const globalConfig = resolveEnvironmentValue(env, "GIT_CONFIG_GLOBAL");
+  const home = resolveEnvironmentValue(env, "HOME") || os.homedir();
+  const xdg = resolveEnvironmentValue(env, "XDG_CONFIG_HOME") || path.join(home, ".config");
+  const paths = globalConfig
+    ? [globalConfig]
+    : [path.join(home, ".gitconfig"), path.join(xdg, "git", "config")];
+  let gitSearchPath: string | undefined;
+  if (!/^(?:1|true|yes|on)$/i.test(resolveEnvironmentValue(env, "GIT_CONFIG_NOSYSTEM") ?? "")) {
+    const system = resolveEnvironmentValue(env, "GIT_CONFIG_SYSTEM");
+    if (system) {
+      paths.push(system);
+    } else {
+      gitSearchPath = resolveEnvironmentValue(env, "PATH") ?? "";
+    }
+  }
+  return { paths, gitSearchPath };
+}
+
 export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   command: Command,
   options: GitWorkerOperationOptions = {},
@@ -252,6 +276,10 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
         (/^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_CEILING_DIRECTORIES|GIT_DISCOVERY_ACROSS_FILESYSTEM|GIT_NAMESPACE|GIT_SHALLOW_FILE|GIT_GRAFT_FILE|GIT_REPLACE_REF_BASE|GIT_NO_REPLACE_OBJECTS|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_CONFIG_PARAMETERS)$/i.test(
           key,
         ) ||
+          (admitted.type === "checkout.revision" &&
+            (admitted.input.scope === "diff" || admitted.input.scope === "context") &&
+            /^GIT_CONFIG_COUNT$/i.test(key) &&
+            Number(value) !== 0) ||
           (/^(HOME|XDG_CONFIG_HOME|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)$/i.test(key) &&
             /[\r\n]/u.test(value))),
     )
@@ -265,6 +293,9 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
           )
           .digest("hex")
       : undefined;
+  if (admitted.type === "checkout.revision" && admitted.input.scope === "context") {
+    admitted.input = { ...admitted.input, ...checkoutConfigPaths(baseEnv) };
+  }
   const operation = executeOperation(state, admitted, baseEnv, {
     ...options,
     git: options.git ? { text: options.git.text, buffered: options.git.buffered } : undefined,
@@ -304,14 +335,36 @@ async function executeOperation(
   }
   const localOnlyGit = isLocalOnlyGit();
   const observedAt = operationDiagnostics.hasSubscribers ? performance.now() : undefined;
+  const branchRead =
+    command.type === "pull-request.branch-facts" ||
+    command.type === "pull-request.branch-comparison";
   const contentRoot =
     command.type === "checkout.diff" || command.type === "checkout.baseline"
       ? command.input.cwd
-      : command.type === "pull-request.branch-facts" ||
-          command.type === "pull-request.branch-comparison"
+      : branchRead
         ? command.input.root
         : undefined;
   const contentRead = contentRoot !== undefined;
+  const checkoutCwd =
+    command.type === "checkout.context"
+      ? command.input.root
+      : branchRead
+        ? (command.input.sourceCwd ?? command.input.root)
+        : contentRoot;
+  if (checkoutCwd !== undefined) {
+    if (!branchRead) {
+      command.checkoutDiscovery = captureGitCheckoutDiscovery(baseEnv);
+    }
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE"]) {
+      const value = resolveEnvironmentValue(baseEnv, key);
+      if (value && !path.isAbsolute(value)) {
+        const base = path.isAbsolute(checkoutCwd)
+          ? checkoutCwd
+          : `${process.cwd()}${path.sep}${checkoutCwd}`;
+        baseEnv[key] = `${base}${path.sep}${value}`;
+      }
+    }
+  }
   const interactive =
     (command.type === "checkout.diff" && command.input.summaryOnly === true) ||
     (command.type === "checkout.revision" && command.input.scope === "diff");
@@ -417,6 +470,12 @@ async function executeOperation(
                   lowerPriority: contentGit,
                   idleIoPriority: options.idleIoPriority,
                 };
+                if (runOptions.env && checkoutCwd !== undefined) {
+                  runOptions.env = {
+                    GIT_CONFIG_COUNT: resolveEnvironmentValue(baseEnv, "GIT_CONFIG_COUNT"),
+                    ...runOptions.env,
+                  };
+                }
                 if (effect.type === "git.text") {
                   const textOutput = await (options.git?.text ?? runGitBytes)(
                     effect.input.cwd,

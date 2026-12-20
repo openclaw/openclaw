@@ -65,6 +65,7 @@ import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
+import { bindSessionExec } from "./plugin-session-exec.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -534,6 +535,17 @@ function* resolveOpenClawPluginToolSteps(
     ...pluginToolInputs,
     bindExecutionCapabilities(assertCurrent, signal, entry) {
       const capabilities = bindExecutionCapabilities(assertCurrent, signal);
+      const { pluginExecutionAuthority: authority, resolveSessionExec: resolve } =
+        params.options ?? {};
+      if (authority && resolve && !sandbox?.enabled && entry.workspaceAccess === "execute") {
+        capabilities.sessionExec = bindSessionExec({
+          owner: assertCurrent,
+          authority,
+          resolve,
+          assertCurrent,
+          signals: [signal, params.options?.abortSignal],
+        });
+      }
       if (
         scopedSandbox &&
         (entry.pluginId !== scopedSandbox.pluginId || !entry.names.includes(scopedSandbox.toolName))

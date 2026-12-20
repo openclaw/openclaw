@@ -53,6 +53,16 @@ function moveHost() {
   });
 }
 
+function requireRecoveryDestination(
+  host: ReturnType<typeof moveHost>,
+  sessionKey: string,
+  agentId = "main",
+) {
+  const destination = captureChatOutboxRecoveryDestination(host, { sessionKey, agentId });
+  expect(destination).not.toBeNull();
+  return destination!;
+}
+
 function pendingMove(source: "global" | "main", existingDestination = false) {
   const host = moveHost();
   const target = storageTargetForComposer(host);
@@ -146,12 +156,8 @@ it("renews delivery identity when confirming a different recovered global agent"
   await resumeStoredChatOutboxes(host);
   const entry = readChatOutboxRecovery(host).entries[0]!;
   expect(entry).toBeDefined();
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "global",
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+  const destination = requireRecoveryDestination(host, "global");
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("restored");
   const restored = listStoredChatOutboxes(host)[0]?.queue[0];
   expect(restored).toMatchObject({ id: "rejected", agentId: "main", sendAttempts: 0 });
   expect(restored?.sessionId).toBeUndefined();
@@ -225,12 +231,8 @@ it.each([
     await resumeStoredChatOutboxes(host);
     const entry = readChatOutboxRecovery(host).entries[0]!;
     expect(entry).toBeDefined();
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: "global",
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-unavailable");
+    const destination = requireRecoveryDestination(host, "global");
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("destination-unavailable");
     expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
     await retryQueuedChatMessage(host, "rejected", { source: "user" });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
@@ -411,12 +413,8 @@ it.each([
   async ({ extra }) => {
     const { host, target, entry } = seedFieldlessRecovery(extra);
     const before = sessionStorage.getItem(target.key);
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: "global",
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-mismatch");
+    const destination = requireRecoveryDestination(host, "global");
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("destination-mismatch");
     expect(sessionStorage.getItem(target.key)).toBe(before);
     expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
     expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -435,12 +433,8 @@ it.each([
   "preserves a fieldless restricted input in the same conversation (%j)",
   (extra) => {
     const { host, source, entry } = seedFieldlessRecovery(extra);
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: source,
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+    const destination = requireRecoveryDestination(host, source);
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("restored");
     const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
     expect(saved).toMatchObject({ ...entry.session.queue![0]!, sessionKey: source });
     expect(saved.routingSessionKey).toBe(source);
@@ -451,12 +445,8 @@ it.each([
 
 it("still admits an ordinary fieldless input to its confirmed new conversation", async () => {
   const { host, entry } = seedFieldlessRecovery();
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "global",
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+  const destination = requireRecoveryDestination(host, "global");
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("restored");
   onTestFinished(chatOutboxOwner(host).subscribe(host));
   await retryQueuedChatMessage(host, "fieldless", { source: "user" });
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
@@ -519,12 +509,8 @@ it.each([false, true])(
   async (secondPending) => {
     const { host, target, entry, invalid } = await fullRecoveryWithPendingMove(secondPending);
     const before = sessionStorage.getItem(target.key);
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: "global",
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(
+    const destination = requireRecoveryDestination(host, "global");
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe(
       secondPending ? "storage-failed" : "restored",
     );
     if (secondPending) {
@@ -575,12 +561,8 @@ it("consumes an identical regenerated receipt once when another pending move nee
     };
   }
   writeStoredOutboxStore(sessionStorage, target, store);
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "agent:main:restored",
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, selected, destination!)).toBe("restored");
+  const destination = requireRecoveryDestination(host, "agent:main:restored");
+  expect(restoreChatOutboxRecovery(host, selected, destination)).toBe("restored");
   reloadStorage();
   const reopened = moveHost();
   const recovery = readChatOutboxRecovery(reopened).entries;
@@ -597,15 +579,11 @@ it("consumes an identical regenerated receipt once when another pending move nee
 it("retains the selected receipt and pending source when the final restore write fails", async () => {
   const { host, target, entry } = await fullRecoveryWithPendingMove();
   const before = sessionStorage.getItem(target.key);
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "global",
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
+  const destination = requireRecoveryDestination(host, "global");
   vi.spyOn(sessionStorage, "setItem").mockImplementationOnce(() => {
     throw new Error("Storage unavailable");
   });
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("storage-failed");
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("storage-failed");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   expect(readChatOutboxRecovery(host).entries).toContainEqual(entry);
 });
@@ -698,12 +676,8 @@ it.each([
     expect(entry.sourceScopeKey).toBe(scopeKey);
     expect(entry.session.queue![0]!.routingSessionKey).toBeUndefined();
     expect(entry.session.queue![0]!.sessionId).toBeUndefined();
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: same ? source : "global",
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(result);
+    const destination = requireRecoveryDestination(host, same ? source : "global");
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe(result);
     if (result !== "restored") {
       expect(
         readChatOutboxRecovery(host).entries.flatMap((item) => item.session.queue ?? []),
@@ -724,12 +698,8 @@ it("keeps a fieldless command owned by the default agent out of another global a
     localCommandArgs: "",
   });
   const before = sessionStorage.getItem(target.key);
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "global",
-    agentId: "other",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-mismatch");
+  const destination = requireRecoveryDestination(host, "global", "other");
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("destination-mismatch");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
 });
@@ -792,12 +762,8 @@ it.each(
   ),
 )("retains contradictory legacy $kind provenance when choosing $target", ({ extra, target }) => {
   const { host, entry } = seedContradictoryLegacyRecovery(extra);
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: `agent:main:${target}`,
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-unavailable");
+  const destination = requireRecoveryDestination(host, `agent:main:${target}`);
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("destination-unavailable");
   expect(readChatOutboxRecovery(host).entries.flatMap((item) => item.session.queue ?? [])).toEqual(
     entry.session.queue,
   );
@@ -810,12 +776,8 @@ it("retains conflicting legacy command agent facts", () => {
     "other",
     "agent:main:alpha",
   );
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "agent:main:alpha",
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-unavailable");
+  const destination = requireRecoveryDestination(host, "agent:main:alpha");
+  expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("destination-unavailable");
   expect(readChatOutboxRecovery(host).entries.flatMap((item) => item.session.queue ?? [])).toEqual(
     entry.session.queue,
   );
@@ -826,12 +788,8 @@ it.each(["alpha", "confirmed"])(
   "freshly admits an ordinary contradictory legacy input to %s",
   (target) => {
     const { host, entry } = seedContradictoryLegacyRecovery({});
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: `agent:main:${target}`,
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+    const destination = requireRecoveryDestination(host, `agent:main:${target}`);
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe("restored");
     expect(readChatOutboxRecovery(host).entries).toEqual([]);
     const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
     expect(saved.routingSessionKey).toBe(`agent:main:${target}`);
@@ -881,12 +839,8 @@ it.each([true, false])(
     );
     const entry = readChatOutboxRecovery(host).entries[0]!;
     expect(entry.session.queue![0]!.routingSessionKey).toBeUndefined();
-    const destination = captureChatOutboxRecoveryDestination(host, {
-      sessionKey: selected,
-      agentId: "main",
-    });
-    expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(
+    const destination = requireRecoveryDestination(host, selected);
+    expect(restoreChatOutboxRecovery(host, entry, destination)).toBe(
       same ? "restored" : "destination-mismatch",
     );
     if (!same) {

@@ -37,8 +37,13 @@ import {
 } from "./native-subagent-delivery-receipts.js";
 import {
   CodexNativeSubagentHistoryRecovery,
+  type HistoryCompletion,
+  awaitsTurnDetails,
+  hasTurnFallback,
   readNativeTurnEnd,
   readTurnCompletion,
+  readTurnFailure,
+  retainTurnCompletion,
   systemErrorFallbackCompletion,
 } from "./native-subagent-history-recovery.js";
 import {
@@ -58,6 +63,7 @@ import {
   notifyNativeModelSourceChange,
   notifyNativeModelSourceWaiters,
   releaseNativeModelExecution,
+  resolveNativeModelCompletion,
   releaseNativeDirectChild,
   releaseNativeParentModelSources,
   releasePendingNativeModelInputs,
@@ -82,6 +88,7 @@ import type {
   ParentOwner,
   ParentRegistrationHandle,
   ParentState,
+  RecoveredCompletion,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
 import { createCodexNativeSubagentNotificationRouter } from "./native-subagent-notification-routing.js";
@@ -114,9 +121,39 @@ import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-obser
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
-function finalRecoveredCompletion(recovery: ThreadRecovery) {
+function finalRecoveredCompletion(recovery: HistoryCompletion) {
   const completion = recovery.completion;
   return completion && !isNoFinalCompletion(completion) ? completion : undefined;
+}
+
+function matchesAssignedRun(known: KnownChild, runId: string): boolean {
+  return known.assignment.runId === runId;
+}
+
+function matchesRecoveredTurn(
+  known: KnownChild,
+  child: ChildState,
+  recovery: ThreadRecovery,
+): boolean {
+  return (
+    Boolean(recovery.nativeTurnId) &&
+    recovery.nativeTurnId === child.nativeTurnId &&
+    matchesAssignedRun(known, child.runId)
+  );
+}
+
+function transferQueuedModelExecution(
+  child: ChildState,
+  pending: KnownChild["pendingTurns"][number],
+): void {
+  if (pending.modelSource) {
+    releaseNativeModelExecution(child);
+    child.modelExecution = pending.modelSource;
+    pending.modelSource = undefined;
+  }
+  if (pending.cancelledModelTurnId === pending.turnId) {
+    child.cancelledModelTurnId = pending.turnId;
+  }
 }
 
 class Monitor {
@@ -195,6 +232,8 @@ class Monitor {
       client,
       this.knownChildren,
       this.childStates,
+      (threadId, turnId, interrupted) =>
+        this.submissions.hasSubmission(threadId, turnId, interrupted),
     );
     this.completionDelivery = new CodexNativeSubagentCompletionDelivery({
       deliver: (params) => runtime.deliverAgentHarnessCompletion(params),
@@ -220,6 +259,7 @@ class Monitor {
           ? receiver.assignment.runId
           : undefined;
       },
+      onTurnStarted: (child) => this.submissions.resumeActivity(child),
       onTurnEnded: (child) => {
         if (child.nativeTurnState) {
           releaseNativeDirectChild(child);
@@ -237,19 +277,11 @@ class Monitor {
       processCompletion: (state, child, completion, eventAt) =>
         this.processCompletion(state, child, completion, eventAt),
     });
-    this.removeNotificationHandler = client.addNotificationHandler(async (notification) => {
-      if (!NATIVE_SUBAGENT_NOTIFICATION_METHODS.has(notification.method)) {
-        return;
-      }
-      const handled = this.handleNotification(notification);
-      notifyNativeModelSourceChange(notification.method, this.parentStates.values());
-      try {
-        await handled;
-      } finally {
-        notifyNativeModelSourceChange(notification.method, this.parentStates.values());
-      }
-    });
+    this.removeNotificationHandler = client.addNotificationHandler((notification) =>
+      this.processNotification(notification),
+    );
     this.submissions = new CodexNativeSubagentSubmissionOwner({
+      admissionCustody: this.admissionCustody,
       isCurrent: (state) => {
         if (!this.isCurrentParent(state)) {
           return false;
@@ -280,9 +312,14 @@ class Monitor {
       prepareReceiver: (state, threadId) => this.prepareReceiverChild(state, threadId),
       registerChild: (state, assignment, childOptions) =>
         this.registerChildThread(state, assignment, childOptions),
-      admitFollowup: (known) => this.admitFollowupChild(known),
+      admitFollowup: (known, verifiedTurnId) =>
+        this.admitFollowupChild(known, undefined, verifiedTurnId),
       resumeChild: (child) => this.resumeChild(child),
-      completeChild: (notification, child) => this.handleChildTurnCompletion(notification, child),
+      completionChild: (id, turnId) => this.completionChild(id, turnId),
+      completeChild: (notification, child, source, history) =>
+        this.handleChildTurnCompletion(notification, child, source, history),
+      replay: (notification, mode) => this.processNotification(notification, mode ?? "full"),
+      startWait: (child, wait, project) => this.turnObservation.startWait(child, wait, project),
       retain: (state, threadId) => {
         const releases = [
           this.retainClient?.(),
@@ -307,8 +344,8 @@ class Monitor {
           modelOwner,
         });
       },
-      recordPendingAssignment: (state, receipt, nativeParentThreadId) =>
-        this.assignments.recordSubmission(state, receipt, nativeParentThreadId),
+      recordPendingAssignment: (state, receipt, nativeParentThreadId, answer) =>
+        this.assignments.recordSubmission(state, receipt, nativeParentThreadId, answer),
       onSettled: (state) => this.pruneParentIfUnused(state),
     });
     this.assignments = new CodexNativeSubagentAssignmentInventory({
@@ -332,12 +369,13 @@ class Monitor {
         );
       },
       isNativeChildThread: (threadId) => this.historyRecovery.isNativeChildThread(threadId),
-      readHistory: (state, assignment, savedTurnIds) =>
+      readHistory: (state, assignment, savedAssignments) =>
         this.historyRecovery.read(
           { ...assignment, nativeTurnId: assignment.nativeTurnId },
           {
             resumeInterrupted: assignment.recordedCompletion === undefined,
-            savedTurnIds,
+            restoreParentThreadId: assignment.nativeParentThreadId,
+            savedAssignments,
             pendingInitialReceipt: this.resolveChildReceiptOwner(
               state,
               assignment.childThreadId,
@@ -431,7 +469,7 @@ class Monitor {
         }
         return registered;
       },
-      restore: async (state, assignment, recovery, custody, worker, delivered, existing) => {
+      restore: async (state, assignment, recovery, batch, worker, delivered, existing) => {
         if (existing) {
           const original = this.parentStates.get(existing.parentThreadId);
           if (
@@ -450,19 +488,13 @@ class Monitor {
             this.registerAgentPath(state, existing.childThreadId, recovery.agentPath);
           }
           const known = this.knownChildren.get(existing.childThreadId);
-          if (
-            existing.nativeTurnId &&
-            recovery.nativeTurnId === existing.nativeTurnId &&
-            known?.parent === state &&
-            known.assignment.runId === existing.runId
-          ) {
+          if (known?.parent === state && matchesRecoveredTurn(known, existing, recovery)) {
             this.recordRecoveredInterruptions(known, recovery);
           }
           if (
             recovery.nativeTurnState === "active" &&
-            recovery.nativeTurnId &&
-            recovery.nativeTurnId === existing.nativeTurnId &&
-            known?.assignment.runId === existing.runId &&
+            known &&
+            matchesRecoveredTurn(known, existing, recovery) &&
             !known.pendingTurns.length &&
             !existing.terminal &&
             !existing.settledWithoutCompletion &&
@@ -474,17 +506,32 @@ class Monitor {
             return;
           }
           if (
+            existing.nativeTurnId === recovery.nativeTurnId &&
+            awaitsTurnDetails(existing) &&
+            existing.completionCustody?.isCurrent() !== false
+          ) {
+            await this.processRecoveredCompletion(state, existing, recovery);
+            return;
+          }
+          if (
             existing.nativeTurnId &&
             (!existing.settledWithoutCompletion ||
               !recovery.interruptedTurnIds?.has(existing.nativeTurnId))
           ) {
             return;
           }
-          if (existing.settledWithoutCompletion && !recovery.resumable) {
-            existing.completionCustody ??= custody.retain();
-            this.admissionCustody.bindEventSink(existing);
-            this.resumeChild(existing);
-          }
+        }
+        const custody =
+          !batch.deliveryOnly || recovery.resumable || finalRecoveredCompletion(recovery)
+            ? batch.custody
+            : this.submissions.recoverExecution(state, assignment.submission);
+        if (!custody) {
+          return;
+        }
+        if (existing?.settledWithoutCompletion && !recovery.resumable) {
+          existing.completionCustody ??= custody.retain();
+          this.admissionCustody.bindEventSink(existing);
+          this.resumeChild(existing);
         }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds ?? [];
@@ -540,9 +587,27 @@ class Monitor {
         child.recoverInitialAssignment = !readCodexNativeSubagentRunId(assignment.runId)?.turnId
           ? true
           : undefined;
+        if (
+          assignment.submission &&
+          !assignment.recordedCompletion &&
+          recovery.nativeTurnId === assignment.nativeTurnId &&
+          !recovery.resumable
+        ) {
+          this.submissions.restoreAssignment(state, assignment.submission, custody);
+        }
         this.recordRecoveredChildTurn(state, child, recovery);
+        if (
+          assignment.submission &&
+          !assignment.recordedCompletion &&
+          !recovery.resumable &&
+          recovery.nativeTurnId &&
+          recovery.nativeTurnId !== assignment.nativeTurnId &&
+          recovery.interruptedTurnIds?.has(assignment.submission.submissionId)
+        ) {
+          this.submissions.transferResumed(state, assignment.submission);
+        }
         if (recovery.resumable) {
-          this.settleResumableChild(child);
+          this.settleResumableChild(state, child, recovery.nativeTurnId);
         } else if (recovery.threadState === "active") {
           this.observeActiveChild(child);
         } else {
@@ -570,7 +635,7 @@ class Monitor {
           const known = this.knownChildren.get(childThreadId);
           if (
             known?.parent === state &&
-            known.assignment.runId === runId &&
+            matchesAssignedRun(known, runId) &&
             known.assignment.nativeTurnId === nativeTurnId
           ) {
             this.admitChildAssignment(
@@ -624,6 +689,7 @@ class Monitor {
       return this.disposal;
     }
     this.disposed = true;
+    this.submissions.beginDisposal();
     this.removeNotificationHandler();
     this.removeCloseHandler();
     for (const childState of this.childStates.values()) {
@@ -652,6 +718,12 @@ class Monitor {
         parents.flatMap((state) => [this.submissions.drain(state), this.assignments.drain(state)]),
       );
       if (pending) {
+        await Promise.allSettled(
+          parents.map(async (state) => {
+            this.submissions.retryCompletionWrites(state);
+            await this.assignments.drain(state);
+          }),
+        );
         this.finishDisposal();
         await Promise.allSettled(
           parents.flatMap((state) => [
@@ -670,7 +742,7 @@ class Monitor {
   }
 
   private finishDisposal(): void {
-    this.submissions.dispose();
+    this.submissions.dispose(this.childStates);
     for (const childState of this.childStates.values()) {
       releaseNativeDirectChild(childState);
       releaseNativeModelExecution(childState);
@@ -782,7 +854,11 @@ class Monitor {
     if (states.some((state) => this.cancellationReservations.has(state))) {
       throw new Error("Codex descendants already have a cancellation owner");
     }
-    const reservation = { params, accepted: false, lateAdmission: false };
+    const reservation = {
+      params,
+      accepted: false,
+      lateAdmission: false,
+    };
     for (const state of states) {
       this.cancellationReservations.set(state, reservation);
     }
@@ -1011,10 +1087,27 @@ class Monitor {
         this.cancellationReservations.delete(state);
         this.pruneParentIfUnused(state);
       }
+      if (reservation.accepted) {
+        for (const known of this.knownChildren.values()) {
+          if (
+            states.includes(known.parent) &&
+            known.assignment.terminal &&
+            known.pendingTurns[0]?.completion
+          ) {
+            this.admitFollowupChild(known);
+          }
+        }
+      }
     }
   }
 
-  async captureModelSource(
+  captureModelSource(
+    request: NativeModelSourceRequest,
+  ): Promise<NativeModelSourceCapture | undefined> {
+    return this.submissions.withModelTurn(request, () => this.captureAdmittedModelSource(request));
+  }
+
+  private async captureAdmittedModelSource(
     request: NativeModelSourceRequest,
   ): Promise<NativeModelSourceCapture | undefined> {
     const capture = await captureNativeModelSource(request, {
@@ -1051,6 +1144,9 @@ class Monitor {
     }
     try {
       const known = this.knownChildren.get(request.threadId);
+      if (known && this.admissionCustody.entries.size) {
+        this.clearUnconsumablePendingChildAdmissionEvidence();
+      }
       const child = known ? this.admitFollowupChild(known) : undefined;
       if (child?.nativeTurnId === request.turnId && child.settledWithoutCompletion) {
         this.resumeChild(child);
@@ -1212,7 +1308,26 @@ class Monitor {
     });
   }
 
-  private async handleNotification(notification: CodexServerNotification): Promise<void> {
+  private async processNotification(
+    notification: CodexServerNotification,
+    replay?: "full" | "recovery" | "history",
+  ): Promise<void> {
+    if (!NATIVE_SUBAGENT_NOTIFICATION_METHODS.has(notification.method)) {
+      return;
+    }
+    const handled = this.handleNotification(notification, replay);
+    notifyNativeModelSourceChange(notification.method, this.parentStates.values());
+    try {
+      await handled;
+    } finally {
+      notifyNativeModelSourceChange(notification.method, this.parentStates.values());
+    }
+  }
+
+  private async handleNotification(
+    notification: CodexServerNotification,
+    replay?: "full" | "recovery" | "history",
+  ): Promise<void> {
     if (this.disposed) {
       return;
     }
@@ -1237,6 +1352,9 @@ class Monitor {
         loadOwner.nativeLoad = { loaded };
       }
     }
+    if (!replay && threadId && !this.submissions.admitNotification(threadId, notification)) {
+      return;
+    }
     if (notification.method === "thread/closed") {
       const closedThreadId = readString(params, "threadId");
       if (closedThreadId) {
@@ -1251,8 +1369,8 @@ class Monitor {
       return;
     }
     if (
-      notification.method === "turn/started" &&
       params &&
+      notification.method === "turn/started" &&
       !this.observeNativeChildTurnStart(params)
     ) {
       return;
@@ -1262,12 +1380,38 @@ class Monitor {
       const turn = isJsonObject(params.turn) ? params.turn : undefined;
       const turnId = readString(turn, "id");
       const pending = known?.pendingTurns.find((candidate) => candidate.turnId === turnId);
+      const end = readNativeTurnEnd(turn);
+      if (known && pending?.completion) {
+        if (retainTurnCompletion(pending, notification)) {
+          this.submissions.settleQueuedExecution(known, pending);
+        }
+        return;
+      }
       if (pending) {
-        pending.state = readNativeTurnEnd(turn);
+        pending.state = end;
       }
       const observed = turnId ? known?.observedTurns.get(turnId) : undefined;
       if (observed) {
-        observed.state = readNativeTurnEnd(turn);
+        observed.state = end;
+      }
+      if (
+        pending &&
+        known &&
+        turn &&
+        end &&
+        this.submissions.hasSubmission(known.assignment.childThreadId, pending.turnId)
+      ) {
+        pending.completion = notification;
+        this.submissions.settleQueuedExecution(known, pending);
+        if (!pending.admittedSubmission) {
+          this.submissions.observeTurn(known.assignment.childThreadId, turn);
+        } else if (
+          known.assignment.terminal ||
+          this.currentChild(known.assignment.childThreadId)?.nativeTurnState === "interrupted"
+        ) {
+          this.admitFollowupChild(known);
+        }
+        return;
       }
     }
     if (
@@ -1296,18 +1440,18 @@ class Monitor {
     if (parent) {
       observeNativeParentTurn(parent, notification);
     }
-    if (
-      !notificationState &&
-      (!threadId || (!this.parentStates.has(threadId) && !this.currentChild(threadId)))
-    ) {
-      if (threadId && notification.method === "turn/completed") {
-        await this.assignments.observeUnboundCompletion(threadId);
-      }
-      return;
-    }
     const notificationTurnId =
       readString(params, "turnId") ??
       (isJsonObject(params?.turn) ? readString(params.turn, "id") : undefined);
+    if (!notificationState && !parent && (!threadId || !this.currentChild(threadId))) {
+      if (!threadId || notification.method !== "turn/completed") {
+        return;
+      }
+      if (!notificationTurnId || !this.completionChild(threadId, notificationTurnId)) {
+        await this.assignments.observeUnboundCompletion(threadId);
+        return;
+      }
+    }
     const pendingTurns = threadId ? this.knownChildren.get(threadId)?.pendingTurns : undefined;
     const pendingNativeTurn = pendingTurns?.some(
       (pending) => !notificationTurnId || pending.turnId === notificationTurnId,
@@ -1340,6 +1484,7 @@ class Monitor {
       });
     }
     if (
+      replay !== "recovery" &&
       childState &&
       !childState.terminal &&
       (!pendingTurns?.length || notification.method === "turn/completed")
@@ -1347,7 +1492,11 @@ class Monitor {
       this.turnObservation.emitChildTaskActivity(notification, childState);
     }
     if (!pendingNativeTurn) {
-      await this.handleChildTurnCompletion(notification, childState);
+      await this.handleChildTurnCompletion(
+        notification,
+        childState,
+        replay === "history" ? "history" : "notification",
+      );
     }
     if (
       !pendingNativeTurn &&
@@ -1360,7 +1509,7 @@ class Monitor {
           this.recovery.clearSystemErrorFallback(childState);
         }
       } else {
-        if (childState) {
+        if (childState && !childState.settledWithoutCompletion && !awaitsTurnDetails(childState)) {
           this.resumeChild(childState, { scheduleRecovery: false });
           this.recovery.setRecoveryFallback(
             childState,
@@ -1402,11 +1551,16 @@ class Monitor {
     this.retainParentThreadForChild(childState.parentThreadId);
   }
 
-  private settleResumableChild(childState: ChildState): void {
-    if (childState.terminal) {
+  private settleResumableChild(
+    state: ParentState,
+    childState: ChildState,
+    interruptedTurnId: string | undefined,
+  ): void {
+    if (childState.terminal || childState.nativeTurnId !== interruptedTurnId) {
       return;
     }
     childState.settledWithoutCompletion = true;
+    this.submissions.settleChildInput(state, childState);
     releaseCompletionCustody(childState);
     childState.emitEvent = undefined;
     childState.fallbackCompletion = undefined;
@@ -1417,17 +1571,48 @@ class Monitor {
     this.releaseClientRetentionIfIdle();
   }
 
+  private completionChild(threadId: string, turnId: string, current = this.currentChild(threadId)) {
+    if (current?.nativeTurnId === turnId) {
+      return current;
+    }
+    const known = this.knownChildren.get(threadId);
+    if (known) {
+      for (const child of this.childStates.values()) {
+        if (
+          child.childThreadId === threadId &&
+          child.nativeTurnId === turnId &&
+          child.parentThreadId === known.parent.parentThreadId &&
+          child.deliveryReceipts === known.deliveryReceipts &&
+          !child.terminal &&
+          !child.settledWithoutCompletion &&
+          !child.cancellationRequested &&
+          awaitsTurnDetails(child)
+        ) {
+          return child;
+        }
+      }
+    }
+    return current;
+  }
+
   private handleChildTurnCompletion(
     notification: CodexServerNotification,
-    childState: ChildState | undefined,
+    observedChild: ChildState | undefined,
+    source: "history" | "notification",
+    history?: HistoryCompletion,
   ): Promise<void> {
     if (notification.method !== "turn/completed") {
       return Promise.resolve();
     }
     const params = isJsonObject(notification.params) ? notification.params : undefined;
     const childThreadId = readString(params, "threadId")?.trim();
-    const state = childState ? this.parentStates.get(childState.parentThreadId) : undefined;
     const turn = isJsonObject(params?.turn) ? params.turn : undefined;
+    const turnId = readString(turn, "id");
+    const childState =
+      childThreadId && turnId
+        ? this.completionChild(childThreadId, turnId, observedChild)
+        : observedChild;
+    const state = childState ? this.parentStates.get(childState.parentThreadId) : undefined;
     if (
       !state ||
       !childState ||
@@ -1437,14 +1622,33 @@ class Monitor {
     ) {
       return Promise.resolve();
     }
-    const turnId = readString(turn, "id");
     if (childState.nativeTurnId && turnId !== childState.nativeTurnId) {
       return Promise.resolve();
     }
-    if (childState.terminalHandling) {
-      return childState.terminalHandling;
+    const fallback = childState.fallbackCompletion;
+    if (
+      childState.terminalHandling ||
+      childState !== observedChild ||
+      (fallback?.statusLabel === "task_failed" && !childState.cancellationRequested)
+    ) {
+      const incoming =
+        turnId && turnId === childState.nativeTurnId
+          ? history
+            ? history.completion
+            : readTurnCompletion(turn, childThreadId, source)
+          : undefined;
+      if (
+        !incoming ||
+        childState.cancellationRequested ||
+        (childState.terminalHandling && !awaitsTurnDetails(childState)) ||
+        (fallback && isNoFinalCompletion(incoming)) ||
+        (fallback?.statusLabel === "task_failed" &&
+          (incoming.status !== "failed" || !readTurnFailure(turn, source)))
+      ) {
+        return childState.terminalHandling ?? Promise.resolve();
+      }
     }
-    const handling = this.completeChildTurn(state, childState, turn);
+    const handling = this.completeChildTurn(state, childState, turn, source, history);
     childState.terminalHandling = handling;
     this.cancellationTurnWaiters.get(childState)?.();
     void handling
@@ -1461,6 +1665,8 @@ class Monitor {
     state: ParentState,
     childState: ChildState,
     turn: JsonObject,
+    source: "history" | "notification",
+    history?: HistoryCompletion,
   ): Promise<void> {
     const turnId = readString(turn, "id");
     const status = normalizeIdentifier(readString(turn, "status"));
@@ -1474,7 +1680,7 @@ class Monitor {
       if (childState.cancellationRequested) {
         await this.cancelInterruptedChild(state, childState);
       } else {
-        this.settleResumableChild(childState);
+        this.settleResumableChild(state, childState, turnId);
       }
       return;
     }
@@ -1492,7 +1698,11 @@ class Monitor {
       releaseNativeDirectChild(childState);
       releaseNativeModelExecution(childState);
     }
-    const completion = readTurnCompletion(turn, childState.childThreadId, "notification");
+    if (history) {
+      await this.processRecoveredCompletion(state, childState, history);
+      return;
+    }
+    const completion = readTurnCompletion(turn, childState.childThreadId, source);
     if (!completion) {
       return;
     }
@@ -1559,14 +1769,20 @@ class Monitor {
   private async processObservedCompletion(
     state: ParentState,
     childState: ChildState,
-    completion: CodexNativeSubagentCompletion,
+    completion: RecoveredCompletion,
   ): Promise<void> {
     if (!isNoFinalCompletion(completion)) {
-      await this.processCompletion(state, childState, completion);
+      await this.processCompletion(state, childState, completion, completion.completedAt);
       return;
     }
-    this.resumeChild(childState, { scheduleRecovery: false });
-    this.recovery.setRecoveryFallback(childState, completion, Date.now());
+    if (!hasTurnFallback(childState)) {
+      this.resumeChild(childState, { scheduleRecovery: false });
+      this.recovery.setRecoveryFallback(
+        childState,
+        completion,
+        completion.completedAt ?? Date.now(),
+      );
+    }
     await this.recovery.reconcileRegisteredChild(childState).catch((error: unknown) => {
       logRecoveryFailure(childState.childThreadId, error);
       return false;
@@ -1578,23 +1794,53 @@ class Monitor {
     if (!state) {
       return false;
     }
-    const recovery = await this.historyRecovery.read(childState, {
-      resumeInterrupted: !childState.terminal,
-      initialAssignment: childState.recoverInitialAssignment,
-      pendingInitialReceipt: childState.deliveryReceipts.hasUnboundWait(childState.childThreadId),
-      recordedCompletion: childState.pendingCompletion,
-    });
+    const { nativeTurnId, nativeTurnState } = childState;
+    const isCurrent = () =>
+      !childState.terminal &&
+      childState.nativeTurnId === nativeTurnId &&
+      (childState.nativeTurnState !== "interrupted" || nativeTurnState === "interrupted") &&
+      this.childStates.get(childState.runId) === childState &&
+      this.isCurrentParent(state);
+    const recovery = await this.historyRecovery
+      .read(
+        {
+          childThreadId: childState.childThreadId,
+          runId: childState.runId,
+          nativeParentThreadId: childState.nativeParentThreadId,
+          nativeTurnId,
+        },
+        {
+          isCurrent,
+          resumeInterrupted: !childState.terminal,
+          initialAssignment: childState.recoverInitialAssignment,
+          pendingInitialReceipt: childState.deliveryReceipts.hasUnboundWait(
+            childState.childThreadId,
+          ),
+          recordedCompletion: childState.pendingCompletion,
+        },
+      )
+      .catch((error: unknown) => {
+        if (isCurrent()) {
+          throw error;
+        }
+        return undefined;
+      });
+    if (!recovery || !isCurrent()) {
+      return false;
+    }
     if (
       recovery.interruptedTurnIds?.size &&
-      this.childStates.get(childState.runId) === childState &&
-      !childState.terminal &&
-      this.isCurrentParent(state) &&
-      (await this.assignments.reconcileInterruption(state, childState, recovery))
+      !awaitsTurnDetails(childState) &&
+      (await this.assignments.reconcileInterruption(
+        state,
+        childState,
+        recovery,
+        this.submissions.promotedCompletionCustody(state, childState),
+      ))
     ) {
       return false;
     }
-    const live = !childState.terminal && this.childStates.get(childState.runId) === childState;
-    if (!live || !this.isCurrentParent(state)) {
+    if (!isCurrent()) {
       return false;
     }
     if (childState.completionCustody && !childState.completionCustody.isCurrent()) {
@@ -1613,6 +1859,13 @@ class Monitor {
     if (recovery.agentPath) {
       this.registerAgentPath(state, childState.childThreadId, recovery.agentPath);
     }
+    if (
+      awaitsTurnDetails(childState) &&
+      (recovery.threadState === "active" || recovery.resumable || recovery.interruptedTurnIds?.size)
+    ) {
+      return false;
+    }
+    childState.interruptedSuccessorId = recovery.interruptedSuccessorId;
     this.recordRecoveredChildTurn(state, childState, recovery);
     if (recovery.threadState === "active") {
       this.observeActiveChild(childState);
@@ -1622,7 +1875,7 @@ class Monitor {
       this.recovery.clearSystemErrorFallback(childState);
     }
     if (recovery.resumable) {
-      this.settleResumableChild(childState);
+      this.settleResumableChild(state, childState, recovery.nativeTurnId);
       return false;
     }
     const completion = this.processRecoveredCompletion(state, childState, recovery);
@@ -1635,14 +1888,14 @@ class Monitor {
   private processRecoveredCompletion(
     state: ParentState,
     child: ChildState,
-    recovery: ThreadRecovery,
+    recovery: HistoryCompletion,
   ): Promise<void> | undefined {
     const completion = finalRecoveredCompletion(recovery);
     if (completion) {
       return this.processCompletion(state, child, completion, completion.completedAt);
     }
     const fallback = recovery.completion ?? recovery.fallbackCompletion;
-    if (fallback) {
+    if (fallback && (fallback.statusLabel === "task_failed" || !hasTurnFallback(child))) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }
     return undefined;
@@ -1673,7 +1926,7 @@ class Monitor {
         const pending = known.pendingTurns.find(
           (candidate) => candidate.turnId === observed.turnId,
         );
-        if (pending && observed.state) {
+        if (pending && !pending.completion && observed.state) {
           pending.state =
             observed.state === "active" && pending !== known.pendingTurns.at(-1)
               ? undefined
@@ -1701,7 +1954,10 @@ class Monitor {
     if (child.nativeTurnState && child.nativeTurnState !== "active") {
       releaseNativeDirectChild(child);
     }
-    this.recordObservedChildTurn(state, child, observedTurn);
+    const current = this.recordObservedChildTurn(state, child, observedTurn);
+    if (current) {
+      this.submissions.resumeActivity(current);
+    }
   }
 
   private recordObservedChildTurn(
@@ -1714,7 +1970,7 @@ class Monitor {
       return child;
     }
     this.assignments.record(state, child);
-    const current = known.assignment.runId === child.runId;
+    const current = matchesAssignedRun(known, child.runId);
     const observed = known.observedTurns.get(child.nativeTurnId);
     if (!observed) {
       known.observedTurns.set(child.nativeTurnId, {
@@ -1745,20 +2001,27 @@ class Monitor {
     if (childState.terminal) {
       return;
     }
-    const acceptedCompletion =
-      childState.modelExecution?.executionOwner.modelExecutionCancelled ||
-      (childState.nativeTurnId && childState.cancelledModelTurnId === childState.nativeTurnId)
-        ? ({
-            childThreadId: childState.childThreadId,
-            status: "cancelled",
-            statusLabel: "model_authority_revoked",
-            result: "Native model execution authority was revoked.",
-          } satisfies CodexNativeSubagentCompletion)
-        : completion;
+    if (!childState.completionCustody) {
+      const custody = this.submissions.promotedCompletionCustody(state, childState);
+      if (custody && !custody.isCurrent()) {
+        this.unregisterChild(childState);
+        return;
+      }
+      childState.completionCustody = custody?.retain();
+    }
+    const acceptedCompletion = resolveNativeModelCompletion(childState, completion);
+    this.submissions.settleChildInput(
+      state,
+      childState,
+      completion === childState.fallbackCompletion ||
+        (childState.cancellationRequested && acceptedCompletion.status === "cancelled")
+        ? undefined
+        : acceptedCompletion,
+    );
     releaseNativeModelExecution(childState);
     childState.terminal = true;
     const known = this.knownChildren.get(childState.childThreadId);
-    if (known?.assignment.runId === childState.runId) {
+    if (known && matchesAssignedRun(known, childState.runId)) {
       known.assignment.terminal = true;
       known.assignment.unanchored = undefined;
       known.assignment.nativeTurnId = childState.nativeTurnId;
@@ -1776,7 +2039,20 @@ class Monitor {
         acceptedCompletion.result,
       ),
     );
-    await this.completionDelivery.deliverPending(state, childState);
+    const delivery = this.completionDelivery.deliverPending(state, childState);
+    if (
+      known &&
+      matchesAssignedRun(known, childState.runId) &&
+      known.pendingTurns[0]?.admittedSubmission &&
+      this.isCurrentParent(state) &&
+      !childState.cancellationRequested
+    ) {
+      const next = this.admitFollowupChild(known);
+      if (next) {
+        this.submissions.resumeActivity(next);
+      }
+    }
+    await delivery;
   }
 
   private resolveChildReceiptOwner(
@@ -1913,11 +2189,11 @@ class Monitor {
       }
     }
     this.dropEndedTurns(known, ended);
-    if (known.assignment.runId !== (child?.runId ?? runId)) {
+    if (!matchesAssignedRun(known, child?.runId ?? runId)) {
       if (
         !known.assignment.terminal ||
-        !verified.some(
-          ({ runId: id }) => (registered.get(id)?.runId ?? id) === known.assignment.runId,
+        !verified.some(({ runId: id }) =>
+          matchesAssignedRun(known, registered.get(id)?.runId ?? id),
         )
       ) {
         return;
@@ -1948,14 +2224,14 @@ class Monitor {
     { runId, nativeTurnId, childThreadId }: NativeSubagentAssignment,
     terminal: boolean,
   ): void {
-    const previous = known.assignment;
+    const sameRun = matchesAssignedRun(known, runId);
     known.assignment = {
       runId,
       childThreadId,
       nativeTurnId,
-      terminal: terminal || (previous.runId === runId && previous.terminal),
+      terminal: terminal || (sameRun && known.assignment.terminal),
     };
-    if (previous.runId !== runId) {
+    if (!sameRun) {
       this.refreshWaitDependency(known.parent, childThreadId);
     }
   }
@@ -2190,9 +2466,6 @@ class Monitor {
       previous = this.registerChildThread(known.parent, known.assignment);
     }
     const pending = known.pendingTurns.find((candidate) => candidate.turnId === turnId);
-    if (pending) {
-      pending.state = "active";
-    }
     if (
       known.observedTurns.has(turnId) &&
       (known.turnId !== turnId ||
@@ -2201,6 +2474,9 @@ class Monitor {
         previous?.nativeTurnState !== undefined)
     ) {
       return false;
+    }
+    if (pending && !pending.completion) {
+      pending.state = "active";
     }
     const observedTurn = !known.observedTurns.has(turnId);
     const startsPendingTurn =
@@ -2226,11 +2502,12 @@ class Monitor {
       );
     }
     if (startsPendingTurn) {
+      const position = this.submissions.pendingStartIndex(known, turnId);
       const previousPending = known.pendingTurns.at(-1);
-      if (previousPending?.state === "active") {
+      if (position === known.pendingTurns.length && previousPending?.state === "active") {
         previousPending.state = undefined;
       }
-      known.pendingTurns.push({ turnId, state: "active" });
+      known.pendingTurns.splice(position, 0, { turnId, state: "active" });
       if (
         !previousPending &&
         previous &&
@@ -2248,7 +2525,7 @@ class Monitor {
         known.deliveryReceipts.track(codexNativeSubagentRunId(threadId, turnId), known.agentPaths),
       );
     }
-    known.turnId = turnId;
+    known.turnId = known.pendingTurns.at(-1)?.turnId ?? turnId;
     if (previous && !previous.terminal && known.pendingTurns.length === 0) {
       previous.nativeTurnId = turnId;
       known.assignment.nativeTurnId = turnId;
@@ -2330,7 +2607,64 @@ class Monitor {
     }
   }
 
-  private admitFollowupChild(known: KnownChild, owner?: ParentOwner): ChildState | undefined {
+  private async handoffInterruptedChild(
+    known: KnownChild,
+    interrupted: ChildState,
+    pending: KnownChild["pendingTurns"][number],
+  ): Promise<void> {
+    const threadId = interrupted.childThreadId;
+    pending.reconcilingInterruption = true;
+    try {
+      if (interrupted.recoveryInFlight) {
+        await interrupted.recoveryInFlight;
+      }
+      const hadCompletion = Boolean(pending.completion);
+      await this.recovery.reconcileRegisteredChild(interrupted);
+      if (
+        !hadCompletion &&
+        pending.completion &&
+        interrupted.nativeTurnState === "interrupted" &&
+        interrupted.interruptedSuccessorId !== pending.turnId
+      ) {
+        await this.recovery.reconcileRegisteredChild(interrupted);
+      }
+      if (
+        this.currentChild(threadId) !== interrupted ||
+        this.knownChildren.get(threadId) !== known ||
+        !this.isCurrentParent(known.parent) ||
+        known.pendingTurns[0] !== pending ||
+        interrupted.terminal ||
+        interrupted.cancellationRequested ||
+        interrupted.nativeTurnState !== "interrupted" ||
+        interrupted.interruptedSuccessorId !== pending.turnId
+      ) {
+        return;
+      }
+      await this.childCloses.retireChild(known.parent, interrupted);
+      if (!interrupted.terminal || this.knownChildren.get(threadId) !== known) {
+        return;
+      }
+      this.completionDelivery.applyReceipts(
+        known.parent,
+        known.deliveryReceipts.resumeAssignment(
+          codexNativeSubagentRunId(threadId, pending.turnId),
+          [interrupted.runId],
+        ),
+      );
+      const next = this.admitFollowupChild(known);
+      if (next) {
+        this.submissions.resumeActivity(next);
+      }
+    } finally {
+      pending.reconcilingInterruption = undefined;
+    }
+  }
+
+  private admitFollowupChild(
+    known: KnownChild,
+    owner?: ParentOwner,
+    verifiedTurnId?: string,
+  ): ChildState | undefined {
     const threadId = known.assignment.childThreadId;
     if (
       this.parentStates.get(known.parent.parentThreadId) !== known.parent ||
@@ -2346,6 +2680,29 @@ class Monitor {
     let transitioned = false;
     while (known.pendingTurns.length > 0) {
       const pending = known.pendingTurns[0]!;
+      if (
+        child?.cancellationRequested ||
+        (pending.turnId !== verifiedTurnId &&
+          this.submissions.hasEarlierReceipt(known, pending.turnId)) ||
+        (pending.completion && this.cancellationReservations.get(known.parent)?.accepted)
+      ) {
+        return undefined;
+      }
+      if (
+        child?.nativeTurnState === "interrupted" &&
+        !child.terminal &&
+        this.submissions.hasSubmission(threadId, pending.turnId)
+      ) {
+        if (pending.admittedSubmission && !pending.reconcilingInterruption) {
+          const finish = this.submissions.beginHandoff(known.parent, pending.admittedSubmission);
+          if (finish) {
+            void this.handoffInterruptedChild(known, child, pending)
+              .finally(finish)
+              .catch((error: unknown) => logRecoveryFailure(threadId, error));
+          }
+        }
+        return undefined;
+      }
       const currentTurnId = child?.nativeTurnId;
       const recoveredIndex = currentTurnId
         ? known.pendingTurns.findIndex((candidate) => candidate.turnId === currentTurnId)
@@ -2360,7 +2717,8 @@ class Monitor {
         if (recoveredIndex < 0) {
           while (
             continuationCount < known.pendingTurns.length &&
-            known.pendingTurns[continuationCount - 1]?.state === "interrupted"
+            known.pendingTurns[continuationCount - 1]?.state === "interrupted" &&
+            !this.submissions.hasSubmission(threadId, known.pendingTurns[continuationCount]!.turnId)
           ) {
             continuationCount += 1;
           }
@@ -2384,11 +2742,7 @@ class Monitor {
           child.activityWait = undefined;
         }
         claimOwner = resumed.admittedOwner;
-        if (resumed.modelSource) {
-          releaseNativeModelExecution(child);
-          child.modelExecution = resumed.modelSource;
-          resumed.modelSource = undefined;
-        }
+        transferQueuedModelExecution(child, resumed);
         for (const continuation of continuations) {
           continuation.modelSource?.release();
         }
@@ -2402,15 +2756,14 @@ class Monitor {
         );
         continue;
       }
-      if (
-        child &&
-        !child.terminal &&
-        !known.assignment.terminal &&
-        child.nativeTurnState !== "completed" &&
-        child.nativeTurnState !== "failed"
-      ) {
-        child.nativeTurnState = undefined;
-        return undefined;
+      if (child && !child.terminal && !known.assignment.terminal) {
+        if (pending.completion || pending.reconcilingInterruption) {
+          return undefined;
+        }
+        if (child.nativeTurnState !== "completed" && child.nativeTurnState !== "failed") {
+          child.nativeTurnState = undefined;
+          return undefined;
+        }
       }
       if (!pending.admittedOwner && !pending.admittedSubmission && !pending.modelSource) {
         return undefined;
@@ -2436,15 +2789,19 @@ class Monitor {
       child.requesterTurnRunId = pendingOwner?.requesterTurnRunId;
       child.requestCustody = pendingOwner?.requestCustody;
       child.cancelProcesses = pendingOwner?.cancelChildProcesses;
-      if (pending.modelSource) {
-        releaseNativeModelExecution(child);
-        child.modelExecution = pending.modelSource;
-        pending.modelSource = undefined;
-      }
+      transferQueuedModelExecution(child, pending);
       claimOwner = pending.admittedOwner;
       transitioned = true;
+      this.submissions.transferQueued(known.parent, pending);
       known.pendingTurns.shift();
       releaseCompletionCustody(pending);
+      known.turnId = known.pendingTurns.at(-1)?.turnId ?? child.nativeTurnId;
+      if (pending.completion && !child.terminal) {
+        void this.processNotification(pending.completion, pending.completionSource ?? "full").catch(
+          (error: unknown) => logRecoveryFailure(threadId, error),
+        );
+        return undefined;
+      }
     }
     if (!child || child.terminal || known.assignment.terminal || !child.nativeTurnId) {
       return undefined;
@@ -2575,7 +2932,7 @@ class Monitor {
       options.retainSubscription !== false &&
       !this.disposed &&
       known?.parent.parentThreadId === childState.parentThreadId &&
-      known.assignment.runId === childState.runId
+      matchesAssignedRun(known, childState.runId)
     ) {
       this.updateChildThreadOwnership("retain", childState.childThreadId, this.retainChildThread);
     }

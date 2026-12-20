@@ -9,6 +9,11 @@ import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
+import {
+  mountRoster,
+  session as rosterHome,
+  settleRoster,
+} from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   catalogPage,
@@ -25,12 +30,14 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
+import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
-import { sidebarInitialChildLoading } from "./sidebar-projection-cache.ts";
+import { sidebarInitialChildLoading, SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { snapshotSessions } from "./sidebar-snapshot-model.ts";
 
@@ -135,6 +142,142 @@ async function update(sidebar: Sidebar, change: (() => void) | Partial<Sidebar>)
   }
   await settleLitElement(sidebar);
 }
+
+it("skips live row scans until a linked catalog thread is visible", async () => {
+  const target = session("linked");
+  const { sidebar } = await mount([target]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const memo = new SidebarProjectionMemo<ReturnType<typeof owner.catalogSessionRows>>();
+  const { catalogs } = catalogPage([
+    { threadId: "native", name: "Native" },
+    { threadId: "linked", name: "Linked", sessionKey: target.key },
+  ]);
+  const rows = owner.sessionData.sessionsResult!.sessions;
+  const filtered = projectSidebarSessionCatalogs(catalogs, null, rows, () => true);
+  const visible = projectSidebarSessionCatalogs(catalogs, null, rows);
+  owner.getSessionNavigationState();
+  const scans = vi.spyOn(rows, Symbol.iterator);
+  onTestFinished(() => scans.mockRestore());
+
+  const empty = memoizedSidebarCatalogRows(memo, owner, filtered);
+  expect(empty.size).toBe(0);
+  expect(memoizedSidebarCatalogRows(memo, owner, filtered)).toBe(empty);
+  expect(scans).not.toHaveBeenCalled();
+
+  expect([...memoizedSidebarCatalogRows(memo, owner, visible).keys()]).toEqual([target.key]);
+  expect(memoizedSidebarCatalogRows(memo, owner, filtered).size).toBe(0);
+});
+
+it("shares visibility for consecutive linked threads within one catalog projection", async () => {
+  const linked = [
+    session("first"),
+    session("second"),
+    session("third", { key: "agent:work:third" }),
+    session("fourth", { key: "agent:work:fourth" }),
+    session("last"),
+  ];
+  const other = session("unlinked");
+  const { sidebar, sessions } = await mount([...linked, other]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const { catalogs } = catalogPage(
+    linked.map(({ key: sessionKey }) => ({ threadId: sessionKey, name: sessionKey, sessionKey })),
+  );
+  const visible = projectSidebarSessionCatalogs(catalogs, null, linked);
+  const memo = new SidebarProjectionMemo<ReturnType<typeof owner.catalogSessionRows>>();
+  owner.getSessionNavigationState();
+  const checks = vi.spyOn(sessions.sessions, "deletionState");
+  const agents = () =>
+    checks.mock.calls.flatMap(([id, agent]) => (id === other.key ? [agent] : []));
+
+  const rows = memoizedSidebarCatalogRows(memo, owner, visible);
+  expect([...rows.keys()]).toEqual(linked.map((row) => row.key));
+  expect(memoizedSidebarCatalogRows(memo, owner, visible)).toBe(rows);
+  expect(agents()).toEqual(["main", "work", "main"]);
+
+  checks.mockClear();
+  const refreshed = memoizedSidebarCatalogRows(memo, owner, [...visible]);
+  expect([...refreshed.keys()]).toEqual([...rows.keys()]);
+  expect(agents()).toEqual(["main", "work", "main"]);
+});
+
+it("reuses live roster IDs while admitting restored cards separately", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+  await settleRoster(sidebar);
+  const roster = owner.sessionData.rosterSnapshot!;
+  const readId = vi.fn((id: string) => id);
+  const cards = roster.cards.map((card) => ({
+    ...card,
+    get id() {
+      return readId(card.id);
+    },
+  }));
+  vi.spyOn(owner.sessionData, "rosterSnapshot", "get").mockReturnValue({ ...roster, cards });
+  const live = owner.rosterSessionSource!;
+  expect(live.agentIds).toEqual(["main", "recent", "working"]);
+  expect(owner.rosterSessionSource).toBe(live);
+  expect(readId).not.toHaveBeenCalled();
+
+  owner.sidebarSnapshot = sidebarBootSnapshot(null);
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  expect(owner.rosterSessionSource?.agentIds).toBe(live.agentIds);
+  sidebar.navigationVisible = false;
+  owner.sidebarSnapshot = null;
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  sidebar.navigationVisible = true;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
+it("shares one navigation read across roster Homes per publication", async () => {
+  const { sidebar } = await mountRoster(undefined, [
+    rosterHome("main", 1),
+    rosterHome("working", 2),
+  ]);
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
+  await settleRoster(sidebar);
+  owner.shouldPublishSessionData();
+  const homes = vi.spyOn(owner, "projectHomeSession");
+  const navigation = vi.spyOn(owner, "getSessionNavigationState");
+
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  expect(homes.mock.calls.map(([, id]) => id)).toEqual(["main", "working"]);
+  const [first, last] = homes.mock.invocationCallOrder;
+  expect(navigation.mock.invocationCallOrder.filter((n) => n > first! && n < last!)).toEqual([]);
+});
+
+it("filters main aliases without comparing each chat to every agent", async () => {
+  const chat = session("visible");
+  const work = session("other", { key: "agent:work:other" });
+  const { sidebar } = await mount([
+    session("home", { key: "main" }),
+    chat,
+    session("work-home", { key: "agent:WORK:MAIN" }),
+    work,
+  ]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const navigationState = owner.getSessionNavigationState();
+  const compare = vi.spyOn(sessionKeys, "areUiSessionKeysEquivalent");
+  try {
+    const projected = sidebarAgentSessionRows.projectSidebarAgentSessionRows({
+      host: owner,
+      navigationState,
+      selected: "main",
+      agentIds: ["main", "work"],
+      result: owner.sessionData.sessionsResult,
+      compareSessions: () => 0,
+      resolveAttention: owner.resolveSessionAttention,
+    });
+    expect(projected.map((item) => item.key)).toEqual([chat.key, work.key]);
+    expect(compare).not.toHaveBeenCalledWith(work.key, key("main"));
+  } finally {
+    compare.mockRestore();
+  }
+});
 
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
   const visible = session("visible");
@@ -366,6 +509,55 @@ describe("sidebar projection memo", () => {
     expect(selected?.visuallyActive).toBe(true);
     expect(badgeRow()).toBe(selected);
     expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(selected);
+  });
+
+  it("fulfills a cached disclosure across a smaller live window", async () => {
+    const rows = Array.from({ length: 120 }, (_, index) =>
+      session("row-" + index, { updatedAt: 120 - index }),
+    );
+    const mounted = await mount(rows.slice(0, 60));
+    const { sidebar, sessions } = mounted;
+    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
+    sessions.publishList({ result: first });
+    sessions.refresh.mockImplementation(async (options) => {
+      const offset = options?.offset ?? 0;
+      if (!offset) {
+        return;
+      }
+      const loaded = rows.slice(0, offset + 15);
+      sessions.publishList({
+        result: {
+          ...first,
+          sessions: loaded,
+          count: loaded.length,
+          nextOffset: loaded.length,
+          totalCount: rows.length,
+          hasMore: loaded.length < rows.length,
+        },
+      });
+    });
+    const owner = await restoreCachedRows(
+      mounted,
+      rows.slice(0, 75),
+      { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    const more = await vi.waitFor(() => {
+      const button = sidebar.querySelector<HTMLButtonElement>(
+        '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    more.click();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
+    );
+    expect(
+      sessions.refresh.mock.calls.flatMap(([options]) => (options?.offset ? [options.offset] : [])),
+    ).toEqual([60, 75]);
   });
 
   it.each([

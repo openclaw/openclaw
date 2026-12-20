@@ -6,6 +6,7 @@ snapshots remain local inspection artifacts.
 **Tracked (committed to git):**
 
 - `config-baseline.sha256` — hashes of config baseline JSON artifacts.
+- `config-baseline.counts.json` — maximum entry counts for each config baseline kind.
 - `sqlite-session-transcript-schema-baseline.sha256` — hash of the sessions/transcripts SQLite schema baseline.
 
 **Local only (gitignored):**

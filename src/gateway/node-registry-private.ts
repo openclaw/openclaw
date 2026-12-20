@@ -8,6 +8,7 @@ import {
   isPrivateNodeInvokeCommand,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
@@ -22,6 +23,7 @@ import {
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
+import { openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
 import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodePairingLeaseResolution } from "./node-registry-pairing.js";
@@ -57,6 +59,21 @@ export type {
 
 type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: string };
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
+type NodeWorkerPrivateInvoke = {
+  node: NodeWorkerSupervisorNodeProof;
+  command: NodeWorkerPrivateCommand;
+  params?: unknown;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  authorizeDispatch?: () => Promise<boolean>;
+  isDispatchAuthorized: () => boolean;
+  isCompletionAuthorized?: () => boolean;
+  onDispatchReady?: (invokeId: string) => void;
+  onProgress?: (chunk: string) => void;
+  idleTimeoutMs?: number;
+};
+export type NodeWorkerDuplexChannel = Awaited<ReturnType<typeof openOwnedGatewayNodeDuplex>>;
 
 export type NodeWorkerSupervisorTransport = {
   getCurrentNode(
@@ -78,18 +95,13 @@ export type NodeWorkerSupervisorTransport = {
     requiredCommands?: readonly string[],
     requireCapturedExecPolicy?: boolean,
   ): boolean;
-  invoke(params: {
-    node: NodeWorkerSupervisorNodeProof;
-    command: NodeWorkerPrivateCommand;
-    params?: unknown;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    idempotencyKey?: string;
-    authorizeDispatch?: () => Promise<boolean>;
-    isDispatchAuthorized: () => boolean;
-    isCompletionAuthorized?: () => boolean;
-    onDispatchReady?: (invokeId: string) => void;
-  }): Promise<NodeInvokeResult>;
+  invoke(params: NodeWorkerPrivateInvoke): Promise<NodeInvokeResult>;
+  openDuplex?(
+    params: Pick<
+      NodeWorkerPrivateInvoke,
+      "node" | "command" | "params" | "isDispatchAuthorized" | "isCompletionAuthorized"
+    > & { signal: AbortSignal; maxMessageBytes: number },
+  ): Promise<NodeWorkerDuplexChannel>;
 };
 
 type NodeRegistryPrivateContext = {
@@ -484,6 +496,7 @@ export function registerNodeRegistryPrivateRuntime(
                 params.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
               preparedWorkspace: params.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
               capturedExecPolicy: params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+              sandboxExec: params.command === NODE_WORKER_SANDBOX_EXEC_COMMAND,
               workspaceQuiescence:
                 params.command === NODE_WORKER_WORKSPACE_EXEC_COMMAND &&
                 isRecord(params.params) &&
@@ -529,11 +542,44 @@ export function registerNodeRegistryPrivateRuntime(
             ...(params.authorizeDispatch ? { authorizeDispatch: params.authorizeDispatch } : {}),
             isDispatchAuthorized: isProofCurrent,
             ...(params.onDispatchReady ? { onDispatchReady: params.onDispatchReady } : {}),
+            ...(params.onProgress ? { onProgress: params.onProgress } : {}),
+            ...(params.idleTimeoutMs ? { idleTimeoutMs: params.idleTimeoutMs } : {}),
           },
           true,
           isCompletionCurrent,
         );
       },
+      openDuplex: async ({ signal, maxMessageBytes, ...params }) =>
+        await openOwnedGatewayNodeDuplex({
+          params: { nodeId: params.node.nodeId, command: params.command, maxMessageBytes },
+          signal,
+          assertCurrent: () => {
+            if (!params.isDispatchAuthorized()) {
+              throw new Error("Node worker duplex authority closed. Open a new channel.");
+            }
+          },
+          sendInvokeInput: (invokeId, frame) => context.invokeStreams.sendInput(invokeId, frame),
+          invokeNode: async (_request, stream, invokeSignal) => {
+            const result = await state.workerSupervisorTransport.invoke({
+              ...params,
+              timeoutMs: 0,
+              ...(invokeSignal ? { signal: invokeSignal } : {}),
+              ...(stream
+                ? {
+                    onProgress: stream.onProgress,
+                    onDispatchReady: stream.onDispatchReady,
+                    idleTimeoutMs: stream.idleTimeoutMs,
+                  }
+                : {}),
+            });
+            if (!result.ok) {
+              throw new Error(
+                `node command failed (${result.error?.code ?? "UNAVAILABLE"}): ${result.error?.message ?? "no detail"}`,
+              );
+            }
+            return result;
+          },
+        }),
     },
   };
   NODE_REGISTRY_PRIVATE_STATES.set(nodeRegistry, state);

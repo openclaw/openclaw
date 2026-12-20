@@ -198,11 +198,14 @@ export async function listSessionPendingInputs(
   };
 }
 
-export async function readSessionQueuedInputPage(scope: Scope, options: { before?: number } = {}) {
+export async function readSessionQueuedInputPage(
+  scope: Scope,
+  options: { before?: number; id?: string } = {},
+) {
   return readPendingInputRows(scope, {
     ...options,
     queuedOnly: true,
-    limit: 20,
+    limit: options.id === undefined ? 20 : 1,
     includeTotal: false,
   });
 }

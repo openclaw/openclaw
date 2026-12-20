@@ -6,6 +6,7 @@ import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { isGatewaySuspendControlAvailable } from "../infra/gateway-suspend-coordinator.js";
 import { runHttpConnectionRequest } from "../infra/http-request-lifecycle.js";
 import {
@@ -406,7 +407,11 @@ export function attachGatewayUpgradeHandler(opts: {
       }
       if (requestPath === NODE_DESKTOP_ATTACH_PATH || requestPath === NODE_PORTAL_ATTACH_PATH) {
         const context = opts.getGatewayRequestContext?.();
-        if (!opts.nodeDesktopStreamBroker || !context) {
+        if (
+          (requestPath === NODE_PORTAL_ATTACH_PATH && !gatewaySubsystems.portals) ||
+          !opts.nodeDesktopStreamBroker ||
+          !context
+        ) {
           const feature = requestPath === NODE_DESKTOP_ATTACH_PATH ? "desktop" : "portal";
           rejectGatewayUpgradeServiceUnavailable(socket, `node ${feature} attach unavailable`);
           return;

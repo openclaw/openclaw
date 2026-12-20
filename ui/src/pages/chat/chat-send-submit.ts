@@ -5,6 +5,7 @@ import {
 } from "../../../../src/chat/work-context.js";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -93,6 +94,7 @@ import {
 } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
+registerChatComposerEnglish();
 registerChatGoalsEnglish();
 registerMcpEnglish();
 
@@ -291,13 +293,27 @@ export async function handleSendChat(
 
     const parsed = rawParsedCommand;
     if (parsed?.command.key === "btw") {
+      if (attachments?.some((item) => item.recordedAudio)) {
+        setChatError(host, t("chat.composer.recordingMainChatOnly"));
+        return undefined;
+      }
       host.chatRunError = null;
       const question = extractCompanionCommandQuestion(userMessage);
       const submitKey = chatSubmitKey(host, "local", message, []);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
-        clearComposer("all");
-        await host.openSessionCompanion?.(question);
+        const recovery = captureChatCommandComposerRecovery(
+          host,
+          submitGuardOptions.scope,
+          clearComposer("all"),
+        );
+        const opened = await host.openSessionCompanion?.(question);
+        settleChatCommandComposer(
+          host,
+          recovery,
+          opened === true,
+          recovery.composer?.previousAttachments,
+        );
       });
       return undefined;
     }
@@ -584,6 +600,12 @@ export async function handleSendChat(
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
+    const offlineTarget =
+      inlineEdit?.source.offlineTarget === "captured"
+        ? inlineEdit.source
+        : !host.connected && !connectionBound
+          ? { sessionId: submittedSessionId, expectedLeafEntryId }
+          : undefined;
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
@@ -602,6 +624,13 @@ export async function handleSendChat(
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }
+        : {}),
+      ...(offlineTarget?.sessionId && !intent && !activeRunQueueMode && !recoveryRunId
+        ? {
+            sessionId: offlineTarget.sessionId,
+            offlineTarget: "captured",
+            expectedLeafEntryId: offlineTarget.expectedLeafEntryId,
+          }
         : {}),
       ...(intent && expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
       sendSubmittedAtMs: submittedAtMs,
@@ -703,7 +732,10 @@ export async function handleSendChat(
       host,
       queued,
       {
-        yieldToInput: admittedDurably && Boolean(submissionAction),
+        yieldToInput:
+          admittedDurably &&
+          Boolean(submissionAction) &&
+          (!queued.offlineTarget || !host.connected),
         isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
         allowActiveRunSend,
         pendingSettings,

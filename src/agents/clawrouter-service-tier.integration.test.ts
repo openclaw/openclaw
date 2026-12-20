@@ -240,19 +240,13 @@ describe("ClawRouter agent service-tier HTTP composition", () => {
     clearLiveCatalogCacheForTests();
   });
 
-  function prepare(
-    params: {
-      fallbackActive?: boolean;
-      configured?: Record<string, unknown>;
-      override?: Record<string, unknown>;
-      id?: string;
-      api?:
-        | "openai-responses"
-        | "openai-completions"
-        | "anthropic-messages"
-        | "google-generative-ai";
-    } = {},
-  ) {
+  function prepare(params: {
+    fallbackActive?: boolean;
+    configured?: Record<string, unknown>;
+    override?: Record<string, unknown>;
+    id?: string;
+    api?: "openai-responses" | "openai-completions" | "anthropic-messages" | "google-generative-ai";
+  }) {
     const id = params.id ?? "openai/tier-fixture";
     const row = discovered.models.find((candidate) => candidate.id === id);
     if (!row) {

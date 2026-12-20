@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isNativeError } from "node:util/types";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
@@ -26,6 +27,8 @@ type RunEndOperation = {
 };
 const current = new AsyncLocalStorage<RunEndOperation>();
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
+export const MAX_RECENT_TEMPLATES = 32;
+export const RECENT_TEMPLATE_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export type WorktreeRegistryField =
   | "identity"
@@ -51,6 +54,8 @@ const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
   const recentTemplates = new Map<string, RecentWorktreeTemplate>();
+  // A failed fetch drops every recipe for the repository, but its cooldown still applies.
+  const discoveryByRepo = new LruCache<RecentWorktreeTemplate["discovery"]>(MAX_RECENT_TEMPLATES);
   let templateUseListener: ((repoRoot: string) => void) | undefined;
   let retired = false;
   let uncertain = false;
@@ -86,7 +91,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const owner = {
     foregroundSweep,
     recentTemplates() {
-      const expiresBefore = Date.now() - 24 * 60 * 60_000;
+      const expiresBefore = Date.now() - RECENT_TEMPLATE_MAX_AGE_MS;
       for (const [key, recipe] of recentTemplates) {
         if (recipe.usedAt <= expiresBefore) {
           recentTemplates.delete(key);
@@ -109,32 +114,32 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       owner.assertRegistryAdmission();
       const recipes = owner.recentTemplates();
       const key = worktreeTemplateMutationKey(request.template.cacheKey);
+      const previous = recipes.get(key);
       const publish = () => {
-        let nextFetchAt = 0;
-        for (const recipe of recipes.values()) {
-          if (recipe.request.template.repoRoot === request.template.repoRoot) {
-            nextFetchAt = Math.max(nextFetchAt, recipe.nextFetchAt);
-          }
-        }
+        const { repoRoot, sourceCommit } = request.template;
+        // A live recipe can outlast the cache entry if other repositories keep failing.
+        const discovery = discoveryByRepo.peek(repoRoot) ??
+          [...recipes.values()].find((recipe) => recipe.request.template.repoRoot === repoRoot)
+            ?.discovery ?? { nextFetchAt: 0 };
+        discoveryByRepo.set(repoRoot, discovery);
         recipes.delete(key);
         recipes.set(key, {
           request,
           usedAt: Date.now(),
-          nextFetchAt,
-          targetCommit: request.template.sourceCommit,
-          preparedCommit: request.initialBuild ? undefined : request.template.sourceCommit,
+          discovery,
+          targetCommit: request.targetCommit ?? previous?.targetCommit ?? sourceCommit,
+          preparedCommit: request.initialBuild ? undefined : sourceCommit,
         });
-        if (recipes.size > 32) {
+        if (recipes.size > MAX_RECENT_TEMPLATES) {
           recipes.delete(recipes.keys().next().value!);
         }
-        templateUseListener?.(request.template.repoRoot);
+        templateUseListener?.(repoRoot);
       };
       const onRelease = request.initialBuild && captureGatewayRootWorkReleaseObserver();
       if (!onRelease) {
         publish();
         return;
       }
-      const previous = recipes.get(key);
       onRelease((reason) => {
         if (reason === "settled" && !retired && recipes.get(key) === previous) {
           publish();

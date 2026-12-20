@@ -13,13 +13,14 @@ import {
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getAcceptedChatHistorySession, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   dispatchChatLiveEvent,
   isChatLiveEvent,
   retirePendingChatLiveEvents,
 } from "./chat-live-events.ts";
+import { getChatPendingInputs, readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -31,6 +32,7 @@ import { applyChatModelCatalogSnapshot } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import {
+  advanceProjectedInputLeaf,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   retireChatSubmissionDisplay,
@@ -42,6 +44,8 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionApprovalEvent } from "./session-approval-projection.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
+import { readChatHistoryCursor } from "./session-message-cache.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
@@ -123,6 +127,78 @@ function finishSessionMessageRunReconcile(
   return true;
 }
 
+function reconcileProjectedInput(
+  state: ChatPageHost,
+  event: NonNullable<ReturnType<typeof readSessionChangedEvent>>,
+  incoming?: NonNullable<ReturnType<typeof readSessionMessageIdentity>>,
+): boolean {
+  const runId = state.chatRunId;
+  if (
+    !runId ||
+    event.hasActiveRun !== true ||
+    event.activeRunIds?.length !== 1 ||
+    event.activeRunIds[0] !== runId ||
+    (event.runId && event.runId !== runId) ||
+    (event.clientRunId && event.clientRunId !== runId) ||
+    state.pendingSessionMessageReloadSessionKey !== event.key ||
+    state.chatQueue.length
+  ) {
+    return false;
+  }
+  const load = getChatHistoryLoadState(state);
+  const accepted = getAcceptedChatHistorySession(state);
+  const pending = getChatPendingInputs(state);
+  if (
+    load.phase !== "committed" ||
+    !load.deltaCursor ||
+    readChatHistoryCursor(state) !== load.deltaCursor ||
+    !accepted ||
+    accepted.sessionId !== event.sessionId ||
+    !pending ||
+    pending.ownOnly ||
+    pending.request ||
+    pending.error ||
+    pending.page.total ||
+    pending.queuedCount ||
+    pending.before !== undefined ||
+    readChatInputRunIds(state).length
+  ) {
+    return false;
+  }
+  const tail = state.chatMessages.at(-1);
+  const input = readSessionMessageIdentity(tail);
+  if (
+    input?.role !== "user" ||
+    !input.id ||
+    !input.sequence ||
+    input.isImported ||
+    input.runId !== runId ||
+    input.idempotencyKey !== runId + ":user" ||
+    persistedSteerTargetRunId(tail) ||
+    (incoming &&
+      (incoming.id !== input.id ||
+        incoming.sequence !== input.sequence ||
+        incoming.idempotencyKey !== input.idempotencyKey ||
+        incoming.runId !== runId ||
+        incoming.isImported))
+  ) {
+    return false;
+  }
+  if (state.chatDisplayedLeafEntryId === input.id) {
+    return true;
+  }
+  const leaf = accepted.activeLeafEntryId;
+  if (!incoming || leaf !== state.chatDisplayedLeafEntryId) {
+    return false;
+  }
+  const previous = readSessionMessageIdentity(state.chatMessages.at(-2));
+  const followsLeaf =
+    leaf === null
+      ? input.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.sequence - 1);
+  return followsLeaf && advanceProjectedInputLeaf(state, input.id);
+}
+
 function handleSessionMessageEvent(
   state: ChatPageHost,
   payload: unknown,
@@ -139,8 +215,7 @@ function handleSessionMessageEvent(
     event.key,
     event.agentId ?? undefined,
   );
-  const isUserMessage =
-    readSessionMessageIdentity(asNullableRecord(payload)?.message)?.role === "user";
+  const message = readSessionMessageIdentity(asNullableRecord(payload)?.message);
   if (matchesChat) {
     invalidateChatBranches(state);
     if (getChatHistoryLoadState(state).phase === "in-flight") {
@@ -171,7 +246,7 @@ function handleSessionMessageEvent(
     const runId = event.clientRunId ?? event.runId ?? runIdBeforeApply;
     state.pendingSessionMessageReloadSessionKey = event.key;
     if (event.hasActiveRun === true) {
-      if (isUserMessage) {
+      if (message?.role === "user" && !reconcileProjectedInput(state, event, message)) {
         refreshChatEventHistory(state, presentation(), true);
       }
       return true;
@@ -229,9 +304,6 @@ function handleSessionsChangedEvent(
     refreshChatEventHistory(state, presented, true);
   }
   const resetsSession = source?.reason === "reset" || source?.phase === "reset";
-  if (event && (resetsSession || source?.reason === "new")) {
-    state.retireSessionCompanion?.(event.key, event.agentId);
-  }
   const resetsSelectedSession = matchesChat && resetsSession;
   if (matchesChat && (resetsSession || source?.reason === "new")) {
     const initial = state.chatSubmissions?.readInitial(state.sessionKey, state.client ?? null);
@@ -299,7 +371,8 @@ function handleSessionsChangedEvent(
   if (
     matchesChat &&
     typeof source?.reason === "string" &&
-    PENDING_INPUT_REASONS.has(source.reason)
+    PENDING_INPUT_REASONS.has(source.reason) &&
+    !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {
     refreshChatEventHistory(state, presented, true);
   }

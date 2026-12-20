@@ -359,7 +359,18 @@ describe("dependency guard script", () => {
   });
 
   it("allows Maintain authors to reuse a direct dependency from the merge base", () => {
-    for (const test of [
+    const cases: Array<{
+      name: string;
+      target?: string;
+      field?: string;
+      twoDocuments?: boolean;
+      source?: string;
+      version?: string;
+      before?: string;
+      move?: boolean;
+      blob?: boolean;
+      multiple?: boolean;
+    }> = [
       { name: "libdeflate reuse", target: "package.json", field: "devDependencies" },
       { name: "two-document lockfile", twoDocuments: true },
       { name: "development to runtime", target: "package.json", field: "dependencies" },
@@ -369,7 +380,16 @@ describe("dependency guard script", () => {
       { name: "same manifest section move", source: ".", field: "peerDependencies", move: true },
       { name: "large lockfile blob", blob: true },
       { name: "shared source manifest", multiple: true },
-    ]) {
+      ...["workspace:", "workspace:*", "workspace:^", "workspace:~", "workspace:^1.0.0"].map(
+        (version) => ({
+          name: `existing ${version} declaration`,
+          target: "extensions/example/package.json",
+          before: version,
+          version,
+        }),
+      ),
+    ];
+    for (const test of cases) {
       const target = test.target ?? "package.json";
       const importer = test.source ?? "ui";
       const source = importer === "." ? "package.json" : `${importer}/package.json`;
@@ -445,6 +465,40 @@ describe("dependency guard script", () => {
       { name: "changed to alias", version: "npm:other@1" },
       { name: "new tag", version: "latest" },
       { name: "new non-registry source", version: "git+https://example.com/package.git" },
+      { name: "new workspace dependency", version: "workspace:*", source: {} },
+      {
+        name: "different workspace package name",
+        version: "workspace:*",
+        source: { devDependencies: { other: "workspace:*" } },
+      },
+      {
+        name: "different workspace specifier",
+        version: "workspace:^",
+        source: { devDependencies: { libdeflate: "workspace:*" } },
+      },
+      { name: "registry to workspace", version: "workspace:*" },
+      {
+        name: "workspace to registry",
+        source: { devDependencies: { libdeflate: "workspace:*" } },
+      },
+      {
+        name: "external workspace author",
+        role: "write",
+        version: "workspace:*",
+        source: { devDependencies: { libdeflate: "workspace:*" } },
+      },
+      ...[
+        "file:../package",
+        "link:../package",
+        "git+https://example.com/package.git",
+        "https://example.com/package.tgz",
+        "workspace:../package",
+        "workspace:other@*",
+      ].map((version) => ({
+        name: `unsupported source reuse: ${version}`,
+        version,
+        source: { devDependencies: { libdeflate: version } },
+      })),
       { name: "external author", role: "write" },
       { name: "Maintain commenter", role: "write", commenter: true },
       { name: "new dependency alongside reuse", extra: true },
@@ -790,6 +844,11 @@ describe("dependency guard script", () => {
           ...aligned,
           peerDependencies: { ...base.peerDependencies, openclaw: "npm:other@1" },
         },
+      },
+      {
+        name: "existing workspace specifier changed",
+        base: { ...base, peerDependencies: { example: "workspace:*" } },
+        head: { ...aligned, peerDependencies: { example: "workspace:^" } },
       },
       { name: "openclaw floor added", base: { version: base.version } },
       { name: "non-release version", head: { ...aligned, version: "1.2.3" } },

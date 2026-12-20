@@ -5,8 +5,10 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isUiGlobalSessionKey,
@@ -15,18 +17,24 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import {
+  getChatHistoryLoadState,
+  isInitialChatHistoryUnavailable,
+  reviewedChatRetryMatches,
+} from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
+import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
 export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
+    detachedCommand?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -38,10 +46,15 @@ export async function requestChatSend(
     intent?: ChatSendIntent;
     useTalkSettings?: true;
     sessionId?: string;
+    expectedSessionId?: string;
+    requireIdle?: true;
+    retryAbortedAttempt?: string;
+    retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     widgetPrompt?: true;
   },
+  pickerScope: "live" | "stored" = "live",
 ): Promise<ChatSendAck> {
   if (params.attachments?.length) {
     assertUploadsEnabled(state.uploadConfig);
@@ -80,6 +93,7 @@ export async function requestChatSend(
     { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
+  let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
   try {
@@ -94,6 +108,47 @@ export async function requestChatSend(
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
+        if (params.retryLifecycleRevision !== undefined) {
+          let history = getChatHistoryLoadState(state);
+          const picker = observeChatPickerPatches(state, sessionKey, selectedAgentId, pickerScope);
+          try {
+            for (;;) {
+              const pending = picker.pending();
+              let ready = true;
+              if (pending) {
+                ready = await pending;
+              } else if (history.phase === "in-flight") {
+                await history.promise;
+              } else {
+                break;
+              }
+              request.signal.throwIfAborted();
+              if (!ready || picker.rejected()) {
+                throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
+              }
+              history = getChatHistoryLoadState(state);
+            }
+          } finally {
+            picker.dispose();
+          }
+          if (history.phase === "failed" && history.retryable) {
+            throw new GatewayRequestError({
+              code: "UNAVAILABLE",
+              message: history.message,
+              retryable: true,
+            });
+          }
+          if (
+            state.chatLoading ||
+            !visibleSessionMatches(state, sessionKey, selectedAgentId) ||
+            !reviewedChatRetryMatches(state, params)
+          ) {
+            throw new Error(t("chat.sendErrors.activeLeafChanged"));
+          }
+          if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
+            expectedLeafEntryId = resolveDisplayedLeafEntryId(state) ?? null;
+          }
+        }
       }
     }
     payload = await client.request(
@@ -104,6 +159,11 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(params.requireIdle ? { requireIdle: true } : {}),
+        ...(params.requireIdle && params.retryAbortedAttempt
+          ? { retryAbortedAttempt: params.retryAbortedAttempt }
+          : {}),
+        ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
@@ -115,15 +175,14 @@ export async function requestChatSend(
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
-        ...(params.expectedLeafEntryId !== undefined
-          ? { expectedLeafEntryId: params.expectedLeafEntryId }
-          : {}),
+        ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,
         attachments,
       },
       {
-        timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
+        ...(params.detachedCommand ? { detachedCommand: true } : {}),
         retainSentResultOnAbort: true,
       },
     );
@@ -145,7 +204,7 @@ export async function requestStoredChatSend(
   if (storedChatProviderReviewRow(state, key, params.agentId)?.providerReview) {
     throw new Error(t("chat.providerReview.pausedBody"));
   }
-  return requestChatSend(state, params);
+  return requestChatSend(state, params, "stored");
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {

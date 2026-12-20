@@ -43,6 +43,7 @@ type DrainSelectionEntry = {
   channel: string;
   accountId?: string | null;
   lastError?: string;
+  connectionRetryAt?: number;
 };
 type DrainPendingDeliveriesCall = {
   drainKey: string;
@@ -58,7 +59,7 @@ type MonitorOptions = Omit<
 const polling = { timeout: 250, interval: 2 };
 
 const deliveryQueueMocks = vi.hoisted(() => ({
-  drainPendingDeliveries: vi.fn(async (_opts: unknown) => undefined),
+  drainPendingDeliveries: vi.fn(async (_opts: DrainPendingDeliveriesCall) => undefined),
 }));
 
 vi.mock("openclaw/plugin-sdk/delivery-queue-runtime", () => ({
@@ -413,6 +414,19 @@ it("drains pending deliveries while connected and stops after close", async () =
         logLabel: "WhatsApp reconnect drain",
       }),
     );
+    const reconnectCall = deliveryQueueMocks.drainPendingDeliveries.mock.calls.at(-1)?.[0];
+    assert(reconnectCall, "Expected WhatsApp reconnect drain call");
+    const waiting = {
+      channel: "whatsapp",
+      accountId: "work",
+      lastError: "first failure",
+      connectionRetryAt: Date.now() + 30_000,
+    };
+    expect(reconnectCall.selectEntry(waiting)).toEqual({ match: true, bypassBackoff: true });
+    expect(reconnectCall.selectEntry({ channel: "whatsapp", accountId: "work" })).toEqual({
+      match: true,
+      bypassBackoff: false,
+    });
 
     deliveryQueueMocks.drainPendingDeliveries.mockClear();
     await vi.advanceTimersByTimeAsync(30_000);
@@ -420,10 +434,9 @@ it("drains pending deliveries while connected and stops after close", async () =
       expect(deliveryQueueMocks.drainPendingDeliveries).toHaveBeenCalledTimes(1);
     });
 
-    const periodicCall = deliveryQueueMocks.drainPendingDeliveries.mock.calls.at(-1)?.[0] as
-      | DrainPendingDeliveriesCall
-      | undefined;
+    const periodicCall = deliveryQueueMocks.drainPendingDeliveries.mock.calls.at(-1)?.[0];
     assert(periodicCall, "Expected WhatsApp periodic drain call");
+    expect(periodicCall.selectEntry(waiting)).toEqual({ match: true, bypassBackoff: false });
     expect(periodicCall).toMatchObject({
       drainKey: "whatsapp:work",
       logLabel: "WhatsApp periodic drain",

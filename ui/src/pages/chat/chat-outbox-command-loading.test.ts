@@ -8,12 +8,8 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import {
-  admitHostQueueItems,
-  createQueuedLocalCommand,
-  idleChatHistory,
-} from "./chat-outbox-recovery.test-support.ts";
+import { createQueuedLocalCommand, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import * as chatQueue from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
@@ -26,6 +22,14 @@ useChatSendBrowserFixture();
 afterEach(() => {
   vi.doUnmock("./chat-command-dispatch.runtime.ts");
 });
+
+function waitingReset(id: string, sessionKey: string) {
+  return {
+    ...createQueuedLocalCommand(id, "/reset", { sessionKey }),
+    routingSessionKey: sessionKey,
+    sendState: "waiting-idle" as const,
+  };
+}
 
 function holdCommandRuntime(fail = false) {
   const started = createDeferred();
@@ -95,9 +99,7 @@ it.each([undefined, "target-run"])(
         }),
       ],
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const requests = [
       owner.admissions.beginRequest(host, { sessionKey: first }, "target-run"),
       owner.admissions.beginRequest(host, { sessionKey: second }, "target-run"),
@@ -132,25 +134,11 @@ it.each(
       confirmConversationReset: confirm,
       requestHandlers: {},
       chatQueue: [
-        {
-          ...createQueuedLocalCommand("waiting-command", "/reset", { sessionKey: destination }),
-          routingSessionKey: destination,
-          sendState: "waiting-idle",
-        },
-        ...(peerCommand !== "none"
-          ? [
-              {
-                ...createQueuedLocalCommand("peer-command", "/reset", { sessionKey: sibling }),
-                routingSessionKey: sibling,
-                sendState: "waiting-idle" as const,
-              },
-            ]
-          : []),
+        waitingReset("waiting-command", destination),
+        ...(peerCommand !== "none" ? [waitingReset("peer-command", sibling)] : []),
       ],
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const peer = makeChatHost({
       client: host.client,
       sessionKey: sibling,
@@ -205,16 +193,10 @@ it("wakes commands from one shared frame received during an explicit retry", asy
         routingSessionKey: first,
         sendState: "failed",
       },
-      {
-        ...createQueuedLocalCommand("peer-command", "/reset", { sessionKey: second }),
-        routingSessionKey: second,
-        sendState: "waiting-idle",
-      },
+      waitingReset("peer-command", second),
     ],
   });
-  admitHostQueueItems(host);
-  const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
+  const owner = admitAndSubscribe(host);
   const confirm = vi.fn(async () => true);
   const peer = makeChatHost({
     client: host.client,
@@ -278,9 +260,7 @@ it.each(["route", "client", "epoch", "gateway"] as const)(
         }),
       ),
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const confirm = vi.fn(async () => true);
     const peer = makeChatHost({
       client: host.client,
@@ -358,9 +338,7 @@ it.each([false, true])(
         ),
       ),
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const peer = makeChatHost({
       client: host.client,
       sessionKey: second,
@@ -451,9 +429,7 @@ it.each([
       ],
       requestHandlers: {},
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const outbox = expectDefined(listStoredChatOutboxes(host)[0], "command outbox");
     const item = expectDefined(outbox.queue[0], "command item");
     const send = vi.fn(async () => {
@@ -592,18 +568,10 @@ it.each(
     const host = makeChatHost({
       sessionKey: first,
       confirmConversationReset: confirm,
-      chatQueue: [
-        {
-          ...createQueuedLocalCommand("handoff-command", "/reset", { sessionKey: first }),
-          routingSessionKey: first,
-          sendState: "waiting-idle",
-        },
-      ],
+      chatQueue: [waitingReset("handoff-command", first)],
       requestHandlers: {},
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const outbox = expectDefined(listStoredChatOutboxes(host)[0], "handoff outbox");
     const item = expectDefined(outbox.queue[0], "handoff item");
     const send = vi.fn(async (currentHost: ChatHost) => {
@@ -677,9 +645,7 @@ it("sends an ordinary queued message without loading the command runtime", async
     chatQueue: [{ id: "ordinary", text: "Ordinary input", createdAt: 1, routingSessionKey: first }],
     requestHandlers: {},
   });
-  admitHostQueueItems(host);
-  const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
+  const owner = admitAndSubscribe(host);
   const outbox = expectDefined(listStoredChatOutboxes(host)[0], "ordinary outbox");
   const send = vi.fn(async () => {
     expect(owner.remove(host, "ordinary")).toMatchObject({ id: "ordinary" });
@@ -707,17 +673,11 @@ it.each([false, true])(
           idleChatHistory(String(requireRecord(params, "history").sessionKey)),
       },
       chatQueue: [
-        {
-          ...createQueuedLocalCommand("failed-command", "/reset", { sessionKey: first }),
-          routingSessionKey: first,
-          sendState: "waiting-idle",
-        },
+        waitingReset("failed-command", first),
         { ...queued("ordinary-peer", "Other input", 2, "waiting-idle"), routingSessionKey: second },
       ],
     });
-    admitHostQueueItems(host);
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
+    const owner = admitAndSubscribe(host);
     const peer = makeChatHost({ client: host.client, sessionKey: second });
     onTestFinished(owner.subscribe(peer));
     const send = vi.fn(async (currentHost: ChatHost, id: string) => {

@@ -358,6 +358,6 @@ it("attributes a failed status history read to its phase and preserves the error
   expect(warn).toHaveBeenCalledExactlyOnceWith("update.status: slow request", {
     operation: "update.status",
     elapsedMs: 40_000,
-    phaseDurationsMs: { sentinel: 0, checkout: 0, reconciliation: 0, history: 40_000 },
+    phaseDurationsMs: { sentinel: 0, checkout: 0, history: 40_000 },
   });
 });
