@@ -84,7 +84,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         areUiSessionKeysEquivalent(payload, host.sessionKey)
       ) {
         panel.setState("noticeText", null);
-        control.invalidateProbe();
+        panel.checkLogin(true);
         void panel.refreshAll();
       }
       if (event === "plugin.browser.login_ended" && typeof payload === "string") {
@@ -570,7 +570,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         operations.resetRoute(route);
         panel.resetBrowserState();
-      } else if (targetId === panel.activeTargetId && !route && options?.focusBrowserTab !== true) {
+      } else if (
+        targetId === panel.activeTargetId &&
+        !route &&
+        options?.focusBrowserTab !== true &&
+        !panel.unavailableTabText
+      ) {
         return;
       } else if (
         options?.focusBrowserTab === false &&
@@ -587,12 +592,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("activeTargetId", route ? null : targetId);
       panel.setState("view", null);
       panel.exitCaptureModes();
-      if (!route && panel.clearUnavailableView()) {
-        return;
-      }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
         let missing = false;
-        if (route) {
+        if (
+          route ||
+          panel.tabs.some((tab) => tab.id === targetId && tab.urlUnavailableReason === "private")
+        ) {
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
           );
@@ -619,15 +624,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           missing = refreshed === "accepted" && !selected;
         }
         const selectedTargetId = panel.activeTargetId;
-        if (!selectedTargetId) {
+        if (!selectedTargetId || panel.clearUnavailableView()) {
           return;
         }
         control.probe(actionClient);
         if (missing) {
           throw new Error(t("browser.tabUnavailable"));
-        }
-        if (route && panel.clearUnavailableView()) {
-          return;
         }
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
