@@ -28,6 +28,7 @@ async function seed(
   id = "saved-parser",
   text = "The parser is fixed. Do not rerun the child.",
   stopped = false,
+  sibling?: string,
 ) {
   for (const customType of ["subagent-completion", "subagent-completion-notice"]) {
     const result = await appendSessionTranscriptReport(f.scope, {
@@ -37,9 +38,12 @@ async function seed(
       selectReport: () => ({
         customType,
         display: customType.endsWith("notice"),
-        content: text,
+        content: sibling ? [text, sibling].join("\n\n") : text,
         details: {
           runId: id,
+          ...(sibling
+            ? { childRunIds: ["parser", "docs"], childLengths: [text.length, sibling.length] }
+            : {}),
           savedResults: {
             id,
             sessionId: f.scope.sessionId,
@@ -50,7 +54,11 @@ async function seed(
                 sessionKey: "agent:main:subagent:parser",
                 label: "Fix the parser",
                 ...(stopped ? { stopped: true } : {}),
+                ...(text.endsWith("?") ? { question: text } : {}),
               },
+              ...(sibling
+                ? [{ runId: "docs", label: "Review docs", sessionKey: "agent:main:subagent:docs" }]
+                : []),
             ],
           },
         },
@@ -138,9 +146,15 @@ it.each([
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
 
-it.each(["stop", "error"])(
-  "checks a direct reply before continuing from a stale tab (%s)",
-  async (stopReason) => {
+it.each([
+  { kind: "text", stopReason: "stop", answered: true },
+  { kind: "error", stopReason: "error", answered: false },
+  { kind: "commentary", stopReason: "stop", answered: false },
+  { kind: "media", stopReason: "stop", answered: true },
+  { kind: "media commentary", stopReason: "stop", answered: false },
+])(
+  "checks a direct reply before continuing from a stale tab ($kind)",
+  async ({ kind, stopReason, answered }) => {
     await using f = await createFixture({ active: false });
     await seed(f);
     const notice = await readLatestSessionTranscriptReport(
@@ -161,14 +175,20 @@ it.each(["stop", "error"])(
     await appendTranscriptMessage(f.scope, {
       message: {
         role: "assistant",
-        content: "The review is ready.",
+        content: kind.startsWith("media") ? [] : "The review is ready.",
         timestamp: 3,
         stopReason,
-        __openclaw: { runId: "direct-turn" },
+        ...(kind.includes("commentary") ? { phase: "commentary" } : {}),
+        __openclaw: {
+          runId: "direct-turn",
+          ...(kind.startsWith("media")
+            ? { media: [{ kind: "image", url: "https://example.test/review.png" }] }
+            : {}),
+        },
       },
     });
     const response = await resume(f);
-    if (stopReason === "stop") {
+    if (answered) {
       expect(response.mock.calls[0]?.[0]).toBe(false);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } else {
@@ -176,6 +196,27 @@ it.each(["stop", "error"])(
       expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
       await f.finishDispatch();
     }
+  },
+);
+
+it.each([false, true])(
+  "applies a later Stop to an earlier question (sibling: %s)",
+  async (withSibling) => {
+    await using f = await createFixture({ active: false, preserveContent: true });
+    const question = "Should I update the parser?";
+    const sibling = "Documentation checked.\n\nNo changes required.";
+    await seed(f, "saved-parser", question, false, withSibling ? sibling : undefined);
+    await seed(f, "stopped-parser", "The parser task was stopped.", true);
+    const response = await resume(f);
+    expect(response.mock.calls[0]?.[0]).toBe(withSibling);
+    if (!withSibling) {
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      return;
+    }
+    const body = dispatchInboundMessageMock.mock.calls[0]![0].ctx.BodyForAgent;
+    await f.finishDispatch();
+    expect(body).toContain(sibling);
+    expect(body).not.toContain(question);
   },
 );
 

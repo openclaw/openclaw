@@ -199,6 +199,7 @@ async function prepareChildStatus(shown: readonly SubagentRunRecord[]) {
   return {
     runId,
     content,
+    childLengths: reports.map((report) => report.content.length),
     noticeLabels,
     tasks: reports.filter((report) => report.noticeLabel).map((report) => report.task),
     waiting: shown.some(isSubagentPausedByYield),
@@ -286,7 +287,11 @@ async function appendChildStatusToRequester(
                 customType: CHILD_STATUS_CUSTOM_TYPE,
                 display: false,
                 content,
-                details: { runId, childRunIds: shown.map((child) => child.runId) },
+                details: {
+                  runId,
+                  childRunIds: shown.map((child) => child.runId),
+                  ...(shown.length > 1 ? { childLengths: status.childLengths } : {}),
+                },
               },
       }),
     ),

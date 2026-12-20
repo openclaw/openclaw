@@ -1,11 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import {
-  hasCompletedTaskReply,
-  readSavedTaskResults,
-} from "../../../../../src/shared/subagent-saved-results.js";
+import { resolveSavedTaskRecovery } from "../../../../../src/shared/subagent-saved-results.js";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { registerChatNoticeContentEnglish } from "../../../i18n/locales/en-chat-notice-content.ts";
+import { nativeHistoryMessageSourceId } from "../../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -39,15 +37,19 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     tasks()
       .map((task) => task.label)
       .join(", ");
+  const recovery = createMemo(() => {
+    const messages = props.recovery?.messages ?? [];
+    const id = props.item.savedTaskMessageId;
+    const index = id
+      ? messages.findIndex((message) => nativeHistoryMessageSourceId(message) === id)
+      : -1;
+    return resolveSavedTaskRecovery(saved(), id, index < 0 ? messages : messages.slice(index + 1));
+  });
   const continued = createMemo(() => {
-    if (accepted()) {
+    if (accepted() || recovery().answered) {
       return true;
     }
     const messages = props.recovery?.messages ?? [];
-    const reportId = props.item.savedTaskMessageId;
-    if (reportId && hasCompletedTaskReply(reportId, messages)) {
-      return true;
-    }
     return messages.some((message) => {
       const raw = asOptionalRecord(message);
       const provenance = asOptionalRecord(raw?.provenance);
@@ -60,31 +62,8 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
     });
   });
   const tasks = createMemo(() => {
-    const report = saved();
-    if (!report.tasks.some((task) => task.question)) {
-      return report.tasks;
-    }
-    const stopped = new Set<string>();
-    for (const message of props.recovery?.messages ?? []) {
-      const raw = asOptionalRecord(message);
-      if (
-        raw?.role !== "custom" ||
-        raw.customType !== "subagent-completion-notice" ||
-        typeof raw.timestamp !== "number" ||
-        raw.timestamp < props.item.timestamp
-      ) {
-        continue;
-      }
-      const newer = readSavedTaskResults(asOptionalRecord(raw.details)?.savedResults);
-      if (newer?.sessionId === report.sessionId && newer.id !== report.id) {
-        for (const task of newer.tasks) {
-          if (task.stopped) {
-            stopped.add(task.runId);
-          }
-        }
-      }
-    }
-    return report.tasks.filter((task) => !task.question || !stopped.has(task.runId));
+    const stopped = recovery().stoppedRunIds;
+    return stopped ? saved().tasks.filter((task) => !stopped.includes(task.runId)) : saved().tasks;
   });
   const current = () =>
     Boolean(
@@ -97,11 +76,11 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
         props.recovery.selectedSession?.sessionId) === saved().sessionId,
     );
   const hasPendingResults = () => tasks().some((task) => !task.stopped);
+  const ready = () => hasPendingResults() && !tasks().some((task) => task.question);
   const canContinue = () =>
     current() &&
-    hasPendingResults() &&
+    ready() &&
     !props.recovery?.runActive &&
-    !saved().tasks.some((task) => task.question) &&
     app &&
     readSessionMethodAccess(app.gateway.snapshot, {
       method: "chat.tasks.resume",
@@ -185,7 +164,7 @@ export function ChatSavedTaskResults(props: ChatNoticeProps) {
             </div>
           )}
         </For>
-        <Show when={hasPendingResults() && !saved().tasks.some((task) => task.question)}>
+        <Show when={ready()}>
           <p class="chat-saved-task-results__reason">
             {t("chat.systemNotice." + REASON_KEYS[saved().reason])}
           </p>

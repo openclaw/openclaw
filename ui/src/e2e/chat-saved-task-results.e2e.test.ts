@@ -333,9 +333,10 @@ suite.define(() => {
       stopped["__openclaw"].id = "stopped-notice";
       stopped.details.savedResults.tasks = stopped.details.savedResults.tasks.slice(0, 1);
       stopped.details.savedResults.tasks[0]!.stopped = true;
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         sessionKey: key,
         sessions: [session()],
+        heldMethods: [method],
         historyMessages: [request, waiting, stopped],
       });
       await page.goto(suite.server.baseUrl + "chat/main");
@@ -343,6 +344,17 @@ suite.define(() => {
       await task.getByLabel("Review parser changes stopped", { exact: true }).waitFor();
       expect(await task.getByText(question, { exact: true }).count()).toBe(0);
       await task.getByText("Check documentation", { exact: true }).waitFor();
+      const button = task.getByRole("button", {
+        name: "Continue from saved results: Check documentation",
+        exact: true,
+      });
+      expect(await button.count()).toBe(1);
+      await button.click();
+      await gateway.waitForRequest(method);
+      expect((await gateway.getRequests(method))[0]?.params).toMatchObject({ statusId });
+      await gateway.resolveDeferred(method, { status: "started", runId: "sibling-turn" });
+      await expect.poll(() => button.count()).toBe(0);
+      await task.getByLabel("Review parser changes stopped", { exact: true }).waitFor();
     });
   });
 

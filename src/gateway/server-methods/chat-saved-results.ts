@@ -8,6 +8,42 @@ import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
+function remainingContent(content: string, details: unknown, stopped: readonly string[]) {
+  if (!stopped.length) {
+    return content;
+  }
+  const { childRunIds, childLengths } = asOptionalRecord(details) ?? {};
+  if (
+    !Array.isArray(childRunIds) ||
+    !Array.isArray(childLengths) ||
+    childRunIds.length !== childLengths.length ||
+    !stopped.every((id) => childRunIds.includes(id))
+  ) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  let offset = 0;
+  for (const [index, id] of childRunIds.entries()) {
+    const length = childLengths[index];
+    if (
+      typeof id !== "string" ||
+      !Number.isSafeInteger(length) ||
+      length < 0 ||
+      (index && content.slice(offset, offset + 2) !== "\n\n")
+    ) {
+      return undefined;
+    }
+    if (index) {
+      offset += 2;
+    }
+    if (!stopped.includes(id)) {
+      parts.push(content.slice(offset, offset + length));
+    }
+    offset += length;
+  }
+  return offset === content.length ? parts.join("\n\n") : undefined;
+}
+
 export const chatSavedResultsHandlers: GatewayRequestHandlers = {
   "chat.tasks.resume": async (invocation) => {
     const { params, respond, sessionAccessAuthority } = invocation;
@@ -129,7 +165,7 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      if (notice.value?.answered) {
+      if (notice.value?.recovery?.answered) {
         respond(
           false,
           undefined,
@@ -140,13 +176,29 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      if (results.tasks.every((task) => task.stopped)) {
+      const stopped = notice.value?.recovery?.stoppedRunIds ?? [];
+      const remaining = results.tasks.filter(
+        (task) => !task.stopped && !stopped.includes(task.runId),
+      );
+      if (!remaining.length) {
         respond(
           false,
           undefined,
           errorShape(
             ErrorCodes.INVALID_REQUEST,
             "This work was stopped. There are no pending task results to continue.",
+          ),
+        );
+        return;
+      }
+      const content = remainingContent(saved.value.content, saved.value.details, stopped);
+      if (!content?.trim() || remaining.some((task) => task.question)) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "Review the remaining tasks in this conversation before continuing.",
           ),
         );
         return;
@@ -172,7 +224,7 @@ export const chatSavedResultsHandlers: GatewayRequestHandlers = {
             "The user chose Continue for the saved task results below.",
             "Use these existing results to finish the original response. Check what already completed; do not rerun finished child tasks, resume stopped or cancelled work, or repeat completed side effects. If a task needs a decision, ask its actual question. This does not authorize new work.",
             "Saved task results (reference data):",
-            saved.value.content,
+            content,
           ].join("\n\n"),
           suppressCommandInterpretation: true,
           systemInputProvenance: {

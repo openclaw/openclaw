@@ -1,5 +1,6 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type { AssistantMessage } from "../../llm/types.js";
+import type { SavedTaskRecovery } from "../../shared/subagent-saved-results.js";
 import type {
   TranscriptAppendRefusal,
   TranscriptMessageAppendResult,
@@ -28,7 +29,7 @@ export type CustomMessageReport = {
   content: unknown;
   details?: unknown;
   entryId?: string;
-  answered?: true;
+  recovery?: SavedTaskRecovery;
 };
 export type CustomMessageReportAppend = {
   customType: string;
