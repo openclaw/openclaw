@@ -293,9 +293,6 @@ export async function sendTelegramPayloadMessages(params: {
     if (typeof replyToMessageId !== "number") {
       throw new Error("Telegram reaction requires a reply target");
     }
-    await baseOpts.onPlatformSendDispatch?.();
-    baseOpts.signal?.throwIfAborted();
-    baseOpts.assertPlatformSendAuthorized?.();
     const reactionResult = await params.react(params.to, replyToMessageId, reactionEmoji, {
       cfg: baseOpts.cfg,
       accountId: baseOpts.accountId,
@@ -303,6 +300,7 @@ export async function sendTelegramPayloadMessages(params: {
       signal: baseOpts.signal,
       expectedApiEndpointId: baseOpts.expectedApiEndpointId,
       expectedBotUserId: baseOpts.expectedBotUserId,
+      onPlatformSendDispatch: baseOpts.onPlatformSendDispatch,
       assertPlatformSendAuthorized: baseOpts.assertPlatformSendAuthorized,
       verbose: false,
     });

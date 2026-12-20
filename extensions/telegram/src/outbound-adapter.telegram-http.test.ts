@@ -474,10 +474,14 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         channelData: { telegram: { reaction: { emoji: "👍", replyToId: nested } } },
       };
       if (entry === "adapter") {
+        const dispatches: number[] = [];
         const delivery = telegramOutbound.sendPayload!({
           cfg,
           to: "123",
           text,
+          onPlatformSendDispatch: async () => {
+            dispatches.push(requests.length);
+          },
           ...(failure === "api" ? {} : { replyToId: "888" }),
           payload,
         });
@@ -488,6 +492,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         } else {
           await delivery;
         }
+        expect(dispatches).toEqual(requests.map((_, index) => index));
       } else {
         const result = await deliverReplies({
           cfg,
@@ -736,12 +741,20 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           ).rejects.toThrow(/Telegram bot changed/);
         } else {
           const onDeliveryResult = vi.fn();
+          const phases: string[] = [];
           const result = await sendDurableMessageBatch({
             cfg: actionCfg,
             channel: "telegram",
             accountId: "default",
             ...route,
             onDeliveryResult,
+            onPlatformSendDispatch: async () => {
+              phases.push("check");
+            },
+            withDirectAdapterHandoff: (initiate) => {
+              phases.push("adapter");
+              return initiate();
+            },
             payloads: [
               kind === "reaction"
                 ? { channelData: { telegram: { reaction: { emoji: "👍", replyToId: "777" } } } }
@@ -756,6 +769,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
               message: expect.stringContaining("Telegram bot changed"),
             }),
           });
+          // The queue checks custody before entering the adapter. Only the
+          // second check, inside the adapter, would mark a platform dispatch.
+          expect(phases).toEqual(["check", "adapter"]);
           expect(onDeliveryResult).not.toHaveBeenCalled();
         }
         expect(requests).toEqual([]);
