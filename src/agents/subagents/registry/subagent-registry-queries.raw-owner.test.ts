@@ -4,6 +4,7 @@ import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import {
   getSubagentRunByChildSessionKeyFromRuns as findChildRun,
   buildSubagentRunReadIndexFromRuns as indexRuns,
+  buildScopedSubagentRunReadIndexFromRuns as scopedIndex,
   listRunsForControllerFromRuns as listControlledRuns,
 } from "./subagent-registry-queries.js";
 import { countActiveSubagentRunsForSession as countActiveRuns } from "./subagent-registry-state.js";
@@ -164,4 +165,106 @@ it("keeps raw requester descendant counts separate by owner", () => {
   const count = (requesterAgentId?: string) =>
     index.countPendingDescendantRuns("global", { requesterAgentId });
   expect([count("main"), count("research"), count(), count("main")]).toEqual([1, 1, 2, 1]);
+});
+
+it.each([
+  { layout: "snapshot", bothOwners: false },
+  { layout: "live", bothOwners: false },
+  { layout: "snapshot", bothOwners: true },
+  { layout: "live", bothOwners: true },
+])("keeps nested raw descendants owned ($layout, both=$bothOwners)", ({ layout, bothOwners }) => {
+  const now = 3_000_000;
+  const owners = ["worker", "research"];
+  const parents = owners.map((childAgentId, position) =>
+    makeRun({
+      runId: `${childAgentId}-branch`,
+      requesterSessionKey: bothOwners || childAgentId === "worker" ? "root" : "foreign-root",
+      requesterAgentId: bothOwners || childAgentId === "worker" ? "main" : "research",
+      childSessionKey: "global",
+      childAgentId,
+      createdAt: now - 100 + position,
+      endedAt: now - 50,
+      cleanupCompletedAt: now - 40,
+    }),
+  );
+  const leaf = (owner: string, ended: boolean) =>
+    makeRun({
+      runId: `${owner}-${ended ? "finished" : "active"}-leaf`,
+      requesterSessionKey: "global",
+      requesterAgentId: owner,
+      childSessionKey: "leaf",
+      childAgentId: owner,
+      createdAt: now - (ended ? 5 : 20),
+      ...(ended ? { endedAt: now - 3, cleanupCompletedAt: now - 2 } : { startedAt: now - 10 }),
+    });
+  const activeLeaves = owners.map((owner) => leaf(owner, false));
+  const memory = layout === "live" ? activeLeaves : [];
+  const runs = toRunMap(
+    ...parents,
+    ...(layout === "live" ? owners.map((owner) => leaf(owner, true)) : activeLeaves),
+  );
+  const index = indexRuns({ runs, inMemoryRuns: memory, now });
+  const count = (key: string, requesterAgentId: string) =>
+    index.countPendingDescendantRuns(key, { requesterAgentId });
+  const expected = bothOwners ? 2 : 1;
+  expect([
+    count("root", "main"),
+    count("global", "worker"),
+    count("global", "research"),
+    count("root", "main"),
+  ]).toEqual([expected, 1, 1, expected]);
+  const scoped = scopedIndex(runs, "root", "main", undefined, undefined, {
+    inMemoryRuns: memory,
+    now,
+  });
+  expect(scoped.countActiveDescendantRuns("root")).toBe(expected);
+  expect(scoped.hasUnendedRuns("root")).toBe(true);
+  expect(scoped.hasDescendantRunAwaitingSettle("root")).toBe(true);
+  expect(
+    scoped
+      .listDescendantRunsForRequester("root")
+      .map((entry) => entry.runId)
+      .toSorted(),
+  ).toEqual(
+    (bothOwners ? [...parents, ...activeLeaves] : [parents[0]!, activeLeaves[0]!])
+      .map((entry) => entry.runId)
+      .toSorted(),
+  );
+  const removal = new Map([[activeLeaves[0]!.runId, undefined]]);
+  const updated = index.patch(
+    layout === "snapshot" ? removal : new Map(),
+    layout === "live" ? removal : new Map(),
+    now,
+  );
+  expect(updated.countPendingDescendantRuns("root", { requesterAgentId: "main" })).toBe(
+    expected - 1,
+  );
+  expect(updated.countPendingDescendantRuns("global", { requesterAgentId: "research" })).toBe(1);
+});
+
+it.each(["snapshot", "live"])("retains unresolved child leaves per requester (%s)", (layout) => {
+  const now = 3_000_000;
+  const makeLeaf = (requesterAgentId: string, ended: boolean) =>
+    makeRun({
+      runId: `${requesterAgentId}-unresolved`,
+      requesterSessionKey: "root",
+      requesterAgentId,
+      childSessionKey: "unresolved",
+      childAgentId: undefined,
+      createdAt: now - (requesterAgentId === "main" ? 20 : 10),
+      ...(ended ? { endedAt: now - 3, cleanupCompletedAt: now - 2 } : { startedAt: now - 5 }),
+    });
+  const live = [makeLeaf("main", false), makeLeaf("research", false)];
+  const runs = toRunMap(
+    ...(layout === "live" ? [makeLeaf("main", true), makeLeaf("research", true)] : live),
+  );
+  const memory = layout === "live" ? live : [];
+  const index = indexRuns({ runs, inMemoryRuns: memory, now });
+  expect(index.countPendingDescendantRuns("root", { requesterAgentId: "main" })).toBe(1);
+  expect(index.countPendingDescendantRuns("root", { requesterAgentId: "research" })).toBe(1);
+  expect(
+    scopedIndex(runs, "root", "main", undefined, undefined, { inMemoryRuns: memory, now })
+      .listDescendantRunsForRequester("root")
+      .map((entry) => entry.runId),
+  ).toEqual(["main-unresolved"]);
 });

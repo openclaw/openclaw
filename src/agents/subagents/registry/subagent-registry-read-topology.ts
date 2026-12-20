@@ -1,3 +1,7 @@
+import {
+  resolveRecordedRequester,
+  resolveSubagentChildAgentId,
+} from "./subagent-child-owner-match.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import {
   compareSubagentRunGeneration,
@@ -43,6 +47,16 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
   const swarmRunsByRequesterSessionKey = new Map<string, T[]>();
   const latestRunByRequesterAndChildSessionKey = new Map<string, Map<string, T>>();
   const descendantsBySessionKey = new Map<string, readonly string[]>();
+  const ownedDescendants = new Map<string, readonly T[]>();
+  let ownedChildren: Map<string, T[]> | undefined;
+  const ownerKey = (sessionKey: string, agentId: string | undefined) =>
+    JSON.stringify([agentId ?? null, sessionKey.trim()]);
+  const childKey = (entry: T) => {
+    const agentId = resolveSubagentChildAgentId(entry);
+    return agentId
+      ? ownerKey(entry.childSessionKey, agentId)
+      : JSON.stringify([null, entry.childSessionKey.trim(), entry.runId]);
+  };
   let revision = {};
   const snapshotRunsByChildSessionKey = new Map<string, T[]>();
   const memoryRunsByChildSessionKey = new Map<string, T[]>();
@@ -115,6 +129,8 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     inMemoryChanges: ReadonlyMap<string, T | undefined>,
   ): { affected: Iterable<string>; membershipChanged: boolean } {
     revision = {};
+    ownedChildren = undefined;
+    ownedDescendants.clear();
     let membershipChanged = false;
     const affected = new Map<string, Set<string>>();
     const touch = (child: string) => {
@@ -255,12 +271,81 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     descendantsBySessionKey.set(root, descendants);
     return descendants;
   }
+
+  function getOwnedChildren() {
+    if (ownedChildren) {
+      return ownedChildren;
+    }
+    const latest = new Map<string, T>();
+    const memory = new Map<string, T>();
+    for (const [buckets, target] of [
+      [snapshotRunsByChildSessionKey, latest],
+      [memoryRunsByChildSessionKey, memory],
+    ] as const) {
+      for (const entries of buckets.values()) {
+        for (const entry of entries) {
+          recordLatestSubagentRun(target, childKey(entry), entry);
+        }
+      }
+    }
+    for (const [key, entry] of memory) {
+      latest.set(key, entry);
+    }
+    const children = new Map<string, T[]>();
+    for (const entry of latest.values()) {
+      const key = ownerKey(entry.requesterSessionKey, resolveRecordedRequester(entry));
+      const entries = children.get(key) ?? [];
+      entries.push(entry);
+      children.set(key, entries);
+    }
+    return (ownedChildren = children);
+  }
+
+  function getDescendantEntries(rootSessionKey: string, rootAgentId: string): readonly T[] {
+    const root = ownerKey(rootSessionKey, rootAgentId);
+    const cached = ownedDescendants.get(root);
+    if (cached) {
+      return cached;
+    }
+    const children = getOwnedChildren();
+    const pending = [root];
+    const visited = new Set(pending);
+    const descendants: T[] = [];
+    for (const requester of pending) {
+      for (const entry of children.get(requester) ?? []) {
+        const agentId = resolveSubagentChildAgentId(entry);
+        const child = childKey(entry);
+        if (visited.has(child)) {
+          continue;
+        }
+        visited.add(child);
+        descendants.push(entry);
+        if (agentId) {
+          pending.push(child);
+        }
+      }
+    }
+    const result = Object.freeze(descendants);
+    ownedDescendants.set(root, result);
+    return result;
+  }
   return {
     inputs,
     get revision() {
       return revision;
     },
     getDescendantKeys,
+    getDescendantEntries,
+    getInMemoryRun: (entry: T) => {
+      const agentId = resolveSubagentChildAgentId(entry);
+      return latestSubagentRun(
+        memoryRunsByChildSessionKey.get(entry.childSessionKey.trim()) ?? [],
+        (candidate) =>
+          agentId
+            ? resolveSubagentChildAgentId(candidate) === agentId
+            : candidate.runId === entry.runId,
+      );
+    },
     inMemoryDisplayByChildSessionKey,
     runsByChildSessionKey,
     latestRunsByChildSessionKey,

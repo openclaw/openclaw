@@ -3,6 +3,7 @@ import { buildSubagentActiveDescendants } from "./subagent-active-descendants.js
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
+  resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
 import { isDeliveryTerminalForRequesterSettle } from "./subagent-delivery-state.js";
 import {
@@ -250,6 +251,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
   runs: Map<string, T>;
   inMemoryRuns?: Iterable<T>;
   now?: number;
+  requesterScope?: { sessionKey: string; agentId: string };
 }): SubagentRunReadIndex<T> {
   const { runs } = params;
   const now = params.now ?? Date.now();
@@ -271,7 +273,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     if (hasSubagentRunEnded(entry)) {
       return false;
     }
-    const current = inMemoryDisplayByChildSessionKey.get(entry.childSessionKey.trim());
+    const current = topology.getInMemoryRun(entry);
     return (
       current !== undefined &&
       isSameSubagentRun(current, entry) &&
@@ -291,6 +293,16 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
   };
 
   const atTime = (clock: number, captured?: ReadonlySet<T>): SubagentRunReadIndex<T> => {
+    const scopedOwner = (sessionKey: string) =>
+      params.requesterScope?.sessionKey === sessionKey.trim()
+        ? params.requesterScope.agentId
+        : undefined;
+    const descendantEntries = (sessionKey: string): readonly T[] => {
+      const owner = scopedOwner(sessionKey);
+      return owner
+        ? topology.getDescendantEntries(sessionKey, owner)
+        : getDescendantKeys(sessionKey).map((key) => latestRunsByChildSessionKey.get(key)!);
+    };
     const pendingDescendantCountBySessionKey = new Map<string, number>();
     const admissionPendingDescendantCountBySessionKey = new Map<string, number>();
     const displayByChildSessionKey = new Map<string, T | null>();
@@ -315,7 +327,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     };
 
     const countDescendantRuns = (
-      descendants: readonly string[],
+      descendants: readonly T[],
       options?: {
         excludeRunId?: string;
         settledBefore?: number;
@@ -327,7 +339,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       let count = 0;
       let index = 0;
       while (index < descendants.length) {
-        const entry = latestRunsByChildSessionKey.get(descendants[index++]!)!;
+        const entry = descendants[index++]!;
         if (entry.runId === excludedRunId) {
           continue;
         }
@@ -361,7 +373,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       options?: { excludeSettledDelivery?: boolean },
     ): number => {
       const root = rootSessionKey.trim();
-      const descendants = getDescendantKeys(root);
+      const descendants = descendantEntries(root);
       if (!descendants.length) {
         return 0;
       }
@@ -375,11 +387,27 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
 
     const countActiveDescendantRuns = (rootSessionKey: string): number => {
       const root = rootSessionKey.trim();
+      if (scopedOwner(root)) {
+        return descendantEntries(root).filter((entry) => isRetainedReadRun(entry, clock)).length;
+      }
       active.prepare(clock);
       return active.activeByRoot.get(root)?.count ?? 0;
     };
     const hasUnendedRuns = (rootSessionKey: string): boolean => {
       const root = rootSessionKey.trim();
+      const owner = scopedOwner(root);
+      if (owner) {
+        return (
+          countActiveDescendantRuns(root) > 0 ||
+          (runsByChildSessionKey
+            .get(root)
+            ?.some(
+              (entry) =>
+                resolveSubagentChildAgentId(entry) === owner && !hasSubagentRunEnded(entry),
+            ) ??
+            false)
+        );
+      }
       active.prepare(clock);
       return (
         (active.activeByRoot.get(root)?.dynamic.size ?? 0) > 0 ||
@@ -389,11 +417,18 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
     const nextChangeAt = (rootSessionKey: string, directOnly = false): number => {
       const root = rootSessionKey.trim();
       let next = Infinity;
-      if (!directOnly) {
+      const owner = scopedOwner(root);
+      if (owner && !directOnly) {
+        for (const entry of descendantEntries(root)) {
+          next = Math.min(next, staleBoundary(entry, clock));
+        }
+      } else if (!directOnly) {
         active.prepare(clock);
         next = active.activeByRoot.get(root)?.nextChange ?? Infinity;
       }
-      const candidates = runsByChildSessionKey.get(root) ?? [];
+      const candidates = (runsByChildSessionKey.get(root) ?? []).filter(
+        (entry) => !owner || resolveSubagentChildAgentId(entry) === owner,
+      );
       let position = 0;
       while (position < candidates.length) {
         next = Math.min(next, staleBoundary(candidates[position++]!, clock));
@@ -408,22 +443,38 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         requesterAgentId?: string;
       },
     ) => {
-      if (options?.requesterAgentId) {
-        const { requesterAgentId, ...descendantOptions } = options;
-        return buildScopedSubagentRunReadIndexFromRuns(
-          inputs.runs,
-          rootSessionKey,
-          requesterAgentId,
-          undefined,
-          undefined,
-          { inMemoryRuns: inputs.inMemoryRuns, now: clock },
-        ).countPendingDescendantRuns(rootSessionKey, descendantOptions);
+      const owner = options?.requesterAgentId ?? scopedOwner(rootSessionKey);
+      if (owner) {
+        let descendants = topology.getDescendantEntries(rootSessionKey, owner);
+        if (options?.childSessionKeys) {
+          const selectedKeys = new Set(options.childSessionKeys);
+          const selected = new Map<string, T>();
+          for (const entry of descendants) {
+            if (!selectedKeys.has(entry.childSessionKey)) {
+              continue;
+            }
+            selected.set(entry.runId, entry);
+            const childOwner = resolveSubagentChildAgentId(entry);
+            if (childOwner) {
+              for (const nested of topology.getDescendantEntries(
+                entry.childSessionKey,
+                childOwner,
+              )) {
+                selected.set(nested.runId, nested);
+              }
+            }
+          }
+          descendants = [...selected.values()];
+        }
+        return countDescendantRuns(descendants, options);
       }
       if (options?.childSessionKeys) {
         const descendants = new Set(getDescendantKeys(rootSessionKey.trim()));
         const scoped = options.childSessionKeys.filter((key) => descendants.has(key));
         return countDescendantRuns(
-          [...new Set([...scoped, ...scoped.flatMap((key) => getDescendantKeys(key))])],
+          [...new Set([...scoped, ...scoped.flatMap((key) => getDescendantKeys(key))])].map((key) =>
+            latestRunsByChildSessionKey.get(key)!,
+          ),
           options,
         );
       }
@@ -441,15 +492,16 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       excludeRunId?: string,
       settledBefore?: number,
     ): boolean =>
-      countDescendantRuns(getDescendantKeys(rootSessionKey), {
+      countDescendantRuns(descendantEntries(rootSessionKey), {
         excludeRunId,
         settledBefore,
         excludeSettledDelivery: true,
         stopAtFirst: true,
       }) > 0;
 
-    const listDescendantRunsForRequester = (rootSessionKey: string): T[] =>
-      getDescendantKeys(rootSessionKey).map((key) => latestRunsByChildSessionKey.get(key)!);
+    const listDescendantRunsForRequester = (rootSessionKey: string): T[] => [
+      ...descendantEntries(rootSessionKey),
+    ];
 
     return {
       inputs,
@@ -471,6 +523,14 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       countActiveDescendantRuns,
       nextChangeAt,
       retainsChildRun(parentKey, childKey) {
+        if (scopedOwner(parentKey)) {
+          return descendantEntries(parentKey).some(
+            (entry) =>
+              entry.childSessionKey === childKey &&
+              entry.requesterSessionKey === parentKey &&
+              isRetainedReadRun(entry, clock),
+          );
+        }
         const child = latestRunsByChildSessionKey.get(childKey);
         return child?.requesterSessionKey === parentKey && isRetainedReadRun(child, clock);
       },
@@ -595,6 +655,9 @@ export function buildScopedSubagentRunReadIndexFromRuns<T extends SubagentRunRea
         (entry.requesterStorePath ?? null) === requesterStorePath));
   return buildSubagentRunReadIndexFromRuns({
     ...options,
+    ...(requesterAgentId
+      ? { requesterScope: { sessionKey: rootSessionKey.trim(), agentId: requesterAgentId } }
+      : {}),
     runs: scoped ? new Map([...runs].filter(([, entry]) => inScope(entry))) : runs,
     ...(options?.inMemoryRuns
       ? {
