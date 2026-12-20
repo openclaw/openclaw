@@ -357,6 +357,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),

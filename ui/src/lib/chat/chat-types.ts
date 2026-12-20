@@ -51,6 +51,7 @@ export type ChatAttachment = {
   mimeType: string;
   origin?: "paste" | "file";
   recordedAudio?: true;
+  recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
   browserAnnotation?: BrowserAnnotationAttachment;

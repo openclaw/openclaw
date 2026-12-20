@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
@@ -317,616 +316,82 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
-  it.each([
-    { initial: "inherited", from: "voice", placement: undefined },
-    { initial: "inherited", from: "voice", placement: "root" },
-    { initial: "inherited", from: "plain", placement: "moved" },
-    { initial: null, from: "voice", placement: undefined },
-    { initial: null, from: "plain", placement: undefined },
-  ] as const)(
-    "refreshes an open inherited recording target on a parent-only model change (initial: $initial, from: $from, placement: $placement)",
-    ({ initial, from, placement }) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const to = from === "voice" ? "plain" : "voice";
-        const parent = {
-          key: "agent:main:parent",
-          sessionId: "parent",
-          agentId: "main",
-          modelProvider: "demo",
-          model: from,
-          modelOverrideSource: initial ? ("user" as const) : null,
-          sessionModelRevision: "p1",
-          updatedAt: 10,
-        };
-        const child = {
-          key: "agent:main:main",
-          sessionId: "child",
-          agentId: "main",
-          parentSessionKey: parent.key,
-          ...(placement === "root"
-            ? { sidebarRoot: true }
-            : placement === "moved"
-              ? { sidebarParentKey: "agent:main:destination" }
-              : {}),
-          modelProvider: "demo",
-          model: from,
-          modelOverrideSource: initial,
-          sessionModelRevision: "c1",
-          updatedAt: 10,
-        };
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          agentModel: `demo/${from}`,
-          sessions: [child, parent],
-          methodResponses: {
-            "models.list": { models: recordingScenario.models, sessionModelRevision: "c1" },
-          },
-        });
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect
-          .poll(() => mic.getAttribute("aria-label"))
-          .toBe(from === "voice" ? "Record audio" : "Dictation");
-        const count = async () =>
-          (await gateway.getRequests("models.list")).filter(
-            (r) => asNullableRecord(r.params)?.sessionKey === child.key,
-          ).length;
-        const before = await count();
-        const next = {
-          ...child,
-          modelOverrideSource: "inherited" as const,
-          model: to,
-          sessionModelRevision: "c2",
-          updatedAt: 20,
-        };
-        const changed = {
-          ...parent,
-          modelOverrideSource: "user" as const,
-          model: to,
-          sessionModelRevision: "p2",
-          updatedAt: 20,
-        };
-        await gateway.setMethodResponse("sessions.describe", {
-          cases: [
-            { match: { key: child.key }, response: { session: next } },
-            { match: { key: parent.key }, response: { session: changed } },
-          ],
-        });
-        await gateway.setMethodResponse("models.list", {
-          models: recordingScenario.models,
-          sessionModelRevision: "c2",
-        });
-        await gateway.emitGatewayEvent("sessions.changed", {
-          key: parent.key,
-          sessionKey: parent.key,
-          agentId: "main",
-          reason: "patch",
-          session: changed,
-        });
-        await expect.poll(count).toBeGreaterThan(before);
-        await expect
-          .poll(() => mic.getAttribute("aria-label"))
-          .toBe(to === "voice" ? "Record audio" : "Dictation");
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
-
-  it.each([
-    { locked: true, typed: true },
-    { locked: true, typed: false },
-    { locked: false, typed: false },
-  ])(
-    "keeps a retained model usable without a permitted default (locked: $locked, typed: $typed)",
-    ({ locked, typed }) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const { gateway, textarea } = await openDictation(page, {
-          ...recordingScenario,
-          sessions: [
-            {
-              key: "agent:main:main",
-              sessionId: "retained",
-              model: "voice",
-              modelProvider: "demo",
-              modelSelectionLocked: locked,
-              modelOverrideSource: locked ? "user" : "auto",
-            },
-          ],
-          methodResponses: {
-            "models.list": {
-              models: recordingScenario.models.map((row) => ({
-                ...row,
-                manualSelectionAllowed: row.id !== "voice",
-              })),
-              modelSelectionPolicy: { restricted: true, defaultModel: null },
-            },
-          },
-        });
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
-        if (typed) {
-          await textarea.fill("Typed control");
-        } else {
-          await mic.click();
-        }
-        const send = button(page, typed ? "Send message" : "Send", true);
-        await expect.poll(() => send.isEnabled()).toBe(true);
-        await send.click();
-        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject(
-          typed
-            ? { message: "Typed control" }
-            : { attachments: [{ type: "native-audio", mimeType: "audio/wav" }] },
-        );
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
-  it.each([
-    { visible: true, blocked: false },
-    { visible: false, blocked: false },
-    { visible: false, blocked: true },
-  ])(
-    "uses a locked recording model only when visible ($visible, blocked: $blocked)",
-    ({ visible, blocked }) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          sessions: [
-            {
-              key: "agent:main:main",
-              sessionId: "voice-demo",
-              modelSelectionLocked: true,
-              ...(visible ? { model: "voice", modelProvider: "demo" } : {}),
-            },
-          ],
-          methodResponses: {
-            "models.list": {
-              models: recordingScenario.models,
-              modelSelectionPolicy: {
-                restricted: true,
-                defaultModel: blocked ? null : "demo/voice",
-              },
-            },
-          },
-        });
-        const picker = page.locator('[data-chat-model-select="true"]');
-        await expect
-          .poll(() => picker.textContent())
-          .toContain(visible ? "Voice" : "Session model");
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect
-          .poll(() => mic.getAttribute("aria-label"))
-          .toBe(visible ? "Record audio" : "Dictation");
-        if (visible) {
-          await mic.click();
-          const send = button(page, "Send", true);
-          await expect.poll(() => send.isEnabled()).toBe(true);
-          await send.click();
-          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-            attachments: [{ type: "native-audio", mimeType: "audio/wav" }],
-          });
-        } else if (blocked) {
-          await page
-            .getByText(
-              "This session is locked to an unavailable model. Start a new session with a permitted model.",
-              { exact: true },
-            )
-            .first()
-            .waitFor({ timeout: 5000 });
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        } else {
-          await mic.click();
-          await gateway.waitForRequest("talk.session.create");
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        }
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
-  it.each(["missing", "retry"] as const)(
-    "does not borrow audio for an agent-only %s selection",
-    (kind) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const missing = kind === "missing";
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          agentModel: missing ? "custom/blocked" : "custom/voice",
-          sessions: recordingScenario.sessions.map((row) => ({
-            ...row,
-            model: missing ? "removed" : "voice",
-            modelProvider: missing ? "demo" : "custom",
-            modelOverrideSource: missing ? "user" : null,
-          })),
-          methodResponses: {
-            "models.list": {
-              models: [
-                ...recordingScenario.models,
-                missing
-                  ? { id: "removed", name: "removed", provider: "demo", available: false }
-                  : runtimeModel("voice", "custom", "Blocked voice", [], {
-                      input: ["text", "audio"],
-                      manualSelectionAllowed: false,
-                    }),
-              ],
-              modelSelectionPolicy: {
-                restricted: true,
-                defaultModel: missing ? "demo/voice" : null,
-              },
-            },
-          },
-        });
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
-        if (missing) {
-          await expect
-            .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-            .toContain("removed");
-        } else {
-          await page
-            .getByText("Choose a model", { exact: true })
-            .first()
-            .waitFor({ timeout: 5000 });
-        }
-        await mic.click();
-        await gateway.waitForRequest("talk.session.create");
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
-  it("keeps dictation for an allowed missing pin until the operator denies it", () =>
+  it("keeps the mic-start revision and playable clip when Chat rejects a changed recording route", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway } = await openDictation(page, {
         ...recordingScenario,
-        models: [
-          ...recordingScenario.models,
-          runtimeModel("removed", "demo", "Former voice", [], { input: ["text", "audio"] }),
-        ],
-        sessions: recordingScenario.sessions.map((row) => ({
-          ...row,
-          model: "removed",
-          modelOverrideSource: "user",
-        })),
-      });
-      const picker = page.locator('[data-chat-model-select="true"]');
-      const mic = page.locator(".chat-send-btn--voice");
-      const refresh = async (allowed: boolean) => {
-        await gateway.setMethodResponse("models.list", {
-          models: [
-            ...recordingScenario.models,
-            ...(allowed
-              ? [{ id: "removed", provider: "demo", name: "removed", available: false }]
-              : []),
-          ],
-          modelSelectionPolicy: { restricted: true, defaultModel: "demo/voice" },
-        });
-        await gateway.emitGatewayEvent("chat.metadata.changed", {});
-      };
-      await expect.poll(() => picker.textContent()).toContain("Former voice");
-      await expect
-        .poll(() => mic.getAttribute("aria-label"), { message: "available saved voice" })
-        .toBe("Record audio");
-      await refresh(true);
-      await expect.poll(() => picker.textContent()).toContain("removed");
-      await expect
-        .poll(() => mic.getAttribute("aria-label"), { message: "permitted missing pin" })
-        .toBe("Dictation");
-      await refresh(false);
-      await expect.poll(() => picker.textContent()).toContain("Voice");
-      await expect
-        .poll(() => mic.getAttribute("aria-label"), { message: "denied pin replacement" })
-        .toBe("Record audio");
-      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-    }));
-  it.each([
-    { saved: "plain", allowed: "voice", label: "Voice", action: "Record audio" },
-    { saved: "voice", allowed: "plain", label: "Text only", action: "Dictation" },
-    {
-      saved: "plain",
-      allowed: "voice",
-      label: "Voice",
-      action: "Record audio",
-      previousRuntime: "codex",
-    },
-  ])(
-    "follows the restricted picker default when $saved is removed (previous runtime: $previousRuntime)",
-    ({ saved, allowed, label, action, previousRuntime }) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          sessions: recordingScenario.sessions.map((row) => ({
-            ...row,
-            model: saved,
-            ...(previousRuntime
-              ? { agentRuntime: { id: previousRuntime, source: "session" as const } }
-              : {}),
-            modelOverrideSource: "user",
-          })),
-        });
-        const picker = page.locator('[data-chat-model-select="true"]');
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect
-          .poll(() => picker.textContent())
-          .toContain(saved === "voice" ? "Voice" : "Text only");
-        await expect
-          .poll(() => mic.getAttribute("aria-label"))
-          .toBe(saved === "voice" ? "Record audio" : "Dictation");
-        await gateway.setMethodResponse("models.list", {
-          models: recordingScenario.models.filter((model) => model.id === allowed),
-          modelSelectionPolicy: { restricted: true, defaultModel: `demo/${allowed}` },
-        });
-        await gateway.emitGatewayEvent("chat.metadata.changed", {});
-        await expect.poll(() => picker.textContent()).toContain(label);
-        await expect.poll(() => mic.getAttribute("aria-label")).toBe(action);
-        if (allowed === "voice") {
-          await mic.click();
-          const send = button(page, "Send", true);
-          await expect.poll(() => send.isEnabled()).toBe(true);
-          await send.click();
-          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-            message: "",
-            attachments: [
-              {
-                type: "native-audio",
-                mimeType: "audio/wav",
-                content: expect.stringMatching(/^UklGR/u),
-              },
-            ],
-          });
-          expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
-        }
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
-  it.each([
-    { source: "model", runtime: "openclaw", accepts: false },
-    { source: "provider", runtime: "codex", accepts: true },
-    { source: "implicit", runtime: "openclaw", accepts: false },
-    { source: "session", runtime: "openclaw", accepts: true },
-    { source: "session", runtime: "codex", accepts: false },
-  ] as const)(
-    "uses $source runtime provenance for an agent replacement with $runtime as an alternative",
-    ({ source, runtime, accepts }) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const parent = runtime === "openclaw" ? "codex" : "openclaw";
-        const models = [
-          runtimeModel("old", "openai", "Old", [], { manualSelectionAllowed: false }),
-          runtimeModel("new", "openai", "Replacement", [], {
-            agentRuntime: { id: parent, source: "model" },
-            input: parent === "openclaw" ? ["text", "audio"] : ["text"],
-            runtimeChoices: [
-              {
-                agentRuntime: { id: runtime, source: "model" },
-                available: true,
-                input: runtime === "openclaw" ? ["text", "audio"] : ["text"],
-              },
-            ],
-          }),
-        ];
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          models,
-          agentModel: "openai/new",
-          sessions: [
-            {
-              key: "agent:main:main",
-              sessionId: "replaced",
-              model: "old",
-              modelProvider: "openai",
-              modelOverrideSource: "user",
-              agentRuntime: { id: runtime, source },
-            },
-          ],
-        });
-        await expect
-          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-          .toContain("Replacement");
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect
-          .poll(() => mic.getAttribute("aria-label"))
-          .toBe(accepts ? "Record audio" : "Dictation");
-        if (accepts) {
-          await mic.click();
-          const send = button(page, "Send", true);
-          await expect.poll(() => send.isEnabled()).toBe(true);
-          await send.click();
-          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-            attachments: [{ type: "native-audio", mimeType: "audio/wav" }],
-          });
-        }
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
-  it.each([{ saved: "voice" }, { saved: "plain" }, { saved: "plain", stale: true }])(
-    "uses the agent primary instead of a retained denied $saved pin (stale runtime: $stale)",
-    ({ saved, stale }) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const allowed = saved === "voice" ? "plain" : "voice";
-        const models = recordingScenario.models.map((model) => ({
-          ...model,
-          manualSelectionAllowed: model.id === allowed,
-        }));
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          agentModel: `demo/${allowed}`,
-          models,
-          sessions: [
-            {
-              key: "agent:main:main",
-              sessionId: "fixture",
-              model: saved,
-              modelProvider: "demo",
-              modelOverrideSource: "user",
-              ...(stale ? { agentRuntime: { id: "codex", source: "session" as const } } : {}),
-            },
-          ],
-        });
-        await expect
-          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-          .toContain(allowed === "voice" ? "Voice" : "Text only");
-        await expect
-          .poll(() => page.locator(".chat-send-btn--voice").getAttribute("aria-label"))
-          .toBe(allowed === "voice" ? "Record audio" : "Dictation");
-        if (stale) {
-          await button(page, "Record audio", true).click();
-          const send = button(page, "Send", true);
-          await expect.poll(() => send.isEnabled()).toBe(true);
-          await send.click();
-          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-            message: "",
-            attachments: [
-              {
-                type: "native-audio",
-                mimeType: "audio/wav",
-                content: expect.stringMatching(/^UklGR/u),
-              },
-            ],
-          });
-          expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-          expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
-        }
-      }),
-  );
-  it("keeps the displayed replacement when clearing a hidden model's runtime pin", () =>
-    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-      const { gateway } = await openDictation(page, {
-        ...recordingScenario,
-        agentModel: "demo/plain",
-        historyMessages: [],
-        sessions: [
-          {
-            key: "agent:main:main",
-            sessionId: "restricted",
-            agentRuntime: { id: "openclaw", source: "session" },
-          },
-        ],
+        deferredMethods: ["chat.send"],
         methodResponses: {
           "models.list": {
-            models: recordingScenario.models,
-            modelSelectionPolicy: { restricted: true, defaultModel: "demo/voice" },
+            models: recordingScenario.models.map((model) => ({ ...model, input: ["text"] })),
+            recording: { supported: true, revision: "at-start" },
           },
         },
       });
-      const picker = page.locator('[data-chat-model-select="true"]');
-      await expect.poll(() => picker.textContent()).toContain("Voice");
-      await selectChatModel(page, "demo/voice");
-      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
-        model: "demo/voice",
-        agentRuntime: null,
+      await button(page, "Record audio", true).click();
+      await expect.poll(() => button(page, "Send", true).isEnabled()).toBe(true);
+      await gateway.setMethodResponse("models.list", {
+        models: recordingScenario.models.map((model) => ({ ...model, name: "Updated voice" })),
+        recording: { supported: false, revision: "changed" },
+      });
+      await gateway.emitGatewayEvent("chat.metadata.changed", {});
+      await expect
+        .poll(() => page.locator("[data-chat-model-select]").textContent())
+        .toContain("Updated voice");
+      await button(page, "Stop recording", true).click();
+      await button(page, "Dictation", true).waitFor();
+      await button(page, "Send message", true).click();
+      const submitted = await gateway.waitForRequest("chat.send");
+      expect(submitted.params).toMatchObject({
+        attachments: [{ type: "native-audio", recordingRevision: "at-start" }],
+      });
+      await gateway.rejectDeferred("chat.send", {
+        code: "INVALID_REQUEST",
+        message: "Recording route changed",
+      });
+      const failed = page.locator(".chat-group.user").filter({ hasText: "Not sent" });
+      await failed.getByRole("button", { name: "Play", exact: true }).waitFor();
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+    }));
+
+  it("uses the Gateway recording decision for an explicit New Session model", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        route: "new",
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models,
+            recording: { supported: false, revision: "default" },
+          },
+        },
+      });
+      await expect
+        .poll(() => page.locator("[data-chat-model-select]").textContent())
+        .toContain("Voice");
+      await button(page, "Dictate", true).waitFor();
+      await gateway.setMethodResponse("models.list", {
+        models: recordingScenario.models,
+        recording: { supported: true, revision: "selected" },
+      });
+      await selectChatModel(page, "demo/plain");
+      await button(page, "Record audio", true).click();
+      expect(
+        (await gateway.getRequests("models.list")).map((request) => request.params),
+      ).toContainEqual({
+        view: "configured",
+        agentId: "main",
+        recordingTarget: { provider: "demo", model: "plain" },
+      });
+      const send = button(page, "Send", true);
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await send.click();
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        model: "demo/plain",
+        attachments: [{ type: "native-audio", recordingRevision: "selected" }],
       });
     }));
-  it.each(["openclaw", "codex"])(
-    "commits the replacement's %s runtime without swapping its configured default",
-    (runtime) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const row = runtimeModel("allowed", "openai", "Allowed", [], {
-          agentRuntime: { id: "codex", source: "model" },
-          input: ["text"],
-          runtimeChoices: [
-            {
-              agentRuntime: { id: "openclaw", source: "session" },
-              available: true,
-              input: ["text", "audio"],
-            },
-          ],
-        });
-        const { gateway } = await openDictation(page, {
-          ...recordingScenario,
-          agentModel: "openai/allowed",
-          models: [row],
-          historyMessages: [],
-          sessions: [
-            {
-              key: "agent:main:main",
-              sessionId: "restricted",
-              agentRuntime: { id: "openclaw", source: "session" },
-            },
-          ],
-          methodResponses: {
-            "models.list": {
-              models: [row],
-              modelSelectionPolicy: { restricted: true, defaultModel: "openai/allowed" },
-            },
-          },
-        });
-        const picker = page.locator('[data-chat-model-select="true"]');
-        await expect.poll(() => picker.textContent()).toContain("Allowed");
-        await picker.click();
-        const target = page.locator(
-          `.chat-controls__runtime-option[data-chat-model-runtime="${runtime}"]`,
-        );
-        await target.click({ timeout: 5000 });
-        expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
-          model: "openai/allowed",
-          agentRuntime: runtime === "openclaw" ? runtime : null,
-        });
-      }),
-  );
-  it.each(["openclaw", "codex"])(
-    "follows the permitted replacement's %s runtime for a hidden model",
-    (runtime) =>
-      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
-        const accepts = runtime === "openclaw";
-        const voice = runtimeModel("allowed", "openai", "Allowed", [], {
-          agentRuntime: { id: accepts ? "codex" : "openclaw", source: "model" },
-          input: accepts ? ["text"] : ["text", "audio"],
-          ...(accepts ? { available: false, unavailableReason: "missing-auth" as const } : {}),
-          runtimeChoices: [
-            {
-              agentRuntime: { id: runtime, source: "session" },
-              available: true,
-              input: accepts ? ["text", "audio"] : ["text"],
-            },
-          ],
-        });
-        const { gateway, textarea, admit, emit, close } = await openDictation(page, {
-          ...recordingScenario,
-          agentModel: "openai/allowed",
-          models: [voice],
-          sessions: [
-            {
-              key: "agent:main:main",
-              sessionId: "restricted",
-              agentRuntime: { id: runtime, source: "session" },
-            },
-          ],
-          methodResponses: {
-            "models.list": {
-              models: [voice],
-              modelSelectionPolicy: { restricted: true, defaultModel: "openai/allowed" },
-            },
-          },
-        });
-        await expect
-          .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
-          .toContain("Allowed");
-        const mic = page.locator(".chat-send-btn--voice");
-        await expect
-          .poll(() => mic.getAttribute("aria-label"))
-          .toBe(accepts ? "Record audio" : "Dictation");
-        await mic.click();
-        if (accepts) {
-          const send = button(page, "Send", true);
-          await expect.poll(() => send.isEnabled()).toBe(true);
-          await send.click();
-          expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-            message: "",
-            attachments: [
-              {
-                type: "native-audio",
-                mimeType: "audio/wav",
-                content: expect.stringMatching(/^UklGR/u),
-              },
-            ],
-          });
-          expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
-        } else {
-          await admit();
-          await button(page, "Stop and keep text").click();
-          await gateway.waitForRequest("talk.session.close");
-          await emit("spoken words", true);
-          await close();
-          await expectDraft(textarea, "spoken words");
-          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        }
-        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-      }),
-  );
+
   it("offers recording when only the selected alternate runtime accepts audio", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const agentRuntime = { id: "agentsapi", source: "session" } as const;

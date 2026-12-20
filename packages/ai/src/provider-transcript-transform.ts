@@ -1,4 +1,5 @@
 import type { AiTransportHost } from "./host.js";
+import { acceptsAudioBlocks } from "./provider-types.js";
 import type {
   Api,
   AssistantHistoryMessage,
@@ -57,7 +58,7 @@ export function projectProviderMessages(
   model: ProviderModel,
 ): Message[] {
   const supportsGoogleAudio = model.api === "google-interactions" && model.input.includes("audio");
-  const supportsAudio = supportsGoogleAudio || supportsResponsesAudioInput(model.api, model.input);
+  const supportsAudio = acceptsAudioBlocks(model.api) && model.input.includes("audio");
   const supportsImages = model.input.includes("image");
   const supportsVideo =
     (model.api === "openai-completions" || model.api === "google-interactions") &&

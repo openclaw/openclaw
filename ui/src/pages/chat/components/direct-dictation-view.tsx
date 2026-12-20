@@ -27,7 +27,7 @@ export function DirectDictationView(
         {...presentation().voice}
         idleLabel={props.idleLabel}
         recordingControls={props.recordingControls}
-        supportsAudioInput={props.supportsAudioInput}
+        recording={props.recording}
         microphonePicker={microphonePicker}
       />
       <ComposerDictationSendAction

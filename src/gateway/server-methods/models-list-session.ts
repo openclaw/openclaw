@@ -1,9 +1,6 @@
-import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
-import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
@@ -12,13 +9,10 @@ import {
 } from "../operator-model-presentation.js";
 import { sessionModelRevision } from "../session-model-revision.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
-import {
-  allowsSessionTurnModel,
-  projectSessionModelCatalog,
-  retainSessionModelChoice,
-} from "./chat-metadata-session-projection.js";
+import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
 import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
+import { recordingDecision } from "./recording-decision.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export async function prepareSessionModelsList({
@@ -27,12 +21,14 @@ export async function prepareSessionModelsList({
   request,
   authority,
   retained,
+  audioInput,
   publicationScope,
   assertCurrent,
 }: Pick<GatewayRequestHandlerOptions, "context" | "client"> & {
   request: PreparedModelsListRequest;
   authority?: AdmittedRunOperatorAuthority;
   retained?: ModelsListResult;
+  audioInput?: "file" | "clip" | "legacy";
   publicationScope: ChatMetadataReadParams;
   assertCurrent: () => void;
 }) {
@@ -47,6 +43,16 @@ export async function prepareSessionModelsList({
       ...request,
       publicationScope,
     }));
+  const discovered =
+    audioInput === "legacy" &&
+    result.models.some(
+      (row) =>
+        row.provider === scope?.turnModel?.provider &&
+        row.id === scope?.turnModel.model &&
+        !row.input?.includes("audio"),
+    )
+      ? await context.loadGatewayModelCatalogSnapshot?.({ agentId, readOnly: true })
+      : undefined;
   const runtimeOwnership =
     scope && params.view !== "provider-config"
       ? await readSessionRuntimeOwnershipAsync({
@@ -66,15 +72,12 @@ export async function prepareSessionModelsList({
                     scope.sessionEntry,
                     scope.workerInference,
                     runtimeOwnership ?? null,
-                    scope.turnModel,
                   ),
                 }
               : {}),
             models: projectSessionModelCatalog(
               scope ?? { agentId },
-              params.view === "configured" && !params.provider
-                ? retainSessionModelChoice(result.models, scope)
-                : result.models,
+              result.models,
               currentConfig,
               runtimeOwnership,
             ),
@@ -93,40 +96,25 @@ export async function prepareSessionModelsList({
           policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
           client,
         });
-    const policy = presentation?.forAgent(
-      agentId,
-      projected.models,
-      scope,
-      projected.modelSelectionPolicy,
-    );
-    const resolveAllowedModel =
-      policy?.resolveAllowedModel ??
-      ((model: NonNullable<ChatMetadataReadParams["turnModel"]>) => {
-        const normalization = {
-          cfg: currentConfig,
-          agentId,
-          manifestPlugins: getGatewayPluginMetadataSnapshot() ?? [],
-          allowPluginNormalization: false,
-          allowManifestNormalization: true,
-        };
-        const primary = resolveDefaultModelForAgent(normalization);
-        const visibility = createModelVisibilityPolicy({
-          ...normalization,
-          catalog: projected.models,
-          defaultProvider: primary?.provider ?? model.provider,
-          defaultModel: primary,
-        });
-        if (allowsSessionTurnModel(visibility, model, scope)) {
-          return model;
-        }
-        return projected.modelSelectionPolicy
-          ? (parseProviderModelRef(projected.modelSelectionPolicy.defaultModel ?? "") ?? undefined)
-          : primary;
+    const policy = presentation?.forAgent(agentId, projected.models);
+    const catalog = policy ? policy.catalog(projected) : projected;
+    if (
+      params.view === "configured" &&
+      !params.provider &&
+      (audioInput || currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
+    ) {
+      const recording = recordingDecision({
+        discovered,
+        cfg: currentConfig,
+        agentId,
+        scope,
+        draft: params.sessionKey ? undefined : params.recordingTarget,
+        operatorModelPolicy: presentation?.modelPolicy,
+        result,
+        catalog,
       });
-    return {
-      catalog: policy ? policy.catalog(projected) : projected,
-      restricted: Boolean(policy),
-      resolveAllowedModel,
-    };
+      return { catalog: { ...catalog, recording }, restricted: Boolean(policy) };
+    }
+    return { catalog, restricted: Boolean(policy) };
   };
 }

@@ -29,6 +29,8 @@ function isStoredAttachment(value: unknown): value is StoredAttachment {
     isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
     (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
+    (attachment.recordingRevision === undefined ||
+      (attachment.recordedAudio === true && typeof attachment.recordingRevision === "string")) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")

@@ -1,8 +1,5 @@
 import { performance } from "node:perf_hooks";
-import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
-import { findModelCatalogEntry, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -22,7 +19,6 @@ import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js"
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveGatewayModelSupportsImages } from "../session-utils.js";
 import { recordingAdmissionError } from "./attachment-normalize.js";
-import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
 import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -75,7 +71,8 @@ export async function prepareChatSendAttachments(params: {
       item.type === "native-audio" ? [index] : [],
     );
     const hasRecording =
-      recordings.length > 0 || mediaPathOffloads.some((fact) => fact.nativeAudio);
+      recordings.length > 0 || mediaPathOffloads.some((fact) => fact.nativeAudio && !fact.origin);
+    const requiredAudio = hasRecording || mediaPathOffloads.some((fact) => fact.nativeAudio);
     const recordingError = recordingAdmissionError(cfg, hasRecording);
     if (recordingError) {
       throw new Error(recordingError);
@@ -87,15 +84,15 @@ export async function prepareChatSendAttachments(params: {
     }
     const sessionEntry =
       admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
-    if (hasRecording) {
-      const unsupported = "Choose a model that accepts audio input to send this recording.";
+    const readAudioSupport = async () => {
       if (
+        request.turnKind === "btw" ||
         explicitOriginTargets.acp ||
         explicitOriginTargetsPlugin ||
         resolvedSessionModel?.unsupportedChat ||
         !resolvedSessionModel?.model
       ) {
-        throw new Error(unsupported);
+        return false;
       }
       const readScope = {
         agentId,
@@ -112,6 +109,11 @@ export async function prepareChatSendAttachments(params: {
         context,
         client: params.client ?? null,
         authority: admission.operatorAuthority,
+        audioInput: hasRecording
+          ? recordings.some((i) => normalizedAttachments[i]?.recordingRevision !== undefined)
+            ? "clip"
+            : "legacy"
+          : "file",
         request: {
           agentId,
           params: { view: "configured", sessionKey: session.sessionKey },
@@ -123,48 +125,26 @@ export async function prepareChatSendAttachments(params: {
         assertCurrent: assertInputCurrent,
       });
       assertInputCurrent();
-      const {
-        catalog: { models },
-        resolveAllowedModel,
-      } = readModels(cfg);
-      const selection = !sessionEntry?.modelSelectionLocked
-        ? resolveAllowedModel(resolvedSessionModel)
-        : resolvedSessionModel;
-      if (!selection) {
-        throw new Error(unsupported);
+      const { recording } = readModels(cfg).catalog;
+      if (!recording?.supported) {
+        return false;
       }
-      const { provider, model } = selection;
-      const row = findModelInCatalog(models, provider, model);
-      const replacement =
-        resolvedSessionModel.replacedOverride ||
-        provider !== resolvedSessionModel.provider ||
-        model !== resolvedSessionModel.model;
-      const runtime = resolveSessionCatalogRuntime(
-        sessionEntry,
-        replacement ? { cfg, provider } : undefined,
-      );
-      const selected =
-        isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
-          ? row
-          : row?.runtimeChoices?.find((choice) => choice.agentRuntime.id === runtime);
       if (
-        !selected ||
-        selected.available === false ||
-        (selected.agentRuntime && selected.agentRuntime.id !== "openclaw")
+        recordings.some((index) => {
+          const revision = normalizedAttachments[index]?.recordingRevision;
+          return revision !== undefined && revision !== recording.revision;
+        })
       ) {
-        throw new Error(unsupported);
+        throw new Error(
+          "The recording destination changed. Your clip was not sent. Restore the original selection or record again.",
+        );
       }
-      if (!selected.input?.includes("audio")) {
-        const snapshot = await context.loadGatewayModelCatalogSnapshot?.({ agentId });
-        assertInputCurrent();
-        const entry = findModelCatalogEntry(snapshot?.entries ?? [], { provider, modelId: model });
-        if (
-          entry?.api !== "openai-responses" ||
-          !snapshot?.acceptedDiscoveryOrigins?.some((origin) => origin.provider === entry.provider)
-        ) {
-          throw new Error(unsupported);
-        }
-      }
+      return true;
+    };
+    let audioSupport: Promise<boolean> | undefined;
+    const supportsAudio = () => (audioSupport ??= readAudioSupport());
+    if (requiredAudio && !(await supportsAudio())) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
     }
     if (normalizedAttachments.length > 0) {
       const deviceFolder = Boolean(sessionEntry?.deviceFolder);
@@ -195,6 +175,7 @@ export async function prepareChatSendAttachments(params: {
             maxBytes: resolveChatAttachmentMaxBytes(cfg),
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
+            supportsAudio,
             acceptNonImage: true,
             ...(deviceFolder
               ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
@@ -204,13 +185,6 @@ export async function prepareChatSendAttachments(params: {
           });
           const parsedSupportsImages = imageSupport.value !== false;
           offloadedRefs = parsed.offloadedRefs;
-          for (const index of recordings) {
-            const ref = offloadedRefs.find((entry) => entry.sourceIndex === index);
-            if (!ref || !isNativeAudioMime(ref.mimeType)) {
-              throw new Error("Recordings must be WAV or MP3 audio.");
-            }
-            ref.nativeAudio = true;
-          }
           parsedMessage = stripAttachmentMarkers(
             parsed.message,
             offloadedRefs.filter(
@@ -236,6 +210,7 @@ export async function prepareChatSendAttachments(params: {
               contentType: ref.mimeType,
               fileName: ref.label,
               nativeAudio: ref.nativeAudio,
+              origin: ref.origin,
             }));
         },
         {

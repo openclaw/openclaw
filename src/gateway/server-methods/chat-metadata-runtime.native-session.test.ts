@@ -155,62 +155,6 @@ describe("gateway chat metadata native session ownership", () => {
     ).toEqual([sol]);
   });
 
-  test("keys prepared and retained model lists by the child's inherited turn model", async () => {
-    const cfg = nativeConfig();
-    const harness = createChatMetadataHarness(cfg, { useDefaultProjection: true });
-    const owner = createChatMetadataOwner(cfg, "fixture", {}, "clawrouter", "openai-responses");
-    const entries = ["first", "second"].map((id) => ({
-      id,
-      name: id,
-      provider: "clawrouter",
-      api: "openai-responses" as const,
-      baseUrl: "https://router.example/v1",
-      input: ["text" as const, "audio" as const],
-      inference: { chat: true, chatEvidence: "unlikely" as const },
-    }));
-    let current = true;
-    harness.setOwner({
-      ...owner,
-      isCurrent: () => current,
-      modelCatalog: { entries, routeVariants: entries },
-    });
-    harness.setAuthStore({
-      version: 1,
-      profiles: {
-        "clawrouter:default": { provider: "clawrouter", type: "api_key", key: "fixture" },
-      },
-    });
-    const read = async (model: string, retainedOnly = false) => {
-      const result = await harness.runtime.readModelsList(
-        {
-          agentId: "main",
-          params: { view: "configured" },
-          includeManualSelection: true,
-          readScope: {
-            agentId: "main",
-            sessionKey: "agent:main:child",
-            sessionEntry: { parentSessionKey: "agent:main:parent" },
-            turnModel: { provider: "clawrouter", model },
-          },
-        },
-        { retainedOnly },
-      );
-      return result?.models.filter((row) => row.provider === "clawrouter").map((row) => row.id);
-    };
-    try {
-      await harness.refresh();
-      expect(await read("first")).toEqual(["first"]);
-      expect(await read("second")).toEqual(["second"]);
-      expect(await read("first")).toEqual(["first"]);
-      current = false;
-      expect(await read("second", true)).toEqual(["second"]);
-      expect(await read("first", true)).toEqual(["first"]);
-      expect(await read("unseen", true)).toBeUndefined();
-    } finally {
-      await harness.runtime.stop();
-    }
-  });
-
   test.each([false, true])(
     "keeps runtime-only startup projections scoped to their provider (default model: %s)",
     async (defaultModel) => {
@@ -255,29 +199,6 @@ describe("gateway chat metadata native session ownership", () => {
         await harness.read();
         await harness.read({ sessionEntry: native });
         const nativeStartup = await harness.startup({ sessionEntry: native });
-        const locked = { ...native, agentHarnessId: "openclaw", modelSelectionLocked: true };
-        const lockedRow = (await harness.read({ sessionEntry: locked })).models?.[0];
-        expect(lockedRow?.agentRuntime?.id).toBe("openclaw");
-        expect(lockedRow?.runtimeChoices ?? []).toHaveLength(0);
-        const preparedRuntime = async (modelSelectionLocked: boolean) => {
-          const result = await harness.runtime.readModelsList({
-            agentId: "main",
-            params: { view: "configured" },
-            readScope: {
-              agentId: "main",
-              sessionKey: "agent:main:locked",
-              sessionEntry: { ...locked, modelSelectionLocked },
-            },
-          });
-          return result?.models[0]?.agentRuntime?.id;
-        };
-        expect(await preparedRuntime(false)).toBe("copilot");
-        expect(await preparedRuntime(true)).toBe("openclaw");
-        expect(await preparedRuntime(false)).toBe("copilot");
-        expect(
-          (await harness.read({ sessionEntry: { ...locked, modelSelectionLocked: false } }))
-            .models?.[0]?.agentRuntime?.id,
-        ).toBe("copilot");
         expect((await harness.read({ sessionEntry: host })).models?.[0]?.agentRuntime?.id).toBe(
           "openclaw",
         );

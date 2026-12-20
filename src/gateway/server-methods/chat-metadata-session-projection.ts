@@ -9,7 +9,6 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import {
-  allowsStoredModelOverride,
   createModelVisibilityPolicy,
   needsSelectionCatalog,
 } from "../../agents/model-visibility-policy.js";
@@ -24,7 +23,6 @@ import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-r
 import { resolveStoredSelection } from "../../agents/stored-model-decision.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -75,9 +73,6 @@ export function readPreparedChatMetadata(
   const { agent } = projection;
   const metadata: ChatMetadataResult = {
     ...projection.read(),
-    ...(readParams.turnModel?.unsupportedChat
-      ? { modelSelectionPolicy: { restricted: true as const, defaultModel: null } }
-      : {}),
     ...(agent.commands !== undefined ? { commands: agent.commands } : {}),
     swarmEnabled: agent.swarmEnabled,
     accountSelection:
@@ -90,14 +85,7 @@ export function readPreparedChatMetadata(
   const projected = metadata.models
     ? {
         ...metadata,
-        models: projectSessionModelCatalog(
-          readParams,
-          metadata.modelSelectionPolicy?.restricted
-            ? retainSessionModelChoice(metadata.models, readParams)
-            : metadata.models,
-          config,
-          runtimeOwnership,
-        ),
+        models: projectSessionModelCatalog(readParams, metadata.models, config, runtimeOwnership),
       }
     : metadata;
   if (!readParams.sessionKey) {
@@ -132,7 +120,6 @@ export async function prepareSessionAcpMeta(
 export async function prepareChatMetadataModelProjection(params: {
   context: GatewayModelCatalogContext;
   facts: ChatMetadataProjectionFacts;
-  channelModel?: ChatMetadataReadParams["turnModel"];
   requesterProfileId?: string;
   preferredProfileId?: string;
   pinnedProfileId?: string;
@@ -142,7 +129,7 @@ export async function prepareChatMetadataModelProjection(params: {
   withCurrent?: CurrentReadAuthority["withCurrent"];
 }): Promise<{
   modelCatalog: ModelCatalogEntry[];
-  read: () => Pick<ChatMetadataResult, "models" | "modelSelectionPolicy">;
+  read: () => { models?: ModelChoice[] };
   isCurrent: () => boolean;
 }> {
   const [{ prepareModelsListResult }, { prepareModelCatalogDecisions }] = await Promise.all([
@@ -179,9 +166,6 @@ export async function prepareChatMetadataModelProjection(params: {
       source: { kind: "gateway", context: params.context },
       agentId: params.facts.agentId,
       params: { view: "configured", includeDefaultModels: false },
-      ...(params.channelModel
-        ? { readScope: { agentId: params.facts.agentId, turnModel: params.channelModel } }
-        : {}),
       preloadedCatalog: {
         agentId: params.facts.agentId,
         config,
@@ -196,10 +180,7 @@ export async function prepareChatMetadataModelProjection(params: {
   await withCurrentReadAuthority(params, () => {});
   return {
     modelCatalog,
-    read: () => {
-      const { models, modelSelectionPolicy } = readModels.read();
-      return { models, ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}) };
-    },
+    read: () => ({ models: readModels.read().models }),
     isCurrent: readModels.isCurrent,
   };
 }
@@ -221,20 +202,6 @@ export function resolveSessionCatalogRuntime(
     : pinned;
 }
 
-export function allowsSessionTurnModel(
-  visibility: Parameters<typeof allowsStoredModelOverride>[0],
-  model: Parameters<typeof allowsStoredModelOverride>[1],
-  session?: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel">,
-) {
-  const turn = session?.turnModel;
-  return (
-    (turn?.stickyRequested !== undefined &&
-      turn.provider === model.provider &&
-      turn.model === model.model) ||
-    allowsStoredModelOverride(visibility, model, session?.sessionEntry)
-  );
-}
-
 export function previewSessionCatalogEntry(
   entry: ChatMetadataSessionEntry | undefined,
   cfg: OpenClawConfig,
@@ -242,22 +209,6 @@ export function previewSessionCatalogEntry(
   catalog: ModelCatalogSnapshot,
   scope?: Pick<ChatMetadataReadParams, "sessionKey" | "turnModel">,
 ) {
-  const turn = scope?.turnModel;
-  if (turn?.stickyRequested) {
-    const pinned =
-      entry?.authProfileOverride &&
-      resolveCollapsedSessionAuthPinSource(entry) === "user" &&
-      (entry.providerOverride ?? turn.stickyRequested.provider) === turn.provider;
-    return {
-      ...entry,
-      providerOverride: turn.provider,
-      modelOverride: turn.model,
-      modelOverrideSource: "auto" as const,
-      authProfileOverride: pinned ? entry.authProfileOverride : turn.configuredFallbackProfileId,
-      authProfileOverrideSource:
-        pinned || turn.configuredFallbackProfileId ? ("user" as const) : undefined,
-    };
-  }
   if (
     !entry?.authProfileOverride ||
     !entry.modelOverride ||
@@ -382,23 +333,6 @@ export function resolveRequiredWorkerInferenceProfileId(
     workerInferenceMetadata({ providerId: profile.provider, profileSnapshot: profile }).inference
     ? required
     : undefined;
-}
-
-export function retainSessionModelChoice(
-  rows: ModelChoice[],
-  session: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel"> | undefined,
-): ModelChoice[] {
-  const turn = session?.turnModel;
-  if (
-    !turn ||
-    turn.unsupportedChat ||
-    (!turn.inherited &&
-      (turn.replacedOverride || !resolveSessionModelOverrideSource(session.sessionEntry))) ||
-    rows.some((row) => row.provider === turn.provider && row.id === turn.model)
-  ) {
-    return rows;
-  }
-  return [...rows, { provider: turn.provider, id: turn.model, name: turn.model, available: false }];
 }
 
 export function projectSessionModelCatalog(

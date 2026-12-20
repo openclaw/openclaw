@@ -142,14 +142,16 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Turn on **Settings → Labs → Audio recordings** (off by default). The microphone in Chat and New Session switches automatically.
+Drop a WAV or MP3 into Chat or New Session to send the original sound to a model that accepts audio. This works with Labs off. If the model or connection can’t receive audio, the file follows the usual [transcription settings](/nodes/audio).
 
-- **Record audio** sends your voice to a compatible model through OpenAI Responses or Google Gemini Interactions on the built-in Gateway runtime. Press **Send** while recording, or stop to play or remove the clip first. **Escape** discards it.
-- **Dictation** (or **Dictate** in New Session) puts editable text in the draft when uploads are disabled or the model or runtime can’t receive recordings. Remote workspaces and device folders also use dictation, even with a compatible model. To record again, choose **This computer** and a local workspace.
+**Settings → Labs → Audio recordings** controls the microphone, not file uploads. It’s off by default. When enabled:
 
-The model gets the WAV and any typed text, not the optional caption. **Settings → Talk → Voice notes** selects the caption transcriber. **Automatic** can use a ready local Talk transcriber that supports files. Clips over 8 MiB or five minutes use a seek bar instead of a waveform.
+- **Record audio** captures a clip. Press **Send** while recording, stop to review it, or press **Escape** to discard it. If the destination changes, the clip stays in your draft.
+- **Dictation** (or **Dictate**) produces editable text instead when audio input or uploads are unavailable, including in remote workspaces and device folders.
 
-Recordings share 16 MiB per message, subject to smaller attachment limits. History replay includes the newest clips that fit in 16 MiB, starting with the current message. Older clips are marked omitted, not replaced by captions.
+The model gets the sound and any typed text, not the display caption. Choose a caption transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes use a seek bar instead of a waveform.
+
+Audio shares 16 MiB per message, subject to smaller attachment limits. History includes the newest clips that fit, starting with the current message. Older clips are marked omitted, not replaced by captions.
 
 ### Voice dictation
 

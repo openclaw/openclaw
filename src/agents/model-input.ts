@@ -1,4 +1,4 @@
-import type { ProviderModel } from "@openclaw/ai/provider-types";
+import { acceptsAudioBlocks, type ProviderModel } from "@openclaw/ai/provider-types";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -48,11 +48,11 @@ export function supportsRecordingInput(
   model: RecordingRoute & { provider: string; id: string; input?: readonly string[] },
   route: RecordingRoute = model,
 ): boolean {
-  if (route.api === "openai-responses") {
-    return model.input?.includes("audio") === true;
+  if (!route.api || !acceptsAudioBlocks(route.api)) {
+    return false;
   }
   return (
-    route.api === "google-interactions" &&
+    model.input?.includes("audio") === true ||
     resolveDirectBundledProviderPolicySurface(model.provider)?.supportsNativeAudioInput?.({
       provider: model.provider,
       modelId: model.id,
@@ -68,16 +68,13 @@ export function resolveAttemptProviderInput(
   },
   cfg?: OpenClawConfig,
 ): ProviderModel["input"] | undefined {
-  if (model.api === "google-interactions" && supportsRecordingInput(model)) {
-    return [...model.input, "audio"];
-  }
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
-  if (model.api === "openai-responses") {
+  if (acceptsAudioBlocks(model.api)) {
     const endpoint = model[endpointInput] ?? configuredInput(ref);
-    return endpoint.modalities?.includes("audio") &&
-      modelTransportRoutesPhysicallyMatch(model, endpoint)
-      ? [...model.input, "audio"]
+    const input = modelTransportRoutesPhysicallyMatch(model, endpoint)
+      ? endpoint.modalities
       : undefined;
+    return supportsRecordingInput({ ...model, input }) ? [...model.input, "audio"] : undefined;
   }
   return model.api === "openai-completions" && configuredModelSupportsNativeVideo(ref)
     ? [...model.input, "video"]

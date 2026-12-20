@@ -129,7 +129,7 @@ export function renderChatComposerView(
       hasLiveModel() ? createChatModelSelection(() => props.composerControls!.model) : undefined,
     { lazy: true },
   );
-  const supportsAudioInput = () => {
+  const recording = () => {
     const model = props.composerControls?.model;
     const catalogState = model?.modelCatalogState;
     const session = model?.selectedSession;
@@ -144,10 +144,13 @@ export function renderChatComposerView(
       session?.deviceFolder ||
       isCloudWorkerPlacementState(session?.placement?.state)
     ) {
-      return false;
+      return undefined;
+    }
+    if (catalogState.recording) {
+      return catalogState.recording;
     }
     const choice = modelSelection()?.().runtimeEntry;
-    return choice?.available !== false && choice?.input?.includes("audio");
+    return { supported: choice?.available !== false && choice?.input?.includes("audio") === true };
   };
   const mobileMicrophoneOptions = createMemo(() =>
     props.mobileComposer && context().canCompose && !props.suggestionComposer
@@ -782,7 +785,7 @@ export function renderChatComposerView(
                   <ChatPrimaryActions
                     {...context().runControlsProps}
                     recordingControls={props}
-                    supportsAudioInput={supportsAudioInput()}
+                    recording={recording()}
                   />
                 </div>
               </div>

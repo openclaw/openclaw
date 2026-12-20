@@ -22,6 +22,7 @@ import { appendChatAttachmentFiles, stagedAttachmentBytes } from "./chat-attachm
 export function createComposerAudioRecorder(
   controls: ChatAttachmentControlsProps,
   callbacks: { ready: () => void; cancel: (message?: string) => void; limit: () => void },
+  recordingRevision?: string,
 ) {
   const inputLevel = new RealtimeTalkLevelSignal();
   const pump = new RealtimeTalkPcmInputPump();
@@ -112,6 +113,7 @@ export function createComposerAudioRecorder(
     return new Promise<boolean>((resolve) => {
       const admitted = appendChatAttachmentFiles([file], controls, {
         recordedAudio: true,
+        recordingRevision,
         onSettled: (clip) =>
           resolve(
             Boolean(clip && currentAttachments(controls).some((item) => item.id === clip.id)),

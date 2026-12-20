@@ -34,6 +34,18 @@ it("preserves only explicit MP3 recording intent on restore", () => {
   expect(buildChatApiAttachments(restoreChatApiAttachments(sent))).toEqual(sent);
 });
 
+it("keeps the captured revision on a recovered recording but not a regular upload", () => {
+  const wav = { mimeType: "audio/wav", content: "UklGRg==", recordingRevision: "captured" };
+  const restored = restoreChatApiAttachments([
+    { ...wav, type: "native-audio" },
+    { ...wav, type: "file" },
+  ]);
+  expect(buildChatApiAttachments(restored)).toEqual([
+    { ...wav, type: "native-audio" },
+    { type: "file", mimeType: wav.mimeType, content: wav.content },
+  ]);
+});
+
 it("requires native audio only for recorded WAVs, including after draft recovery", () => {
   const wav = {
     origin: "file" as const,

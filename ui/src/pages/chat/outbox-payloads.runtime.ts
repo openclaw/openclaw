@@ -46,6 +46,7 @@ export async function prepareRecoveredPayload(
         attachment.fileName !== expected.fileName ||
         attachment.origin !== expected.origin ||
         attachment.recordedAudio !== expected.recordedAudio ||
+        attachment.recordingRevision !== expected.recordingRevision ||
         attachment.sizeBytes !== expected.sizeBytes
       );
     })

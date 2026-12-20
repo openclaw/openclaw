@@ -19,6 +19,8 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
+type ComposerRecording = { controls: ChatAttachmentControlsProps; revision?: string };
+
 export type ComposerDictationFailure = {
   kind: "interrupted" | "recovering" | "start" | "busy" | "capture";
   preservesText: boolean;
@@ -148,7 +150,7 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  startDirect(recording?: ChatAttachmentControlsProps): boolean {
+  startDirect(recording?: ComposerRecording): boolean {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
     }
@@ -305,7 +307,7 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  private async start(recording?: ChatAttachmentControlsProps): Promise<void> {
+  private async start(recording?: ComposerRecording): Promise<void> {
     const client = this.options.client;
     if (this.phase !== "starting" || !client || !this.canStart()) {
       await this.stop({ commit: false });
@@ -335,27 +337,31 @@ export class ComposerDictationOwner extends EventTarget {
         ) {
           return;
         }
-        const audio = createComposerAudioRecorder(recording, {
-          ready: () => {
-            if (this.audio === audio && this.connecting) {
-              this.setPhase("recording");
-            }
+        const audio = createComposerAudioRecorder(
+          recording.controls,
+          {
+            ready: () => {
+              if (this.audio === audio && this.connecting) {
+                this.setPhase("recording");
+              }
+            },
+            limit: () => {
+              if (this.audio === audio) {
+                void this.stop({ commit: true, atLimit: true });
+              }
+            },
+            cancel: (message) => {
+              if (this.audio !== audio) {
+                return;
+              }
+              if (message) {
+                this.options.onError(message, { kind: "capture", preservesText: false });
+              }
+              this.cancel();
+            },
           },
-          limit: () => {
-            if (this.audio === audio) {
-              void this.stop({ commit: true, atLimit: true });
-            }
-          },
-          cancel: (message) => {
-            if (this.audio !== audio) {
-              return;
-            }
-            if (message) {
-              this.options.onError(message, { kind: "capture", preservesText: false });
-            }
-            this.cancel();
-          },
-        });
+          recording.revision,
+        );
         this.audio = audio;
         await audio.start();
         return;

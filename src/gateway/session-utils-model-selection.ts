@@ -1,14 +1,11 @@
 import { resolveAutoFallbackPrimaryProbe } from "../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveEmbeddedCyberFailoverConfig } from "../agents/embedded-agent-runner/embedded-cyber-failover.js";
 import {
   readSessionRuntimeOwnership,
   readSessionRuntimeOwnershipAsync,
 } from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
-import { resolveFallbackCandidatesUncached } from "../agents/model-fallback-routes.js";
-import { peekStickySessionFallback } from "../agents/model-fallback-sticky.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import {
@@ -128,43 +125,10 @@ export function resolveGatewayStoredDecision(
 }
 
 export function resolveSessionSelectedModelRef(
-  params: Parameters<typeof resolveRequestedSessionModel>[0],
-): ReturnType<typeof resolveRequestedSessionModel> {
-  const requested = resolveRequestedSessionModel(params);
-  const entry = params.source.entry;
-  if (!requested || requested.unsupportedChat || !entry || isModelSelectionLocked(entry)) {
-    return requested;
-  }
-  const first = peekStickySessionFallback(
-    entry.sessionId,
-    resolveEmbeddedCyberFailoverConfig(params.cfg).mode === "auto",
-    () =>
-      resolveFallbackCandidatesUncached({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        provider: requested.provider,
-        model: requested.model,
-        requestedRouteResolution: "resolved",
-        manifestPlugins: params.manifestPlugins,
-        allowPluginNormalization: false,
-      }),
-  );
-  if (!first) {
-    return requested;
-  }
-  return {
-    ...requested,
-    provider: first.provider,
-    model: first.model,
-    configuredFallbackProfileId: first.configuredFallbackProfileId,
-    stickyRequested: { provider: requested.provider, model: requested.model },
-  };
-}
-
-function resolveRequestedSessionModel(
   params: {
     cfg: OpenClawConfig;
     source: GatewaySessionModelSource;
+    forTurn?: boolean;
     catalog?: ModelCatalogSnapshot;
     agentId: string;
     sessionKey?: string;
@@ -229,6 +193,9 @@ function resolveRequestedSessionModel(
     provider: storedOverride.provider ?? lookup.defaultProvider,
     model: storedOverride.model,
   };
+  if (!params.forTurn) {
+    return { ...stored, storedOverrideSource: storedOverride.source };
+  }
   const direct = storedOverride.source === "session";
   const { reset, visibility, chat } = resolveGatewayStoredDecision({
     cfg: params.cfg,

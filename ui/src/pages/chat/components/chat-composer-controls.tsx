@@ -106,7 +106,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
 
 export type ComposerRecordingProps = {
   recordingControls?: ChatAttachmentControlsProps;
-  supportsAudioInput?: boolean;
+  recording?: { supported: boolean; revision?: string };
 };
 
 type ComposerVoiceButtonProps = ComposerRecordingProps & {
@@ -134,8 +134,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
       !controls.suggestionComposer &&
       settings?.audioRecordingsEnabled &&
       settings.uploadsEnabled &&
-      props.supportsAudioInput
-      ? controls
+      props.recording?.supported
+      ? { controls, revision: props.recording.revision }
       : undefined;
   });
   const label = () =>
@@ -177,7 +177,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
             !active() &&
             (!props.connected ||
               props.disabled ||
-              Boolean(record() && (record()?.disabled || record()?.cameraActive === false)))
+              record()?.controls.disabled ||
+              record()?.controls.cameraActive === false)
           }
           aria-disabled={finalizing() ? "true" : "false"}
           aria-label={label()}
@@ -447,7 +448,7 @@ export function renderChatPrimaryActionsSolid(
           connected={props.connected}
           readDictation={props.readDictation}
           recordingControls={props.recordingControls}
-          supportsAudioInput={props.supportsAudioInput}
+          recording={props.recording}
           onDirectDictationStart={props.onDirectDictationStart}
           microphonePicker={microphonePicker}
           disabled={props.voiceActive || !props.readDictation}

@@ -165,6 +165,7 @@ export function createPageState(
       context.gateway.snapshot.client,
     ),
     chatModelSelectionPolicy: undefined,
+    chatModelRecording: undefined,
     chatModelCatalogRetired: false,
     chatModelCatalogError: null,
     chatModelCatalogRefreshFailed: undefined,

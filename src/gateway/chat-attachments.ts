@@ -363,6 +363,7 @@ export async function parseMessageWithAttachments(
     maxBytes?: number;
     log?: AttachmentLog;
     supportsImages?: boolean | (() => Promise<boolean>);
+    supportsAudio?: () => Promise<boolean>;
     claimVideo?: (id: string) => Promise<SavedMedia & { contentType: string }>;
     supportsInlineImages?: boolean;
     acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
@@ -410,6 +411,7 @@ export async function parseMessageWithAttachments(
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
   const prepareRecording = createRecordingPreparer(maxBytes, opts?.signal);
+  let audioBytes = 0;
   const savedMediaIds: string[] = [];
   const commits: (() => Promise<void>)[] = [];
 
@@ -466,6 +468,19 @@ export async function parseMessageWithAttachments(
         (!prepared.byteMime?.startsWith("image/") || !(await resolveSupportsImages()))
       ) {
         throw new Error(opts.imagesForModelOnly.refusal);
+      }
+      const recording = att.type === "native-audio";
+      const nativeAudio =
+        isNativeAudioMime(prepared.byteMime) &&
+        (recording || att.origin === "file" || att.origin === "paste") &&
+        (await opts?.supportsAudio?.());
+      if (nativeAudio) {
+        audioBytes += sizeBytes;
+        if (audioBytes > MAX_AUDIO_BYTES) {
+          throw new RecordingInputError(
+            "The audio exceeds the size limit. Send shorter clips or fewer files together.",
+          );
+        }
       }
       const providedMime = normalizeMimeType(mime);
 
@@ -620,7 +635,10 @@ export async function parseMessageWithAttachments(
           label,
           sizeBytes,
           sourceIndex: idx,
-          ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
+          ...(nativeAudio ? { nativeAudio: true as const } : {}),
+          ...(!recording && (att.origin === "paste" || att.origin === "file")
+            ? { origin: att.origin }
+            : {}),
         };
         for (const field of ["durationMs", "width", "height"] as const) {
           const value = isImage && field !== "durationMs" ? prepared[field] : att[field];

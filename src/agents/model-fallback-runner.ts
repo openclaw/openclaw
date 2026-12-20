@@ -51,10 +51,7 @@ import {
   shouldDiscardDeferredSessionSuspension,
   throwFallbackFailureSummary,
 } from "./model-fallback-attempt.js";
-import {
-  preferContextFitFallbackCandidates,
-  resolveModelCandidateChain,
-} from "./model-fallback-candidates.js";
+import { preferContextFitFallbackCandidates } from "./model-fallback-candidates.js";
 import {
   isKnownPreDispatchProbeFailure,
   prepareCooldownProbeAttempt,
@@ -66,9 +63,8 @@ import {
   logModelFallbackDecision,
   type ModelFallbackDecisionParams,
 } from "./model-fallback-observation.js";
-import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
+import { planModelFallback } from "./model-fallback-plan.js";
 import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
-import { takeStickySessionFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
   isProviderRefusalFallbackAttempt,
@@ -127,25 +123,13 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
-  const plannedCandidates = resolveModelCandidateChain({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    provider: params.provider,
-    model: params.model,
-    fallbacksOverride: params.fallbacksOverride,
-    requestedRouteResolution: params.requestedRouteResolution,
-    manifestPlugins: params.manifestPlugins,
-  });
-  const operatorModelPolicy = operatorAuthority?.modelPolicy;
-  let candidates = operatorModelPolicy
-    ? plannedCandidates.filter(operatorModelPolicy.allows)
-    : plannedCandidates;
-  if (operatorModelPolicy && candidates.length === 0) {
+  const plan = planModelFallback(params, operatorAuthority?.modelPolicy);
+  if (operatorAuthority?.modelPolicy && plan.candidates.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
-  const stickyFallback = takeStickySessionFallback(params, candidates);
-  candidates = stickyFallback?.candidates ?? candidates;
-  await params.prepareCandidateChain?.(candidates);
+  const { stickyFallback } = plan;
+  stickyFallback?.consume();
+  await params.prepareCandidateChain?.(plan.candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
     !params.skipAuthProfileRuntime &&
@@ -159,13 +143,13 @@ async function runWithModelFallbackInternal<T>(
         externalCli: externalCliDiscoveryScoped({
           config: params.cfg,
           allowKeychainPrompt: false,
-          providerIds: candidates.map((candidate) => candidate.provider),
+          providerIds: plan.candidates.map((candidate) => candidate.provider),
           ...(userLockedAuthProfileId ? { profileIds: [userLockedAuthProfileId] } : {}),
         }),
       })
     : null;
-  const rateLimit = prepareModelFallbackRateLimit(candidates, { ...params, authStore });
-  candidates = rateLimit.candidates;
+  const rateLimit = plan.orderByRateLimit(authStore);
+  let candidates = rateLimit.candidates;
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;

@@ -425,11 +425,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
           continue;
         }
         const id = records.identity(row);
-        if (
-          presentationOnly &&
-          row.facts &&
-          !("catalogChanged" in original && original.catalogChanged)
-        ) {
+        if (presentationOnly && row.facts) {
           row.facts.refreshActivitySummary(cfg);
         } else {
           dirty.add(id);

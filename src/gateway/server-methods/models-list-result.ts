@@ -81,6 +81,7 @@ import {
 } from "./models-list-public-projection.js";
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
 import { prepareModelPickerRuntimeProjection } from "./models-list-runtime-choices.js";
+import { bindRecordingCatalog } from "./recording-decision.js";
 
 type StatedRuntimeModelChoice = ModelChoice & {
   agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
@@ -739,7 +740,7 @@ export async function prepareModelsListResult({
         const currentCatalog = readCatalog();
         const keyOf = createModelCatalogIdentityKeyResolver();
         const recommendationRank = createModelPickerRecommendationRank(cfg);
-        return {
+        const result: ModelsListResult = {
           ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}),
           models: omitCliRuntimeAliasTwins(
             currentCatalog.filter(matchesProvider).map((entry) => {
@@ -759,6 +760,10 @@ export async function prepareModelsListResult({
           ),
           ...readOutcomeProjection(),
         };
+        if (view === "configured" && !providerFilter) {
+          bindRecordingCatalog(result, projector, projectorParams);
+        }
+        return result;
       },
     };
   });

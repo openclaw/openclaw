@@ -76,6 +76,9 @@ export function normalizeRpcAttachmentsToChatAttachments(
         return {
           ...(typeof a?.videoUploadId === "string" ? { videoUploadId: a.videoUploadId } : {}),
           type: typeof a?.type === "string" ? a.type : undefined,
+          ...(a?.type === "native-audio" && typeof a.recordingRevision === "string"
+            ? { recordingRevision: a.recordingRevision }
+            : {}),
           mimeType: typeof a?.mimeType === "string" ? a.mimeType : sourceMimeType,
           fileName: typeof a?.fileName === "string" ? a.fileName : undefined,
           content: normalizeAttachmentContent(a?.content) ?? sourceContent,

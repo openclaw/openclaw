@@ -45,49 +45,11 @@ export function forgetStickyRefusalFallback(sessionId: string | undefined): void
   }
 }
 
-function resolveStickyCandidate(
-  entry: StickyEntry | undefined,
-  candidates: ModelFallbackCandidate[],
-  stickyRefusalFallback?: boolean,
-) {
-  const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
-  // Candidate IDs are already resolved. Collapsing a leading provider here
-  // can move a failure or a previous winner to a different model.
-  const requestedKey = requested
-    ? buildModelCatalogRef(requested.provider, requested.model)
-    : undefined;
-  const now = Date.now();
-  const stickyIndex =
-    entry &&
-    requestedKey === buildModelCatalogRef(entry.requested.provider, entry.requested.model) &&
-    (entry.cause === "refusal" ? stickyRefusalFallback === true : now <= stickyDeadline(entry))
-      ? candidates.findIndex((candidate) => routeKey(candidate) === routeKey(entry.fallback))
-      : -1;
-  const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
-  return { requested, requestedKey, stickyCandidate, stickyIndex };
-}
-
 function stickyDeadline(entry: StickyEntry) {
   return Math.min(entry.lastUsedAtMs + IDLE_WINDOW_MS, entry.stuckAtMs + HARD_CAP_MS);
 }
 
-export function hasStickySessionFallback(sessionId: string) {
-  return stickyFallbacks.has(sessionId);
-}
-
-export function peekStickySessionFallback(
-  sessionId: string,
-  stickyRefusalFallback: boolean,
-  candidates: () => ModelFallbackCandidate[],
-) {
-  const entry = stickyFallbacks.get(sessionId);
-  if (!entry) {
-    return undefined;
-  }
-  return resolveStickyCandidate(entry, candidates(), stickyRefusalFallback).stickyCandidate;
-}
-
-export function takeStickySessionFallback(
+export function planStickySessionFallback(
   params: {
     sessionId?: string;
     sessionKey?: string;
@@ -101,13 +63,22 @@ export function takeStickySessionFallback(
     return undefined;
   }
   const entry = stickyFallbacks.get(sessionId);
-  clearTimeout(entry?.expiry);
-  stickyFallbacks.delete(sessionId);
-  const { requested, requestedKey, stickyCandidate, stickyIndex } = resolveStickyCandidate(
-    entry,
-    candidates,
-    params.stickyRefusalFallback,
-  );
+  const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
+  // Candidate IDs are already resolved. Collapsing a leading provider here
+  // can move a failure or a previous winner to a different model.
+  const requestedKey = requested
+    ? buildModelCatalogRef(requested.provider, requested.model)
+    : undefined;
+  const now = Date.now();
+  const stickyIndex =
+    entry &&
+    requestedKey === buildModelCatalogRef(entry.requested.provider, entry.requested.model) &&
+    (entry.cause === "refusal"
+      ? params.stickyRefusalFallback === true
+      : now <= stickyDeadline(entry))
+      ? candidates.findIndex((candidate) => routeKey(candidate) === routeKey(entry.fallback))
+      : -1;
+  const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
   let orderedCandidates = candidates;
   let skippedAttempt: FallbackAttempt | undefined;
   if (stickyCandidate && requested && entry) {
@@ -124,13 +95,19 @@ export function takeStickySessionFallback(
       ...candidates.slice(0, stickyIndex),
       ...candidates.slice(stickyIndex + 1),
     ];
-    log.info(
-      `Session ${sessionId}: trying sticky ${entry.cause} fallback ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
-    );
   }
   return {
     candidates: orderedCandidates,
     attempts: skippedAttempt ? [skippedAttempt] : [],
+    consume() {
+      clearTimeout(entry?.expiry);
+      stickyFallbacks.delete(sessionId);
+      if (stickyCandidate && entry) {
+        log.info(
+          `Session ${sessionId}: trying sticky ${entry.cause} fallback ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
+        );
+      }
+    },
     record(winner: ModelFallbackCandidate, attempts: readonly FallbackAttempt[]) {
       if (!requested || routeKey(winner) === routeKey(requested)) {
         return;

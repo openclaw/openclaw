@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   AgentsListResult,
@@ -7,12 +6,11 @@ import type {
   ModelChoice,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
-import { isDefaultAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { modelKey, type ModelRef } from "../agents/model-ref-shared.js";
+import { modelKey } from "../agents/model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import {
   buildModelAliasIndex,
@@ -29,48 +27,19 @@ import {
   resolveOperatorModelDefault,
 } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
-import { resolveAgentSelectionPolicy } from "./agent-selection-policy.js";
 import { resolveOperatorRolePolicy } from "./operator-role-policy.js";
 import { SerializedJsonArray } from "./serialized-json.js";
-import type {
-  ChatMetadataResult,
-  ChatMetadataReadParams,
-} from "./server-methods/chat-metadata-contract.js";
-import {
-  allowsSessionTurnModel,
-  resolveSessionCatalogRuntime,
-  retainSessionModelChoice,
-} from "./server-methods/chat-metadata-session-projection.js";
+import type { ChatMetadataResult } from "./server-methods/chat-metadata-contract.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { projectModelFastModeCatalog } from "./session-fast-mode-presentation.js";
 import { getSessionDefaults } from "./session-utils-model.js";
 import type { GatewaySessionRow, GatewaySessionsDefaults } from "./session-utils.types.js";
-
-function projectReplacementRuntime(row: ModelChoice, runtime: string): ModelChoice {
-  if (row.agentRuntime?.id === runtime) {
-    return row;
-  }
-  const choices = row.runtimeChoices;
-  const index = choices?.findIndex((choice) => choice.agentRuntime.id === runtime) ?? -1;
-  const selected = choices?.[index];
-  if (!choices || !selected) {
-    return { ...row, available: false, unavailableReason: "unsupported-runtime" };
-  }
-  return {
-    ...row,
-    runtimeChoices: choices.with(index, {
-      ...selected,
-      agentRuntime: { ...selected.agentRuntime, source: "session" },
-    }),
-  };
-}
 
 export function modelSelectionPoliciesMatch(
   previous: OpenClawConfig,
@@ -167,8 +136,6 @@ export function projectOperatorModelRead<
     client: GatewayClient | null;
     agentId: string;
     catalog?: ModelCatalogEntry[];
-    sessionEntry?: ChatMetadataReadParams["sessionEntry"];
-    turnModel?: ChatMetadataReadParams["turnModel"];
   },
   input: T,
 ): T {
@@ -186,19 +153,7 @@ export function projectOperatorModelRead<
   }
   const policy =
     result.defaults || result.metadata
-      ? presentation.forAgent(
-          scope.agentId,
-          scope.catalog,
-          {
-            sessionEntry: scope.sessionEntry,
-            turnModel:
-              scope.turnModel ??
-              (input.sessionInfo?.modelProvider && input.sessionInfo.model
-                ? { provider: input.sessionInfo.modelProvider, model: input.sessionInfo.model }
-                : undefined),
-          },
-          result.metadata?.modelSelectionPolicy,
-        )
+      ? presentation.forAgent(scope.agentId, scope.catalog)
       : undefined;
   return {
     ...result,
@@ -412,6 +367,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
 
   return {
     restrictsModels: policy !== undefined,
+    modelPolicy: policy,
     session: projectSession,
     message: projectMessage,
     deltaMessage(this: void, value: unknown): unknown {
@@ -432,12 +388,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
         ...(Object.hasOwn(envelope, "message") ? { message } : {}),
       };
     },
-    forAgent(
-      agentId: string,
-      catalog: ModelCatalogEntry[] = [],
-      session?: Pick<ChatMetadataReadParams, "sessionEntry" | "turnModel">,
-      agentPolicy?: ModelsListResult["modelSelectionPolicy"],
-    ) {
+    forAgent(agentId: string, catalog: ModelCatalogEntry[] = []) {
       if (!policy) {
         return {
           catalog: (result: ModelsListResult): ModelsListResult => ({
@@ -477,86 +428,19 @@ export function prepareOperatorModelPolicyPresentation(params: {
         })?.ref;
         return ref && policy.allows(ref) ? ref : undefined;
       };
-      const sessionEntry = session?.sessionEntry;
       let manualPolicy: ReturnType<typeof createModelVisibilityPolicy> | undefined;
-      const visibility = () =>
-        (manualPolicy ??= createModelVisibilityPolicy({
-          ...normalization,
-          catalog,
-          defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
-          ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
-        }));
-      const channel = session?.turnModel?.channelSelection;
-      const effectivePolicy =
-        agentPolicy ??
-        (session?.turnModel && (channel || visibility().hasProviderWildcards)
-          ? resolveAgentSelectionPolicy(visibility(), channel ?? configuredDefault)
-          : undefined);
-      const automaticDefault = effectivePolicy
-        ? (parseProviderModelRef(effectivePolicy.defaultModel ?? "") ?? undefined)
-        : configuredDefault;
-      const resolveAllowedModel = (requested: ModelRef | undefined) => {
-        const probe = session?.turnModel;
-        if (probe?.unsupportedChat) {
-          return undefined;
-        }
-        const replacement = probe?.stickyRequested ?? probe?.probeFallback;
-        const model =
-          replacement &&
-          probe &&
-          requested?.provider === probe.provider &&
-          requested.model === probe.model &&
-          !policy.allows(probe)
-            ? replacement
-            : requested;
-        const initial =
-          model &&
-          !sessionEntry?.modelSelectionLocked &&
-          !allowsSessionTurnModel(visibility(), model, session)
-            ? automaticDefault
-            : model;
-        if (!initial && effectivePolicy) {
-          return undefined;
-        }
-        return resolveOperatorModelDefault({
-          ...normalization,
-          policy,
-          model: initial,
-          allows: (ref) => visibility().allows(ref),
-        });
-      };
-      const saved =
-        session?.turnModel ??
-        (sessionEntry?.modelOverride
-          ? resolveSessionModelRef(cfg, sessionEntry, agentId, { allowPluginNormalization: false })
-          : undefined);
-      const savedModelDenied =
-        saved &&
-        (!policy.allows(saved) ||
-          (!sessionEntry?.modelSelectionLocked &&
-            !allowsSessionTurnModel(visibility(), saved, session)));
-      const defaultModel =
-        savedModelDenied && sessionEntry?.modelSelectionLocked
-          ? undefined
-          : resolveAllowedModel(savedModelDenied ? saved : automaticDefault);
-      const runtime =
-        savedModelDenied && defaultModel
-          ? resolveSessionCatalogRuntime(sessionEntry, {
-              cfg,
-              provider: defaultModel.provider,
-            })
-          : undefined;
-      const sessionModels = (rows: ModelChoice[]) => {
-        const visible = filterModels(rows);
-        if (!defaultModel || !runtime || isDefaultAgentRuntimeId(runtime)) {
-          return visible;
-        }
-        return visible.map((row) =>
-          row.provider === defaultModel.provider && row.id === defaultModel.model
-            ? projectReplacementRuntime(row, runtime)
-            : row,
-        );
-      };
+      const defaultModel = resolveOperatorModelDefault({
+        ...normalization,
+        policy,
+        model: configuredDefault,
+        allows: (ref) =>
+          (manualPolicy ??= createModelVisibilityPolicy({
+            ...normalization,
+            catalog,
+            defaultProvider: configuredDefault?.provider ?? DEFAULT_PROVIDER,
+            ...(configuredDefault ? { defaultModel: configuredDefault } : {}),
+          })).allows(ref),
+      });
       const modelSelectionPolicy = {
         restricted: true as const,
         defaultModel: defaultModel ? modelKey(defaultModel.provider, defaultModel.model) : null,
@@ -592,14 +476,13 @@ export function prepareOperatorModelPolicyPresentation(params: {
         };
       };
       return {
-        resolveAllowedModel,
         catalog(result: ModelsListResult): ModelsListResult {
           const { utilityModel: selectedUtilityModel, ...catalogResult } = result;
           const visibleUtilitySelection =
             !selectedUtilityModel?.modelRef || allowedReference(selectedUtilityModel.modelRef)
               ? projectUtilitySelection(result)
               : undefined;
-          const models = sessionModels(result.models);
+          const models = filterModels(result.models);
           const decisionModels = result.decisionModels && filterModels(result.decisionModels);
           const utilityModel = result.defaultModels?.automaticUtilityModel
             ? allowedReference(result.defaultModels.automaticUtilityModel)
@@ -660,15 +543,7 @@ export function prepareOperatorModelPolicyPresentation(params: {
         metadata(result: ChatMetadataResult): ChatMetadataResult {
           return {
             ...result,
-            ...(result.models
-              ? {
-                  models: sessionModels(
-                    savedModelDenied || result.modelSelectionPolicy?.restricted
-                      ? result.models
-                      : retainSessionModelChoice(result.models, session),
-                  ),
-                }
-              : {}),
+            ...(result.models ? { models: filterModels(result.models) } : {}),
             modelSelectionPolicy,
           };
         },

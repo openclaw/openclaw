@@ -515,7 +515,9 @@ function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undef
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
-            ...(record?.nativeAudio === true ? { nativeAudio: true as const } : {}),
+            ...(record?.nativeAudio === true && !record.origin
+              ? { nativeAudio: true as const }
+              : {}),
           },
         ]
       : [];

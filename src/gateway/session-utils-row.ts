@@ -27,10 +27,7 @@ import {
   resolveProjectedSessionContextBudgetStatus,
   SESSION_TOTAL_TOKENS_VERSION,
 } from "../config/sessions.js";
-import {
-  hasSessionAutoModelSelection,
-  resolveSessionModelOverrideSource,
-} from "../config/sessions/model-override-provenance.js";
+import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
@@ -328,7 +325,6 @@ export function materializeSessionRow(
   },
 ) {
   const { cfg, key, entry } = input;
-  const overrideSource = resolveSessionModelOverrideSource(entry);
   const observerDigest =
     entry?.observerDigest &&
     (entry.startedAt === undefined || entry.observerDigest.updatedAt > entry.startedAt)
@@ -349,12 +345,7 @@ export function materializeSessionRow(
 
   const row: GatewaySessionRow = {
     key,
-    sessionModelRevision: sessionModelRevision(
-      entry,
-      undefined,
-      input.preparedRuntimeOwnership,
-      input.selectedModel,
-    ),
+    sessionModelRevision: sessionModelRevision(entry, undefined, input.preparedRuntimeOwnership),
     ...definedSessionRowField("swarm", input.includeSwarmSummary ? input.swarm : undefined),
     ...definedSessionRowField("visibility", entry ? (entry.visibility ?? "shared") : undefined),
     ...definedSessionRowField("incognito", entry?.incognito),
@@ -509,15 +500,9 @@ export function materializeSessionRow(
     ...definedSessionRowField("modelDisplayName", input.thinkingProjection.catalogEntry?.name),
     ...definedSessionRowField(
       "modelOverrideSource",
-      input.selectedModel?.stickyRequested
-        ? "auto"
-        : input.selectedModel?.storedOverrideSource === "parent"
-          ? "inherited"
-          : (input.selectedModel?.replacedOverride &&
-                input.selectedModel.storedOverrideSource === null) ||
-              (overrideSource === "auto" && !hasSessionAutoModelSelection(entry))
-            ? null
-            : overrideSource,
+      input.selectedModel?.storedOverrideSource === "parent"
+        ? "inherited"
+        : resolveSessionModelOverrideSource(entry),
     ),
     ...definedSessionRowField("modelSelectionLocked", entry?.modelSelectionLocked),
     ...definedSessionRowField(

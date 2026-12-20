@@ -147,6 +147,7 @@ export async function resolveGatewaySessionTurnModelRef(params: {
     params.catalog ??
     getPublishedPreparedModelCatalogOwnerSnapshot({ config: cfg, agentId })?.modelCatalog;
   const selected = resolveSessionSelectedModelRef({
+    forTurn: true,
     cfg,
     agentId,
     sessionKey,

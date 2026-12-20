@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
-import { hasStickySessionFallback } from "../agents/model-fallback-sticky.js";
 import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
@@ -124,8 +123,6 @@ export function createSessionRowModelFactsReader(params: {
       batch !== undefined &&
       !state.cfg.channels?.modelByChannel &&
       row.entry === row.storedEntry &&
-      !entry.modelOverrideFallbackOriginModel &&
-      !hasStickySessionFallback(entry.sessionId) &&
       !entry.parentSessionKey &&
       !resolveSessionParentSessionKey(key) &&
       preparedRuntimeOwnership === null &&
@@ -493,12 +490,6 @@ export function readResidentSessionRow(
     target: row,
     entry: row.entry,
     preparedRuntimeOwnership: databaseFacts.runtimeOwnership,
-    dynamicModel:
-      materialized.source.selectedModel?.inherited ||
-      materialized.source.selectedModel?.stickyRequested ||
-      materialized.source.selectedModel?.probeFallback
-        ? materialized.source.selectedModel
-        : undefined,
     context: params.gatewayContext,
     physicalPaths: params.physicalPaths,
     placementFactsReader: params.placementFactsReader,

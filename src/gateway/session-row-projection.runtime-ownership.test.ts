@@ -1,10 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import {
-  markAutoFallbackPrimaryProbe,
-  resolveAutoFallbackPrimaryProbe,
-} from "../agents/agent-scope.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import * as ownership from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarness } from "../agents/harness/types.js";
@@ -22,7 +18,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -32,14 +27,11 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
-import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
-import { identity as rowIdentity } from "./session-row-projection-record.js";
 import {
   createTestProjection,
   holdForeground,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { requestSessionRow } from "./session-row-projection.test-support.js";
-import { createSessionRuntimeResolution } from "./session-runtime-resolution.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
@@ -417,93 +409,3 @@ it("prepares native model ownership in workers and invalidates only its committe
     expect(syncOwnership).not.toHaveBeenCalled();
   });
 });
-
-it.each(["voice", "plain"])(
-  "refreshes the retained %s primary at retry expiry and isolates batch lookups",
-  async (primary) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const fallback = primary === "voice" ? "plain" : "voice";
-      const cfg = {
-        agents: {
-          defaults: {
-            model: { primary: `fixture/${primary}`, fallbacks: [`fixture/${fallback}`] },
-          },
-        },
-      };
-      const keys = [`agent:main:held-${primary}`, `agent:main:due-${primary}`];
-      const entry = {
-        sessionId: "probe",
-        updatedAt: 1,
-        providerOverride: "fixture",
-        modelOverride: fallback,
-        modelOverrideSource: "auto" as const,
-        modelOverrideFallbackOriginProvider: "fixture",
-        modelOverrideFallbackOriginModel: primary,
-      };
-      for (const key of keys) {
-        replaceSessionEntrySync({ agentId: "main", sessionKey: key }, { ...entry, sessionId: key });
-      }
-      using _ = holdForeground();
-      using projection = await createTestProjection({ cfg, modelCatalog: [] });
-      await projection.ensureMaterialized();
-      const query = (key: string) => ({ key, agentId: "main" });
-      const held = keys[0]!;
-      const changes: string[] = [];
-      using subscription = {
-        [Symbol.dispose]: onSessionLifecycleEvent((event) => {
-          if (event.catalogChanged && keys.includes(event.sessionKey)) {
-            changes.push(event.sessionKey);
-          }
-        }),
-      };
-      void subscription;
-      const read = () => projection.snapshot(query(held)).row;
-      const due = read();
-      expect(due?.model).toBe(primary);
-      const now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-      const probe = resolveAutoFallbackPrimaryProbe({
-        entry,
-        sessionKey: held,
-        primaryProvider: "fixture",
-        primaryModel: primary,
-      });
-      if (!probe) {
-        throw new Error("Expected a due retry");
-      }
-      markAutoFallbackPrimaryProbe({ sessionKey: held, probe });
-      await projection.ensureMaterialized();
-      const suppressed = read();
-      expect.soft(suppressed?.model).toBe(fallback);
-      expect.soft(suppressed?.sessionModelRevision).not.toBe(due?.sessionModelRevision);
-      const rows = keys.map((key) => {
-        const row = projection.capture(query(key))!;
-        return { ...row, storedEntry: row.entry };
-      });
-      const batch = createSessionRuntimeResolution(cfg);
-      const search = createSessionRowModelFactsReader({
-        rows: () => rows,
-        rowsForKey: (key) => rows.filter((row) => row.key === key),
-        lookup: (q) => rows.find((row) => row.key === q.key),
-        dirty: new Set(rows.map((row) => rowIdentity(row))),
-        onFactsChange: () => {},
-        readSourceEntry: () => undefined,
-        state: () => ({ cfg, modelCatalog: [], rowContext: projection.readPreparedRowContext()! }),
-      });
-      expect
-        .soft(keys.map((key) => search.modelFacts(query(key), true, batch).selectedModel?.model))
-        .toEqual([fallback, primary]);
-      clock.mockReturnValue(now + 299_999);
-      vi.advanceTimersByTime(299_999);
-      expect(read()?.model).toBe(fallback);
-      expect(changes).toEqual([held]);
-      clock.mockReturnValue(now + 300_000);
-      vi.advanceTimersByTime(1);
-      expect(changes).toEqual([held, held]);
-      await projection.ensureMaterialized();
-      expect(read()?.model).toBe(primary);
-      expect(read()?.sessionModelRevision).toBe(due?.sessionModelRevision);
-      expect(projection.snapshot(query(keys[1]!)).row?.model).toBe(primary);
-    });
-  },
-);

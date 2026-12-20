@@ -161,10 +161,6 @@ export async function handleChatHistoryRequest({
               agentId: sessionAgentId,
               sessionKey: canonicalKey,
               sessionEntry: entry,
-              turnModel:
-                selection.currentRecord?.entry?.sessionId === entry?.sessionId
-                  ? selection.currentRecord?.materialized?.source.selectedModel
-                  : undefined,
               readPolicy: method === "chat.history" ? "ready" : "current",
             });
           } catch (error) {
@@ -289,13 +285,6 @@ export async function handleChatHistoryRequest({
       client,
       agentId: sessionAgentId,
       catalog: defaultModelCatalog,
-      sessionEntry: historyEntry,
-      get turnModel() {
-        const record = selection.currentRecord;
-        return historyEntry && record?.entry?.sessionId === historyEntry.sessionId
-          ? record.materialized?.source.selectedModel
-          : undefined;
-      },
     };
     const presentHistory = (
       payload: Parameters<typeof projectOperatorModelRead>[1] & {

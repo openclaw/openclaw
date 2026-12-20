@@ -96,8 +96,7 @@ export function createGatewayChatUserTurnController(params: {
     originProvider && originModel && hasSessionActiveAutoModelFallback(entry)
       ? { provider: originProvider, model: originModel }
       : undefined;
-  const selectedModel =
-    fallbackOrigin ?? session.resolvedSessionModel?.stickyRequested ?? session.resolvedSessionModel;
+  const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
   const previousModel = resolveSessionSubmittedModelRef(entry);
   const modelSelection = {
     ...(selectedModel ? { provider: selectedModel.provider, model: selectedModel.model } : {}),
