@@ -218,7 +218,7 @@ struct WebChatSwiftUISmokeTests {
         #expect(!window.isVisible)
         #expect(!window.isMiniaturized)
         #expect(window.isExcludedFromWindowsMenu)
-        #expect(controller._testDraft == "Keep this draft")
+        #expect(controller.viewModel.input == "Keep this draft")
 
         controller.show()
         if minimized {
@@ -237,7 +237,7 @@ struct WebChatSwiftUISmokeTests {
         #expect(controller._testWindow === window)
         #expect(controller.isWindowOpen)
         #expect(!window.isExcludedFromWindowsMenu)
-        #expect(controller._testDraft == "Keep this draft")
+        #expect(controller.viewModel.input == "Keep this draft")
     }
 
     @Test(arguments: ["close", "hide", "reuse"])
@@ -283,9 +283,9 @@ struct WebChatSwiftUISmokeTests {
             initialDraft: "Wake up, my friend!",
             transport: TestTransport())
 
-        #expect(controller._testDraft == "Wake up, my friend!")
+        #expect(controller.viewModel.input == "Wake up, my friend!")
         controller.applyDraftIfEmpty("replacement")
-        #expect(controller._testDraft == "Wake up, my friend!")
+        #expect(controller.viewModel.input == "Wake up, my friend!")
         controller.close()
     }
 
@@ -334,7 +334,7 @@ struct WebChatSwiftUISmokeTests {
 }
 
 extension MacGatewayConnectionFleet {
-    fileprivate func holdForPendingWindowRegression(
+    func holdForPendingWindowRegression(
         entered: AsyncStream<Void>.Continuation,
         release: DispatchSemaphore) -> Bool
     {
