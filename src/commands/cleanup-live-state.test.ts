@@ -507,7 +507,7 @@ function runCleanup(
 }
 
 it.skipIf(process.platform === "win32")(
-  "keeps the installed Gateway files during macOS state uninstall",
+  "keeps installed Gateway files during macOS state uninstall and the app CLI through full reset",
   async () => {
     mockSystemAccountHome();
     const label = "ai.openclaw.gateway";
@@ -610,6 +610,14 @@ it.skipIf(process.platform === "win32")(
     await runCleanup(true, quietRuntime());
     expect(await fs.readFile(command, "utf8")).toBe(cli.script);
     expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
+
+    await fs.mkdir(dir, { recursive: true });
+    await Promise.all(files.map((file, index) => fs.writeFile(file, before[index]!)));
+    await runCleanup(false, quietRuntime());
+    expect(await fs.readFile(command, "utf8")).toBe(cli.script);
+    expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
+    await expect(fs.stat(env)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.unlink(plist);
 
     const { writeLauncher } = await import("../update/launcher.js");
     const prefix = state.statePath("git-install");
