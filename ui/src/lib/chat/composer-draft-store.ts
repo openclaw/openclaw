@@ -1,6 +1,7 @@
 import { takeBootDraftRead } from "../../app/boot-composer.ts";
 import {
   DRAFT_EXPIRY_MS,
+  isActiveDraft,
   parseStoredDraft,
   restoreStoredDraft,
 } from "./composer-draft-store-codec.ts";
@@ -49,7 +50,7 @@ export async function readInitialChatDraft(key: string) {
     );
     if (
       record &&
-      (record.text || record.attachments.length) &&
+      isActiveDraft(record) &&
       draftRecordKey(record) === key &&
       record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
     ) {

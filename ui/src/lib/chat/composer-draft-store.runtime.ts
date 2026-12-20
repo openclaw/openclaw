@@ -10,6 +10,7 @@ import type {
 import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 import {
   DRAFT_EXPIRY_MS,
+  isActiveDraft,
   parseStoredDraft,
   restoreStoredDraft,
   type StoredDurableComposerDraft,
@@ -99,19 +100,6 @@ function nextFenceRevision(baseline: number): number {
   const revision = Math.max(Date.now(), baseline + 1, lastFenceRevision + 1);
   lastFenceRevision = revision;
   return revision;
-}
-
-function isActiveDraft(record: StoredDurableComposerDraft): boolean {
-  return Boolean(
-    record.text ||
-    record.goalMode ||
-    record.replyTarget ||
-    record.modelSelection ||
-    record.permissionMode ||
-    record.attachments.length > 0 ||
-    record.questionDrafts?.length ||
-    record.selectionAnnotations?.length,
-  );
 }
 
 function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurableComposerDraft {

@@ -144,6 +144,19 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   return record as StoredDurableComposerDraft;
 }
 
+export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
+  return Boolean(
+    record.text ||
+    record.goalMode ||
+    record.replyTarget ||
+    record.modelSelection ||
+    record.permissionMode ||
+    record.attachments.length > 0 ||
+    record.questionDrafts?.length ||
+    record.selectionAnnotations?.length,
+  );
+}
+
 export function restoreStoredDraft(
   current: StoredDurableComposerDraft,
 ): DurableComposerDraft & { writeId: string } {

@@ -5,6 +5,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as drafts from "./composer-draft-store.runtime.ts";
 import * as draftReads from "./composer-draft-store.ts";
 import {
+  draftRecordKey,
   openControlUiDatabase,
   requestResult,
   transactionComplete,
@@ -514,6 +515,8 @@ describe("durable draft records", () => {
       ];
       for (const { name, ...draft } of draftInputs) {
         await writeDraft(name, draft);
+        const initial = await draftReads.readInitialChatDraft(draftRecordKey(scope(name)));
+        expect(initial).toMatchObject(draft);
       }
       const retired = await drafts.retireDurableComposerDraft(scope("retired"), 10);
       assert(retired.status === "persisted", "Draft retirement failed");
