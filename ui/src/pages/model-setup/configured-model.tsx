@@ -68,7 +68,7 @@ export function ConfiguredUtilityModel(
               type="button"
               class="btn primary"
               disabled={props.actionsDisabled || props.detecting === true}
-              onClick={() => props.onOpenChat()}
+              onClick={() => (props.onOpenSetupAssistant ?? props.onOpenChat)()}
             >
               {t("modelSetup.utility.openAssistant")}
             </button>

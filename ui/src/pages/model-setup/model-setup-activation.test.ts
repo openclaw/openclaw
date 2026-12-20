@@ -84,7 +84,10 @@ describe("ModelSetupPage first-run activation ownership", () => {
       expect(pendingReceipt()).toBe(receipt);
       response.resolve(success);
       await waitForOnboarding(context);
-      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "openclaw.setup.activate.start",
+        "openclaw.setup.welcome",
+      ]);
     } finally {
       response.resolve(success);
     }
@@ -589,8 +592,8 @@ describe("ModelSetupPage utility roles", () => {
       );
       const buttons = [...page.querySelectorAll<HTMLButtonElement>(".model-setup__utility button")];
       buttons.find((button) => button.textContent?.includes("Open setup agent"))!.click();
-      expect(context.navigate).toHaveBeenCalledWith("chat", undefined);
-      expect(request).not.toHaveBeenCalled();
+      await expectAssistant(context);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(["openclaw.setup.welcome"]);
       buttons.find((button) => button.textContent?.includes("Recheck & repair"))!.click();
       await waitForFast(() =>
         expectRequest(request, "openclaw.setup.activate.start", utilitySelection),
@@ -644,6 +647,7 @@ describe("ModelSetupPage utility roles", () => {
       expect(request.mock.calls.map(([called]) => called)).toEqual([
         method,
         ...(oauth ? ["wizard.next"] : []),
+        "openclaw.setup.welcome",
       ]);
     },
   );
@@ -670,6 +674,7 @@ describe("ModelSetupPage utility roles", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "openclaw.setup.prepare.start",
       "openclaw.setup.activate.start",
+      "openclaw.setup.welcome",
     ]);
     expectRequest(request, "openclaw.setup.activate.start", {
       agentId: "main",

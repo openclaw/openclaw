@@ -47,7 +47,6 @@ it.each(["/beam/unfinished-share-5", "/settings/unknown/page"])(
       routeState: {},
       lastWorkspaceLocation: null,
       firstUse: false,
-      lastConcreteRouteId: undefined,
       didConsiderNativeRouteRestore: false,
       settingsSearchQuery: "",
       closeNavDrawer: vi.fn(),

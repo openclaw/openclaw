@@ -111,7 +111,9 @@ export function ModelSetupSuccessDialog(
               type="button"
               class="btn primary"
               autofocus
-              onClick={() => props.onOpenChat()}
+              onClick={() =>
+                (utility() ? (props.onOpenSetupAssistant ?? props.onOpenChat) : props.onOpenChat)()
+              }
             >
               {props.embedded && !utility() ? undefined : <Icon name="messageSquare" />}{" "}
               {actionLabel()}

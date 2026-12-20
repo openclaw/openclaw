@@ -17,7 +17,8 @@ type OptionalOwnerProps =
   | "onDiscoveryShown"
   | "cancellationNotice"
   | "activationUnresolved"
-  | "onUseCurrentModel";
+  | "onUseCurrentModel"
+  | "onOpenSetupAssistant";
 
 export type ModelSetupViewProps = Omit<
   ModelSetupOwnerView,
