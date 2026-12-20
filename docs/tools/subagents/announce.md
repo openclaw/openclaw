@@ -102,11 +102,18 @@ and backs off after repeated rejections within the delivery window. No one needs
 to send a message. A retry does not rerun the child. Stop cancels pending work.
 OpenClaw does not repeat an accepted turn or a send that might have succeeded.
 
-If OpenClaw cannot safely retry or the delivery window runs out, the parent can
-still read the saved status on its next turn. An idle chat shows the saved status
-notice with a plain reason when available, not the child’s result or a raw error.
-A paused task that needs input still asks for it. The Gateway logs the underlying
-error under `Subagent status appended to requester history`.
+If OpenClaw cannot safely retry or the delivery window runs out, the Control UI
+shows the affected task names and the reason work stopped, when known. The results
+remain saved. **Continue from saved results** resumes the parent’s response without
+rerunning the children. Account and usage problems also offer **Open Models**.
+A task waiting for a decision shows its actual question. Kept tasks can be opened
+with **View task**. Recovery controls disappear when the parent continues; any new
+failure uses the conversation’s normal recovery controls.
+
+Continuing requires current write access to the same conversation. It does not
+interrupt a running parent or restore cancelled child work. Outside the Control UI,
+the parent can still read the saved status on its next turn. The Gateway logs the
+underlying error under `Subagent status appended to requester history`.
 
 A completion turn that fails before it starts still gives the user an outcome:
 one failure notice in the requester's channel, or, for a direct-message

@@ -1,0 +1,27 @@
+.chat-saved-task-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 8px;
+  min-width: 0;
+}
+
+.chat-saved-task-results__task {
+  min-width: 0;
+}
+
+.chat-saved-task-results__reason {
+  color: var(--muted);
+  margin: 0;
+}
+
+.chat-saved-task-results__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-saved-task-results__error {
+  color: var(--danger);
+  margin: 0;
+}

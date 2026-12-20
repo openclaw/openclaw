@@ -163,7 +163,12 @@ function latestCustomReport(
       (selection.customRunId === undefined ||
         asOptionalRecord(record.details)?.runId === selection.customRunId)
     ) {
-      return { customType: entry.customType, content: record.content, details: record.details };
+      return {
+        customType: entry.customType,
+        content: record.content,
+        details: record.details,
+        ...(selection.customRunId !== undefined ? { entryId: entry.id } : {}),
+      };
     }
   }
   return undefined;

@@ -51,9 +51,13 @@ export type ChatNoticeProps = {
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
       | "onDismissPendingInput"
+      | "onOpenSubagent"
     >;
 };
 
+const ChatSavedTaskResults = lazy(() => import("./chat-saved-task-results.tsx"), {
+  export: "ChatSavedTaskResults",
+});
 const ChatSkillLearnedNotice = lazy(() => import("./chat-skill-learned-notice.tsx"), {
   export: "ChatSkillLearnedNotice",
 });
@@ -324,6 +328,11 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         />
       }
     >
+      <Match when={props.item.savedTaskResults}>
+        <ChatLazyBoundary>
+          <ChatSavedTaskResults {...props} />
+        </ChatLazyBoundary>
+      </Match>
       <Match when={props.item.pluginNotice}>
         <ChatLazyBoundary
           fallback={<OrdinaryNotice item={props.item} />}

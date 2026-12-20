@@ -23,7 +23,12 @@ export type AbortedSessionTranscriptPartialResult =
       messageSeq?: number;
     };
 
-export type CustomMessageReport = { customType: string; content: unknown; details?: unknown };
+export type CustomMessageReport = {
+  customType: string;
+  content: unknown;
+  details?: unknown;
+  entryId?: string;
+};
 export type CustomMessageReportAppend = {
   customType: string;
   content: string;

@@ -12,6 +12,7 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 export function ChatSubagentCompletion(props: {
   completions: readonly SubagentCompletion[];
   elapsed?: number;
+  resultState?: "saved" | "waiting";
   onOpenSession?: (key: string) => void;
 }) {
   return (
@@ -19,7 +20,13 @@ export function ChatSubagentCompletion(props: {
       {(group, index) => (
         <CompletionSentence
           completions={group().entries}
-          sentenceKey={group().key}
+          sentenceKey={
+            props.resultState === "saved"
+              ? "agentsResultsSaved"
+              : props.resultState === "waiting"
+                ? "agentsNeedInput"
+                : group().key
+          }
           failed={group().failed}
           elapsed={index() === 0 ? props.elapsed : undefined}
           onOpenSession={props.onOpenSession}

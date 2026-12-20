@@ -159,6 +159,7 @@ export function applyHistoryActiveRun(
 }
 
 export type ChatHistoryMethod =
+  | "chat.tasks.resume"
   | "chat.history"
   | "chat.startup"
   | "chat.message.get"

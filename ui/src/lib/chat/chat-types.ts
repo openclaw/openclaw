@@ -277,6 +277,7 @@ export type ChatItem =
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
       retiredPendingInput?: { id: string; preview: string };
+      savedTaskResults?: import("../../../../src/shared/subagent-saved-results.js").SavedTaskResults;
     }
   | {
       kind: "divider";

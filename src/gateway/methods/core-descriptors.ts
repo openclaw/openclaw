@@ -314,6 +314,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["chat.message.get", "chat", "operator.read", "<=2026.7"],
   ["chat.abort", "chat-abort", "operator.write", "<=2026.7"],
   ["chat.send", "chat-send", "operator.write", "<=2026.7", { startup: true }],
+  ["chat.tasks.resume", "chat", "operator.write", "2026.12", OWN_SESSION_WRITE],
   ["terminal.open", "terminal", "operator.admin", "2026.7"],
   ["terminal.input", "terminal", "operator.admin", "2026.7"],
   ["terminal.resize", "terminal", "operator.admin", "2026.7"],

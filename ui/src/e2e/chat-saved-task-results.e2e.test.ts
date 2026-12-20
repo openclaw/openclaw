@@ -1,0 +1,329 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, it } from "vitest";
+import type { SavedTaskResults } from "../../../src/shared/subagent-saved-results.js";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({
+  name: "Saved task results",
+  startServerBeforeBrowser: true,
+});
+const key = "agent:main:main";
+const sessionId = "task-results-session";
+const statusId = "announce:subagent-status:parser-run:1";
+const now = Date.UTC(2026, 11, 20, 12);
+const method = "chat.tasks.resume";
+const request = {
+  role: "user",
+  content: "Review the parser changes and check the documentation.",
+  timestamp: now - 1000,
+  __openclaw: { id: "request" },
+};
+function notice(reason: SavedTaskResults["reason"], question?: string) {
+  return {
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    timestamp: now,
+    content:
+      "Couldn't deliver automatic follow-ups from 2 helpers because the AI service reached its usage limit. Their statuses are saved for the next turn.",
+    details: {
+      runId: statusId,
+      savedResults: makeSavedResults(reason, question),
+    },
+    __openclaw: { id: "saved-results" },
+  };
+}
+function makeSavedResults(reason: SavedTaskResults["reason"], question?: string): SavedTaskResults {
+  return {
+    id: statusId,
+    sessionId,
+    reason,
+    tasks: [
+      {
+        runId: "parser",
+        sessionKey: "agent:main:subagent:parser",
+        label: "Review parser changes",
+        ...(question ? { question } : {}),
+      },
+      { runId: "docs", sessionKey: "agent:main:subagent:docs", label: "Check documentation" },
+    ],
+  };
+}
+const session = () => createControlUiSessionRow(key, "Parser review", now, { sessionId });
+
+suite.define(() => {
+  it.each([
+    ["usage_limit", 1100, undefined],
+    ["sign_in", 390, undefined],
+    ["unknown", 1100, "Should the parser accept trailing commas?"],
+    ["busy", 390, undefined],
+  ] as const)("shows task-specific %s recovery at %s px", async (reason, width, question) => {
+    await suite.withPage(
+      { viewport: { width, height: 800 }, colorScheme: "light" },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [session()],
+          historyMessages: [request, notice(reason, question)],
+          heldMethods: [method],
+          featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+        });
+        await page.goto(suite.server.baseUrl + "chat/main");
+        const task = page.locator(".chat-saved-task-results");
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const visibleState = page
+            .locator(".chat-thread")
+            .getByText("Review parser changes", { exact: true })
+            .or(
+              page
+                .locator(".chat-thread")
+                .getByText(
+                  "Couldn't deliver automatic follow-ups from 2 helpers because the AI service reached its usage limit",
+                  { exact: true },
+                ),
+            )
+            .first();
+          await visibleState.waitFor();
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".chat-thread"),
+            [visibleState],
+            {
+              elements: [visibleState],
+              animations: "disabled",
+              viewport: { width, height: 800 },
+            },
+          );
+          const name = reason + "-" + width;
+          await writeFile(path.join(suite.artifactDir, name + ".png"), frame.png);
+          const before = (await page.locator("openclaw-chat-run-failure-notice").count()) > 0;
+          const rect = frame.elements[0]!.bounds;
+          const annotated = await rasterizeProofAnnotations(suite.browser, {
+            viewport: { width, height: 800 },
+            scale: await page.evaluate(() => window.devicePixelRatio),
+            image: frame.png,
+            annotations: [
+              {
+                kind: "outline",
+                rect,
+                text: before ? "Delivery plumbing exposed" : "Task state and direct recovery",
+                labelAt: { x: rect.x, y: rect.y + rect.height + 140 },
+                color: "#925624",
+              },
+            ],
+          });
+          await writeFile(path.join(suite.artifactDir, name + "-annotated.png"), annotated);
+        }
+        await task.getByText("Review parser changes", { exact: true }).waitFor();
+        await task.getByText("Check documentation", { exact: true }).waitFor();
+        const button = task.getByRole("button", {
+          name: "Continue from saved results: Review parser changes, Check documentation",
+          exact: true,
+        });
+        if (!question) {
+          await button.waitFor();
+        }
+        expect(await page.locator(".chat-thread").textContent()).not.toMatch(
+          /Couldn't deliver|Send a message|automatic follow-ups/u,
+        );
+        if (question) {
+          await task.getByText(question, { exact: true }).waitFor();
+        }
+        if (reason === "sign_in" || reason === "usage_limit") {
+          await task.getByRole("button", { name: "Open Models", exact: true }).waitFor();
+        }
+        expect(await task.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        if (question) {
+          expect(await button.count()).toBe(0);
+          return;
+        }
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Keep this draft.");
+        await button.click();
+        await gateway.waitForRequest(method);
+        expect((await gateway.getRequests(method))[0]?.params).toEqual({
+          sessionKey: key,
+          agentId: "main",
+          sessionId,
+          statusId,
+        });
+        expect(await button.isDisabled()).toBe(true);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.resolveDeferred(method, {
+          status: "started",
+          runId: "saved-task-results:fixture",
+        });
+        await expect.poll(() => task.count()).toBe(0);
+        expect(await composer.inputValue()).toBe("Keep this draft.");
+        expect(await gateway.getRequests(method)).toHaveLength(1);
+      },
+    );
+  });
+
+  it("keeps refused recovery actionable", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, notice("unknown")],
+        heldMethods: [method],
+        featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      const button = task.getByRole("button", { name: /^Continue from saved results:/u });
+      await button.click();
+      await gateway.waitForRequest(method);
+      await gateway.rejectDeferred(method, {
+        code: "FORBIDDEN",
+        message: "Restore access to this conversation before continuing.",
+      });
+      await task
+        .getByRole("alert")
+        .getByText("Restore access to this conversation before continuing.", { exact: true })
+        .waitFor();
+      expect(await button.isEnabled()).toBe(true);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator(".chat-thread"),
+          [task],
+          { animations: "disabled" },
+        );
+        await writeFile(path.join(suite.artifactDir, "refused-continuation.png"), frame.png);
+      }
+    });
+  });
+
+  it("keeps recovery cleared when loading a consumed continuation from history", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [
+          request,
+          notice("unknown"),
+          {
+            role: "user",
+            content: "Server-owned continuation; never show this text.",
+            timestamp: now + 1,
+            provenance: {
+              kind: "internal_system",
+              sourceTool: "subagent_results_resume",
+              runId: statusId,
+            },
+            __openclaw: { id: "resumed" },
+          },
+          {
+            role: "assistant",
+            content: "Both reviews are complete. The parser and documentation agree.",
+            timestamp: now + 2,
+            __openclaw: { id: "answer" },
+          },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      await page
+        .getByText("Both reviews are complete. The parser and documentation agree.", {
+          exact: true,
+        })
+        .waitFor();
+      expect(await task.count()).toBe(0);
+      expect(await page.locator(".chat-thread").textContent()).not.toContain(
+        "Server-owned continuation",
+      );
+    });
+  });
+
+  it("opens the existing Models settings for sign-in recovery", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session()],
+        historyMessages: [request, notice("sign_in")],
+        featureMethods: [...defaultControlUiFeatureMethods, "models.authStatus"],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      await page
+        .locator(".chat-saved-task-results")
+        .getByRole("button", { name: "Open Models", exact: true })
+        .click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/model-providers");
+      expect(await gateway.getRequests(method)).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [], {
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, "models-navigation.png"), frame.png);
+      }
+    });
+  });
+
+  it("opens a kept task without restarting it", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      const saved = notice("unknown");
+      saved.details.savedResults.tasks[0] = {
+        ...saved.details.savedResults.tasks[0]!,
+        canOpen: true,
+      };
+      const childKey = "agent:main:subagent:parser";
+      const child = createControlUiSessionRow(childKey, "Review parser changes", now, {
+        sessionId: "parser-child",
+        spawnedBy: key,
+        classification: "subagent",
+        status: "done",
+      });
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session(), child],
+        historyMessages: [request, saved],
+        sessionTranscripts: {
+          [childKey]: {
+            messages: [
+              {
+                role: "assistant",
+                content: "The parser review found no blocking issues.",
+                timestamp: now,
+                __openclaw: { id: "child-answer" },
+              },
+            ],
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      await page
+        .locator(".chat-saved-task-results")
+        .getByRole("button", { name: "View task", exact: true })
+        .click();
+      await page
+        .getByText("The parser review found no blocking issues.", { exact: true })
+        .waitFor();
+      expect(await gateway.getRequests(method)).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("does not offer continuation for a replaced session", async () => {
+    await suite.withPage({ viewport: { width: 1100, height: 800 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [{ ...session(), sessionId: "new-incarnation" }],
+        historyMessages: [request, notice("unknown")],
+      });
+      await page.goto(suite.server.baseUrl + "chat/main");
+      const task = page.locator(".chat-saved-task-results");
+      await task.getByText("Review parser changes", { exact: true }).waitFor();
+      expect(
+        await task.getByRole("button", { name: /^Continue from saved results:/u }).count(),
+      ).toBe(0);
+    });
+  });
+});

@@ -447,6 +447,7 @@ export async function appendAbortedSessionTranscriptPartial(
 export async function readLatestSessionTranscriptReport(
   scope: SessionTranscriptWriteScope,
   customTypes: readonly string[],
+  customRunId?: string,
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
   return withReportWorker(
@@ -454,7 +455,7 @@ export async function readLatestSessionTranscriptReport(
     async (operation, assertCurrent, _publish, requireColdRestore) => {
       const prepared = await operation.execute({
         type: "prepare",
-        input: { kind: "custom", customTypes: selectedTypes },
+        input: { kind: "custom", customTypes: selectedTypes, customRunId },
       });
       assertCurrent();
       if (!prepared.ok) {
@@ -466,7 +467,8 @@ export async function readLatestSessionTranscriptReport(
       return ok(prepared.value.latest);
     },
     undefined,
-    (reader, target) => reader.readLatestReport({ ...target, customTypes: selectedTypes }),
+    (reader, target) =>
+      reader.readLatestReport({ ...target, customTypes: selectedTypes, customRunId }),
   );
 }
 

@@ -308,6 +308,7 @@ export type SessionTranscriptReportReadInput = {
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
   customTypes: readonly string[];
+  customRunId?: string;
 };
 
 export type SessionTranscriptReportReadResult = Result<

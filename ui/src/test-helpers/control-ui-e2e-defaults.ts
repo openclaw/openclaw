@@ -27,6 +27,7 @@ export const defaultControlUiFeatureMethods = [
   "chat.abort",
   "chat.history",
   "chat.send",
+  "chat.tasks.resume",
   "chat.steerNow",
   "chat.metadata",
   "chat.startup",

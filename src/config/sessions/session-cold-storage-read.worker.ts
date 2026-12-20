@@ -179,7 +179,7 @@ export function readSessionTranscriptReportInWorker(
               readPayload
                 ? asOptionalRecord(JSON.parse(readPayload(seq)))
                 : readTranscriptReportEvent(database, sessionId, seq),
-            { kind: "custom", customTypes: request.customTypes },
+            { kind: "custom", customTypes: request.customTypes, customRunId: request.customRunId },
           ).latest,
         );
       }),

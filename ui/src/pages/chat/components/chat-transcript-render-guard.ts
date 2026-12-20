@@ -137,6 +137,19 @@ export function transcriptContextDependencies(
 ): unknown[] {
   if (item.kind === "notice") {
     return [
+      ...(item.savedTaskResults
+        ? [
+            presented,
+            props.messages,
+            props.connected,
+            props.runActive,
+            props.historyState?.currentSessionId,
+            props.selectedSession?.sessionId,
+            props.sessionKey,
+            props.currentAgentId,
+            props.fullMessageAgentId,
+          ]
+        : []),
       ...(item.pluginNotice
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),

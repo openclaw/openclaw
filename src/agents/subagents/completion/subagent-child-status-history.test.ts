@@ -135,8 +135,17 @@ async function expectIdleParentNotice(scope: RequesterScope, reason = "") {
   expect(extra).toEqual([]);
   expect(notice).toMatchObject({ display: true, excludeFromContext: true });
   expect(notice?.content).toBe(
-    `Couldn't deliver the automatic follow-up from "Fix the parser"${reason}. Its status is saved for the next turn.`,
+    `Task "Fix the parser": results saved.${reason ? ` Work cannot continue${reason}.` : " The agent could not continue automatically."}`,
   );
+  expect(notice).toMatchObject({
+    details: {
+      savedResults: {
+        sessionId: scope.sessionId,
+        reason: reason ? "usage_limit" : "unknown",
+        tasks: [{ label: "Fix the parser" }],
+      },
+    },
+  });
   const [status] = await customRows(scope, "subagent-completion");
   expect(status).toMatchObject({ display: false });
   expect(String(status?.content)).toContain("PARSER FIXED");
@@ -334,7 +343,15 @@ it("keeps a refused pause without losing the final status after a beta.1 upgrade
     const notices = await customRows(scope, "subagent-completion-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({ display: true, excludeFromContext: true });
-    expect(String(notices[0]?.content)).toContain("Send a message to continue.");
+    expect(String(notices[0]?.content)).toContain("Which grammar should I use?");
+    expect(notices[0]).toMatchObject({
+      details: {
+        savedResults: {
+          tasks: [{ label: "Fix the parser", question: "Which grammar should I use?" }],
+        },
+      },
+    });
+    expect(String(notices[0]?.content)).not.toContain("Send a message");
     expect(String(notices[0]?.content)).not.toContain("finished");
     expect(String(notices[0]?.content)).not.toContain(refusal);
     const current = subagentRuns.get(child.runId)!;
@@ -365,7 +382,7 @@ it("keeps a refused pause without losing the final status after a beta.1 upgrade
     await settleSubagentCompletionInHistory({ subagent });
     expect((await customRows(scope, "subagent-completion")).at(-1)?.content).toContain(": killed");
     expect((await customRows(scope, "subagent-completion-notice")).at(-1)?.content).toContain(
-      "Couldn't deliver",
+      "results saved",
     );
   }));
 

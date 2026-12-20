@@ -494,6 +494,23 @@ describe("server notices without a dedicated renderer", () => {
     expect(items.filter((item) => item.kind === "notice" && item.failure)).toHaveLength(1);
   });
 
+  it("projects saved tasks from structured state, independent of message wording or tool visibility", () => {
+    const savedTaskResults = {
+      id: "saved-run",
+      sessionId: "session",
+      reason: "sign_in",
+      tasks: [
+        { runId: "review", sessionKey: "agent:main:subagent:review", label: "Review changes" },
+      ],
+    };
+    const message = custom("subagent-completion-notice", {
+      content: "Provider text must not choose the UI.",
+      details: { runId: "saved-run", savedResults: savedTaskResults },
+    }).message;
+    expect(render([message], [])).toMatchObject([{ kind: "notice", text: "", savedTaskResults }]);
+    expect(JSON.stringify(render([message], []))).not.toContain("Provider text");
+  });
+
   it("keeps unknown text visible without a sender or heading", () => {
     const message = custom("example.future-notice").message;
     const items = render([message], []);

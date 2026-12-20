@@ -21,6 +21,7 @@ import type { SessionDeliveryWorkerOperations } from "../../../infra/session-del
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import type { SavedTaskResults } from "../../../shared/subagent-saved-results.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -149,6 +150,13 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
         : "";
   return {
     content: [header, shownResult, nextAction].filter(Boolean).join("\n\n"),
+    task: {
+      runId: child.runId,
+      sessionKey: child.childSessionKey,
+      label: truncateUtf16Safe(label, 200),
+      ...(child.cleanup === "keep" ? { canOpen: true as const } : {}),
+      ...(pauseNotice ? { question: shownResult } : {}),
+    },
     noticeLabel:
       pauseNotice || ended !== "ok" || shownText ? `"${truncateUtf16Safe(label, 80)}"` : undefined,
   };
@@ -186,7 +194,13 @@ async function prepareChildStatus(shown: readonly SubagentRunRecord[]) {
   const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
   const content = reports.map((report) => report.content).join("\n\n");
   const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
-  return { runId, content, noticeLabels, waiting: shown.some(isSubagentPausedByYield) };
+  return {
+    runId,
+    content,
+    noticeLabels,
+    tasks: reports.filter((report) => report.noticeLabel).map((report) => report.task),
+    waiting: shown.some(isSubagentPausedByYield),
+  };
 }
 
 function matchesChildStatus(
@@ -291,7 +305,7 @@ async function appendChildStatusToRequester(
 
 async function appendChildStatusNotice(
   target: ChildStatusTarget,
-  { runId, noticeLabels, waiting }: Awaited<ReturnType<typeof prepareChildStatus>>,
+  { runId, noticeLabels, tasks, waiting }: Awaited<ReturnType<typeof prepareChildStatus>>,
   reason: string | undefined,
   assertCurrent: () => void,
 ) {
@@ -302,10 +316,26 @@ async function appendChildStatusNotice(
   const one = noticeLabels.length === 1;
   const failoverReason = reason ? classifyFailoverReasonCore(reason) : null;
   const plainReason = failoverReason ? PLAIN_DELIVERY_FAILURES[failoverReason] : undefined;
-  const delivery = `Couldn't deliver ${one ? `the automatic follow-up from ${labels}` : `automatic follow-ups from ${noticeLabels.length} helpers`}`;
+  const savedResults: SavedTaskResults = {
+    id: runId,
+    sessionId: target.sessionId,
+    reason:
+      failoverReason === "rate_limit"
+        ? "usage_limit"
+        : failoverReason === "billing"
+          ? "billing"
+          : failoverReason === "overloaded"
+            ? "busy"
+            : failoverReason === "auth" || failoverReason === "auth_permanent"
+              ? "sign_in"
+              : "unknown",
+    tasks,
+  };
   const notice = waiting
-    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here. Send a message to continue.`
-    : `${delivery}${plainReason ? ` because ${plainReason}` : ""}. ${one ? "Its status is" : "Their statuses are"} saved for the next turn.`;
+    ? tasks
+        .map((task) => `${task.label}${task.question ? `: ${task.question}` : ": Result saved."}`)
+        .join("\n\n")
+    : `${one ? "Task" : "Tasks"} ${labels}: results saved.${plainReason ? ` Work cannot continue because ${plainReason}.` : " The agent could not continue automatically."}`;
   const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
@@ -313,14 +343,14 @@ async function appendChildStatusNotice(
         customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
         customRunId: runId,
         selectReport: (latest) =>
-          matchesChildStatus(latest, runId, waiting ? notice : delivery)
+          matchesChildStatus(latest, runId, notice)
             ? undefined
             : {
                 customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
                 display: true,
                 excludeFromContext: true,
                 content: notice,
-                details: { runId },
+                details: { runId, savedResults },
               },
       }),
     ),

@@ -82,6 +82,7 @@ const SESSION_WRITE_METHODS: ReadonlySet<string> = new Set([
   "chat.abort",
   "chat.videoUpload",
   "chat.steerNow",
+  "chat.tasks.resume",
   "session.typing",
   "sessions.create",
   "sessions.patch",
