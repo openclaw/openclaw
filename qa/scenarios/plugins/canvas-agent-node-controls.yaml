@@ -16,7 +16,7 @@ scenario:
     - The local node returns command-specific acknowledgements that the tool reports to the agent.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/canvas/index.ts
     - extensions/canvas/src/tool.ts

@@ -30,6 +30,7 @@ import {
 } from "./chat-pending-inputs.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatView } from "./chat-view.test-helpers.ts";
 import {
@@ -118,7 +119,6 @@ describe("server-owned pending input pagination", () => {
       let inputReceipts: ChatInputReceipts | undefined = undefined;
       const host = makeHost(() => ({
         sessionId,
-        // Consumption happened outside this retained transcript window.
         messages: [{ role: "assistant", content: "Recent activity only" }],
         pendingInputs,
         ...(inputReceipts ? { inputReceipts } : {}),
@@ -126,7 +126,6 @@ describe("server-owned pending input pagination", () => {
       await loadChatHistory(host);
       expect(await queueText(host)).toEqual([consumed.message.content, retained.message.content]);
 
-      // A partial page alone cannot retire either previously observed input.
       pendingInputs = { items: [], total: 21, nextBefore: 21, queuedCount: 2 };
       await loadChatHistory(host);
       expect(await queueText(host)).toEqual([consumed.message.content, retained.message.content]);
@@ -140,8 +139,6 @@ describe("server-owned pending input pagination", () => {
               queuedCount: source === "complete-page" ? 1 : 2,
               ...(source === "partial-page-receipts" ? { nextBefore: 21 } : {}),
             };
-      // Complete queue snapshots stand alone; partial pages need exact receipts
-      // because ordinary consumption deletes its custody record.
       inputReceipts =
         source === "partial-page-receipts"
           ? [{ runId: retained.runId, state: "pending", queued: true }]
@@ -231,11 +228,7 @@ describe("server-owned pending input pagination", () => {
     async ({ delivery, order }) => {
       const navigation = createDeferred<unknown>();
       const refresh = createDeferred<unknown>();
-      const canonical = {
-        role: "user",
-        content: "Canonical",
-        __openclaw: { id: "canonical", seq: 1 },
-      };
+      const canonical = untimedMessage("user", "Canonical", { id: "canonical", seq: 1 });
       const latestPage: ChatPendingInputsPage = {
         items: [
           queuedInput("latest-input", input.acceptedAt, "pending:latest-input", "latest-run"),
@@ -392,7 +385,6 @@ describe("server-owned pending input pagination", () => {
           sessionId,
           pendingInputs: { items: [{ ...input, state: "cancelled" }], total: 1 },
         });
-        // Let the superseded transport response finish without observing private request state.
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 0);
         });
@@ -470,3 +462,49 @@ describe("server-owned pending input pagination", () => {
     expect(host.request).toHaveBeenCalledTimes(2);
   });
 });
+
+it.each([false, true])(
+  "keeps newer queue custody when older history resolves (replacement=%s)",
+  async (replacement) => {
+    const consumed = queuedInput("Already delivered", 1);
+    const retained = queuedInput("Still waiting", 22);
+    const entered = createDeferred();
+    const reply = createDeferred<{ sessionId: string; pendingInputs: ChatPendingInputsPage }>();
+    const host = makeHost((params: { pendingBefore?: number }) => {
+      expect(params.pendingBefore).toBe(21);
+      entered.resolve();
+      return reply.promise;
+    });
+    applyChatPendingInputs(host, { items: [consumed], total: 1, queuedCount: 1 });
+    applyChatPendingInputs(host, { items: [input], total: 21, nextBefore: 21, queuedCount: 1 });
+    const reading = loadChatPendingInputs(host, 21);
+    const expected = replacement ? [retained.message.content] : [];
+    try {
+      await Promise.race([
+        entered.promise,
+        reading.then(() => {
+          throw new Error("History settled before the deferred reply");
+        }),
+      ]);
+      applyChatPendingInputs(
+        host,
+        { items: replacement ? [retained] : [], total: 20, queuedCount: expected.length },
+        {
+          receipts: [
+            { runId: consumed.runId!, state: "consumed", consumedByEventId: "older-event" },
+          ],
+          queriedRunIds: [consumed.runId!],
+        },
+      );
+      expect(await queueText(host)).toEqual(expected);
+    } finally {
+      reply.resolve({
+        sessionId,
+        pendingInputs: { items: [consumed], total: 21, queuedCount: 1 },
+      });
+      await reading;
+    }
+    expect(getChatPendingInputs(host)?.before).toBe(21);
+    expect(await queueText(host)).toEqual(expected);
+  },
+);

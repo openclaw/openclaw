@@ -4,9 +4,8 @@ import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gatewa
 import { createApplicationConfigCapability } from "../../app/config.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
-import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import { loadHarness } from "../../lib/config/config-write.test-support.ts";
 import { uploadsDisabledMessage } from "../../lib/uploads.ts";
-import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import * as avatarImage from "./avatar-image.ts";
 import {
   resetIdentityDraft,
@@ -44,8 +43,13 @@ function saveOptions(
     host: state,
     expectedClient,
     agentId: "main",
-    agents: {} as ApplicationContext["agents"],
-    agentIdentity: {} as ApplicationContext["agentIdentity"],
+    agents: {
+      refreshList: vi.fn(async () => undefined),
+    } as unknown as ApplicationContext["agents"],
+    agentIdentity: {
+      invalidate: vi.fn(),
+      ensure: vi.fn(async () => undefined),
+    } as unknown as ApplicationContext["agentIdentity"],
     canDispatch: () => true,
     isCurrent: () => true,
     onSaved: vi.fn(),
@@ -179,35 +183,13 @@ describe("agent identity actions", () => {
       }
       throw new Error(`Unexpected method ${method}`);
     });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const runtimeConfig = createRuntimeConfigCapability({
-      snapshot: {
-        client,
-        phase: "connected",
-        sessionKey: "main",
-        hello: gatewayHelloForMethods(["config.set"]),
-      },
-      subscribe: () => () => undefined,
-    });
-    await runtimeConfig.ensureLoaded();
+    const { client, runtimeConfig } = await loadHarness(request);
     order.length = 0;
     runtimeConfig.patchForm(["pending"], true);
     const state = host();
     state.identityDraft.name = "Agent Smith";
-    const agents = {
-      refreshList: vi.fn(async () => undefined),
-    } as unknown as ApplicationContext["agents"];
-    const agentIdentity = {
-      invalidate: vi.fn(),
-      ensure: vi.fn(async () => undefined),
-    } as unknown as ApplicationContext["agentIdentity"];
 
-    await saveIdentityDraft({
-      ...saveOptions(state, client),
-      agents,
-      agentIdentity,
-      runtimeConfig,
-    });
+    await saveIdentityDraft({ ...saveOptions(state, client), runtimeConfig });
 
     expect(order).toEqual(["config.set", "agents.update", "config.get"]);
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-3");
@@ -248,17 +230,7 @@ describe("agent identity actions", () => {
         }
         throw new Error(`Unexpected method ${method}`);
       });
-      const client = { request } as unknown as GatewayBrowserClient;
-      const runtimeConfig = createRuntimeConfigCapability({
-        snapshot: {
-          client,
-          phase: "connected",
-          sessionKey: "main",
-          hello: gatewayHelloForMethods(["config.set"]),
-        },
-        subscribe: () => () => undefined,
-      });
-      await runtimeConfig.ensureLoaded();
+      const { client, runtimeConfig } = await loadHarness(request);
       if (earlierEditWaiting) {
         runtimeConfig.state.configAutoSaveStatus = "deferred";
         runtimeConfig.state.lastError = "An earlier edit is waiting.";
@@ -268,7 +240,6 @@ describe("agent identity actions", () => {
 
       await saveIdentityDraft({ ...saveOptions(state, client), runtimeConfig });
 
-      // The shared status reports it; the identity block raises no error of its own.
       expect(await state.identityOutcome).toBeNull();
       expect(runtimeConfig.state.configAutoSaveStatus).toBe("deferred");
       expect(runtimeConfig.state.lastError).toBe(
@@ -288,37 +259,14 @@ describe("agent identity actions", () => {
   );
 
   it.each(["Connection", "Access"])("does not dispatch after %s changes", async (changed) => {
-    const expectedClient = { request: vi.fn() } as unknown as GatewayBrowserClient;
-    const request = vi.fn();
-    const client = { request } as unknown as GatewayBrowserClient;
+    const request = vi.fn(async () => sourceConfigSnapshot({}, "initial"));
+    const { client, runtimeConfig } = await loadHarness(request);
+    request.mockClear();
     const state = host();
     state.identityDraft.name = "Agent Smith";
-    const runtimeConfig = {
-      runExternalMutation: vi.fn(async (task, options) => {
-        if (changed === "Access") {
-          if (options?.canDispatch?.()) {
-            throw new Error("Expected identity access to be revoked.");
-          }
-          return {
-            ok: false as const,
-            reason: "unavailable" as const,
-            error: options?.dispatchError ?? "Access changed.",
-          };
-        }
-        try {
-          return {
-            ok: true as const,
-            value: await task(client),
-            refresh: { ok: true as const },
-          };
-        } catch (error) {
-          return { ok: false as const, reason: "error" as const, error: String(error) };
-        }
-      }),
-    } as unknown as ApplicationContext["runtimeConfig"];
 
     await saveIdentityDraft({
-      ...saveOptions(state, changed === "Connection" ? expectedClient : client),
+      ...saveOptions(state, changed === "Connection" ? undefined : client),
       runtimeConfig,
       canDispatch: () => changed !== "Access",
     });
@@ -326,9 +274,10 @@ describe("agent identity actions", () => {
     expect(request).not.toHaveBeenCalled();
     expect((await state.identityOutcome)?.error).toContain(
       changed === "Connection"
-        ? "Couldn’t save the agent identity. Reconnect and try again."
+        ? "The connection changed. The identity update wasn’t sent."
         : "Access changed before the agent identity update started.",
     );
+    runtimeConfig.dispose();
   });
 
   it("clears a committed identity draft while surfacing a config refresh warning", async () => {
@@ -342,13 +291,6 @@ describe("agent identity actions", () => {
 
     await saveIdentityDraft({
       ...saveOptions(state),
-      agents: {
-        refreshList: vi.fn(async () => undefined),
-      } as unknown as ApplicationContext["agents"],
-      agentIdentity: {
-        invalidate: vi.fn(),
-        ensure: vi.fn(async () => undefined),
-      } as unknown as ApplicationContext["agentIdentity"],
       runtimeConfig: { runExternalMutation } as unknown as ApplicationContext["runtimeConfig"],
     });
 
@@ -369,13 +311,6 @@ describe("agent identity actions", () => {
     });
     const saving = saveIdentityDraft({
       ...saveOptions(state),
-      agents: {
-        refreshList: vi.fn(async () => undefined),
-      } as unknown as ApplicationContext["agents"],
-      agentIdentity: {
-        invalidate: vi.fn(),
-        ensure: vi.fn(async () => undefined),
-      } as unknown as ApplicationContext["agentIdentity"],
       runtimeConfig: { runExternalMutation } as unknown as ApplicationContext["runtimeConfig"],
     });
     setIdentityDraftField(state, "name", "Second name");

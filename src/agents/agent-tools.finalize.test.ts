@@ -1,8 +1,11 @@
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import * as toolSchema from "@openclaw/ai/internal/tool-schema";
+import * as normalization from "@openclaw/normalization-core";
+import * as normalizationCrypto from "@openclaw/normalization-core/node-crypto";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
@@ -13,6 +16,7 @@ import {
   createToolSearchTools,
   registerHeadlessToolSearchCatalog,
 } from "./tool-search.js";
+import { createCronToolSchema } from "./tools/cron-tool-schema.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 
 type Options = Partial<Parameters<typeof finalizeAgentTools>[0]>;
@@ -32,14 +36,12 @@ function tool(
 }
 
 function attempt(tools: AnyAgentTool[], options: Options = {}) {
-  const cleanups: Array<(reason: string) => Promise<void>> = [];
   const finalized = finalizeAgentTools({
     tools,
     hookContext: { sessionId: "descriptor-session" },
     modelProvider: "openai",
     modelId: "test-model",
     wrapBeforeToolCallHook: false,
-    registerRunCleanup: (cleanup) => cleanups.push(cleanup),
     ...options,
   });
   return {
@@ -48,20 +50,10 @@ function attempt(tools: AnyAgentTool[], options: Options = {}) {
       assert.ok(result, `Expected finalized tool at index ${index}`);
       return result;
     },
-    settle: async () => {
-      for (const cleanup of cleanups) {
-        await cleanup("finished");
-      }
-    },
   };
 }
 
 const schema = () => ({ type: "object", properties: { query: { type: "string" } } });
-
-async function published(tools: () => AnyAgentTool[], options: Options = {}) {
-  await attempt(tools(), options).settle();
-  return attempt(tools(), options);
-}
 
 afterEach(() => clearPluginMetadataLifecycleCaches());
 
@@ -78,7 +70,6 @@ describe("finalized tool descriptor snapshots", () => {
     try {
       const current = tool(schema(), { name: names[0] });
       register([current, ...names.slice(1).map((name) => tool(schema(), { name }))]);
-      await controls().settle();
       const next = controls();
       for (const index of [0, 1, 2]) {
         expect(getPublishedRuntimeToolInputSchema(next.tool(index).parameters)).toBeDefined();
@@ -86,7 +77,6 @@ describe("finalized tool descriptor snapshots", () => {
       expect((await next.tool().execute("search", { query: "lookup" })).details).toHaveLength(1);
       await next.tool(2).execute("dispatch", { id: names[0], args: { query: "current" } });
       expect(current.execute).toHaveBeenCalledOnce();
-      await next.settle();
 
       const changed = controls(2);
       expect(JSON.stringify(changed.tool().parameters)).toContain("Defaults to 2 when omitted.");
@@ -98,14 +88,13 @@ describe("finalized tool descriptor snapshots", () => {
     }
   });
 
-  it("publishes descriptors at settlement while keeping execution per attempt", async () => {
+  it("publishes descriptors before dispatch while keeping execution per attempt", async () => {
     const parameters = schema();
     const outputSchema = schema();
     const firstAbort = new AbortController();
     const first = tool(parameters, { outputSchema });
     const cold = attempt([first], { abortSignal: firstAbort.signal });
-    expect(getPublishedRuntimeToolInputSchema(cold.tool().parameters)).toBeUndefined();
-    await cold.settle();
+    expect(getPublishedRuntimeToolInputSchema(cold.tool().parameters)).toBeDefined();
     firstAbort.abort();
     const current = tool(parameters, {
       outputSchema,
@@ -119,29 +108,100 @@ describe("finalized tool descriptor snapshots", () => {
     await descriptor.execute("current", {});
     expect(first.execute).not.toHaveBeenCalled();
     expect(current.execute).toHaveBeenCalledOnce();
-    await warm.settle();
   });
 
-  it.each([false, true])(
-    "shares descriptors across sessions (concurrent cold start: %s)",
-    async (concurrent) => {
-      const parameters = schema();
-      const otherSession = { hookContext: { sessionId: "other-session" } };
-      const first = attempt([tool(parameters)]);
-      const second = concurrent ? attempt([tool(parameters)], otherSession) : undefined;
-      await first.settle();
-      await second?.settle();
+  it("shares descriptors across sessions from the first turn", () => {
+    const parameters = schema();
+    const otherSession = { hookContext: { sessionId: "other-session" } };
+    const first = attempt([tool(parameters)]).tool().parameters;
+    expect(attempt([tool(parameters)], otherSession).tool().parameters).toBe(first);
+    expect(attempt([tool(schema())], otherSession).tool().parameters).toBe(first);
+  });
 
-      const publishedSchema = attempt([tool(parameters)]).tool().parameters;
-      expect(getPublishedRuntimeToolInputSchema(publishedSchema)).toBeDefined();
-      expect(attempt([tool(parameters)], otherSession).tool().parameters).toBe(publishedSchema);
-      expect(attempt([tool(schema())], otherSession).tool().parameters).not.toBe(publishedSchema);
-    },
-  );
+  it("fingerprints rebuilt definitions once per caller and plugin generation", () => {
+    const pluginSchema = {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["open", "snapshot"] },
+        target: {
+          type: "object",
+          properties: { url: { type: "string" }, tabId: { type: "string" } },
+        },
+      },
+      required: ["action"],
+    };
+    const coreSchema = createCronToolSchema({ management: true });
+    const inputs = [coreSchema, pluginSchema];
+    const expected = inputs.map((parameters) => {
+      const json = JSON.stringify(parameters);
+      const canonical = normalization.stableStringify(JSON.parse(json));
+      return {
+        json,
+        canonical,
+        fingerprint: normalizationCrypto.sha256Hex(json),
+        canonicalFingerprint: normalizationCrypto.sha256Hex(canonical),
+      };
+    });
+    using stringify = vi.spyOn(normalization, "stableStringify");
+    using hash = vi.spyOn(normalizationCrypto, "sha256Hex");
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [{ id: "browser" }] });
+    const run = (index: number, edited = false, snapshot = metadataSnapshot, agentId = "main") => {
+      const parameters = structuredClone(pluginSchema);
+      if (edited) {
+        parameters.properties.action.enum.push("close");
+      }
+      const plugin = tool(parameters, { name: "browser" });
+      setPluginToolMeta(plugin, { pluginId: "browser", optional: false });
+      const built = attempt([tool(coreSchema, { name: "automations" }), plugin], {
+        hookContext: { agentId, sessionId: `session-${index}` },
+        preparedModelRuntime: { metadataSnapshot: snapshot },
+      });
+      return [0, 1].map((toolIndex) => {
+        const projected = built.tool(toolIndex).parameters;
+        const publication = getPublishedRuntimeToolInputSchema(projected);
+        assert.ok(publication);
+        return publication;
+      });
+    };
+    const first = run(0);
+    first.forEach((publication, index) => {
+      const { json, fingerprint, canonicalFingerprint } = expected[index]!;
+      expect(JSON.stringify(publication.projection.schema)).toBe(json);
+      expect(publication.fingerprint).toBe(fingerprint);
+      expect(publication.canonicalFingerprint).toBe(canonicalFingerprint);
+    });
+    for (let index = 1; index <= 80; index++) {
+      run(index).forEach((publication, toolIndex) => {
+        expect(publication.canonicalFingerprint).toBe(expected[toolIndex]?.canonicalFingerprint);
+        expect(publication.fingerprint).toBe(expected[toolIndex]?.fingerprint);
+      });
+    }
+    for (const { json, canonical } of expected) {
+      expect(stringify.mock.calls.filter(([input]) => JSON.stringify(input) === json)).toHaveLength(
+        1,
+      );
+      expect(hash.mock.calls.filter(([input]) => input === json)).toHaveLength(1);
+      expect(hash.mock.calls.filter(([input]) => input === canonical)).toHaveLength(1);
+    }
+
+    const edited = run(81, true)[1]!;
+    expect(edited.json).toContain('"close"');
+    expect(edited.canonicalFingerprint).not.toBe(expected[1]!.canonicalFingerprint);
+    expect(run(82, true)[1]).toBe(edited);
+    expect(run(83)[1]).toBe(first[1]);
+
+    const reloaded = createPluginMetadataSnapshotFixture({ plugins: [{ id: "browser" }] });
+    const afterReload = run(84, false, reloaded)[1]!;
+    expect(afterReload).not.toBe(first[1]);
+    expect(afterReload.canonicalFingerprint).toBe(expected[1]!.canonicalFingerprint);
+    expect(run(85, false, reloaded)[1]).toBe(afterReload);
+    expect(run(86, false, metadataSnapshot, "other-agent")[1]).not.toBe(first[1]);
+    expect(run(87)[1]).toBe(first[1]);
+  });
 
   it("shares schema projections across interleaved catalogs without retaining run bindings", async () => {
     const parameters = schema();
-    const first = (await published(() => [tool(parameters)])).tool().parameters;
+    const first = attempt([tool(parameters)]).tool().parameters;
     using publish = vi.spyOn(toolSchema, "publishRuntimeToolInputSchema");
     for (let index = 0; index < 80; index++) {
       const current = tool(parameters, { description: `Current description ${index}` });
@@ -152,12 +212,11 @@ describe("finalized tool descriptor snapshots", () => {
       expect(next.tool().description).toBe(current.description);
       await next.tool().execute("current", {});
       expect(current.execute).toHaveBeenCalledOnce();
-      await next.settle();
     }
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it("retains isolated published schemas across source and sibling changes", async () => {
+  it("retains isolated published schemas across source and sibling changes", () => {
     const nestedSchema = () => ({
       type: "object",
       properties: { query: { type: "string", enum: ["first", "second"] } },
@@ -165,10 +224,9 @@ describe("finalized tool descriptor snapshots", () => {
     const parameters = nestedSchema();
     const outputSchema = nestedSchema();
     const tools = () => [tool(parameters, { outputSchema }), tool(schema(), { name: "changing" })];
-    const warm = await published(tools);
+    const warm = attempt(tools());
     const descriptor = warm.tool();
     expect(getPublishedRuntimeToolInputSchema(descriptor.outputSchema)).toBeDefined();
-    await warm.settle();
 
     parameters.properties.query.type = "number";
     outputSchema.properties.query.enum.push("source mutation");
@@ -187,39 +245,37 @@ describe("finalized tool descriptor snapshots", () => {
     expect(next.tool().outputSchema).toBe(descriptor.outputSchema);
     expect(next.tool().parameters).toEqual(nestedSchema());
     expect(next.tool().outputSchema).toEqual(nestedSchema());
-    await next.settle();
     expect(attempt(tools()).tool().outputSchema).toBe(descriptor.outputSchema);
   });
 
-  it("shares unchanged definitions across config and route changes but isolates schema compatibility", async () => {
+  it("shares unchanged definitions across config and route changes but isolates schema compatibility", () => {
     const parameters = { ...schema(), title: "Lookup" };
-    const previous = (await published(() => [tool(parameters)])).tool().parameters;
+    const previous = attempt([tool(parameters)]).tool().parameters;
     for (const change of [
       { modelId: "other-model" },
       { modelApi: "anthropic-messages" },
       { config: { tools: { allow: ["lookup"] } } },
     ]) {
-      const changed = await published(() => [tool(parameters)], change);
+      const changed = attempt([tool(parameters)], change);
       expect(changed.tool().parameters).toEqual(parameters);
     }
     const compat = { modelCompat: { unsupportedToolSchemaKeywords: ["title"] } };
-    const stripped = (await published(() => [tool(parameters)], compat)).tool().parameters;
+    const stripped = attempt([tool(parameters)], compat).tool().parameters;
     expect(stripped).toEqual(schema());
     expect(attempt([tool(parameters)]).tool().parameters).toBe(previous);
     expect(attempt([tool(parameters)], compat).tool().parameters).toBe(stripped);
   });
 
-  it("refreshes on plugin load, unload, and metadata lifecycle reset", async () => {
+  it("refreshes on plugin load, unload, and metadata lifecycle reset", () => {
     const parameters = schema();
     const empty = createPluginMetadataSnapshotFixture();
     const loaded = createPluginMetadataSnapshotFixture({ plugins: [{ id: "test-plugin" }] });
     let previous: unknown;
     for (const metadataSnapshot of [empty, loaded, empty]) {
       const options = { preparedModelRuntime: { metadataSnapshot } };
-      const changed = attempt([tool(parameters)], options);
-      expect(changed.tool().parameters).not.toBe(previous);
-      await changed.settle();
-      previous = attempt([tool(parameters)], options).tool().parameters;
+      const current = attempt([tool(parameters)], options).tool().parameters;
+      expect(current).not.toBe(previous);
+      previous = current;
       expect(getPublishedRuntimeToolInputSchema(previous)).toBeDefined();
     }
     clearPluginMetadataLifecycleCaches();
@@ -229,33 +285,29 @@ describe("finalized tool descriptor snapshots", () => {
     ).not.toBe(previous);
   });
 
-  it("observes enabled tools, schema replacement, descriptions, and output changes", async () => {
+  it("observes enabled tools, schema replacement, descriptions, and output changes", () => {
     const parameters = schema();
     const search = () =>
       tool(parameters, {
         name: "sessions_search",
         description: "Search visible past sessions for matching user and assistant text.",
       });
-    const previous = (await published(() => [search()])).tool().parameters;
+    const previous = attempt([search()]).tool().parameters;
     const enabled = attempt([search(), tool(schema(), { name: "sessions_history" })]);
     expect(enabled.tool().parameters).toBe(previous);
     expect(enabled.tool().description).toContain("Follow up with sessions_history");
-    await enabled.settle();
     const disabled = attempt([search()]);
     expect(disabled.tool().description).not.toContain("Follow up");
-    await disabled.settle();
     const replacement = { type: "object", properties: { count: { type: "integer" } } };
-    const refreshed = (
-      await published(() => [
-        tool(replacement, { description: "New description", outputSchema: replacement }),
-      ])
-    ).tool();
+    const refreshed = attempt([
+      tool(replacement, { description: "New description", outputSchema: replacement }),
+    ]).tool();
     expect(refreshed.description).toBe("New description");
     expect(refreshed.parameters).toEqual(replacement);
     expect(refreshed.outputSchema).toEqual(replacement);
   });
 
-  it("never restores a previous availability schema or hook context", async () => {
+  it("never restores a previous availability schema or hook context", () => {
     const parameters = schema();
     const expanded = { type: "object", properties: { extra: { type: "boolean" } } };
     const first = bindAgentToolAvailability(tool(parameters), {
@@ -263,7 +315,7 @@ describe("finalized tool descriptor snapshots", () => {
         current.parameters = expanded;
       },
     });
-    await attempt([first]).settle();
+    expect(attempt([first]).tool().parameters).toEqual(expanded);
     const context = { sessionId: "descriptor-session", runId: "fresh-run" };
     const next = attempt([tool(parameters)], {
       hookContext: context,
@@ -284,7 +336,6 @@ describe("finalized tool descriptor snapshots", () => {
         },
       ]);
     const first = makeSkills();
-    await attempt(first).settle();
     const current = makeSkills();
     const [previousSearch, previousRead] = first;
     const [currentSearch, currentRead] = current;
@@ -295,7 +346,6 @@ describe("finalized tool descriptor snapshots", () => {
     expect((await allowed.tool().execute("allowed", { query: "canary" })).details).toMatchObject({
       skills: [{ name: "guide" }],
     });
-    await allowed.settle();
     const denied = attempt([currentSearch, tool(currentRead.parameters, { name: "skills_read" })]);
     expect((await denied.tool().execute("denied", { query: "canary" })).details).toMatchObject({
       skills: [],

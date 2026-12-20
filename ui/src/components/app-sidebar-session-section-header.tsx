@@ -3,9 +3,6 @@ import { onSettled } from "solid-js";
 import { writeSidebarSectionDragData } from "../lib/sessions/drag.ts";
 import type { SessionOrganizer } from "./session-organizer.ts";
 
-// Only the header's trailing icon actions (new session, menus, filters) keep pure
-// click gestures; the label, toggle, and status surfaces drag the section like a
-// session row drags itself.
 const DRAG_EXEMPT_CONTROL = ".sidebar-session-group-actions";
 
 function startsOnHeaderAction(target: Element): boolean {

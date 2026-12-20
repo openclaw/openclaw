@@ -272,7 +272,7 @@ describe("bedrock mantle discovery", () => {
       });
     }
     const opus = provider?.models?.find((model) => model.id === "anthropic.claude-opus-4-7");
-    expect(opus).toMatchObject({ api: "anthropic-messages", reasoning: false });
+    expect(opus).toMatchObject({ api: "anthropic-messages", reasoning: true });
     expect(opus).not.toHaveProperty("baseUrl");
   });
 

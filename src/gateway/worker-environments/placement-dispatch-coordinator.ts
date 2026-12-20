@@ -8,10 +8,7 @@ import {
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
 import type { WorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type { WorkerPlacementRecoveryAdmission } from "./placement-recovery-contract.js";
-import {
-  matchesWorkerPlacementTarget,
-  type WorkerPlacementCancellationTarget,
-} from "./placement-target.js";
+import type { WorkerPlacementCancellationTarget } from "./placement-target.js";
 import type { WorkerPlacementDispatchAdmission } from "./service-contract.js";
 import { ensureWorkerSessionPlacement } from "./session-placement-lifecycle.js";
 
@@ -22,7 +19,6 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   let current: WorkerPlacementCancellationTarget | undefined;
   let completed: WorkerPlacementCancellationTarget | undefined;
   const record = (placement: WorkerDispatchPlacement) => {
-    // Retain the producer's authority by value before an observer can mutate its snapshot.
     current = {
       state: placement.state,
       generation: placement.generation,
@@ -37,7 +33,6 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
       record(placement);
       onTransition?.({ ...placement });
     }).then((placement) => {
-      // Completion can outlive the map entry while Stop is loading cancellation support.
       if (placement) {
         record(placement);
         completed = current;
@@ -47,7 +42,6 @@ function trackPlacementOperation<T extends WorkerDispatchPlacement | void>(
   };
 }
 
-/** Orders placement work per session and deduplicates exact lifecycle requests. */
 export function coordinateWorkerPlacementDispatch(
   service: WorkerPlacementDispatchService,
   admitDispatch: WorkerPlacementDispatchAdmission,
@@ -83,8 +77,6 @@ export function coordinateWorkerPlacementDispatch(
       () => undefined,
     );
     const settled = createDeferredCore();
-    // Register every key before yielding. Captured predecessors make multi-key admission
-    // acyclic, and cancellation cannot release a predecessor's still-running work.
     const tail = ready.then(() => settled.promise);
     for (const key of keys) {
       sessionTails.set(key, tail);
@@ -115,16 +107,11 @@ export function coordinateWorkerPlacementDispatch(
           return false;
         }
         if (operationsInFlight.has(sessionIds[0]!)) {
-          // Result recovery may release the claim a lifecycle operation is awaiting.
-          // Its durable result owner already serializes writes; it needs no queue handoff.
           await run("results-only");
           return true;
         }
-        // A preceding recovery owns completion; targeted callers must await its receipt.
       }
       const admission = reserveSessions(sessionIds);
-      // Only recovery units enter here. Environment reconciliation stays outside admission
-      // because its recovery guard can re-enter this session.
       await admission.hold(
         (async () => {
           await admission.ready;
@@ -173,11 +160,10 @@ export function coordinateWorkerPlacementDispatch(
     };
     void record.operation.then(release, release);
   };
-  const joinOperation = async <T>(operation: Promise<T>, authorize?: () => void): Promise<T> => {
-    // Shared placement work must never inherit another caller's authority across an await.
-    authorize?.();
+  const joinOperation = async <T>(operation: Promise<T>, assertCaller?: () => void): Promise<T> => {
+    assertCaller?.();
     const result = await operation;
-    authorize?.();
+    assertCaller?.();
     return result;
   };
   const runSessionOperation = <T>(
@@ -201,7 +187,6 @@ export function coordinateWorkerPlacementDispatch(
     authorize?: WorkerPlacementAuthorization,
     callerSignal?: AbortSignal,
   ): Promise<T> => {
-    // Capture only earlier Stops. A later Stop must drain this work, not precede it.
     const predecessors = pendingOperations(request.sessionId).filter(
       (pending) => pending.kind === "reclaim",
     );
@@ -247,16 +232,13 @@ export function coordinateWorkerPlacementDispatch(
             (dispatchSignal) =>
               racePromiseWithAbortSignal(requestedHandoff.promise, dispatchSignal),
           );
-          // The requested acknowledgment can precede the final provider effect.
           if (releaseAuthority) {
             void operation.then(releaseAuthority, releaseAuthority);
           }
           void operation.catch((error: unknown) => {
             try {
               sessionPreparation.warn("Worker setup failed: " + String(error));
-            } catch {
-              /* Reporting cannot replace durable setup failure. */
-            }
+            } catch {}
           });
           try {
             await Promise.race([started.promise, operation]);
@@ -278,7 +260,7 @@ export function coordinateWorkerPlacementDispatch(
         for (const operation of operations) {
           if (
             operation.kind === "dispatch" &&
-            operation.request.executionMode === "worker-turn" &&
+            operation.request.devicePlacement?.consumesWorkerSlot === true &&
             operation.request.deviceId === deviceId
           ) {
             count += 1;
@@ -294,7 +276,7 @@ export function coordinateWorkerPlacementDispatch(
           operation.kind === "dispatch" &&
           operation.request.sessionKey === placement.sessionKey &&
           operation.request.agentId === placement.agentId &&
-          matchesWorkerPlacementTarget(operation.currentPlacement(), placement),
+          operation.request.executionMode === placement.executionMode,
       );
       if (!owner) {
         throw new Error("Worker setup has no matching live dispatch owner. Retry setup.");
@@ -376,8 +358,6 @@ export function coordinateWorkerPlacementDispatch(
       return await tracked.operation;
     },
     reclaim: async (request, authorize, beforeDrain) => {
-      // Preparation can need targeted recovery to release a turn claim. Enqueue only
-      // entered cleanup; lifecycle tracking keeps later dispatches and Moves behind Stop.
       const operations = pendingOperations(request.sessionId).filter(
         (operation) =>
           operation.request.sessionKey === request.sessionKey &&
@@ -391,8 +371,6 @@ export function coordinateWorkerPlacementDispatch(
         );
       const isPending = () =>
         operations.some((operation) => operationsInFlight.get(request.sessionId)?.has(operation));
-      // Generation increases within the lifecycle revalidated by the reclaim owner.
-      // Dispatch, Move and predecessor Stop publish through the same transition owner.
       const latestPlacement = (read: "currentPlacement" | "completedPlacement") =>
         operations.reduce<WorkerPlacementCancellationTarget | undefined>((latest, pending) => {
           const current = pending[read]();

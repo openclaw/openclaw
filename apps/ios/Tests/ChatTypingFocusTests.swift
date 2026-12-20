@@ -124,6 +124,17 @@ private struct ChatTypingRenderedComposer: View {
 /// XCTest keeps key-window checks outside Swift Testing's concurrent suites.
 @MainActor
 final class ChatTypingFocusTests: XCTestCase {
+    func testLongAgentPlaceholderFitsOneLineAtCompactWidth() {
+        let size = CGSize(width: 130, height: 300)
+        func height(_ text: String) -> CGFloat {
+            UIHostingController(rootView: ChatComposerPlaceholder(text: text, compactText: nil))
+                .sizeThatFits(in: size).height
+        }
+        let singleLine = height("Message")
+        XCTAssertGreaterThan(singleLine, 0)
+        XCTAssertEqual(height("Message Research assistant"), singleLine, accuracy: 0.5)
+    }
+
     private enum TalkDraft {
         case empty
         case text
@@ -136,16 +147,16 @@ final class ChatTypingFocusTests: XCTestCase {
         appModel.chatPresentation.sync(appModel: appModel)
         let model = try XCTUnwrap(appModel.chatPresentation.viewModel)
         defer { model.detachTransport() }
-        let cases: [(runActive: Bool, draft: TalkDraft, activeCount: Int, inactiveCount: Int)] = [
-            (false, .empty, 1, 1),
-            (true, .empty, 2, 2),
-            (false, .text, 1, 1),
-            (true, .text, 2, 1),
-            (false, .attachment, 1, 1),
-            (true, .attachment, 2, 1),
+        let cases: [(run: Bool, draft: TalkDraft, live: ChatComposerPrimaryRole?, off: ChatComposerPrimaryRole)] = [
+            (false, .empty, nil, .talk),
+            (true, .empty, .stop, .stop),
+            (false, .text, nil, .send),
+            (true, .text, .stop, .stop),
+            (false, .attachment, nil, .send),
+            (true, .attachment, .stop, .stop),
         ]
         for scenario in cases {
-            model.pendingRuns = scenario.runActive ? ["accepted-run"] : []
+            model.pendingRuns = scenario.run ? ["accepted-run"] : []
             model.input = scenario.draft == .text ? "Keep this draft" : ""
             model.attachments = scenario.draft == .attachment ? [OpenClawPendingAttachment(
                 url: nil, data: Data([1, 2, 3]), fileName: "image.png", mimeType: "image/png", preview: nil)] : []
@@ -169,15 +180,12 @@ final class ChatTypingFocusTests: XCTestCase {
                         toggle: { _ in }),
                     dictationControl: nil,
                     voiceNoteControl: nil)
-                let expected = talkActive ? scenario.activeCount : scenario.inactiveCount
-                let context = "Talk=\(talkActive), run=\(scenario.runActive), draft=\(scenario.draft)"
+                let expected = talkActive ? scenario.live : scenario.off
+                let context = "Talk=\(talkActive), run=\(scenario.run), draft=\(scenario.draft)"
+                XCTAssertEqual(composer.phonePrimaryRole, expected, context)
                 XCTAssertEqual(
                     try Self.renderedControlCount(composer.cleanCaptureAndPrimaryControls.body),
-                    expected,
-                    context)
-                XCTAssertEqual(
-                    try Self.renderedControlCount(composer.cleanTrailingControl),
-                    talkActive && scenario.runActive ? 2 : 1,
+                    expected == nil ? 0 : 1,
                     context)
             }
         }

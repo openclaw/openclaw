@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
-// Real shared-state worker proof: bounded sections, restart recovery and one-transaction rollback.
 import {
   formatIrohEndpointKey,
   signStatement,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -19,6 +19,7 @@ import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
@@ -43,7 +44,6 @@ it("rolls every section back when a later section fails inside the real writer t
   const record = fullClaw();
   await writeStoredClaw(record);
   const { db } = openOpenClawStateDatabase();
-  // Synthetic schema fault rejects a later INSERT, after current and owner-devices were replaced.
   withEngineStoreAdmission(() =>
     db.exec(`
     CREATE TRIGGER refuse_claw_members BEFORE INSERT ON plugin_state_entries
@@ -72,13 +72,7 @@ it("restores browser notices and cancellation receipts without changing membersh
   const peer = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "viewer",
-        peer_keys: [peer],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "viewer", [peer], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -175,7 +169,6 @@ it("opens pre-notice v2 rows and adds browser requests without changing schema o
   record.token_bindings = record.token_bindings!.slice(0, 2);
   const { authority, invite_reports, member_approved_at, token_bindings, ...core } = record;
   const { owner_devices, members, invites, ...anchor } = authority!;
-  // Persist the v2 row contract used before browser notices, independently of the new row writer.
   const priorRows = {
     current: { ...core, v: 2, authority: anchor },
     "owner-devices": owner_devices,
@@ -234,7 +227,6 @@ it("moves prior rows without losing bindings and refuses an incomplete partition
   state,
 }) => {
   state.applyEnv();
-  // A small monolithic predecessor fits the old value cap and represents an existing installation.
   const record = {
     ...fullClaw(),
     authority: null,
@@ -269,8 +261,6 @@ it("unlinks a claw stored before unlinking existed and keeps its pending unlink 
   const { owner_devices, members, invites, ...anchor } = authority!;
   const { registration_unsent: _unsent, ...discovery } = core.discovery;
   core.discovery = discovery;
-  // The v2 rows a Gateway wrote before unlinking existed: no pending_unlinks, and no record of
-  // whether a registration was ever sent.
   const priorRows = {
     current: { ...core, v: 2, authority: anchor },
     "owner-devices": owner_devices,
@@ -306,7 +296,6 @@ it("unlinks a claw stored before unlinking existed and keeps its pending unlink 
       claw_id: claw.clawId,
       ownerDevices: 1,
     });
-    // Unknown registration: Discovery may hold the claw, so the unlink waits for it.
     expect(await service.unlink.run("local_operator", claw.clawId)).toMatchObject({
       ok: true,
       discovery: "pending",
@@ -333,17 +322,10 @@ it("settles a durably committed removal after its write acknowledgement is lost"
   state.applyEnv();
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   const { service, effects } = serviceFor(claw.authority);
-  // Use a distinct member peer, not the owner's endpoint, so admission checks test removal.
   const memberKey = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [memberKey],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "operator", [memberKey], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -396,13 +378,7 @@ it("restores approved invite replays after reopening and keeps pre-upgrade consu
     ).toMatchObject([{ ok: true, status: "pending" }]);
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: accountId,
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await claw.sign(memberAddition(accountId, "operator", [mail.peerKey], invite.inviteId)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -410,7 +386,6 @@ it("restores approved invite replays after reopening and keeps pre-upgrade consu
   };
   const current = await approve("bob@example.test", "acct-bob");
   const legacy = await approve("carol@example.test", "acct-carol");
-  // A consumed invite stored before approval identities were retained has no approved field.
   const stored = (await readStoredClaw())!;
   const { approved: _dropped, ...legacyInvite } = stored.authority!.invites[legacy.inviteId]!;
   await writeStoredClaw({
@@ -455,7 +430,6 @@ for (const end of ["disable", "stop"] as const) {
     const endpointFile = path.join(directory, "endpoint.key");
     const { key: endpoint } = await loadOrCreateEndpointKey(endpointFile);
     const record = (await readStoredClaw())!;
-    // Bootstrap a signed fixture whose two active key files match its binding.
     await writeStoredClaw({
       ...record,
       binding: await signStatement(
@@ -500,32 +474,30 @@ for (const end of ["disable", "stop"] as const) {
       verified ||= valid;
       return valid;
     });
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const gate = createEnteredGate();
     const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
       if (command.type === "pluginState.replace") {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return scope.execute(command, args);
     });
     const pending = service.rebind("commit", "local_operator", { binding });
     try {
-      await entered.promise;
+      await gate.entered;
       expect(verified).toBe(true);
       if (end === "stop") {
         await service.stop();
       } else {
         config.enabled = false;
       }
-      release.resolve();
+      gate.release();
       const result = await pending;
       expect(await readStoredClaw()).toEqual(before);
       expect(authority.current()).toEqual(before);
       expect(activeKeys()).toEqual(beforeKeys);
       expect(result).toMatchObject({ ok: false, code: "rebind_cancelled" });
     } finally {
-      release.resolve();
+      gate.release();
       await pending.catch(() => {});
       dispatch.mockRestore();
       await service.stop();

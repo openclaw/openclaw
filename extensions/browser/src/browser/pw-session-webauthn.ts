@@ -11,7 +11,6 @@ const log = createSubsystemLogger("browser").child("webauthn");
 const HEADLESS_PASSKEY_GUARD_TIMEOUT_MS = 5_000;
 
 const contextGuards = new WeakMap<BrowserContext, Promise<void>>();
-/** Read once per connection whether the connected Chromium was launched headless. */
 export async function isHeadlessChromium(browser: Browser): Promise<boolean> {
   let session: CDPSession | undefined;
   let settled = false;
@@ -32,8 +31,6 @@ export async function isHeadlessChromium(browser: Browser): Promise<boolean> {
           release();
           return false;
         }
-        // A user-agent override hides "HeadlessChrome", and Browser.getVersion
-        // reports plain Chrome under --headless=new; the launch command line does not.
         const { commandLine } = await session.send("SystemInfo.getInfo");
         return processCommandUsesHeadlessChrome({ argv: null, text: commandLine });
       },
@@ -54,12 +51,6 @@ type PasskeyPageScope = {
   DOMException?: typeof DOMException;
 };
 
-/**
- * Page-side script: answer passkey requests that would open Chrome's modal
- * passkey dialog the way a user who dismisses that dialog does. Conditional
- * (autofill) requests open no dialog and keep the browser's behavior.
- * Playwright serializes this function, so it must stay self-contained.
- */
 function cancelModalPasskeyRequests(dismissalMessage: string): void {
   const scope: PasskeyPageScope = globalThis;
   const prototype = scope.CredentialsContainer?.prototype;
@@ -72,7 +63,6 @@ function cancelModalPasskeyRequests(dismissalMessage: string): void {
   const opensDialog = (options?: { publicKey?: unknown; mediation?: string }) =>
     Boolean(options?.publicKey) && options?.mediation !== "conditional";
   const dismissed = () => Promise.reject(new NotAllowed(dismissalMessage, "NotAllowedError"));
-  // Patch the prototype like the native methods, with their names and arities.
   const methods = {
     get(this: CredentialsContainer, ...args: [CredentialRequestOptions?]) {
       return opensDialog(args[0]) ? dismissed() : Reflect.apply(nativeGet, this, args);
@@ -84,8 +74,6 @@ function cancelModalPasskeyRequests(dismissalMessage: string): void {
   Object.assign(prototype, methods);
 }
 
-// A CDP WebAuthn override is cleared when any page session detaches. A context
-// script survives snapshots and screencast sessions and also covers popups/frames.
 export function refuseHeadlessPasskeyDialogs(context: BrowserContext): Promise<void> {
   const existing = contextGuards.get(context);
   if (existing) {
@@ -95,7 +83,6 @@ export function refuseHeadlessPasskeyDialogs(context: BrowserContext): Promise<v
     () => {
       for (const page of context.pages()) {
         for (const frame of page.frames()) {
-          // Existing documents need the patch too; a closing frame must not block setup.
           void frame
             .evaluate(cancelModalPasskeyRequests, PASSKEY_DISMISSAL_MESSAGE)
             .catch(() => {});

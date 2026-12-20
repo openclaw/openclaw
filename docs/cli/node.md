@@ -80,15 +80,21 @@ openclaw node join "openclaw-node://join#<invitation>" --display-name "Build Nod
 
 Keep the full link quoted: its fragment contains a single-use secret. The node
 generates its own private key locally, submits a signed description of its name,
-platform, commands, and capabilities, and waits for approval. Compare **all six
-digits** shown in the terminal with the owner's approval dialog. The owner must
+platform, commands, and capabilities, and waits for approval. Compare the **entire code**
+shown in the terminal with the owner's approval dialog: two groups of four characters
+on v2, or six digits on v1. The owner must
 review the advertised surface and explicitly click **Approve**. Deny the request
 if the codes differ; opening the dialog alone does not approve anything.
 
-Pairing assumes the invitation remains secret. The six-digit comparison does not
+Pairing assumes the invitation remains secret. The comparison code does not
 protect against wrong-node approval when an attacker has stolen the invitation
 and can observe and control Discovery's pairing-message delivery. If the link
 is exposed, do not approve requests made with that invitation.
+
+A v2 node stores separate signing and connection keys. It can run only approved
+node tools, not open an operator session. If you lose the keys or the owner
+resets remote access, request a new invitation. A v1 enrollment cannot open a
+v2 connection.
 
 After approval, the node verifies and saves the OpenClaw ID target and runs in
 the foreground. Add `--service` to install and run it as a user service instead.
@@ -100,7 +106,9 @@ the owner removes the node on the Access page and sends a new link.
 Options:
 
 - `--service`: Install and run the node host as an OS service after approval.
-- `--discovery-url <url>`: Discovery API origin. Invitations from a Gateway with
+- `--discovery-url <url>`: Discovery API origin. For a v2 link, the node uses
+  this override, the configured Discovery URL, or the claw's loader configuration.
+  The relay URL comes from the node's configuration or the loader. V1 invitations from a Gateway with
   a configured Discovery origin carry it, so the flag is usually unnecessary.
   The node uses this flag first, then the invitation's origin, then the saved
   target's origin. There is no default origin; provide this flag when none of
@@ -321,13 +329,16 @@ restart it with fresh config and credentials. While device pairing is pending,
 the node keeps reconnecting with exponential backoff capped at 30 seconds and
 connects automatically after approval. Startup failures, such as an expired
 setup code or an unavailable Gateway credential, print a redacted
-`[openclaw] Reason:` without requiring debug mode, including in service logs.
+`[openclaw] Reason:` in terminals and service logs by default.
 Set `OPENCLAW_DEBUG=1` to include stack traces.
+
+If the database schema is too new, `node run` exits with `78`.
+OpenClaw’s default systemd unit skips retries. Install a compatible build before restarting.
 
 ## Automatic updates
 
 Long-running packaged `node run` processes and installed node services check
-hourly for updates by default. A new version is prepared in a separate node
+hourly for updates by default, and again whenever they reconnect to the Gateway. A new version is prepared in a separate node
 runtime, leaving the global CLI package and a co-located Gateway in place.
 Activation waits until commands, terminals, workers, plugin work, pending output,
 and cleanup are idle. The node then restarts with its existing identity, pairing,
@@ -477,8 +488,10 @@ the existing keypair and pairing tokens. Retained credential JSON stays consumed
 even if an older release recreates it; an existing valid stored identity remains
 authoritative. Malformed or conflicting sources remain unchanged and require the
 repair described in the diagnostic. Keep `client/credentials.sqlite` private;
-it contains the device keypair and auth tokens. Other retired node state remains
-part of `openclaw doctor --fix`.
+it contains the device keypair and auth tokens. A retired setting in
+`openclaw.json` is repaired at node startup when
+[Doctor's migration](/gateway/doctor/config-migrations) allows it. Other retired
+node state remains part of `openclaw doctor --fix`.
 
 Retired `node.json` and interrupted Doctor claims must contain valid UTF-8.
 Doctor reports malformed text as a recoverable warning and preserves its bytes

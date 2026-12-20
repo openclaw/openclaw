@@ -6,12 +6,26 @@ import {
   cronRunLogEntryToDetail,
   cronRunRecordToRunLogEntry,
   cronRunRecordToTriggerEval,
+  cronRunStorageStatus,
   parseCronRunLogEntryObject,
   parseCronRunDetailJson,
 } from "./run-history-detail.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronRunRecord } from "./store/run-history.types.js";
 const BASE = { ts: 100, jobId: "history-job", action: "finished" } as const;
+
+it.each([
+  "cron: isolated agent setup timed out before runner start",
+  "cron: isolated agent run stalled before execution start",
+  "cron: agent setup timed out before runner start",
+  "cron: agent run stalled before execution start",
+])("retains timeout status in run history for %s", (error) => {
+  expect(cronRunStorageStatus({ status: "error", error })).toBe("timed_out");
+  expect(cronRunStorageStatus({ status: "error", error: `${error} (last phase: workspace)` })).toBe(
+    "timed_out",
+  );
+  expect(cronRunStorageStatus({ status: "error", error: `${error}-unrelated` })).toBe("failed");
+});
 
 it.each([
   { outcome: "no_change" },

@@ -1,11 +1,11 @@
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendToolPermissionResult,
   CliBackendUserInputQuestion,
 } from "openclaw/plugin-sdk/cli-backend";
 import { isRecord, truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export function createClaudeCliUserInputAuthorizer(context: CliBackendExecuteContext) {
+export function createClaudeCliUserInputAuthorizer(context: CliBackendExecuteContextV2) {
   const requests = new Map<string, Promise<CliBackendToolPermissionResult>>();
   return {
     authorize(params: {
@@ -27,7 +27,7 @@ export function createClaudeCliUserInputAuthorizer(context: CliBackendExecuteCon
 }
 
 async function runClaudeUserInput(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   params: {
     input: Record<string, unknown>;
     signal: AbortSignal;
@@ -102,7 +102,6 @@ function readClaudeUserInputQuestions(input: Record<string, unknown>): ParsedQue
       if (!label.ok) {
         return { ok: false, failure: `${optionPath}.label ${label.failure}` };
       }
-      // Display-only, so shorten it; labels and questions come back as answers and stay exact.
       const description = readBoundedText(rawOption.description, 1_024, { shorten: true });
       if (!description.ok) {
         return { ok: false, failure: `${optionPath}.description ${description.failure}` };

@@ -26,9 +26,9 @@ import {
 import {
   findTranscriptEventInDatabase,
   readTranscriptIdentityByEventId,
-  readTranscriptEventRows,
-  readTranscriptSnapshot,
-  type SqliteTranscriptSnapshotRow,
+  extendSqliteTranscriptDigest,
+  isSqliteTranscriptDigestUnchanged,
+  type SqliteTranscriptSnapshotDigest,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
 import {
@@ -101,10 +101,6 @@ export type SessionMessageRewriteOperations = {
     input: { scope: ResolvedTranscriptScope; readCustody?: readonly SessionStoreReadCustody[] };
     output: SessionColdMetadataWorkerResult;
   };
-  "session.transcript.lock.read": {
-    input: { scope: ResolvedTranscriptScope };
-    output: ReturnType<typeof readTranscriptSnapshot>;
-  };
   "session.transcript.lock.prepare": {
     input: LockedTranscriptTarget & { options: LockedMessageOptions };
     output: ReturnType<typeof prepareLockedTranscriptAppend>;
@@ -148,7 +144,6 @@ export type SessionMessageRewriteOperations = {
   };
 };
 
-/** Borrow the canonical executor connection without extending the released command union. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -165,8 +160,6 @@ export function bindSqliteWorkerBackend(
             command.input.scope.sessionId,
             command.input.readCustody,
           );
-        case "session.transcript.lock.read":
-          return readTranscriptSnapshot(database, command.input.scope.sessionId);
         case "session.transcript.lock.prepare":
           return withLockedCustody(command.input, context, () =>
             prepareLockedTranscriptAppend(command.input, database),
@@ -307,13 +300,13 @@ function commitLockedTranscript(
           projectionNeedsReconcile = true;
         },
       };
-      const snapshotRows = input.snapshot?.kind === "current" ? input.snapshot.rows : undefined;
+      const snapshotDigest = input.snapshot?.kind === "current" ? input.snapshot.digest : undefined;
       const snapshotCurrent =
-        snapshotRows !== undefined &&
-        isDeepStrictEqual(snapshotRows, readTranscriptEventRows(database, input.scope.sessionId));
+        snapshotDigest !== undefined &&
+        isSqliteTranscriptDigestUnchanged(database, input.scope.sessionId, snapshotDigest);
       let result: TranscriptMessageAppendResult<unknown> | undefined;
       let messageSeq: number | undefined;
-      let replacementRows: SqliteTranscriptSnapshotRow[] | undefined;
+      let replacementDigest: SqliteTranscriptSnapshotDigest | undefined;
       if (input.kind === "message") {
         const preparation = input.preparation;
         const preparedMessage =
@@ -369,11 +362,12 @@ function commitLockedTranscript(
         if (input.snapshot && !snapshotCurrent) {
           throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
         }
-        replacementRows = [];
-        replaceSqliteTranscriptEventsInTransaction(database, input.scope, input.events, {
-          ...projection,
-          writtenRows: replacementRows,
-        });
+        replacementDigest = replaceSqliteTranscriptEventsInTransaction(
+          database,
+          input.scope,
+          input.events,
+          { ...projection, captureSnapshotDigest: true },
+        );
       }
       assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
       const candidate: LockedTranscriptCommitted = {
@@ -390,19 +384,16 @@ function commitLockedTranscript(
             )
           : undefined,
         projectionNeedsReconcile,
-        snapshot: replacementRows
-          ? { kind: "current", rows: replacementRows }
+        snapshot: replacementDigest
+          ? { kind: "current", digest: replacementDigest }
           : input.snapshot
-            ? snapshotCurrent && snapshotRows
+            ? snapshotCurrent
               ? {
                   kind: "current",
-                  // The checked prefix cannot change during this prepared append.
-                  rows: snapshotRows.concat(
-                    readTranscriptEventRows(
-                      database,
-                      input.scope.sessionId,
-                      snapshotRows.at(-1)?.seq,
-                    ),
+                  digest: extendSqliteTranscriptDigest(
+                    database,
+                    input.scope.sessionId,
+                    snapshotDigest,
                   ),
                 }
               : { kind: "stale" }

@@ -1,5 +1,3 @@
-// One session through every mid-session trigger on google-generative-ai: each provider request must extend
-// the previous one byte for byte, except at the explicit compaction.
 import { it } from "vitest";
 import { usePrefixStabilityJourney } from "./prompt-cache-prefix-stability.test-support.js";
 

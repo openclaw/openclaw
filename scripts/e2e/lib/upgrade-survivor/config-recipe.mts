@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Builds config recipes for upgrade-survivor E2E scenarios.
 import {
   spawnSync,
   type SpawnSyncOptionsWithStringEncoding,
@@ -91,8 +90,6 @@ const representativeConfigSteps: ConfigStep[] = [
   configSetJsonFile("models-openai", "models", "models.providers.openai"),
   configSetJsonFile("models-anthropic", "models-anthropic", "models.providers.anthropic"),
   configSetJsonFile("models-google", "models-google", "models.providers.google"),
-  // Keep the migration specimen idle while baseline and candidate services run:
-  // a heartbeat refreshes its skills snapshot before inference, even when auth fails.
   configSetJsonFile("agents", "agents", "agents"),
   configSetJsonFile("skills", "skills", "skills"),
   configSetJsonFile("plugins", "plugins", "plugins"),
@@ -117,16 +114,18 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
     "base",
     [
       {
-        // Personal-library authoring left skill_workshop for skill_library; the candidate
-        // must keep this pre-split allowlist covering it exactly once.
         id: "tools-allow-skill-workshop",
         intent: "skill-library-split",
         argv: ["config", "set", "tools.allow", '["read","skill_workshop"]', "--strict-json"],
       },
       {
+        id: "workspace-only-read",
+        intent: "workspace-only-read",
+        argv: ["config", "set", "tools.fs.workspaceOnly", "true", "--strict-json"],
+      },
+      {
         id: "logging-file",
         intent: "logging",
-        // Raw debug output stays in the isolated home, outside uploaded artifact roots.
         argv: ["config", "set", "logging.file", "~/openclaw-upgrade-survivor/gateway.jsonl"],
       },
       {
@@ -145,7 +144,6 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
           "acpx-openclaw-tools-bridge",
           "plugins",
         ),
-        // The candidate externalizes this runtime even when the baseline bundles it.
         prepublishPluginPackages: ["@openclaw/acpx"],
       },
     ],
@@ -244,8 +242,6 @@ export function resolveUpgradeSurvivorConfigSteps(
       if (agentsJson === undefined) {
         throw new Error(`config recipe step ${step.id} is missing its JSON value`);
       }
-      // Extend the canonical roster before the baseline adapter chooses entries or legacy list.
-      // A second agents.list write bypasses that version contract and can lose ownership defaults.
       const agents = JSON.parse(agentsJson);
       agents.entries["recovery-clean"] = { workspace: "~/workspace/recovery-clean" };
       agents.entries["recovery-protected"] = { workspace: "~/workspace/recovery-protected" };
@@ -264,7 +260,6 @@ export function resolveUpgradeSurvivorConfigSteps(
     process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth"
       ? [
           {
-            // Keep the seeded Discord and WhatsApp principals out of the same DM session.
             id: "restart-auth-dm-scope",
             intent: "restart-auth-dm-scope",
             argv: ["config", "set", "session.dmScope", "per-channel-peer"],
@@ -295,12 +290,9 @@ function adaptStepForBaseline(step: ConfigStep, baselineVersion: string | null):
   }
   let value = JSON.parse(json);
   if (step.id === "agents") {
-    // beta.1 retired heartbeat defaults; those baselines are idle without the legacy setting.
     if ((compareReleaseVersions(baselineVersion ?? "", "2026.11.5-beta.1") ?? -1) >= 0) {
       delete value.defaults.heartbeat;
     }
-    // Keyed rosters shipped before explicit ownership; those baselines still
-    // require the legacy default marker.
     if (compareReleaseVersions(baselineVersion ?? "", "2026.8.1-beta.2") === -1) {
       value.entries.main.default = true;
       delete value.ownership;
@@ -312,8 +304,6 @@ function adaptStepForBaseline(step: ConfigStep, baselineVersion: string | null):
       delete value.entries;
     }
   } else {
-    // beta.4 retired nested DM policy. Older baselines retain the shipped
-    // specimen so candidate Doctor must migrate it without changing access.
     const { dmPolicy, allowFrom, ...discord } = value;
     value = { ...discord, dm: { policy: dmPolicy, allowFrom } };
   }
@@ -328,7 +318,6 @@ function* adaptRecipeForBaseline(
   baselineVersion: string | null,
   scenario: string,
 ): Generator<ConfigStep> {
-  // Older and suffixed releases retain their existing command and receipt contract.
   const pinnedVersion = parsePinnedReleaseVersion(baselineVersion ?? "");
   const comparison = pinnedVersion ? compareReleaseVersions(pinnedVersion, "2026.6.34") : null;
   const batchChannels = comparison !== null && comparison >= 0;
@@ -389,7 +378,6 @@ function* adaptRecipeForBaseline(
       batchedThrough = index + 2;
       continue;
     }
-    // Write after scenario overrides: whole-plugin config writes replace the Workshop entry.
     if (
       step.id === "validate" &&
       pinnedVersion &&
@@ -413,6 +401,26 @@ function* adaptRecipeForBaseline(
       };
     }
     yield adaptStepForBaseline(step, baselineVersion);
+    if (
+      scenario === "plugin-deps-cleanup" &&
+      step.id === "agents" &&
+      (compareReleaseVersions(pinnedVersion ?? "", "2026.9.1") ?? -1) >= 0
+    ) {
+      yield {
+        id: "retired-openai-image-models",
+        intent: "retired-openai-image-models",
+        argv: [
+          "config",
+          "set",
+          "agents.defaults.mediaModels.image",
+          JSON.stringify({
+            primary: "openai/gpt-image-1",
+            fallbacks: ["other/image", "openai/gpt-image-1-mini@openai:work"],
+          }),
+          "--strict-json",
+        ],
+      };
+    }
   }
 }
 
@@ -519,7 +527,6 @@ function applyRecipe() {
     }
   }
   if (summary.acceptedIntents.includes("skill-library-split")) {
-    // The published CLI may already stamp post-split policy on a config write.
     const configPath = process.env.OPENCLAW_CONFIG_PATH;
     if (!configPath) {
       throw new Error("OPENCLAW_CONFIG_PATH is required to record baseline Skill Library policy");

@@ -75,8 +75,6 @@ export async function recordPublication(packageName, tarball, sourceCommit, outp
 
 async function dispatchPublication(publication, token) {
   const spec = `${publication.package_name}@${publication.package_version}`;
-  // npm may answer 404 for a just-published version until replication settles;
-  // poll only that status, within a bounded window, before reporting failure.
   const deadline = Date.now() + registryReadbackWindowMs;
   let registry;
   for (let delayMs = 5_000; ; delayMs = Math.min(delayMs * 2, 30_000)) {

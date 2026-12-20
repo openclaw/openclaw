@@ -225,10 +225,9 @@ Outbound attachments from the agent use structured media fields on the message t
 
 OpenClaw sends structured media alongside the text. Legacy final assistant replies may still be normalized for compatibility, but tool output, browser output, streaming blocks, and message actions do not parse text as attachment commands.
 
-If you must use a legacy final-reply `MEDIA:` line, keep it as standalone plain
-text. Markdown wrappers, code fences, and inline prose such as
-`**MEDIA:/path.png**`, `` `MEDIA:/path.png` ``, or
-`Here is the image: MEDIA:/path.png` stay text and do not attach media. See
+Keep a legacy final-reply `MEDIA:` directive on its own line. Bold, italic, and
+backticks around the whole line still attach the file. To show an example without
+attaching it, put it in a code block or a sentence. See
 [Rich output protocol](/reference/rich-output-protocol#legacy-media-lines).
 
 Local-path behavior follows the same file-read trust model as the agent:
@@ -236,7 +235,9 @@ Local-path behavior follows the same file-read trust model as the agent:
 - If `tools.fs.workspaceOnly` is `true`, outbound local media paths stay restricted to the OpenClaw temp root, the media cache, agent workspace paths, and files generated in the active session sandbox. Files in sibling sandboxes remain inaccessible.
 - If `tools.fs.workspaceOnly` is `false`, outbound local media can use host-local files the agent is already allowed to read.
 - Local paths can be absolute, workspace-relative, or home-relative with `~/`.
-- Host-local sends still only allow media and supported document types (images, audio, video, PDF, Office documents including macro-enabled Excel `.xlsm`, and validated text documents such as Markdown/MD, TXT, JSON, YAML, and YML). This is an extension of the existing host-read trust boundary, not a secret scanner: if the agent can read a host-local `secret.txt` or `config.json`, it can attach that file when the extension and content validation match. File-type validation does not establish that an attached workbook's macros are safe to run.
+- Host-local sends still only allow media and supported document types (images, audio, video, PDF, Office documents including macro-enabled Excel `.xlsm`, archives, and validated text documents such as Markdown/MD, TXT, JSON, YAML, and YML). Supported archive formats are gzip (`application/gzip`), ZIP (`application/zip`), tar (`application/x-tar`), and 7z (`application/x-7z-compressed`). OpenClaw detects archive formats from file bytes, not from the filename extension alone.
+
+  This is an extension of the existing host-read trust boundary, not a secret scanner: archive format detection does not inspect archive members for secrets, and if the agent can read a host-local `secret.txt` or `config.json`, it can attach that file when the extension and content validation match. File-type validation does not establish that an attached workbook's macros are safe to run.
 
 Keep sensitive files outside the agent-readable filesystem, or keep `tools.fs.workspaceOnly: true` for stricter local-path sends.
 
@@ -257,7 +258,7 @@ openclaw health --json   # gateway health snapshot over the WS connection
 Logs live under the selected state directory's `logs/` directory:
 `openclaw-YYYY-MM-DD.log` for the default profile and
 `openclaw-<profile>-YYYY-MM-DD.log` for named profiles. Use `openclaw logs`
-to discover the active path; see [log locations](/logging#where-logs-live).
+to discover the active path; see [log locations](/gateway/logging#where-logs-live).
 
 ## Next steps
 

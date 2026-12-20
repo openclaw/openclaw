@@ -132,8 +132,6 @@ function parseStoredChannelScope(value: string | null): {
   if (parsed && (parsed[1] === "channel" || parsed[1] === "conversation")) {
     return { scope: parsed[1], identity: parsed[4]! };
   }
-  // Standing-intent storage is unreleased. Untagged rows are not a compatibility
-  // contract and must fail closed rather than collapsing provider/conversation scopes.
   return { scope: "anywhere", identity: null };
 }
 
@@ -174,7 +172,6 @@ function tokenizeNormalizedIntentText(text: string): string[] {
   return text.match(/[\p{L}\p{N}_-]+/gu) ?? [];
 }
 
-/** Scripts written without spaces between words; `unicode61` tokenizes a whole run as one token. */
 const UNSPACED_SCRIPT_TERM =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
@@ -182,7 +179,6 @@ export function needsLiteralIntentCandidates(promptText: string): boolean {
   return UNSPACED_SCRIPT_TERM.test(promptText);
 }
 
-/** Unspaced-script terms match literally; other terms retain whole-word boundaries. */
 export function triggerKeywordMatchesPrompt(
   keyword: string,
   promptTokens: ReadonlySet<string>,

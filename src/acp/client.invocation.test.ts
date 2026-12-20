@@ -5,22 +5,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
-const getActiveSkillEnvKeysCore = vi.hoisted(() => vi.fn<() => string[]>(() => []));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   spawn: spawnMock,
 }));
 // mock-isolation: The spawn fixture must not mutate the host PATH.
 vi.mock("../infra/path-env.js", () => ({ ensureOpenClawCliOnPath: vi.fn() }));
-// mock-isolation: Supply synthetic skill keys without loading an admitted run's environment.
-vi.mock("../skills/runtime/env-overrides.js", () => ({
-  getActiveSkillEnvKeysCore,
-}));
 vi.mock("../secrets/provider-env-vars.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../secrets/provider-env-vars.js")>()),
   listKnownProviderAuthEnvVarNamesCore: () => ["ACP_FIXTURE_API_KEY"],
 }));
 
+import {
+  applySkillEnvOverridesFromSnapshot,
+  getActiveSkillEnvOverlay,
+} from "../skills/runtime/env-overrides.js";
 import { runAcpClientInteractive } from "./client.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -53,7 +52,6 @@ async function expectInvocation(
 
 beforeEach(() => {
   process.env = { PATH: "/usr/bin:/bin" };
-  getActiveSkillEnvKeysCore.mockReset().mockReturnValue([]);
   spawnMock.mockReset().mockImplementation(() => {
     throw stopBeforeHandshake;
   });
@@ -83,29 +81,35 @@ it.each([
   standalone(server === "default" ? "/$bunfs/root/openclaw" : undefined);
   process.env = {
     PATH: "/usr/bin",
-    SKILL_SECRET: "skill-fixture",
-    OPENCLAW_SHELL: "skill-overridden",
+    OPENCLAW_SHELL: "host-shell",
     ACP_FIXTURE_API_KEY: "provider-fixture",
     OPENCLAW_API_KEY: "keep-me",
   };
-  getActiveSkillEnvKeysCore.mockReturnValue(["SKILL_SECRET", "OPENCLAW_SHELL"]);
-
-  await expectInvocation(
-    {
-      serverCommand:
-        server === "default" ? undefined : server === "self" ? process.execPath : "custom-acp",
-      serverArgs: server === "custom" ? ["--custom"] : [],
-      serverVerbose: true,
-    },
-    server === "custom" ? "custom-acp" : process.execPath,
-    server === "custom" ? ["acp", "--custom", "--verbose"] : ["acp", "--verbose"],
-    {
-      PATH: "/usr/bin",
-      OPENCLAW_SHELL: "acp-client",
-      OPENCLAW_API_KEY: "keep-me",
-      ...(strip ? {} : { ACP_FIXTURE_API_KEY: "provider-fixture" }),
-    },
-  );
+  const restoreSkillEnv = applySkillEnvOverridesFromSnapshot({
+    snapshot: { prompt: "", skills: [{ name: "acp-fixture" }] },
+    config: { skills: { entries: { "acp-fixture": { env: { SKILL_SETTING: "skill-fixture" } } } } },
+  });
+  try {
+    expect(getActiveSkillEnvOverlay()).toMatchObject({ SKILL_SETTING: "skill-fixture" });
+    await expectInvocation(
+      {
+        serverCommand:
+          server === "default" ? undefined : server === "self" ? process.execPath : "custom-acp",
+        serverArgs: server === "custom" ? ["--custom"] : [],
+        serverVerbose: true,
+      },
+      server === "custom" ? "custom-acp" : process.execPath,
+      server === "custom" ? ["acp", "--custom", "--verbose"] : ["acp", "--verbose"],
+      {
+        PATH: "/usr/bin",
+        OPENCLAW_SHELL: "acp-client",
+        OPENCLAW_API_KEY: "keep-me",
+        ...(strip ? {} : { ACP_FIXTURE_API_KEY: "provider-fixture" }),
+      },
+    );
+  } finally {
+    restoreSkillEnv();
+  }
 });
 
 it("rejects unresolved Windows wrappers before spawning a shell", async () => {

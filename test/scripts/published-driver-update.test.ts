@@ -8,6 +8,8 @@ import {
   publishedDriverSqliteTargets,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-sqlite.mjs";
 import {
+  assertPublishedDriverResidentVerification,
+  publishedDriverActivationPath,
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
@@ -17,6 +19,25 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("requires durable resident verification of the exact candidate build", () => {
+  const build = { version: "2026.12.2", buildId: "candidate-build" };
+  const verification = {
+    booted: true,
+    serviceRunning: true,
+    coreReady: true,
+    versionMatch: true,
+    runningVersion: build.version,
+    runningBuildId: build.buildId,
+  };
+  expect(() => assertPublishedDriverResidentVerification(verification, build)).not.toThrow();
+  expect(() =>
+    assertPublishedDriverResidentVerification(
+      { ...verification, runningBuildId: "old-build" },
+      build,
+    ),
+  ).toThrow("candidate serving build");
+});
 
 it.each([
   ["2026.10.33", "2026.9.37", "2026.10.33"],
@@ -99,6 +120,7 @@ it("resolves the exact candidate through the extended-stable selector without a 
         status: "resolved",
         selector: "extended-stable",
         version,
+        nodeEngine: null,
         packageSpec: "openclaw@2026.10.33",
       });
       const manifest = await (await fetch(registryUrl + "/openclaw/2026.10.33")).json();
@@ -107,7 +129,6 @@ it("resolves the exact candidate through the extended-stable selector without a 
     },
   });
   expect(env).toEqual({ PATH: process.env.PATH });
-  // Check the listener directly: an injected HTTP proxy may answer 502 after shutdown.
   const listening = await new Promise<boolean>((resolve) => {
     const socket = connect(Number(new URL(registryUrl).port), "127.0.0.1");
     socket.once("connect", () => {
@@ -153,6 +174,40 @@ it.each([
     expect(result).toBe(17);
   },
 );
+
+it("names the activation path from the steps the update ran", () => {
+  const doctorWorker = {
+    command:
+      "/usr/local/bin/node /tmp/npm/lib/node_modules/openclaw/dist/infra/update-migrated-finalize.worker.js --doctor",
+    exitCode: 0,
+  };
+  expect(
+    publishedDriverActivationPath({
+      updateSteps: [{ command: "npm i -g /tmp/openclaw-current.tgz", exitCode: 0 }, doctorWorker],
+      recordedSteps: [{ step: "candidate-doctor" }, { step: "openclaw doctor" }],
+    }),
+  ).toBe("candidate-doctor");
+  expect(
+    publishedDriverActivationPath({
+      updateSteps: [{}, {}],
+      recordedSteps: [{ step: "prepare:install" }, { step: "activating" }, { step: "restarting" }],
+      selectedRelease: { leased: true },
+    }),
+  ).toBe("resident");
+  expect(() =>
+    publishedDriverActivationPath({
+      updateSteps: [{ ...doctorWorker, exitCode: 1 }],
+      recordedSteps: [{ step: "openclaw doctor" }],
+    }),
+  ).toThrow("Ambiguous update activation path");
+  expect(() =>
+    publishedDriverActivationPath({
+      updateSteps: [doctorWorker],
+      recordedSteps: [{ step: "activating" }],
+      selectedRelease: { leased: true },
+    }),
+  ).toThrow("Ambiguous update activation path");
+});
 
 it("compares logical transcripts after SQLite reallocates their physical rowids", () => {
   const root = dirs.make("published-driver-transcript-");

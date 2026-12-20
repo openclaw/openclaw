@@ -42,7 +42,6 @@ import type { watchAuthProfileNativeCommits } from "./store-update-commit.js";
 import type { AuthStoreUpdateCommitted } from "./store-update.worker.js";
 import type { PreparedAuthProfileStoreOwner } from "./types.js";
 
-/** Native receipt settlement owns credential publication, independently of result delivery. */
 export function createAuthProfileStoreUpdatePublication(params: {
   databasePath: string;
   collectCommitted: () => AuthStoreUpdateCommitted | undefined;
@@ -81,7 +80,6 @@ export function createAuthProfileStoreUpdatePublication(params: {
         publication !== undefined && !(isRecord(credentials) && credentials.kind === "unknown");
     });
     const finishAuthorization = (known: boolean) => {
-      // Native settlement, not delivery of the operation result, owns this projection.
       const receipt = admission.committed;
       settleAuthorization?.(
         known && (!receipt || authorizationCommitted),
@@ -104,7 +102,6 @@ export function createAuthProfileStoreUpdatePublication(params: {
   };
 }
 
-/** Publish affected owners from committed facts, rereading only an overtaken result. */
 export async function publishAuthProfileStoreUpdate(
   owner: PreparedAuthProfileStoreOwner,
   committed: AuthStoreUpdateCommitted,
@@ -122,8 +119,6 @@ export async function publishAuthProfileStoreUpdate(
       databasePath,
       env: owner.env,
     });
-  // A later native save may publish only its own delta. Keep this commit's
-  // affected profiles, but reconcile them from rows that include both commits.
   while (!isCommittedCurrent()) {
     const current = nativeCommits.capture();
     const revision = getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath(owner.databasePath);
@@ -151,8 +146,6 @@ export async function publishAuthProfileStoreUpdate(
         : () => false;
   }
   if (!shared) {
-    // The shared owner can rotate while the local worker commits. Its current
-    // rows and revision come from the same reader used by auth health publication.
     const reader = await prepareReader(owner.databasePath);
     try {
       return await publishInlineAuthFailure(
@@ -182,8 +175,6 @@ export async function publishAuthProfileStoreUpdate(
     ...(current ? [current] : []),
     ...listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner, mutation),
   ];
-  // A credential-only publication must not advance a derived snapshot while
-  // retaining state that this committed update has not reconciled yet.
   if (mutation.stateChanged && !mutation.availabilityOnly) {
     for (const entry of entries) {
       if (entry.databasePath !== owner.databasePath) {

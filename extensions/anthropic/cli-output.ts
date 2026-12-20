@@ -9,8 +9,6 @@ const CLAUDE_RAW_TOOL_OUTPUT_ERROR =
   "Claude CLI returned malformed tool output (invalid request format): raw tool protocol appeared as assistant text. OpenClaw refused to persist or deliver it.";
 
 export function classifyClaudeCliErrorCode(message: string): string | undefined {
-  // Claude Code reports refresh-lock contention as server_error, distinct from
-  // authentication_failed for a dead refresh token. Keep that recovery fact.
   return /Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh\b/i.test(
     message,
   )
@@ -88,7 +86,6 @@ function findNextStandaloneTag(
   return null;
 }
 
-/** A result record that reports an error, an error subtype, or raw tool-call text, not an answer. */
 export function isFailedClaudeResult(message: Record<string, unknown>): boolean {
   return (
     message.is_error === true ||
@@ -97,8 +94,7 @@ export function isFailedClaudeResult(message: Record<string, unknown>): boolean 
   );
 }
 
-/** Detect Claude's legacy tool protocol only when it occupies standalone assistant lines. */
-export function hasClaudeRawToolInvocation(text: string): boolean {
+function hasClaudeRawToolInvocation(text: string): boolean {
   if (!text.includes("<invoke") || !text.includes("<parameter")) {
     return false;
   }
@@ -156,9 +152,6 @@ export function hasClaudeRawToolInvocation(text: string): boolean {
       continue;
     }
     if (
-      // Upstream shows both complete blocks and prefix-led truncated blocks. Requiring a close
-      // misses the latter; requiring a prefix misses the complete leak reproduced in this PR.
-      // Complete unfenced examples remain the accepted false positive and surface as format errors.
       completeInvokeCloseIndex !== null ||
       hasObservedTruncatedLeakPrefix(text, index, toolName)
     ) {
@@ -189,7 +182,6 @@ export function createClaudeCompactionValidator() {
       if (!event || event.parent_tool_use_id) {
         return;
       }
-      // The boundary itself resumes before the summary. The following synthetic user row includes it.
       if (
         afterBoundary &&
         event.type === "user" &&
@@ -234,7 +226,6 @@ function readClaudeTokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** Project Claude-owned lifecycle records without widening the legacy parser event union. */
 export const parseClaudeCliJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
   if (!/compacting|compact_result|compact_boundary/u.test(line)) {
     return null;
@@ -243,9 +234,6 @@ export const parseClaudeCliJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEve
   if (parsed?.compact_result === "failed") {
     return { kind: "compaction", phase: "end", completed: false };
   }
-  // Claude Code closes every successful compaction, automatic or manual, with this boundary right
-  // after its `compact_result: "success"` status. Only the boundary carries the sizes, so it alone
-  // ends the compaction and the status is progress only.
   if (parsed?.type === "system" && parsed.subtype === "compact_boundary") {
     const metadata = isRecord(parsed.compact_metadata) ? parsed.compact_metadata : {};
     const tokensBefore = readClaudeTokenCount(metadata.pre_tokens);
@@ -266,7 +254,6 @@ export const parseClaudeCliJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEve
     : null;
 };
 
-/** Reject malformed terminal Claude results before the generic CLI runner accepts them as prose. */
 export const parseClaudeCliJsonlEvent: CliBackendParseJsonlEvent = (line) => {
   const mightContainRawToolProtocol =
     (line.includes("<invoke") ||
@@ -287,7 +274,5 @@ export const parseClaudeCliJsonlEvent: CliBackendParseJsonlEvent = (line) => {
   ) {
     return null;
   }
-  // Core classifies this exact phrase as a format failure, enabling safe fallback instead of
-  // accepting the malformed terminal result as a successful assistant response.
   return { kind: "result", errorText: CLAUDE_RAW_TOOL_OUTPUT_ERROR };
 };

@@ -56,7 +56,6 @@ read_status() {
 }
 
 require_preflight_ok() {
-  # JavaScript template literals must reach Node unchanged.
   # shellcheck disable=SC2016
   node -e '
     const fs = require("node:fs");

@@ -226,7 +226,6 @@ it.each([
     expect.soft(value).toBe(index === 0 ? initial : returned[0]),
   );
   expect(result).toBe(returned[1]);
-  // Without an initial value or callback invocation, the result is still a plugin element.
   const single = instance.wrap([source[0]!]);
   expect(single[method](() => initial)).toBe(instance.wrap(source[0]));
 });

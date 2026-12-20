@@ -103,6 +103,33 @@ extension ChatTranscriptCacheStoreTests {
 }
 
 extension ChatTranscriptCacheStoreTests {
+    @Test func `attachment moves reuse the space held by the source`() async throws {
+        let key = "main"
+        let pageSize = try await databases.stateQueue.read { db in
+            try #require(try Int.fetchOne(db, sql: "PRAGMA page_size"))
+        }
+        let file = draftAttachment("note.m4a", bytes: 24 * pageSize)
+        #expect(await store.insertComposerDraftAttachment(
+            key: key, attachment: file, revision: 1) == .inserted(position: 0))
+        try await databases.stateQueue.writeWithoutTransaction { db in
+            let pages = try #require(try Int.fetchOne(db, sql: "PRAGMA page_count"))
+            let limit = try Int.fetchOne(db, sql: "PRAGMA max_page_count = \(pages + 8)")
+            try #require(limit == pages + 8)
+        }
+
+        let command = outboxCommand(id: "send", text: "note", attachments: [file])
+        try #require(await store.enqueueCommand(
+            command,
+            consumingComposerDraft: .init(draftKey: key, revision: 1, attachmentPositions: [0])))
+        #expect(await store.loadComposerDraft(key: key) == .empty)
+        #expect(await store.loadCommands().first?.attachments == [file])
+
+        let result = await store.cancelCommand(id: command.id, moveToDraftKey: key, revision: 2)
+        #expect(result == .moved(attachments: [.init(position: 0, attachment: file)]))
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await store.loadComposerDraft(key: key)?.attachments.map(\.attachment) == [file])
+    }
+
     @Test func `edit moves a queued row below the draft in one write`() async throws {
         let key = "agent:main:main"
         await store.saveComposerDraftText(key: key, text: "typed", revision: 3)
@@ -121,22 +148,24 @@ extension ChatTranscriptCacheStoreTests {
         #expect(draft.attachments.map(\.attachment.fileName) == ["typed.jpg", "queued.jpg"])
     }
 
-    @Test func `an unconfirmed row stays, and so does its branch park`() async throws {
+    @Test func `a branch change leaves unconfirmed and parked messages out of the draft`() async throws {
         let key = "agent:main:main"
+        let unconfirmedError = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
         // A live send that may have landed is stored failed without an unacknowledged-send mark.
         #expect(await store.enqueueCommand(outboxCommand(
             id: "ambiguous",
             text: "ambiguous",
             status: .failed,
-            lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)))
+            lastError: unconfirmedError)))
         #expect(await store.cancelCommand(id: "ambiguous", moveToDraftKey: key, revision: 1) == .missing)
-        _ = await store.confirmBranchChange(
-            .init(sessionKey: "main", agentID: "main"), activeLeafEntryID: "leaf-2", lastError: "Branch changed")
-        let parked = try #require(await store.loadCommands().first)
-        #expect(parked.lastError?.hasPrefix("Branch changed\n# branch-park:") == true)
+        #expect(await store.enqueueCommand(outboxCommand(id: "queued", text: "queued")))
+        let parked = try #require(await store.confirmBranchChange(
+            .init(sessionKey: "main", agentID: "main"), activeLeafEntryID: "leaf-2", lastError: "Branch changed"))
+        #expect(parked.first { $0.id == "ambiguous" }?.lastError == unconfirmedError)
+        #expect(await store.cancelCommand(id: "queued", moveToDraftKey: key, revision: 1) == .missing)
 
         #expect(await store.cancelCommand(id: "ambiguous", moveToDraftKey: key, revision: 1) == .missing)
-        #expect(await store.loadCommands().map(\.id) == ["ambiguous"])
+        #expect(await store.loadCommands().map(\.id) == ["ambiguous", "queued"])
         #expect(await store.loadComposerDraft(key: key) == .empty)
     }
 
@@ -166,19 +195,21 @@ extension ChatTranscriptCacheStoreTests {
         #expect(await store.loadComposerDraft(key: "agent:main:other") == .empty)
     }
 
-    @Test func `restore takes only the pinned failure of a row that never left the device`() async throws {
+    @Test(arguments: ["rejected", OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError])
+    func `restore takes only the pinned failure of a row that never left the device`(
+        initialError: String) async throws
+    {
         let key = "agent:main:main"
         let expiredError = OpenClawChatSQLiteTranscriptCache.outboxExpiredError
-        let unconfirmedError = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
         let stale = Date().timeIntervalSince1970 - OpenClawChatSQLiteTranscriptCache.outboxCommandMaxAge - 60
         #expect(await store.enqueueCommand(outboxCommand(id: "never-sent", text: "never sent", createdAt: stale)))
         #expect(await store.enqueueCommand(outboxCommand(id: "migrated", text: "migrated", createdAt: stale)))
         #expect(await store.enqueueCommand(outboxCommand(
-            id: "retried", text: "retried", createdAt: stale, status: .failed, lastError: unconfirmedError)))
-        // Retrying an unconfirmed row keeps its identity; that row then expires unsent.
+            id: "retried", text: "retried", createdAt: stale, status: .failed, lastError: initialError)))
+        // The retry expires without sending. Only a known rejection can become an ordinary expired row.
         #expect(await store.markCommandRetriedIfPresent(
             id: "retried",
-            expectation: .init(attemptVersion: 1, retryCount: 0, lastError: unconfirmedError),
+            expectation: .init(attemptVersion: 1, retryCount: 0, lastError: initialError),
             agentID: "main",
             deliverySessionKey: "agent:main:main",
             routingContract: "per-sender|main|main",
@@ -192,7 +223,8 @@ extension ChatTranscriptCacheStoreTests {
             try db.execute(sql: "UPDATE outbox_commands SET had_unacknowledged_send = 1 WHERE client_uuid = 'migrated'")
         }
         let failed = await store.loadCommands()
-        #expect(failed.map(\.lastError) == [expiredError, expiredError, expiredError])
+        let retryError = initialError == "rejected" ? expiredError : initialError
+        #expect(failed.map(\.lastError) == [expiredError, expiredError, retryError])
         let retried = try #require(failed.first { $0.id == "retried" })
 
         #expect(await store.cancelCommand(

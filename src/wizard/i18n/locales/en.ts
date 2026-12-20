@@ -1,4 +1,3 @@
-// English wizard translations provide default onboarding copy.
 import type { WizardTranslationMap } from "../types.js";
 
 export const en = {
@@ -310,7 +309,7 @@ export const en = {
       localGateway: "Gateway: runs locally, private to this machine (token auth).",
       applyPrompt: "Say **yes** and I'll set all of that up now.",
       security:
-        "Heads up: your agent gets real access to this machine — https://docs.openclaw.ai/security",
+        "Heads up: your agent gets real access to this machine — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "Afterwards: `talk to agent` to meet your agent right here. Channels are optional: use `connect discord`, `connect slack`, `connect telegram`, `connect whatsapp` (or `channels` for the full list) if you want to chat from another service.",
       setupModelNext:
@@ -450,6 +449,8 @@ export const en = {
       flowQuickstart: "QuickStart (recommended)",
       flowQuickstartHint: "Recommended local setup. Change details later with {command}.",
       intro: "OpenClaw setup",
+      databaseUpgradeRequired:
+        "Your agent data needs an update. Stop the Gateway and any running agents, run {command}, then restart setup.",
       invalidConfigTitle: "Invalid config",
       keepCurrent: "Keep current values",
       localGateway: "Local gateway (this machine)",
@@ -552,7 +553,7 @@ export const en = {
       containerBrewManual:
         "Use a custom image with Homebrew preinstalled or install those dependencies manually.",
       containerInstallsTitle: "Container skill installs",
-      docsLine: "Docs: https://docs.openclaw.ai/skills",
+      docsLine: "Docs: https://docs.openclaw.ai/tools/skills",
       enterEnv: "Enter {env}",
       homebrewCommand: "Show Homebrew install command?",
       homebrewInstallTitle: "Homebrew install",
@@ -914,6 +915,12 @@ export const en = {
       keepCurrentAllowFrom: "Keep current allowFrom",
       linkLater: "Run `{command}` later to link WhatsApp.",
       linkNowPrompt: "Link WhatsApp now (QR)?",
+      linkedPhonePersonal: "My own number",
+      linkedPhonePersonalHint: "Chat with your agent in Message yourself. Only you can reach it.",
+      linkedPhonePrompt: "Which WhatsApp number will you link?",
+      linkedPhoneSeparate: "A separate number for the agent",
+      linkedPhoneSeparateHint:
+        "Message it from your phone. You approve each new person in OpenClaw.",
       linkingTitle: "WhatsApp linking",
       numberTitle: "WhatsApp number",
       ownerNumberNote: "We need the sender/owner number so OpenClaw can allowlist you.",
@@ -1273,7 +1280,7 @@ export const en = {
       containerSystemdUnavailable:
         "Systemd user services are not available inside this container. OpenClaw is skipping only the background service install; run the Gateway in the foreground or use your container supervisor.",
       securityReminder:
-        "Running agents on your computer is risky — harden your setup: https://docs.openclaw.ai/security",
+        "Running agents on your computer is risky — harden your setup: https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "Could not resolve {field} SecretRef for setup auth.",
       skipHealthNextTime: "Or skip this check next time: {command}",
       skipControlUi: "Skipping Control UI/TUI prompts.",

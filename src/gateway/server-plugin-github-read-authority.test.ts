@@ -13,6 +13,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { controlUiHandlers } from "./server-methods/control-ui.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { dispatchProfile } from "./server/client-fixtures.test-support.js";
@@ -130,9 +131,6 @@ describe("registered GitHub readers", () => {
     await f.dispatch();
     const response = await f.harness.awaitResponseFrame("github-read");
     expect(response.error).toBeUndefined();
-    expect(response).toMatchObject({
-      ok: true,
-      payload: { title: "Preview without reloading" },
-    });
+    expectRpcSuccess(response, { title: "Preview without reloading" });
   });
 });

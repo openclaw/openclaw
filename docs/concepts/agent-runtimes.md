@@ -105,7 +105,7 @@ Decision tree:
 
 For the OpenAI-family prefix split, see [OpenAI](/providers/openai) and
 [Model providers](/concepts/model-providers). For the Codex runtime support
-contract, see [Codex harness runtime](/plugins/codex-harness-runtime#v1-support-contract).
+contract, see [Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract#v1-support-contract).
 
 ## Runtime ownership
 
@@ -249,7 +249,7 @@ Codex model refs remain in config, treat that as legacy route state and run
 ## GitHub Copilot agent runtime
 
 The external `@openclaw/copilot` plugin registers an opt-in `copilot` runtime
-backed by the GitHub Copilot CLI (`@github/copilot-sdk`). It claims the
+backed by the GitHub Copilot CLI through `@microsoft/copilot-sdk`. It claims the
 standard subscription `github-copilot` provider and is **never** selected by
 `auto`. Opt in per-model or per-provider via `agentRuntime.id`:
 
@@ -298,7 +298,7 @@ it supports:
 | What is intentionally unsupported?     | Users should not assume OpenClaw equivalence where the native runtime owns more state.            |
 
 The Codex runtime support contract is documented in
-[Codex harness runtime](/plugins/codex-harness-runtime#v1-support-contract).
+[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract#v1-support-contract).
 
 ## Status labels
 
@@ -318,7 +318,7 @@ reject the turn. The completed result records the runtime that actually ran.
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [GitHub Copilot agent runtime](/plugins/copilot)
 - [Muse Code agent runtime](/plugins/muse)
 - [OpenAI](/providers/openai)
@@ -327,4 +327,4 @@ reject the turn. The completed result records the runtime that actually ran.
 - [Models](/concepts/models)
 - [Status](/cli/status)
 - [Code Mode](/tools/code-mode) — an experimental agent-runtime feature with automatic per-model activation
-- [Agent runtime architecture](/agent-runtime-architecture) — code layout, module boundaries, and how the built-in runtime is selected
+- [Agent runtime architecture](https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md) — code layout, module boundaries, and how the built-in runtime is selected

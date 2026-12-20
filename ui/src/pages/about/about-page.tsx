@@ -16,7 +16,6 @@ declare module "@solidjs/web" {
   }
 }
 
-// Mirrors about-clawd-wave so the next poke can replay the settled animation.
 const CLAWD_WAVE_MS = 1400;
 
 export function AboutPage() {
@@ -33,7 +32,6 @@ export function AboutPage() {
     waveReset.schedule();
   }
 
-  // The connected Gateway reports its own startup-bound identity; never infer it from this UI build.
   const gatewayBuild = createMemo(() => {
     const server = gateway().read().snapshot.hello?.server;
     return {

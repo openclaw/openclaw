@@ -25,16 +25,15 @@ it("returns undefined instructions when workspaceDir is missing", async () => {
   await expect(load(undefined)).resolves.toBeUndefined();
 });
 
-it("orders persona context and renders the SOUL hint through the workspace boundary", async () => {
+it("orders persona context and excludes natively owned AGENTS.md", async () => {
   await write("AGENTS.md", "Follow AGENTS guidance.");
   await write("USER.md", "USER body");
   await write("SOUL.md", "SOUL body");
   const instructions = (await load(workspaceDir)) ?? "";
-  expect(instructions).toContain("SOUL.md: persona/tone");
+  expect(instructions).toContain("SOUL body");
   expect(instructions.indexOf("SOUL body")).toBeLessThan(instructions.indexOf("USER body"));
   expect(instructions).toContain(`## ${path.join(workspaceDir, "SOUL.md")}`);
   expect(instructions).toContain(`## ${path.join(workspaceDir, "USER.md")}`);
-  expect(instructions).toContain("Copilot SDK loads AGENTS.md natively");
   expect(instructions).not.toContain("Follow AGENTS guidance.");
 });
 
@@ -53,7 +52,6 @@ it("rewrites rendered context paths from host workspace to sandbox workspace whe
   const result = await load(workspaceDir, sandboxDir);
   expect(result).toContain("Soul voice from host.");
   expect(result).toContain(`## ${path.join(sandboxDir, "SOUL.md")}`);
-  // Missing-file bodies retain the canonical source path; only rendered headers remap.
   const headerLines = (result ?? "").split("\n").filter((line) => line.startsWith("## "));
   expect(headerLines.length).toBeGreaterThan(0);
   for (const line of headerLines) {

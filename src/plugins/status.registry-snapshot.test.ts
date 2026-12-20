@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { buildPluginCapabilitySummary, computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { setCurrentPluginMetadataSnapshot } from "./current-plugin-metadata.test-support.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
@@ -22,14 +23,13 @@ import {
   createColdPluginHermeticEnv,
   isColdPluginRuntimeLoaded,
 } from "./test-helpers/cold-plugin-fixtures.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
 
-const tempDirs: string[] = [];
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-plugin-status", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-status", () => {
+  vi.restoreAllMocks();
+  clearPluginMetadataLifecycleCaches();
+});
 
 function createStatusEnv(disableBundled = true) {
   const rootDir = fs.realpathSync(makeTempDir());
@@ -81,12 +81,6 @@ function createWorkspaceFixture() {
   };
   return { ...params, mainWorkspace, global, main, gadget, config };
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
-});
 
 describe("buildPluginRegistrySnapshotReport", () => {
   it("reports shared-only inventory when an explicit roster has no system owner", async () => {

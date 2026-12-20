@@ -1,54 +1,59 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import { streamSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { defaultRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
-import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
-import {
-  closeOpenClawAgentDatabasesAsync,
-  closeOpenClawAgentDatabasesForTest,
-} from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
-import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
+import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
 import {
-  clearMemoryCoreWorkspaceNamespace,
+  readMemoryCoreWorkspaceEntries,
+  writeMemoryCoreWorkspaceEntry,
+  writeMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
-} from "./dreaming-state.js";
-import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
-import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
-import { forgetMemoryEntries } from "./memory-forget.js";
-import {
-  markSessionBackfillRewindBaseline,
-  resetSessionBackfillIngestionState,
-  rewindSessionBackfillIngestionState,
-} from "./session-backfill-lifecycle.js";
+} from "./memory-core-state.js";
+import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
+import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
+import * as ingestionState from "./session-backfill-state.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
+import { releasedSessionMessageHash } from "./session-ingestion.js";
 import {
-  hashStagedContent,
   seedCanonicalTranscript,
   withoutHostSessionAdmissionReads,
   writeTranscript,
 } from "./session-ingestion.test-support.js";
-import { readShortTermRecallEntries, recordShortTermRecalls } from "./short-term-promotion.js";
-import {
-  createMemoryCoreTestHarness,
-  dreamingTestState,
-  seedMemoryForgetTombstones,
-} from "./test-helpers.js";
+import { createMemoryCoreTestHarness, seedMemoryForgetTombstones } from "./test-helpers.js";
 
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessions")>();
   return { ...actual, streamSessionEntry: vi.fn(actual.streamSessionEntry) };
 });
+
+vi.mock("openclaw/plugin-sdk/cli-state-owner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/cli-state-owner")>()),
+  runWithLocalStateOwner: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
+  runWithLocalStateMutationOwner: (
+    _id: string,
+    _invocation: GatewayRequestHandlerOptions,
+    run: (assertCurrent: () => void) => Promise<unknown>,
+  ) => run(() => {}),
+}));
 
 const harness = createMemoryCoreTestHarness();
 
@@ -59,12 +64,70 @@ function runBackfill(
   return runSessionBackfill({ agentId: "main", workspaceDir, timezone: "UTC", ...options });
 }
 
+function gatewayBackfill(workspaceDir: string, connectionSignal?: AbortSignal) {
+  const methods = new Map<string, (invocation: GatewayRequestHandlerOptions) => unknown>();
+  const config = { agents: { entries: { main: {} }, defaults: { userTimezone: "UTC" } } };
+  registerSessionBackfillGatewayMethods(
+    createTestPluginApi({
+      runtime: createPluginRuntimeMock({
+        config: { current: () => config },
+        agent: { resolveAgentWorkspaceDir: () => workspaceDir },
+      }),
+      registerGatewayMethod: (method, handler) => methods.set(method, handler),
+    }),
+  );
+  return async (method: string, input: Record<string, unknown>) => {
+    const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
+    await methods.get(method)!({
+      req: { type: "req", id: "backfill", method },
+      client: { connectionSignal } as GatewayRequestHandlerOptions["client"],
+      get context(): never {
+        throw new Error("Explicit-agent CLI fixture does not provide a Gateway kernel");
+      },
+      isWebchatConnect: () => false,
+      params: { ...input, expectedOwnerId: "fixture" },
+      respond,
+    });
+    const [ok, payload, error] = respond.mock.calls[0]!;
+    if (!ok) {
+      throw new Error(error?.message);
+    }
+    return payload;
+  };
+}
+
+async function runGatewayApplyCli(workspaceDir: string, connectionSignal?: AbortSignal) {
+  const call = gatewayBackfill(workspaceDir, connectionSignal);
+  vi.mocked(runWithLocalStateOwner<unknown>).mockImplementation(async ({ method, params }) => {
+    const input =
+      typeof params === "function" ? await params(new AbortController().signal) : params;
+    return call(method, input);
+  });
+  using output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  await runMemorySessionBackfillCli({ agent: "main", apply: true, json: true });
+  return output.mock.calls[0]?.[0];
+}
+
 function ownerMessage(content: string, timestamp = "2026-02-01T10:00:00.000Z") {
   return { role: "user" as const, content, timestamp, owner: true };
 }
 
 function seedOwner(sessionId: string, content: string, timestamp?: string) {
   return seedCanonicalTranscript(sessionId, [ownerMessage(content, timestamp)]);
+}
+
+async function seedMultibatchWorkspace() {
+  const workspaceDir = await createIsolatedWorkspace("cursor-");
+  await seedCanonicalTranscript(
+    "cursor",
+    Array.from({ length: 100 }, (_, index) =>
+      ownerMessage(
+        `Durable cursor note ${index}`,
+        new Date(Date.UTC(2026, 0, 1) + (index === 99 ? -1 : index) * 60_000).toISOString(),
+      ),
+    ),
+  );
+  return workspaceDir;
 }
 
 function message(role: "user" | "assistant" | "tool", content: string, timestamp: string) {
@@ -76,7 +139,6 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(workspaceDir, "state"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(workspaceDir, "openclaw.json"));
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await captureRuntimeConfigAsyncReader()();
   return workspaceDir;
 }
@@ -84,18 +146,46 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
+});
+
+it("settles both checkpoint writes before a failed backfill releases the workspace", async () => {
+  const memoryState = await import("./memory-core-state.js");
+  const workspace = "isolated-backfill-checkpoint";
+  const release = createDeferred<void>();
+  const failure = new Error("File checkpoint failed");
+  using writes = vi
+    .spyOn(memoryState, "writeMemoryCoreWorkspaceEntries")
+    .mockImplementation(({ namespace }) =>
+      namespace === memoryState.SESSION_BACKFILL_FILES_NAMESPACE
+        ? Promise.reject(failure)
+        : release.promise,
+    );
+  const settled = vi.fn();
+  const checkpoint = withMemoryWorkspaceLock(workspace, () =>
+    ingestionState.writeSessionIngestionState(workspace, {
+      version: 3,
+      files: {},
+      seenMessages: {},
+    }),
+  ).then(settled, settled);
+  const entered = vi.fn(async () => {});
+  const next = withMemoryWorkspaceLock(workspace, entered);
+  try {
+    await nextTurn();
+    expect(writes).toHaveBeenCalledWith(
+      expect.objectContaining({ namespace: memoryState.SESSION_BACKFILL_SEEN_NAMESPACE }),
+    );
+    expect(settled).not.toHaveBeenCalled();
+    expect(entered).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await Promise.all([checkpoint, next]);
+  }
+  expect(settled).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(entered).toHaveBeenCalledOnce();
 });
 
 describe("runSessionBackfill", () => {
-  it("keeps REM preview mode mutually exclusive with apply", async () => {
-    const workspaceDir = await createIsolatedWorkspace("rem-apply-");
-
-    await expect(runBackfill(workspaceDir, { rem: true, apply: true })).rejects.toThrow(
-      "Memory session-backfill --rem cannot be combined with --apply.",
-    );
-  });
-
   it("never resurrects forgotten canonical sessions through session backfill apply", async () => {
     const workspaceDir = await createIsolatedWorkspace("forgotten-");
     await seedOwner(
@@ -114,12 +204,12 @@ describe("runSessionBackfill", () => {
 
     expect(result.candidateCount).toBe(1);
     expect(result.days[0]?.topCandidates).toEqual(["User: Retained owner claim remains eligible."]);
-    const ingestion = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    const ingestion = await ingestionState.readSessionIngestionState(workspaceDir);
     expect(ingestion.files).not.toHaveProperty("main:sessions/main/forgotten");
   });
 
-  it("honors admission exclusions during rem", async () => {
-    const workspaceDir = await createIsolatedWorkspace("admission-rem-");
+  it("honors admission exclusions during import", async () => {
+    const workspaceDir = await createIsolatedWorkspace("admission-import-");
     const sources = [
       { sessionId: "hook", metadata: { hookExternalContentSource: "gmail" as const } },
       {
@@ -144,7 +234,7 @@ describe("runSessionBackfill", () => {
 
     const result = await withoutHostSessionAdmissionReads(() =>
       runBackfill(workspaceDir, {
-        rem: true,
+        apply: true,
         pluginConfig: {
           memoryPolicy: {
             excludeSessions: {
@@ -209,65 +299,98 @@ describe("runSessionBackfill", () => {
     }
   });
 
-  it("preserves every session origin when backfill coalesces equivalent snippets", async () => {
-    const workspaceDir = await createIsolatedWorkspace("coalesced-origins-");
-    const sources = [
-      { sessionId: "first", role: "assistant", originClass: "agent", hour: "10" },
-      { sessionId: "second", role: "user", originClass: "owner", hour: "11" },
-    ] as const;
-    for (const source of sources) {
-      await seedCanonicalTranscript(source.sessionId, [
-        ownerMessage("OK", "2026-03-01T09:00:00.000Z"),
-        {
-          role: source.role,
-          content: "The preferred editor is Nova",
-          timestamp: `2026-03-01T${source.hour}:00:00.000Z`,
-          owner: source.role === "user",
-        },
-      ]);
-    }
-
-    const result = await runBackfill(workspaceDir, { apply: true });
-    const entries = await readShortTermRecallEntries({ workspaceDir });
-
-    expect(result.stagedEntries).toBe(1);
-    expect(entries).toHaveLength(1);
-    expect(
-      await listMemoryEntryOrigins({ agentId: "main", entryKeys: [entries[0]!.key] }),
-    ).toMatchObject(
-      sources.map((source) => ({
-        entryKey: entries[0]?.key,
-        agentId: "main",
-        sessionId: source.sessionId,
-        sessionKey: `agent:main:session-backfill:${source.sessionId}`,
-        originClass: source.originClass,
-        observedAt: Date.parse(`2026-03-01T${source.hour}:00:00.000Z`),
-      })),
+  it("distinguishes old nightly hashes from ambiguous manual staging receipts", async () => {
+    const workspaceDir = await createIsolatedWorkspace("legacy-nightly-");
+    const content = "My weekly meeting is Thursday.";
+    await seedOwner("staged", content);
+    const scope = "main:staged";
+    const stateKey = "main:sessions/main/staged";
+    const snippet = `User: ${content}`;
+    const hash = releasedSessionMessageHash(
+      scope,
+      Date.parse("2026-02-01T10:00:00.000Z"),
+      2,
+      snippet,
     );
+    await ingestionState.writeSessionIngestionState(workspaceDir, {
+      version: 3,
+      files: {},
+      seenMessages: { [scope]: [hash] },
+    });
+    const dir = path.join(workspaceDir, "memory/.dreams/session-corpus");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "2026-02-01.txt"),
+      `[main/sessions/main/staged#L2] ${snippet}\n`,
+    );
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(1);
+    await writeMemoryCoreWorkspaceEntry({
+      workspaceDir,
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      key: "manual",
+      value: { version: 1, candidates: [{ scope, stateKey, hash, contentIndex: 0 }] },
+    });
+    expect(await runBackfill(workspaceDir)).toMatchObject({
+      candidateCount: 0,
+      legacyProgress: [{ count: 1 }],
+    });
+    await fs.unlink(path.join(dir, "2026-02-01.txt"));
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(1);
+    expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(1);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
   });
 
-  it("does not stage already-read session content after its source is forgotten", async () => {
-    const workspaceDir = await createIsolatedWorkspace("stale-staging-");
-    const result = {
-      path: "memory/.dreams/session-corpus/2026-03-01.txt",
-      startLine: 1,
-      endLine: 1,
-      snippet: "The preferred editor is Nova",
-      score: 0.9,
-      source: "memory" as const,
-      sessionOrigin: { agentId: "main", sessionId: "forgotten" },
-    };
-    seedMemoryForgetTombstones({ agentId: "main", sessionIds: ["forgotten"] });
+  it.each(["manual", "nightly"])(
+    "recovers %s staging without repeating imports or readmitting forgotten sources",
+    async (source) => {
+      const workspaceDir = await createIsolatedWorkspace("staged-only-");
+      await seedOwner("staged", "My weekly meeting is Thursday.");
+      await seedOwner("forgotten", "This note should stay forgotten.");
+      const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
+      expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(2);
+      const state = await ingestionState.readSessionIngestionState(workspaceDir);
+      for (const cursor of Object.values(state.files)) {
+        delete cursor.markdown;
+      }
+      await ingestionState.writeSessionIngestionState(workspaceDir, state);
+      const store = { workspaceDir, namespace: SESSION_BACKFILL_REWIND_NAMESPACE };
+      if (source === "nightly") {
+        await writeMemoryCoreWorkspaceEntries({ ...store, entries: [] });
+      }
+      const entries = await readMemoryCoreWorkspaceEntries<{
+        agentId?: string;
+        version: 1;
+        applied: true;
+        candidates: unknown[];
+      }>(store);
+      for (const { key, value } of entries) {
+        delete value.agentId;
+        await writeMemoryCoreWorkspaceEntry({ ...store, key, value });
+      }
+      await fs.unlink(file);
+      seedMemoryForgetTombstones({ agentId: "main", sessionIds: ["forgotten"] });
+      expect((await runBackfill(workspaceDir)).candidateCount).toBe(1);
+      expect(
+        (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(0);
+      expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(1);
+      expect(await fs.readFile(file, "utf8")).toContain("My weekly meeting is Thursday.");
+      expect(await fs.readFile(file, "utf8")).not.toContain("This note should stay forgotten.");
+      expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+      expect(
+        (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(1);
+      expect((await runBackfill(workspaceDir)).candidateCount).toBe(1);
+    },
+  );
 
-    await recordShortTermRecalls({
-      workspaceDir,
-      query: "__dreaming_session_backfill__:2026-03-01",
-      signalType: "grounded",
-      results: [result],
-    });
-
-    expect(await readShortTermRecallEntries({ workspaceDir })).toEqual([]);
-    expect(await listMemoryEntryOrigins({ agentId: "main" })).toEqual([]);
+  it("reports unavailable transcripts instead of completing the import and allows retry", async () => {
+    const workspaceDir = await createIsolatedWorkspace("unavailable-");
+    await seedOwner("retry", "My meeting preference is Tuesday.");
+    vi.mocked(streamSessionEntry).mockResolvedValueOnce(null);
+    await expect(runBackfill(workspaceDir, { apply: true })).rejects.toThrow(/transcript.*retry/i);
+    expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(1);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
   });
 
   it("reports authoritative continuation across bounded apply batches", async () => {
@@ -313,23 +436,25 @@ describe("runSessionBackfill", () => {
     expect(february.days.map((day) => day.day)).toEqual(["2026-02-15"]);
   });
 
-  it("advances the source cursor beyond the per-file signal cap", async () => {
-    const workspaceDir = await createIsolatedWorkspace("cursor-");
-    await seedCanonicalTranscript(
-      "cursor",
-      Array.from({ length: 100 }, (_, index) =>
-        ownerMessage(
-          `Durable cursor note ${index}`,
-          new Date(Date.UTC(2026, 0, 1) + (index === 99 ? -1 : index) * 60_000).toISOString(),
-        ),
-      ),
-    );
+  it("keeps the released CLI preview JSON at the Gateway boundary", async () => {
+    const workspaceDir = await createIsolatedWorkspace("released-preview-");
+    await seedOwner("preview", "My weekly meeting is Thursday.");
+    const call = gatewayBackfill(workspaceDir);
+    expect(
+      await call("memory.sessionBackfill.preview.owner", { agentId: "main", cliResult: true }),
+    ).toMatchObject({
+      execution: {
+        result: { candidateCount: 1, rem: false, writtenDiaryEntries: 0, replacedDiaryEntries: 0 },
+      },
+    });
+  });
 
-    const run = () =>
-      runBackfill(workspaceDir, { apply: true, nowMs: Date.parse("2026-01-02T12:00:00.000Z") });
+  it.each(["offline", "Gateway CLI"])("drains two batches in one export via %s", async (route) => {
+    const workspaceDir = await seedMultibatchWorkspace();
+    const run = () => runBackfill(workspaceDir, { apply: true });
 
     vi.mocked(streamSessionEntry).mockClear();
-    const drained = await run();
+    const drained = route === "offline" ? await run() : await runGatewayApplyCli(workspaceDir);
     expect(drained).toMatchObject({
       candidateCount: 100,
       batchCount: 2,
@@ -340,8 +465,26 @@ describe("runSessionBackfill", () => {
     });
     expect(streamSessionEntry).toHaveBeenCalledTimes(1);
     expect((await run()).candidateCount).toBe(0);
-    const dreams = await fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf-8");
-    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(3);
+    const imported = await fs.readFile(
+      path.join(workspaceDir, "memory/session-backfill/main/2026-01-01.md"),
+      "utf8",
+    );
+    expect(imported.match(/Durable cursor note/g)).toHaveLength(99);
+  });
+
+  it("finishes only the accepted batch when the Gateway CLI disconnects", async () => {
+    const workspaceDir = await seedMultibatchWorkspace();
+    const connection = new AbortController();
+    const stream = vi.mocked(streamSessionEntry).getMockImplementation()!;
+    vi.mocked(streamSessionEntry).mockImplementationOnce((...args) => {
+      connection.abort(new Error("CLI disconnected"));
+      return stream(...args);
+    });
+
+    await expect(runGatewayApplyCli(workspaceDir, connection.signal)).rejects.toThrow(
+      "CLI disconnected",
+    );
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(20);
   });
 
   it("keeps self-asserted owner metadata in foreign transcripts untrusted", async () => {
@@ -378,328 +521,255 @@ describe("runSessionBackfill", () => {
     ]);
   });
 
-  it("renders selected session candidates into the REM diary preview", async () => {
-    const workspaceDir = await createIsolatedWorkspace("rem-");
-    await writeBackfillDiaryEntries({
-      workspaceDir,
-      entries: [{ isoDay: "2026-01-01", bodyLines: ["Existing backfill entry"] }],
-    });
-    await seedOwner("rem", "Owner prefers dark mode for all editors");
-
-    await runBackfill(workspaceDir, { rem: true });
-
-    const dreams = await fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf-8");
-    expect(dreams).toContain("Existing backfill entry");
-    expect(dreams).toContain("Owner prefers dark mode for all editors");
-    expect(dreams).not.toContain("No grounded facts were extracted");
-    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(2);
+  it("restores an existing empty file and removes only the file created by the import", async () => {
+    const workspaceDir = await createIsolatedWorkspace("empty-file-");
+    await seedCanonicalTranscript("empty-file", [
+      ownerMessage("I have a morning meeting.", "2026-02-01T10:00:00.000Z"),
+      ownerMessage("I have an evening meeting.", "2026-02-02T19:00:00.000Z"),
+    ]);
+    const dir = path.join(workspaceDir, "memory/session-backfill/main");
+    const existing = path.join(dir, "2026-02-01.md");
+    const created = path.join(dir, "2026-02-02.md");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(existing, "");
+    await fs.chmod(existing, 0o640);
+    const mode = (await fs.stat(existing)).mode;
+    expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(2);
+    expect(
+      (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+    ).toBe(2);
+    expect(await fs.readFile(existing, "utf8")).toBe("");
+    expect((await fs.stat(existing)).mode).toBe(mode);
+    await expect(fs.stat(created)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.each(["rem", "apply", "failed-apply"] as const)(
-    "forgets published %s diary facts after reopening without removing unrelated facts",
-    async (mode) => {
-      const workspaceDir = await createIsolatedWorkspace(`forget-${mode}-`);
-      const cfg = { agents: { defaults: { workspace: workspaceDir }, entries: { main: {} } } };
-      const diaryPath = path.join(workspaceDir, "DREAMS.md");
-      const operatorNote = "Keep this unrelated operator note.";
-      await fs.writeFile(diaryPath, `# Dream Diary\n${operatorNote}\n`);
-      for (const [sessionId, content] of [
-        ["target", "Owner prefers **cobalt lanterns**; always use green tea."],
-        ["retained", "Owner prefers silver ribbons for invitations."],
-      ]) {
-        await seedOwner(sessionId!, content!);
+  it.each([false, true])(
+    "rewinds a later archive copy after selective rollback (incremental: %s)",
+    async (incremental) => {
+      const workspaceDir = await createIsolatedWorkspace("copy-rewind-");
+      await seedCanonicalTranscript("copied", []);
+      const dir = resolveSessionTranscriptsDirForAgent("main");
+      const original = path.join(dir, "copied.jsonl.reset.2026-02-02T12-00-00.000Z");
+      const copy = path.join(dir, "copied.jsonl.deleted.2026-02-02T12-00-00.000Z");
+      const messages = [
+        ownerMessage("Meet on Tuesday."),
+        ownerMessage("Restore the second excerpt."),
+      ];
+      await writeTranscript(original, messages);
+      const apply = () => runBackfill(workspaceDir, { apply: true });
+      expect((await apply()).stagedEntries).toBe(2);
+      if (incremental) {
+        await writeTranscript(copy, messages.slice(0, 1));
+        expect((await apply()).stagedEntries).toBe(0);
       }
-      const corpusParent = path.join(workspaceDir, "memory", ".dreams");
-      if (mode === "failed-apply") {
-        await fs.mkdir(path.dirname(corpusParent), { recursive: true });
-        await fs.writeFile(corpusParent, "block the corpus write");
-      }
-      const backfill = runBackfill(workspaceDir, { rem: mode === "rem", apply: mode !== "rem" });
-      if (mode === "failed-apply") {
-        await expect(backfill).rejects.toThrow();
-        await fs.unlink(corpusParent);
-      } else {
-        await backfill;
-      }
-      const before = await fs.readFile(diaryPath, "utf8");
-      expect(before).toContain("cobalt lanterns");
-      expect(before).toContain("silver ribbons");
-      if (mode === "rem") {
-        expect(before).not.toContain("**cobalt lanterns**");
-        expect(await readShortTermRecallEntries({ workspaceDir })).toEqual([]);
-        expect((await dreamingTestState.readSessionIngestionState(workspaceDir)).files).toEqual({});
-        await expect(fs.stat(corpusParent)).rejects.toMatchObject({ code: "ENOENT" });
-        const origins = await listMemoryEntryOrigins({ agentId: "main" });
-        expect(origins.every(({ entryKey }) => before.includes(entryKey))).toBe(true);
-        const repeated = await runBackfill(workspaceDir, { rem: true });
-        expect(repeated.writtenDiaryEntries).toBe(0);
-        expect(await listMemoryEntryOrigins({ agentId: "main" })).toEqual(origins);
-      }
-      await closeOpenClawAgentDatabasesAsync();
-      closeOpenClawAgentDatabasesForTest();
-      const preview = await forgetMemoryEntries({
-        cfg,
-        agentId: "main",
-        sessionIds: ["target"],
-        dryRun: true,
-      });
-      expect(await fs.readFile(diaryPath, "utf8")).toBe(before);
-      const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
-      expect(report.artifacts).toEqual(preview.artifacts);
-      const after = await fs.readFile(diaryPath, "utf8");
-      expect.soft(after).not.toContain("cobalt lanterns");
-      expect.soft(after).not.toContain("green tea");
-      expect(after).toContain("silver ribbons");
-      expect(after).toContain(operatorNote);
-      expect(report.refusals).toEqual([]);
-      const repeated = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
-      expect(Object.values(repeated.artifacts).every((count) => count === 0)).toBe(true);
+      await fs.copyFile(original, copy);
+      expect((await apply()).stagedEntries).toBe(0);
+      const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
+      await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Tuesday", "Thursday"));
+      await fs.unlink(original);
+      expect(
+        (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(1);
+      expect((await apply()).days[0]?.topCandidates).toEqual(["User: Restore the second excerpt."]);
+      expect(await fs.readFile(file, "utf8")).toContain("Meet on Thursday.");
     },
   );
 
-  it("retains both origins when diary publication deduplicates identical apply blocks", async () => {
-    const workspaceDir = await createIsolatedWorkspace("diary-dedupe-");
-    const cfg = { agents: { defaults: { workspace: workspaceDir }, entries: { main: {} } } };
-    for (const sessionId of ["first", "second"]) {
-      await seedOwner(sessionId, "Owner prefers cobalt lanterns.");
-      const applied = await runBackfill(workspaceDir, { apply: true });
-      expect(applied.writtenDiaryEntries).toBe(sessionId === "first" ? 1 : 0);
-    }
-    const diaryPath = path.join(workspaceDir, "DREAMS.md");
-    expect(await fs.readFile(diaryPath, "utf8")).toContain("cobalt lanterns");
-    const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["second"] });
-    expect(report.mixedLineageEntryKeys.length).toBeGreaterThan(0);
-    expect(await fs.readFile(diaryPath, "utf8")).not.toContain("cobalt lanterns");
-  });
-
-  it("keeps all origins of a coalesced REM claim while preserving independent facts", async () => {
-    const workspaceDir = await createIsolatedWorkspace("rem-coalesced-");
-    const cfg = { agents: { defaults: { workspace: workspaceDir }, entries: { main: {} } } };
-    for (const [sessionId, item] of [
-      ["first", "cobalt lanterns"],
-      ["second", "silver ribbons"],
-    ] as const) {
-      await seedOwner(sessionId, `Owner prefers ${item}; always use green tea.`);
-    }
-    await runBackfill(workspaceDir, { rem: true });
-    const diaryPath = path.join(workspaceDir, "DREAMS.md");
-    const before = await fs.readFile(diaryPath, "utf8");
-    expect(before).toContain("- [likely_durable] always use green tea.");
-    const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["second"] });
-    const after = await fs.readFile(diaryPath, "utf8");
-    expect(report.mixedLineageEntryKeys.length).toBeGreaterThan(0);
-    expect(after).toContain("cobalt lanterns");
-    expect(after).not.toContain("silver ribbons");
-    expect(after).not.toContain("- [likely_durable] always use green tea.");
-  });
-
-  it("does not publish a diary when reserving its origins fails", async () => {
-    const workspaceDir = await createIsolatedWorkspace("diary-origin-failure-");
-    await seedOwner("target", "Owner prefers cobalt lanterns.");
-    const diaryPath = path.join(workspaceDir, "DREAMS.md");
-    await fs.writeFile(diaryPath, "Keep this operator note.\n");
-    const restoreOriginFailure = failMemoryEntryOriginWrites({
-      agentId: "main",
-      trigger: "reject_diary_origin",
-      createSql: `
-        CREATE TRIGGER reject_diary_origin BEFORE INSERT ON memory_entry_origins
-        BEGIN SELECT RAISE(ABORT, 'injected diary origin failure'); END;
-      `,
-    });
-    try {
-      await expect(runBackfill(workspaceDir, { rem: true })).rejects.toThrow(
-        "injected diary origin failure",
-      );
-      expect(await fs.readFile(diaryPath, "utf8")).toBe("Keep this operator note.\n");
-    } finally {
-      restoreOriginFailure();
-    }
-  });
-
-  it("imports overlapping live and archived turns once, coalesces facts, and rolls back", async () => {
-    const workspaceDir = await createIsolatedWorkspace("apply-");
-    const morning = ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z");
-    await seedCanonicalTranscript("repeat", [
-      morning,
-      ownerMessage("The preferred editor is Nova", "2026-03-01T11:00:00.000Z"),
+  it("recovers pending excerpts after a correction, source reorder and timezone change", async () => {
+    const workspaceDir = await createIsolatedWorkspace("publication-recovery-");
+    await seedCanonicalTranscript("partial", [
+      ownerMessage("Unchanged midnight excerpt.", "2026-02-01T00:30:00.000Z"),
+      ownerMessage("Meet on Tuesday."),
     ]);
-
     const archive = path.join(
       resolveSessionTranscriptsDirForAgent("main"),
-      "repeat.jsonl.deleted.2026-04-02T12-00-00.000Z",
+      "partial.jsonl.reset.2026-02-02T12-00-00.000Z",
     );
-    const records = await readSessionTranscriptEvents({
-      sessionId: "repeat",
-      sessionKey: "agent:main:session-backfill:repeat",
-    });
-    await writeTranscript(archive, [morning]); // A distinct archive-only turn with the same text and time.
-    const copies = records.slice(1).map((record) => JSON.stringify(record));
-    await fs.appendFile(archive, copies.join("\n") + "\n");
-
-    const first = await runBackfill(workspaceDir, {
-      apply: true,
-      nowMs: Date.parse("2026-03-02T12:00:00.000Z"),
-    });
-    const afterFirst = await readShortTermRecallEntries({ workspaceDir });
-    const firstContentHash = hashStagedContent(afterFirst);
-
-    // Count-level proof stays stable across the sibling claim-key implementation.
-    expect(first.stagedEntries).toBe(1);
-    expect(afterFirst).toHaveLength(1);
-    expect(afterFirst[0]?.snippet).toBe("The preferred editor is Nova");
-
-    const corpus = await fs.readFile(path.join(workspaceDir, afterFirst[0]!.path), "utf8");
-    expect(corpus.trimEnd().split("\n").toSorted()).toEqual([
-      "[main/sessions/main/repeat#L2] User: The preferred editor is Nova",
-      "[main/sessions/main/repeat#L3] User: The preferred editor is Nova",
-      "[main/sessions/main/repeat.jsonl.deleted.2026-04-02T12-00-00.000Z#L1] User: The preferred editor is Nova",
-    ]);
-
-    const second = await runBackfill(workspaceDir, {
-      apply: true,
-      nowMs: Date.parse("2026-03-02T12:00:00.000Z"),
-    });
-    expect(second.candidateCount).toBe(0);
-    expect(second.stagedEntries).toBe(0);
-    expect(await readShortTermRecallEntries({ workspaceDir })).toHaveLength(1);
-
-    const dreamsPath = path.join(workspaceDir, "DREAMS.md");
-    expect(await fs.readFile(dreamsPath, "utf-8")).toContain("openclaw:dreaming:backfill-entry");
-
-    const rollback = await runSessionBackfill({
-      agentId: "main",
-      workspaceDir,
-      rollback: true,
-    });
-    expect(rollback.rollback).toEqual({
-      removedDiaryEntries: 1,
-      removedStagedEntries: 1,
-    });
-    expect(await readShortTermRecallEntries({ workspaceDir })).toHaveLength(0);
-    expect(await fs.readFile(dreamsPath, "utf-8")).not.toContain(
-      "openclaw:dreaming:backfill-entry",
+    await writeTranscript(archive, [ownerMessage("Archived meeting on Tuesday.")]);
+    const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
+    const workspaceState = await import("./memory-core-state.js");
+    const write = workspaceState.writeMemoryCoreWorkspaceEntry;
+    using failure = vi
+      .spyOn(workspaceState, "writeMemoryCoreWorkspaceEntry")
+      .mockImplementation(async (params) => {
+        if (
+          params.namespace === SESSION_BACKFILL_REWIND_NAMESPACE &&
+          typeof params.value === "object" &&
+          params.value &&
+          "applied" in params.value
+        ) {
+          throw new Error("Interrupted applied receipt");
+        }
+        await write(params);
+      });
+    await expect(runBackfill(workspaceDir, { apply: true })).rejects.toThrow(
+      "Interrupted applied receipt",
     );
-    const reapplied = await runBackfill(workspaceDir, {
-      apply: true,
-      nowMs: Date.parse("2026-03-02T12:00:00.000Z"),
-    });
-    const afterReapply = await readShortTermRecallEntries({ workspaceDir });
-    expect(reapplied.candidateCount).toBe(3);
-    expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
-  });
-
-  it("resets agent ingestion state when legacy staged entries have no rewind journal", async () => {
-    const workspaceDir = await createIsolatedWorkspace("legacy-rollback-");
-    await seedOwner("legacy", "The preferred terminal is Ghostty", "2026-04-01T10:00:00.000Z");
-    const apply = () =>
-      runBackfill(workspaceDir, { apply: true, nowMs: Date.parse("2026-04-02T12:00:00.000Z") });
-
-    await apply();
-    const firstContentHash = hashStagedContent(await readShortTermRecallEntries({ workspaceDir }));
-    await clearMemoryCoreWorkspaceNamespace({
-      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-      workspaceDir,
-    });
-
-    const rollback = await runSessionBackfill({ agentId: "main", workspaceDir, rollback: true });
-    const preview = await runBackfill(workspaceDir);
-    const reapplied = await apply();
-    const afterReapply = await readShortTermRecallEntries({ workspaceDir });
-
-    expect(rollback.rollback).toEqual({ removedDiaryEntries: 1, removedStagedEntries: 1 });
-    expect(preview.candidateCount).toBe(1);
-    expect(reapplied.candidateCount).toBe(1);
-    expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
-
-    const stateAfterReapply = await dreamingTestState.readSessionIngestionState(workspaceDir);
-    const scope = Object.keys(stateAfterReapply.seenMessages)[0];
-    if (!scope) {
-      throw new Error("Expected re-applied session ingestion scope");
-    }
-    await writeSessionIngestionState(workspaceDir, {
-      ...stateAfterReapply,
-      seenMessages: {
-        ...stateAfterReapply.seenMessages,
-        [scope]: [...(stateAfterReapply.seenMessages[scope] ?? []), "later-live"],
-      },
-    });
-    await runSessionBackfill({ agentId: "main", workspaceDir, rollback: true });
+    failure.mockRestore();
+    // The same archived entry now sorts ahead of the copy that supplied the published citation.
+    await fs.copyFile(archive, archive.replace(".reset.", ".deleted."));
+    const original = await fs.readFile(file, "utf8");
+    expect(original).toContain(path.basename(archive));
+    const corrected = original.replaceAll("Tuesday", "Thursday");
+    await fs.writeFile(file, corrected);
+    const retry = await runBackfill(workspaceDir, { apply: true, timezone: "America/Los_Angeles" });
+    expect(retry.stagedEntries).toBe(0);
+    expect(await fs.readFile(file, "utf8")).toBe(corrected);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
     expect(
-      (await dreamingTestState.readSessionIngestionState(workspaceDir)).seenMessages[scope],
-    ).toEqual(["later-live"]);
+      (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+    ).toBe(1);
+    expect(await fs.readFile(file, "utf8")).toBe(corrected.split("\n\n").slice(1).join("\n\n"));
+    expect((await runBackfill(workspaceDir)).days[0]?.topCandidates).toEqual([
+      "User: Unchanged midnight excerpt.",
+    ]);
   });
 
-  it("resets mixed legacy state when later journal rows do not prove complete coverage", async () => {
-    const workspaceDir = await createIsolatedWorkspace("mixed-legacy-rollback-");
-    const apply = () =>
-      runBackfill(workspaceDir, { apply: true, nowMs: Date.parse("2026-05-03T12:00:00.000Z") });
-    await seedOwner("legacy-mixed", "The preferred shell is zsh", "2026-05-01T10:00:00.000Z");
-    await apply();
-    await clearMemoryCoreWorkspaceNamespace({
-      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-      workspaceDir,
-    });
-    await seedOwner("journaled-mixed", "The preferred pager is less", "2026-05-02T10:00:00.000Z");
-    await apply();
-    const firstContentHash = hashStagedContent(await readShortTermRecallEntries({ workspaceDir }));
+  it.each([null, "", "A handwritten note.\r\n"])(
+    "settles an interrupted rollback over %j without replaying retained edits",
+    async (original) => {
+      const workspaceDir = await createIsolatedWorkspace("rollback-recovery-");
+      await seedCanonicalTranscript("partial", [
+        ownerMessage("Restore this removed entry.", "2026-02-01T10:00:00.000Z"),
+        ownerMessage("Restore another removed entry.", "2026-02-02T09:00:00.000Z"),
+        ownerMessage("Meet on Tuesday.", "2026-02-02T10:00:00.000Z"),
+      ]);
+      const dir = path.join(workspaceDir, "memory/session-backfill/main");
+      const first = path.join(dir, "2026-02-01.md");
+      const corrected = path.join(dir, "2026-02-02.md");
+      if (original !== null) {
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(first, original);
+      }
+      await runBackfill(workspaceDir, { apply: true });
+      const edited = (await fs.readFile(corrected, "utf8")).replace("Tuesday", "Thursday");
+      await fs.writeFile(corrected, edited);
+      using checkpoint = vi
+        .spyOn(ingestionState, "writeSessionIngestionState")
+        .mockRejectedValueOnce(new Error("Interrupted after publication"));
+      await expect(runBackfill(workspaceDir, { rollback: true })).rejects.toThrow(
+        "Interrupted after publication",
+      );
+      const kept = await fs.readFile(corrected, "utf8");
+      expect(kept).toContain("Meet on Thursday.");
+      expect(kept).not.toContain("Restore another removed entry.");
+      expect(checkpoint).toHaveBeenCalledOnce();
+      expect(
+        (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(0);
+      expect((await runBackfill(workspaceDir)).candidateCount).toBe(2);
+      expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(2);
+      expect(await fs.readFile(first, "utf8")).toContain("Restore this removed entry.");
+      const replayed = await fs.readFile(corrected, "utf8");
+      expect(replayed.endsWith(kept)).toBe(true);
+      expect(replayed).not.toContain("Tuesday");
+      expect(
+        (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(2);
+      expect(await fs.readFile(corrected, "utf8")).toBe(kept);
+      if (original === null) {
+        await expect(fs.stat(first)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(await fs.readFile(first, "utf8")).toBe(original);
+      }
+    },
+  );
 
-    await runSessionBackfill({ agentId: "main", workspaceDir, rollback: true });
-    const preview = await runBackfill(workspaceDir);
-    const reapplied = await apply();
+  it("does not spend the rollback receipt on a fenced copy before the original", async () => {
+    const workspaceDir = await createIsolatedWorkspace("fenced-copy-");
+    await seedOwner("copied", "I have a morning meeting.");
+    const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
+    await runBackfill(workspaceDir, { apply: true });
+    const original = await fs.readFile(file, "utf8");
+    const example = "```md\n" + original + "```\n\n";
+    await fs.writeFile(file, example + original);
+    expect(
+      (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+    ).toBe(1);
+    expect(await fs.readFile(file, "utf8")).toBe(example);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+  });
 
-    expect(preview.candidateCount).toBe(2);
-    expect(reapplied.candidateCount).toBe(2);
-    expect(hashStagedContent(await readShortTermRecallEntries({ workspaceDir }))).toBe(
-      firstContentHash,
+  it("rolls back only unchanged imported excerpts and rewinds only the importing agent", async () => {
+    const workspaceDir = await createIsolatedWorkspace("manual-import-");
+    await seedCanonicalTranscript("manual-import", [
+      ownerMessage("Remove the first imported excerpt."),
+      ownerMessage("Meet on Tuesday."),
+      ownerMessage("Keep this excerpt with an added paragraph."),
+      ownerMessage("Keep the unindented continuation."),
+      ownerMessage("Keep the fenced example."),
+      ownerMessage("Keep the quoted example."),
+      ownerMessage("Keep the inline correction."),
+      ownerMessage("Original without marker."),
+      ownerMessage("Remove this imported excerpt."),
+    ]);
+    const file = path.join(workspaceDir, "memory/session-backfill/main/2026-02-01.md");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const authored = "My handwritten note.\r\nNo final newline";
+    await fs.writeFile(file, authored);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(9);
+    expect(await fs.readFile(file, "utf8")).toBe(authored);
+    expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(9);
+    const output = await fs.readFile(file, "utf8");
+    expect(output).toContain("Remove this imported excerpt.");
+    expect(output.endsWith("\n\n" + authored)).toBe(true);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+    expect(await fs.readFile(file, "utf8")).toBe(output);
+    await runSessionBackfill({ workspaceDir, agentId: "other", rollback: true });
+    expect(await fs.readFile(file, "utf8")).toBe(output);
+    await fs.writeFile(
+      file,
+      output
+        .replace("Meet on Tuesday.", "Meet on Thursday.")
+        .replace(/^.*Keep the quoted example\..*$/mu, "> $&\n>   Quoted continuation.")
+        .replace(/^.*Original without marker\..*$/mu, "- Corrected without marker.")
+        .replace(/^.*Keep the inline correction\..*$/mu, "$& Extra clarification.")
+        .replace(/^.*Keep the fenced example\..*$/mu, "```md\n$&\n```")
+        .replace(/Remove this imported excerpt\.[^\n]*/u, "$&\n<div>Keep this note.</div>")
+        .replace(/Keep the unindented continuation\.[^\n]*/u, "$&\nMore context.")
+        .replace(
+          /Keep this excerpt with an added paragraph\.[^\n]*/u,
+          "$&\n  My continuation.\n\n  A second paragraph.",
+        ),
     );
-  });
-
-  it("keeps other agents' archived scopes when resetting an agent named archive", async () => {
-    const workspaceDir = await createIsolatedWorkspace("archive-agent-reset-");
-    const fileState = {
-      mtimeMs: 1,
-      size: 1,
-      contentHash: "hash",
-      lineCount: 1,
-      lastContentLine: 1,
-    };
-    await writeSessionIngestionState(workspaceDir, {
-      version: 3,
-      files: {
-        "archive:sessions/archive/own": fileState,
-        "main:sessions/main/other": fileState,
-      },
-      seenMessages: {
-        "archive:sessions/archive/own": ["own-live"],
-        "archive:archive:/tmp/own.jsonl": ["own-archive"],
-        "archive:main:/tmp/other.jsonl": ["other-archive"],
-        "main:sessions/main/other": ["other-live"],
-      },
-    });
-
-    await resetSessionBackfillIngestionState({ workspaceDir, agentId: "archive" });
-
-    expect(await dreamingTestState.readSessionIngestionState(workspaceDir)).toEqual({
-      version: 3,
-      files: { "main:sessions/main/other": fileState },
-      seenMessages: {
-        "archive:main:/tmp/other.jsonl": ["other-archive"],
-        "main:sessions/main/other": ["other-live"],
-      },
-    });
-  });
-
-  it("does not share a clean rewind baseline across agents", async () => {
-    const workspaceDir = await createIsolatedWorkspace("agent-baseline-");
-    await markSessionBackfillRewindBaseline({ workspaceDir, agentId: "main" });
-
-    expect(await rewindSessionBackfillIngestionState({ workspaceDir, agentId: "other" })).toEqual({
-      completeCoverage: false,
-      rewoundCandidates: 0,
-    });
-    expect(await rewindSessionBackfillIngestionState({ workspaceDir, agentId: "main" })).toEqual({
-      completeCoverage: true,
-      rewoundCandidates: 0,
+    expect(
+      (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+    ).toBe(2);
+    const kept = await fs.readFile(file, "utf8");
+    expect(kept).toContain("Meet on Thursday.");
+    expect(kept).toContain("Extra clarification.");
+    expect(kept).toMatch(/> - [^\n]*Keep the quoted example\.[^\n]*\n> {3}Quoted continuation\./u);
+    expect(kept).toContain("Corrected without marker.");
+    expect(kept).not.toContain("Remove the first imported excerpt.");
+    expect(kept).toMatch(/```md\n[^\n]*Keep the fenced example\.[^\n]*\n```/u);
+    expect(kept).toContain("Keep the unindented continuation.");
+    expect(kept).toContain("More context.");
+    expect(kept).toContain("Keep this excerpt with an added paragraph.");
+    expect(kept).toContain("  My continuation.\n\n  A second paragraph.");
+    expect(kept.endsWith(authored)).toBe(true);
+    expect(kept).not.toContain("Remove this imported excerpt.");
+    expect(kept).toContain("<div>Keep this note.</div>");
+    expect(
+      (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+    ).toBe(0);
+    const preview = await runBackfill(workspaceDir);
+    expect(preview.candidateCount).toBe(2);
+    expect(preview.days[0]?.topCandidates).toEqual([
+      "User: Remove the first imported excerpt.",
+      "User: Remove this imported excerpt.",
+    ]);
+    expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(2);
+    const reapplied = await fs.readFile(file, "utf8");
+    expect(reapplied.endsWith(kept)).toBe(true);
+    expect(reapplied).not.toContain("Meet on Tuesday.");
+    expect(reapplied).not.toContain("Original without marker.");
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+    expect(
+      (await runBackfill(workspaceDir, { rollback: true })).rollback?.removedStagedEntries,
+    ).toBe(2);
+    expect(await fs.readFile(file, "utf8")).toBe(kept);
+    await expect(fs.stat(path.join(workspaceDir, "DREAMS.md"))).rejects.toMatchObject({
+      code: "ENOENT",
     });
   });
 });

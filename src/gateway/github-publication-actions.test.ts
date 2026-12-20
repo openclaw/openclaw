@@ -1,4 +1,3 @@
-// Install the existing synthetic GitHub transport before loading publication owners.
 // oxfmt-ignore
 import {
   createPublicationActionFixture,
@@ -7,17 +6,13 @@ import {
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
-import {
-  ensureProjectRegistrySchema,
-  insertProjectRegistryInDatabase,
-} from "../projects/project-registry.kernel.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import {
   commandResult,
@@ -50,89 +45,6 @@ describe("session PR actions through the agent tool and registered Gateway metho
     sandbox: "required",
     realWorktree: true,
   });
-
-  it.each(["published", "bound"] as const)(
-    "posts a comment without approval only on the session's %s PR",
-    async (selection) => {
-      const f = await fixture();
-      ensureProjectRegistrySchema({ database: f.database });
-      const project = insertProjectRegistryInDatabase(f.database.db, {
-        source: "registered",
-        displayName: "OpenClaw",
-        repoRoot: f.local!.cwd,
-        originUrl: "https://github.com/openclaw/openclaw.git",
-      });
-      await upsertSessionEntryCore(f.guestSource.session, { projectId: project.id });
-      const entry = loadSessionEntryReadOnly(f.guestSource.session)!;
-      if (selection === "bound") {
-        await upsertSessionEntryCore(f.guestSource.session, {
-          worktree: {
-            ...entry.worktree!,
-            githubPullRequest: {
-              url: "https://github.com/openclaw/openclaw/pull/7",
-              host: "github.com",
-              number: 7,
-              base: {
-                repository: "openclaw/openclaw",
-                repositoryId: 10,
-                branch: "main",
-                commit: "a".repeat(40),
-              },
-              head: {
-                repository: "contributor/openclaw",
-                repositoryId: 20,
-                branch: "topic",
-                commit: "b".repeat(40),
-              },
-              origin: "external-pr",
-              preparedHeadCommit: "b".repeat(40),
-            },
-          },
-        });
-      }
-      vi.stubGlobal("fetch", async () => Response.json({ visibility: "public" }));
-      onTestFinished(() => {
-        vi.unstubAllGlobals();
-      });
-      const issueNumber = selection === "bound" ? 7 : 125200;
-      const url = `https://github.com/openclaw/openclaw/pull/${issueNumber}#issuecomment-123`;
-      const body = "I verified the fix.";
-      mocks.runCommand
-        .mockClear()
-        .mockResolvedValue(commandResult(JSON.stringify({ id: 123, url, body, authorId: 42 })));
-      await expect(
-        f.invoke("guest", { action: "create_comment", issueNumber, body }),
-      ).resolves.toMatchObject({ details: { status: "posted", url } });
-      await expect(
-        f.invoke("guest", {
-          action: "create_comment",
-          issueNumber: selection === "bound" ? 125200 : 8,
-          body,
-        }),
-      ).rejects.toThrow("GitHub comment approval is unavailable");
-      if (selection === "bound") {
-        const current = loadSessionEntryReadOnly(f.guestSource.session)!.worktree!;
-        for (const boundUrl of [
-          "https://github.com/other/openclaw/pull/7",
-          "https://other.example/openclaw/openclaw/pull/7",
-        ]) {
-          await upsertSessionEntryCore(f.guestSource.session, {
-            worktree: {
-              ...current,
-              githubPullRequest: { ...current.githubPullRequest!, url: boundUrl },
-            },
-          });
-          await expect(
-            f.invoke("guest", { action: "create_comment", issueNumber, body }),
-          ).rejects.toThrow("GitHub comment approval is unavailable");
-        }
-      }
-      expect(mocks.runCommand).toHaveBeenCalledExactlyOnceWith(
-        expect.arrayContaining(["POST", `repos/openclaw/openclaw/issues/${issueNumber}/comments`]),
-        expect.objectContaining({ input: JSON.stringify({ body }) }),
-      );
-    },
-  );
 
   it.each(["local", "repository"] as const)(
     "lets a guest manage its %s task PR from the unbound parent while preserving merge authority",
@@ -323,7 +235,6 @@ describe("session PR actions through the agent tool and registered Gateway metho
 
   it("reports uncertain re-reviews without retrying the POST", async () => {
     const f = await fixture();
-    // The fixture's lost-response switch is one-way, so exercise it last.
     for (const failure of ["rejected", "invalid receipt", "lost response"]) {
       f.writes.length = 0;
       f.reviewResponse(
@@ -613,12 +524,9 @@ describe("session PR actions through the agent tool and registered Gateway metho
     expect(f.readReceipt(f.publication.requestId)).toEqual(receipt);
   });
 
-  it("rejects guest readiness for another publishing target, foreign work or an unbound workspace", async () => {
+  it("rejects guest readiness for foreign work or an unbound workspace", async () => {
     const f = await fixture();
     const args = { action: "ready", ...f.expected };
-    await expect(f.invoke("guest", { ...args, publishingSessionKey: SESSION_KEY })).rejects.toThrow(
-      /scope|permission/iu,
-    );
     const foreign = { agentId: "main", sessionKey: "agent:main:foreign-publication" };
     await upsertSessionEntryCore(foreign, {
       sessionId: randomUUID(),
@@ -695,6 +603,60 @@ describe("session PR actions through the agent tool and registered Gateway metho
     },
   );
 
+  it("keeps published commit credit beside the landing session's participants", async () => {
+    const f = await fixture("repository");
+    f.state.draft = false;
+    f.commits.push(
+      {
+        type: "User",
+        id: 42,
+        name: "roboclaw-bot",
+        email: "42+roboclaw-bot@users.noreply.github.com",
+        message: [
+          "fix: publish work",
+          "",
+          "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+          "Co-authored-by: alice <7+Alice@users.noreply.github.com>",
+          "Co-authored-by: ci[bot] <9+ci[bot]@users.noreply.github.com>",
+          "Co-authored-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
+          "Co-authored-by: Project <42+project@example.org>",
+        ].join("\n"),
+      },
+      {
+        type: "User",
+        id: 11,
+        name: "Bob",
+        email: "bob@example.test",
+        message:
+          "fix: follow-up\n\n\nCo-authored-by: Carol <carol@example.test>\nSigned-off-by: Bob\n  continued",
+      },
+      {
+        type: "Bot",
+        id: 12,
+        name: "renovate[bot]",
+        email: "12+renovate[bot]@users.noreply.github.com",
+        message: "Co-authored-by: Subject <subject@example.test>",
+      },
+      {
+        type: null,
+        id: null,
+        name: "unlinked",
+        email: "unlinked@example.test",
+        message: "docs: example\n\nUsage:\nCo-authored-by: Prose <prose@example.test>",
+      },
+    );
+    await f.action("writer", "merge", { mergeMethod: "squash" });
+    expect(f.writes.at(-1)?.input.commit_message).toBe(
+      [
+        "Co-authored-by: alice <7+alice@users.noreply.github.com>",
+        "Co-authored-by: dev <129+dev@users.noreply.github.com>",
+        "Co-authored-by: Project <42+project@example.org>",
+        "Co-authored-by: Bob <bob@example.test>",
+        "Co-authored-by: Carol <carol@example.test>",
+      ].join("\n"),
+    );
+  });
+
   it.each(["local", "repository"] as const)(
     "closes a %s PR without merging or changing saved work, including repeated requests",
     async (backend) => {
@@ -710,16 +672,12 @@ describe("session PR actions through the agent tool and registered Gateway metho
       f.state.mergeable = false;
       f.state.mergeable_state = "blocked";
       const args = { action: "close", ...f.expected };
-      await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
-      expect(f.writes).toEqual([]);
-      expect(
-        (await f.invoke(backend === "local" ? "admin" : "writer", args)).details,
-      ).toMatchObject({
+      expect((await f.invoke("guest", args)).details).toMatchObject({
         state: "closed",
         mergeCommit: null,
       });
       expect((await f.invoke("admin", args)).details).toMatchObject({ state: "closed" });
-      await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
+      expect((await f.invoke("guest", args)).details).toMatchObject({ state: "closed" });
       expect(f.writes).toEqual([{ action: "close", input: { state: "closed" } }]);
       expect(f.state.merged).toBe(false);
       expect(loadSessionEntryReadOnly(scope)).toEqual(original);

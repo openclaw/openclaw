@@ -8,7 +8,7 @@ title: "Codex harness troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
 
-Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Troubleshooting
 
@@ -147,6 +147,29 @@ its own thread immediately. Idle-limit eviction unsubscribes the least recently
 used conversation, after which Codex applies its separate unloading delay and a
 later resumed session can require approvals again.
 
+On constrained hosts, reduce native Codex subagent fan-out before increasing the
+Gateway heap:
+
+```json5
+{
+  plugins: {
+    entries: {
+      codex: {
+        config: {
+          appServer: {
+            args: ["-c", "agents.max_threads=3", "app-server", "--listen", "stdio://"],
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+That setting limits native child threads for the bundled Codex default
+multi-agent backend. If you explicitly enable Codex multi-agent v2, use
+`features.multi_agent_v2.max_concurrent_threads_per_session=3` instead; the v2
+limit includes the root thread and cannot be combined with `agents.max_threads`.
 For more Codex headroom, increase the host, container, or cgroup memory
 allocation. An OS hard limit can terminate Codex rather than backpressure it.
 
@@ -154,7 +177,7 @@ allocation. An OS hard limit can terminate Codex rather than backpressure it.
 catalog endpoint. The default `plugins.entries.codex.config.discovery.timeoutMs`
 is 10 seconds so Codex can finish its native refresh or fallback. A shorter
 override can interrupt that fallback and make native models unavailable.
-See [Codex harness reference](/plugins/codex-harness-reference#model-discovery).
+See [Codex model discovery](/plugins/codex-harness/model-discovery#model-discovery).
 
 **Codex plugin state has reached its row limit:** run `openclaw doctor` to
 check for bindings left behind by deleted or expired OpenClaw sessions. Stop
@@ -213,7 +236,7 @@ files does not shrink inline image data already in the native conversation. The
 OpenClaw `maxActiveTranscriptBytes` setting limits the size of the stored native
 transcript, which is checked when the thread is bound at startup; it is not a
 budget for a single inference request body. See
-[compaction ownership](/plugins/codex-harness-runtime/compaction#compaction-and-transcript-mirror).
+[compaction ownership](/plugins/codex-harness/compaction#compaction-and-transcript-mirror).
 
 Before more image-heavy work, keep originals as files and use smaller previews or
 focused crops when the task permits. Save text findings and job checkpoints as you

@@ -7,7 +7,6 @@ import {
 } from "./provenance-read.worker.js";
 import { readAllTemplateWorkspaceFilesInDatabase } from "./workspace-state.js";
 
-/** Return persisted Template ownership facts before any asynchronous resource inspection. */
 export function readTemplateInventoryInDatabase(db: EngineConnection) {
   const installs = readTemplateInstallRecordsInDatabase(db);
   const packages = readTemplatePackageRefsInDatabase(db);

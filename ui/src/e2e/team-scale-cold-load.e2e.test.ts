@@ -247,7 +247,6 @@ suite.define(() => {
       expect(await sidebar.locator("[data-online-user-id]").count()).toBe(120);
       await onlineWrite.evaluate(({ done }) => done);
       await onlineWrite.dispose();
-      // People opened Activity; return to the deep-linked dashboard.
       await page.goBack();
 
       const dashboard = page
@@ -262,48 +261,85 @@ suite.define(() => {
       });
       expect(fontState).toContainEqual({ family: "TeamMetric", status: "loaded" });
       const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-      // Use the gutter outside widget frames and sample after native wheel delivery.
-      await thread.hover({ position: { x: 24, y: 24 } });
-      const coverage = await thread.evaluateHandle((element) => {
-        const initialTop = element.scrollTop;
-        const padding = getComputedStyle(element);
-        const topPadding = Number.parseFloat(padding.paddingTop);
-        const bottomPadding = Number.parseFloat(padding.paddingBottom);
-        const wheel = new Promise<void>((resolve) => {
-          element.addEventListener("wheel", () => resolve(), { once: true, passive: true });
-        });
-        return {
-          sample: wheel.then(async () => {
-            const frames: Array<{ scrollTop: number; covered: boolean }> = [];
-            for (let frame = 0; frame < 20; frame++) {
-              await new Promise<void>((resolve) => {
-                requestAnimationFrame(() => resolve());
-              });
-              const viewport = element.getBoundingClientRect();
-              const rows = [...element.querySelectorAll(".chat-virtual-row")].map((row) =>
-                row.getBoundingClientRect(),
-              );
-              frames.push({
-                scrollTop: element.scrollTop,
-                covered:
-                  Math.min(...rows.map((row) => row.top)) <= viewport.top + topPadding + 1 &&
-                  Math.max(...rows.map((row) => row.bottom)) >= viewport.bottom - bottomPadding - 1,
-              });
-            }
-            return { initialTop, frames };
-          }),
-        };
+      await page.waitForFunction(() => {
+        const pane = document.querySelector(".chat-pane-cache__pane--active");
+        const scroller = pane?.querySelector(".chat-thread");
+        return (
+          pane &&
+          Reflect.get(pane, "transcriptReady") &&
+          scroller &&
+          scroller.scrollTop > 0 &&
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1
+        );
       });
-      await page.mouse.wheel(0, -1800);
-      const sampled = await coverage.evaluate(({ sample }) => sample);
-      await coverage.dispose();
-      expect(sampled.frames.some((frame) => frame.scrollTop < sampled.initialTop)).toBe(true);
-      expect(
-        sampled.frames.every((frame) => frame.covered),
-        JSON.stringify(sampled),
-      ).toBe(true);
+      await thread.hover({ position: { x: 24, y: 24 } });
+      const checkWheelCoverage = async () => {
+        const coverage = await thread.evaluateHandle((element) => {
+          const initialTop = element.scrollTop;
+          const padding = getComputedStyle(element);
+          const topPadding = Number.parseFloat(padding.paddingTop);
+          const bottomPadding = Number.parseFloat(padding.paddingBottom);
+          const wheel = new Promise<void>((resolve) => {
+            element.addEventListener("wheel", () => resolve(), { once: true, passive: true });
+          });
+          return {
+            sample: wheel.then(async () => {
+              const frames: Array<{ scrollTop: number; covered: boolean }> = [];
+              for (let frame = 0; frame < 20; frame++) {
+                await new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => resolve());
+                });
+                const viewport = element.getBoundingClientRect();
+                const rows = [...element.querySelectorAll(".chat-virtual-row")].map((row) =>
+                  row.getBoundingClientRect(),
+                );
+                const top = viewport.top + topPadding;
+                const firstRowTop = Math.min(...rows.map((row) => row.top));
+                const boundary = element.querySelector(".chat-history-boundary");
+                const header = boundary?.checkVisibility({
+                  visibilityProperty: true,
+                  opacityProperty: true,
+                })
+                  ? boundary.getBoundingClientRect()
+                  : null;
+                frames.push({
+                  scrollTop: element.scrollTop,
+                  covered:
+                    (firstRowTop <= top + 1 ||
+                      (header !== null &&
+                        header.top <= top + 1 &&
+                        header.bottom >= firstRowTop - 1)) &&
+                    Math.max(...rows.map((row) => row.bottom)) >=
+                      viewport.bottom - bottomPadding - 1,
+                });
+              }
+              return { initialTop, frames };
+            }),
+          };
+        });
+        await page.mouse.wheel(0, -1800);
+        const sampled = await coverage.evaluate(({ sample }) => sample);
+        await coverage.dispose();
+        expect(
+          sampled.frames.some((frame) => frame.scrollTop < sampled.initialTop),
+          JSON.stringify(sampled),
+        ).toBe(true);
+        expect(
+          sampled.frames.every((frame) => frame.covered),
+          JSON.stringify(sampled),
+        ).toBe(true);
+        return sampled.initialTop;
+      };
+      await gateway.deferNext("chat.history", { sessionKey: fixture.selectedSessionKey });
+      const openingTop = await checkWheelCoverage();
+      await thread.locator('.chat-history-boundary__action[aria-busy="true"]').waitFor();
+      await gateway.resolveDeferred("chat.history");
+      await thread.locator(".chat-history-boundary").waitFor({ state: "detached" });
+      await expect
+        .poll(() => thread.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(openingTop);
+      await checkWheelCoverage();
 
-      // A conversation always shows the Sessions sidebar.
       await navigateToControlUiSession(page, fixture.selectedSessionKey);
       const details = await openChatDetails(page);
       const sectionSelector = '[data-details-group], [data-progress-card-placement="details"]';
@@ -407,7 +443,6 @@ suite.define(() => {
       for (const [control, method] of controls) {
         expect(await control.getAttribute("aria-disabled")).toBe("true");
         expect(await control.getAttribute("disabled")).toBeNull();
-        // Forced inputs still need settled disclosure geometry to hit their intended controls.
         await control.scrollIntoViewIfNeeded();
         await waitForLayoutSettled(
           page,
@@ -489,7 +524,6 @@ suite.define(() => {
             "cron.list": queryHandler("cron.list", (params) => fixture.listCronJobs(params)),
           },
         });
-        // Native HTTP, including ticketed media, must retain Chromium's real cache.
         await page.unroute("**/control-ui-config.json");
         const media = ["/api/artifacts/download/", "/__openclaw__/assistant-media"].map((path) =>
           page.waitForResponse(
@@ -509,7 +543,9 @@ suite.define(() => {
         const complete = async () => {
           for (const source of facts.updateSources) {
             await thread
-              .locator(`.chat-session-activity__summary a[data-session-key="${source.sessionKey}"]`)
+              .locator(
+                `.chat-group--inter-session .chat-reply-attribution a[data-session-key="${source.sessionKey}"]`,
+              )
               .getByText(source.title, { exact: true })
               .waitFor();
           }
@@ -568,11 +604,68 @@ suite.define(() => {
           ).flush();
         });
         const requests = http.requests.length;
+        await page.addInitScript(() => {
+          const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+          // oxlint-disable-next-line typescript/unbound-method -- call(this) preserves the native image receiver.
+          const decode = HTMLImageElement.prototype.decode;
+          let next = 0;
+          HTMLImageElement.prototype.decode = async function () {
+            if (this.matches(".chat-message-image") && this.src.startsWith("blob:")) {
+              await gates[next++]?.promise;
+            }
+            return decode.call(this);
+          };
+          Reflect.set(window, "settleThumbnail", (index: number) => {
+            if (index === 0) {
+              gates[0]!.resolve();
+            } else {
+              gates[1]!.reject(new Error("Cached decode rejected"));
+            }
+          });
+        });
         await page.reload();
         await gateway.waitForRequest("connect");
-        await thread.locator(".chat-session-activity__summary").last().waitFor();
+        const text = thread.locator(".chat-group--inter-session .chat-bubble").last();
+        await text.waitFor({ state: "attached" });
+        await waitForLayoutSettled(page, ".chat-thread-inner");
+        await page.screenshot({ path: `${suite.artifactDir}/pending-cached-${route}.png` });
+        expect(await text.isVisible()).toBe(true);
+        expect(await text.textContent()).toMatch(/\S/);
+        const geometry = () =>
+          thread.evaluate((node) => ({
+            scrollTop: node.scrollTop,
+            height: node.scrollHeight,
+            frames: [...node.querySelectorAll(".chat-image-frame")].map((frame) =>
+              frame.getBoundingClientRect().toJSON(),
+            ),
+          }));
+        const positioned = await geometry();
+        expect(positioned.frames).toHaveLength(2);
+        for (const frame of positioned.frames) {
+          expect(frame.width).toBeGreaterThan(0);
+          expect(frame.height).toBeGreaterThan(0);
+        }
+        const thumbnails = thread.locator(".chat-image-frame img");
+        const visibleImages = () =>
+          thumbnails.evaluateAll(
+            (images) =>
+              images.filter((image) =>
+                image.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+              ).length,
+          );
+        expect(await visibleImages()).toBe(0);
+        for (const index of [0, 1]) {
+          await page.evaluate((i) => Reflect.get(window, "settleThumbnail")(i), index);
+          await expect.poll(visibleImages).toBe(index + 1);
+          expect(await geometry()).toEqual(positioned);
+          expect(await text.isVisible()).toBe(true);
+        }
         await page.screenshot({ path: `${suite.artifactDir}/cached-session-updates.png` });
+        // The first paint reserves each frame; the browser must eventually decode both blobs.
         await complete();
+        await thumbnails.evaluateAll((images) =>
+          Promise.all(images.map((image) => (image as HTMLImageElement).decode())),
+        );
         const firstRows = await page.evaluate(
           () => Reflect.get(window, "__warmReload").read().rowFacts.firstRowFacts,
         );
@@ -606,9 +699,14 @@ suite.define(() => {
           () => Reflect.get(window, "__warmReload").read().lateRowFacts,
         );
         expect(proof).toMatchObject({ measuredPaint: true, visualChanges: 0 });
-        // ResizeObserver can leave a 1/64 px rounding residual after cached row hydration.
         expect(Math.abs(proof.heightDelta ?? Infinity)).toBeLessThanOrEqual(0.5);
         expect(proof.maximumHeightChange).toBeLessThanOrEqual(0.5);
+        expect(proof.firstFrame.images).toHaveLength(2);
+        for (const frame of proof.firstFrame.images) {
+          const [, style, sources] = JSON.parse(frame);
+          expect(style).toContain("--chat-image-ratio:");
+          expect(sources).toEqual([expect.stringMatching(/^blob:/)]);
+        }
         for (const kind of ["links", "images", "notices", "avatars"]) {
           expect(proof.firstFrame[kind].length).toBeGreaterThan(0);
         }

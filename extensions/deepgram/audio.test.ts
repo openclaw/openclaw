@@ -1,4 +1,5 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
+import { inspect } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AudioTranscriptionRequest } from "openclaw/plugin-sdk/media-understanding";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -71,6 +72,17 @@ it.each([undefined, "Token override"])(
     });
   },
 );
+
+it.each([401, 200])("redacts proxy bearers from HTTP %s errors", async (status) => {
+  const token = "fixture-proxy-bearer";
+  const fetchFn = async () => new Response(token, { status });
+  const request = { auth: { mode: "authorization-bearer" as const, token } };
+  const error = await capture()
+    .run({ request, fetchFn })
+    .catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect(inspect(error)).not.toContain(token);
+});
 
 it.each([[["OpenClaw", "Deepgram"]], [[]]])("encodes keyterms %j", async (keyterm) => {
   const { run, getRequest } = capture();

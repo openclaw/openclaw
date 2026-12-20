@@ -1,5 +1,3 @@
-// Rarity ladder loosely mirrors real lobster genetics: blue and gold lead into
-// terminal fantasies whose geometry and styling key off each id.
 export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "crimson", shell: "#ff4f40", claw: "#ff775f" }, 26],
   [{ id: "blue", shell: "#4a7dfc", claw: "#7fa4ff" }, 7],
@@ -10,7 +8,6 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "aurora", shell: "#dce6f0", claw: "#e9f0f7" }, 2],
   [{ id: "nebula", shell: "#34255c", claw: "#4a3a7d" }, 2],
   [{ id: "banana", shell: "#f7e27d", claw: "#f3d55b" }, 2],
-  // CSS values are the palette color contract; var()/rgba() pass through.
   [{ id: "mood", shell: "var(--accent, #7f77dd)", claw: "var(--accent-hover, #9a93e8)" }, 1.5],
   [{ id: "bee", shell: "#f4c531", claw: "#2b2b23" }, 1.5],
   [{ id: "rubberduck", shell: "#ffd93b", claw: "#ffb03b" }, 1.5],
@@ -45,8 +42,6 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "pixel", shell: "#d84c3e", claw: "#ef8f6a" }, 0.7],
   [{ id: "blueprint", shell: "#123a66", claw: "#123a66" }, 0.7],
   [{ id: "phosphor", shell: "#0d2415", claw: "#0f2b19" }, 0.7],
-  // Terminal ink rides a theme var so the glyph art stays legible on light
-  // cards; the CSS contract passes var() values through untouched (mood).
   [
     { id: "ascii", shell: "var(--lob-ascii-ink, #d8dee6)", claw: "var(--lob-ascii-ink, #d8dee6)" },
     0.7,
@@ -57,7 +52,6 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "eclipse", shell: "#14161d", claw: "#1d2026" }, 0.65],
   [{ id: "heisenbug", shell: "#262a33", claw: "#343945" }, 0.6],
   [{ id: "invisible", shell: "rgba(127,140,160,0.07)", claw: "rgba(127,140,160,0.07)" }, 0.55],
-  // The classic-logo grails stay the final, strictly rarest two entries.
   [{ id: "retro", shell: "#e8262c", claw: "#f04a3e" }, 0.5],
   [{ id: "goldenretro", shell: "#e8b422", claw: "#f6cf5a" }, 0.1],
 ] as const;

@@ -1741,4 +1741,3 @@ describe("host-hook fixture plugin contract", () => {
     expect(listPluginSessionSchedulerJobs("snapshot-fixture")).toStrictEqual([]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

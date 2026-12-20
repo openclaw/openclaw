@@ -73,7 +73,7 @@ function expectOpen(isOpen: boolean, ...databases: Pick<DatabaseSync, "isOpen">[
 it("allocates from the current environment after its object is replaced", async () => {
   const parent = await createFixture({ applyEnv: false });
   const original = process.env;
-  os.tmpdir(); // Prime runtimes that capture the environment on their first call.
+  os.tmpdir();
   process.env = { ...original, TMPDIR: parent.root, TMP: parent.root, TEMP: parent.root };
   try {
     const state = await createFixture({ applyEnv: false });
@@ -362,7 +362,6 @@ it.each(["state", "configured"])(
     const open = (stateDir: string, configured?: string) => {
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const authDir = path.join(configured ?? stateDir, "agents", "auth", "agent");
-      // Auth's retained agent lease must release into this root's shared database.
       withEnv(env, () =>
         saveAuthProfileStore({ version: 1, profiles: {} }, authDir, {
           filterExternalAuthProfiles: false,
@@ -376,7 +375,6 @@ it.each(["state", "configured"])(
         path: configured && path.join(configured, "openclaw-agent.sqlite"),
       });
       const authPath = authDb.resolveAuthProfileDatabasePath(authDir);
-      // Observe the real pooled reader, not a second connection opened by the test.
       openSpy.mockClear();
       expect(loadPersistedAuthProfileStore(authDir)).not.toBeNull();
       const result = openSpy.mock.results.find(
@@ -434,7 +432,6 @@ it.each(["state", "configured"])(
     await expectPathMissing(state.root);
     expectOwner(unrelated, true);
     await sessionCleanup.cleanupSessionStateForTest({ stateDir: sibling });
-    // Closing the sibling must not reopen the already-removed fixture database.
     await expectPathMissing(state.root);
   },
 );
@@ -493,8 +490,6 @@ it.each(["state", "configured", "store", "sqlite"] as const)(
         settled = true;
       });
 
-      // Empty drains settle before this real event-loop checkpoint. Old cleanup
-      // reaches rm; repaired cleanup must keep the fixture alive for the owner.
       await nextTurn();
       expect(settled).toBe(false);
       await expect(fs.stat(state.root)).resolves.toBeDefined();
@@ -519,8 +514,6 @@ it.each(["state", "configured", "store", "sqlite"] as const)(
       operationSpy.mockRestore();
       resumeReconcile.resolve();
       await reconcile;
-      // A failing implementation can reach removal with a configured handle
-      // still open. Release it after its reconcile joins, before joining rm.
       if (agent) {
         agentDb.closeOpenClawAgentDatabaseByPath(agent.path);
       }

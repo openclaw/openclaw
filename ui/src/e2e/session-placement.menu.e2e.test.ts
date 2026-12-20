@@ -84,7 +84,7 @@ function localSession() {
     key: sessionKey,
     sessionId: "menu-placement-1",
     kind: "direct",
-    label: "", // Exercise the display-name fallback without using the routing key.
+    label: "",
     displayName: label,
     updatedAt: Date.now(),
     status: "done",
@@ -121,6 +121,14 @@ const catalog = {
       workerSlots: { total: 1, available: 1 },
     },
     {
+      id: "node:ssh:Cedar",
+      type: "node",
+      label: "Cedar",
+      status: "available",
+      capabilities: ["ssh", "system.run"],
+      sessionHost: false,
+    },
+    {
       id: "node:offline",
       type: "node",
       label: "Offline device",
@@ -142,7 +150,7 @@ async function openMenu(page: Page, surface: Surface) {
   const row =
     surface === "sidebar"
       ? page.locator('openclaw-app-sidebar [data-session-key="' + sessionKey + '"]')
-      : page.locator("openclaw-sessions-page tr").filter({ hasText: label });
+      : page.locator("openclaw-sessions-page .session-row").filter({ hasText: label });
   await row.click({ button: "right" });
   return page.locator("openclaw-session-menu");
 }
@@ -186,6 +194,7 @@ suite.define(() => {
           await dialog.locator('[data-value="device:runner"]').waitFor();
           expect(await dialog.locator(".session-move__description").textContent()).toContain(label);
           expect(await dialog.locator('[data-value="gateway"]').count()).toBe(0);
+          expect(await dialog.locator('[data-value="device:ssh:Cedar"]').count()).toBe(0);
           expect(await dialog.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
           await gateway.deferNext("sessions.dispatch");
           const device = surface === "sessions";

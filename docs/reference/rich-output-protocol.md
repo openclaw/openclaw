@@ -37,12 +37,13 @@ For `message(action=send)`, use `media` for one attachment or `attachments: [{me
 
 ## Legacy `MEDIA:` lines
 
-In automatic visible-reply mode, final assistant replies can still attach media
-with a plain standalone `MEDIA:` line. WebChat also supports the committed
-commentary compatibility path described below. The parser only recognizes lines
-whose trimmed text starts with `MEDIA:` outside Markdown wrappers and fenced or
-indented code blocks. Up to three leading spaces are accepted; four-space or tab
-indentation follows CommonMark code-block rules.
+In automatic visible-reply mode, put `MEDIA:` and the file reference on their own
+line. The whole line can be plain, bold, italic, or wrapped in backticks. WebChat
+also supports the committed commentary described below.
+
+To show a literal example, use a fenced or indented code block. Up to three
+leading spaces are accepted; four-space or tab indentation follows CommonMark
+code-block rules.
 
 Valid automatic-mode assistant output:
 
@@ -50,13 +51,14 @@ Valid automatic-mode assistant output:
 Here is the generated image.
 
 MEDIA:/workspace/image.png
+**MEDIA:/workspace/report.pdf**
+`MEDIA:/workspace/clip.mp4`
 ```
 
 These remain ordinary text and do not attach media:
 
 ```text
-**MEDIA:/workspace/image.png**
-`MEDIA:/workspace/image.png`
+Example: **MEDIA:/workspace/image.png**
 Here is your image: MEDIA:/workspace/image.png
 ```
 
@@ -108,7 +110,7 @@ When block streaming is enabled, media in streamed blocks must ride on structure
 
 Rules:
 
-- `[view ...]` is not valid for new output. `[embed ...]` replaced it in 2026.4.11 ([#64104](https://github.com/openclaw/openclaw/pull/64104)).
+- `[view ...]` is not valid for new output. `[embed ...]` replaced it in 2026.4.11.
 - Embed shortcodes render only in the assistant message surface.
 - Only URL-backed embeds render; use `ref="..."` or `url="..."`.
 - Block-form inline HTML embed shortcodes do not render.
@@ -121,7 +123,7 @@ rehosting is needed:
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
 ```
 
-The Control UI renders a thumbnail card and loads the YouTube player when the user
+The Control UI and iOS render a thumbnail card and load the YouTube player when the user
 presses **Play**. This dedicated card does not require
 `gateway.controlUi.allowExternalEmbedUrls`; it does not allow arbitrary external
 pages or YouTube iframes inside `show_widget`. In strict embed mode it offers a

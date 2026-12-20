@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { DEFAULT_SANDBOX_IMAGE } from "./constants.js";
 
 type SpawnCall = {
@@ -150,7 +151,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // Hoisted fault state survives module resets and must not reach the next case.
   Object.assign(spawnState, freshSpawnState());
 });
 
@@ -164,17 +164,13 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
   describe("on a busy host", () => {
     beforeEach(() => {
       vi.useFakeTimers();
-      // Node's AbortSignal.timeout ignores fake timers; route it through the fake clock.
       vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
         const controller = new AbortController();
         setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
         return controller.signal;
       });
     });
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
+    afterEach(restoreTimersAndMocks);
 
     it("shares one slow but healthy discovery across concurrent preparations", async () => {
       spawnState.podmanInfoDelayMs = 12_000;

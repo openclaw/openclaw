@@ -1,6 +1,3 @@
-// Proves the production crash boundary this change exists for: a process
-// commits a durable row, dies before dispatch, and a fresh process still
-// delivers the media. Uses a real child process, real SQLite, and no network.
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -29,7 +26,6 @@ let stateDir: string;
 let sourceDir: string;
 let stopChild: (() => Promise<void>) | undefined;
 
-/** Runs the enqueueing child until it reports a committed row, then kills it. */
 async function enqueueThenKillChild(source: string, signal: AbortSignal): Promise<ChildResult> {
   const spawned = spawn(
     process.execPath,
@@ -73,7 +69,6 @@ async function enqueueThenKillChild(source: string, signal: AbortSignal): Promis
     }),
     signal,
   );
-  // Kill at the boundary: row committed, nothing dispatched.
   await stop();
   stopChild = undefined;
   return result;
@@ -101,7 +96,6 @@ describe("delivery queue media crash boundary", () => {
     const { id, pid, artifacts } = await enqueueThenKillChild(source, signal);
     expect(artifacts).toHaveLength(1);
     const artifact = artifacts[0] as string;
-    // The producing process is gone; this test process is the fresh one.
     expect(pid).not.toBe(process.pid);
 
     const pendingBeforeGc = await loadPendingDeliveries(stateDir);
@@ -117,20 +111,16 @@ describe("delivery queue media crash boundary", () => {
       ),
     ).toEqual([artifact]);
 
-    // Even beyond the orphan grace, the pending row keeps its exact artifact.
     await pruneOrphanedDeliveryQueueMedia({
       stateDir,
       nowMs: Date.now() + 2 * 24 * 60 * 60_000,
     });
     await expect(fs.readFile(artifact, "utf8")).resolves.toBe("opus-bytes");
 
-    // The producer's own media is gone, exactly as a TTS temp would be.
     await fs.rm(source, { force: true });
     await expect(fs.readFile(source, "utf8")).rejects.toThrow();
-    // Recovery replays from the queue-owned copy and still gets the same bytes.
     await expect(fs.readFile(artifact, "utf8")).resolves.toBe("opus-bytes");
 
-    // Delivery succeeds: the row leaves the queue and its artifact goes with it.
     await ackDelivery(id, stateDir);
     expect(await loadPendingDeliveries(stateDir)).toEqual([]);
     await expect(fs.readFile(artifact, "utf8")).rejects.toThrow();

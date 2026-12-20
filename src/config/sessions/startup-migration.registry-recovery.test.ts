@@ -186,7 +186,6 @@ it.each(["cold", "preexisting"] as const)(
     } finally {
       statements.restore();
     }
-    // Final close retires admission facts; only a retained handle reuses the stored policy.
     if (lifetime === "preexisting") {
       expect(
         statements.queries.filter((sql) =>
@@ -205,7 +204,7 @@ it.each(["cold", "preexisting"] as const)(
   },
 );
 
-it("reads the cold certified startup contract and session inventory once each", async () => {
+it("reads the cold certified startup contract without scanning session entries on the Gateway thread", async () => {
   const { stateDir, env, options } = fixture("openclaw-startup-certified-counts-");
   const cfg = mainConfig();
   setRuntimeConfigSnapshot(cfg);
@@ -228,7 +227,7 @@ it("reads the cold certified startup contract and session inventory once each", 
     expect({
       contractReads: readsFrom("session_key_contract"),
       sessionInventoryReads: readsFrom("session_nodes"),
-    }).toEqual({ contractReads: 1, sessionInventoryReads: 1 });
+    }).toEqual({ contractReads: 1, sessionInventoryReads: 0 });
   } finally {
     statements.restore();
   }
@@ -555,7 +554,6 @@ it("keeps the event loop responsive while repairing a cold main-key startup cont
     .mockImplementation((location, behavior) => {
       const database = originalOpen(location, behavior);
       if (location === initial.path && behavior?.readOnly !== true) {
-        // Earlier async setup cannot satisfy this admission-phase progress check.
         tick = setImmediate(() => {
           yielded = true;
           cfg.session!.mainKey = "later";

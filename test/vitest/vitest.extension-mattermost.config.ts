@@ -1,5 +1,4 @@
 import { createExtensionVitestConfig } from "./vitest.extension-config.ts";
-// Vitest extension mattermost config wires the extension mattermost test shard.
 import { mattermostExtensionTestRoots } from "./vitest.extension-mattermost-paths.mjs";
 
 export function createExtensionMattermostVitestConfig(

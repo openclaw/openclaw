@@ -26,7 +26,6 @@ export function inspectOwnedNodeWorkerTree(worker: NodeWorkerProcessIdentity): N
     return root;
   }
   if (process.platform === "win32") {
-    // Windows descendants need their native Job certificate; root identity is insufficient.
     return "unknown";
   }
   return root === "reused" ? "dead" : inspectPosixProcessGroup(worker.pid);
@@ -44,8 +43,6 @@ export async function signalOwnedNodeWorkerTree(
     if (inspectPosixProcessGroup(worker.pid) !== "live") {
       return;
     }
-    // The detached worker PID is also its process-group id. Never fall back to
-    // direct PID signaling after restart; a reused PID belongs to another tree.
     const revalidatedRoot = inspectNodeWorkerProcessIdentity(worker);
     if (revalidatedRoot === "reused" || revalidatedRoot === "unknown") {
       return;
@@ -67,7 +64,6 @@ export async function signalOwnedNodeWorkerTree(
   });
 }
 
-/** A recognized cleanup observer owns delivery to its child and must not receive group escalation. */
 export async function signalOwnedNodeWorkerAnchor(
   worker: NodeWorkerProcessIdentity,
   isOwnerCurrent: () => boolean | Promise<boolean>,

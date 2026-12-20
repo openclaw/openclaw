@@ -1,4 +1,4 @@
-import { onSettled, createMemo, merge, Show } from "solid-js";
+import { onSettled, createMemo, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -8,14 +8,13 @@ import { hasEnvironmentTextChanges } from "./chat-details-environment-data.ts";
 import type { ChatDetailsEnvironmentProps, ChatDetailsProps } from "./chat-details-types.ts";
 import { EnvironmentAction, EnvironmentChangeCounts } from "./chat-environment-content.tsx";
 import {
-  createChatMachinePresentation,
+  createChatEnvironmentPlacement,
   type ChatPanePlacementProps,
 } from "./chat-pane-placement.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
-/** A controlled leaf: the mobile host owns routes, facts, and retained state. */
 export function ChatDetailsEnvironmentMobile(
   props: Omit<ChatDetailsEnvironmentProps, "details" | "expanded" | "onExpandedChange"> & {
     details: Pick<ChatDetailsProps, "detailsWorkspace" | "selectedSession">;
@@ -28,13 +27,7 @@ export function ChatDetailsEnvironmentMobile(
   );
   const workspace = () => props.details.detailsWorkspace;
   const session = () => props.details.selectedSession;
-  const placement = merge(
-    () => ({ session: session() }),
-    () => props.placement ?? {},
-  );
-  const machine = createChatMachinePresentation(placement);
-  const host = () =>
-    machine()?.showPlacementMenu && machine()?.environmentId ? machine()?.machineName : undefined;
+  const { machine, host } = createChatEnvironmentPlacement(session, () => props.placement);
   const project = createMemo(
     () =>
       workspace()?.label ||

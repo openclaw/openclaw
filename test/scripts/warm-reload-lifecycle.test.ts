@@ -56,8 +56,6 @@ describe.skipIf(process.platform === "win32")("detached warm reload processes", 
         const cwd = fixture.createTempDir("warm-reload-owner-");
         const ready = path.join(cwd, "gateway-pid");
         const stopped = path.join(cwd, "gateway-stopped");
-        // This must cross the outer runner's real five-second kill boundary;
-        // fake timers cannot prove ownership across OS processes.
         const gatewayScript = `const fs = require("node:fs");
 process.once("SIGTERM", () => {
   console.log("stopping");
@@ -128,7 +126,6 @@ process.exitCode = status;`;
         } finally {
           cancel.abort();
           await fixture.verifyCleanup(async () => {
-            // Only this test's recorded processes can outlive a failing assertion.
             if (owner?.pid) {
               killPidIfAlive(owner.pid);
               await waitForDead(owner.pid, AbortSignal.timeout(5_000));

@@ -6,6 +6,9 @@ import {
   notifyDiscordActiveTurnThreadCreated,
   notifyDiscordActiveTurnThreadReplyDelivered,
 } from "../active-turn-thread-route.js";
+import { MessageType } from "../internal/discord.js";
+import { applyDiscordHistoryEdit } from "./history-edits.js";
+import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
 import {
   BASE_CHANNEL_ROUTE,
   createDirectMessageContextOverrides,
@@ -106,6 +109,18 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it.each(["first", "all"] as const)(
+    "preserves the triggering message and %s mode for a queued answer",
+    async (replyToMode) => {
+      await runDraft({ replyToMode, message: { id: "1001", channelId: "c1" } });
+      expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+        source: "implicit",
+        replyToId: "1001",
+        mode: replyToMode,
+      });
+    },
+  );
+
   it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
     await runDraft({
       ...createDirectMessageContextOverrides(),
@@ -118,6 +133,55 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       replyToId: "1001",
       mode: "first",
     });
+  });
+
+  it("refreshes a queued DM native quote after Discord processing has returned", async () => {
+    const ctx = await createAutomaticDraftContext({
+      ...createDirectMessageContextOverrides(),
+      inboundEventKind: "user_request",
+      historyLimit: 20,
+      messageText: "Which day?",
+    });
+    const original = createDiscordMessage(
+      {
+        id: "900",
+        channelId: ctx.messageChannelId,
+        content: "Thursday",
+        author: { id: "U1", username: "alice", bot: false },
+        timestamp: "2026-01-01T00:00:00.000Z",
+      },
+      ctx.client,
+    );
+    ctx.message = createDiscordMessage(
+      {
+        id: "1001",
+        channelId: ctx.messageChannelId,
+        content: "Which day?",
+        author: { id: "U1", username: "alice", bot: false },
+        type: MessageType.Reply,
+        messageReference: { message_id: original.id, channel_id: ctx.messageChannelId },
+        referencedMessage: original,
+      },
+      ctx.client,
+    );
+    const retention = new AbortController();
+    mockDispatch(async (params) => {
+      params?.replyOptions?.pendingGroupHistory?.retainQueuedRows?.(() => [], retention.signal);
+      return createNoQueuedDispatchResult();
+    });
+    try {
+      await runProcessDiscordMessage(ctx);
+      applyDiscordHistoryEdit(ctx.client, {
+        ...original.rawData,
+        content: "Friday",
+        edited_timestamp: "2026-01-01T00:00:01.000Z",
+      });
+      expect(
+        getLastDispatchReplyOptions()?.pendingGroupHistory?.replyTarget?.readNewerCaption()?.body,
+      ).toBe("Friday");
+    } finally {
+      retention.abort();
+    }
   });
 
   it("preserves compaction notices alongside the progress draft and final answer", async () => {
@@ -554,8 +618,6 @@ describe("processDiscordMessage draft streaming progress", () => {
     expect(getDeliveredFinalTexts()).toEqual(["first answer", "second answer"]);
   });
 
-  // A message queued behind an active turn runs after its own dispatch has
-  // returned, and its final is routed outside deliverDiscordPayload (#149640).
   it("cleans up a late queued turn's progress draft after settlement", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();
@@ -595,7 +657,10 @@ describe("processDiscordMessage queued thread replies", () => {
         }
         return createNoQueuedDispatchResult();
       });
-      await runDraft({ discordConfig: { streaming: { mode: "off" } } });
+      await runDraft({
+        canonicalMessageId: "pluralkit-original",
+        discordConfig: { streaming: { mode: "off" } },
+      });
       const options = getLastDispatchReplyOptions();
       if (!startsBeforeReturn) {
         endQueuedRoute = options?.queuedDeliveryCorrelations?.at(-1)?.begin();
@@ -604,7 +669,6 @@ describe("processDiscordMessage queued thread replies", () => {
       const reply = (threadId = "thread-queued") =>
         notifyDiscordActiveTurnThreadReplyDelivered({ sessionKey, accountId: "default", threadId });
       try {
-        // Creating a thread alone or answering another thread is not a source reply.
         expect(reply()).toBe(false);
         await notifyDiscordActiveTurnThreadCreated({
           sessionKey,
@@ -624,6 +688,25 @@ describe("processDiscordMessage queued thread replies", () => {
 });
 
 describe("processDiscordMessage draft streaming reasoning", () => {
+  it("shows the newest reasoning after a tool even when the first summary fills a line", async () => {
+    const elapse = useProgressDraftStartDelay();
+    const draftStream = createMockDraftStreamForTest();
+    const first = "Checking the config before comparing the two installed versions.";
+    mockDispatch(async (params) => {
+      const snapshot = (text: string) =>
+        params?.replyOptions?.onReasoningStream?.({ text, isReasoningSnapshot: true });
+      await snapshot(first);
+      await startPreparedTool(params);
+      await snapshot(`${first}\n\nComparing the versions`);
+      await elapse();
+      return createNoQueuedDispatchResult();
+    });
+    await runProgressScenario({ toolProgress: true, maxLineChars: 40 });
+    expect(draftStream.update.mock.calls.at(-1)?.[0]).toMatch(
+      /🧠 _Checking the config[^\n]*\n🛠️ [^\n]+\n🧠 _Comparing the versions_/u,
+    );
+  });
+
   it("hides gated reasoning and replaces public reasoning snapshots", async () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();

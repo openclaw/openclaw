@@ -36,6 +36,7 @@ it("attributes retained hits and misses separately from winner revisions and vie
   const revisions = createSessionRowProjectionRevisions(
     new Map([first, second].map((row) => [identity(row), row])),
     new Map(),
+    (at) => context.subagentRuns.atTime(at),
   );
   revisions.onSelectionChange((change) => {
     if (change.kind === "row") {
@@ -74,7 +75,6 @@ it("attributes retained hits and misses separately from winner revisions and vie
       revisions.replace(first, { ...first, entry: { ...first.entry, updatedAt: 3 } }),
     );
     expect(select(retained)).toEqual([first.key, second.key]);
-    // A discarded view misses unchanged revisions too.
     expect(select(new Map())).toEqual([first.key, second.key]);
     const after = getSessionRowSelectionMetrics();
     const counter = after.partitions.find((value) => value.task === "sessions.subscribe")!;

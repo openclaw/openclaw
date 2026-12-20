@@ -1,4 +1,8 @@
-import { resolveRecordedRequester } from "../registry/subagent-child-owner-match.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import {
+  createSubagentReadRequesterResolver,
+  resolveRecordedRequester,
+} from "../registry/subagent-child-owner-match.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "../registry/subagent-registry-memory.js";
 import { buildScopedSubagentRunReadIndexFromRuns } from "../registry/subagent-registry-queries.js";
 import {
@@ -39,10 +43,12 @@ export function createRequesterDescendantReader(params: {
     if (!isCurrent()) {
       return undefined;
     }
-    // Settlement needs topology and delivery facts, never retained task/result text.
-    const runs = getSubagentSessionListRunsSnapshotForSessions(subagentRuns, [
-      params.requesterSessionKey,
-    ]);
+    const cfg = getRuntimeConfigSnapshot({ capture: true });
+    const runs = getSubagentSessionListRunsSnapshotForSessions(
+      subagentRuns,
+      [params.requesterSessionKey],
+      { cfg, requesterAgentId: params.requesterAgentId },
+    );
     for (const runId of runs.keys()) {
       const live = subagentRuns.get(runId);
       if (live) {
@@ -55,6 +61,7 @@ export function createRequesterDescendantReader(params: {
       params.requesterAgentId,
       params.requesterStorePath,
       params.rootRunIds,
+      cfg ? { resolveRequesterAgentId: createSubagentReadRequesterResolver(cfg) } : undefined,
     );
     const unsettled = index.hasDescendantRunAwaitingSettle(
       params.requesterSessionKey,
@@ -62,8 +69,6 @@ export function createRequesterDescendantReader(params: {
       params.settledBefore,
     );
     const active = index.countActiveDescendantRuns(params.requesterSessionKey);
-    // Terminal delivery gets one bounded grace period, derived from durable end
-    // times so neither sweeps nor a Gateway restart recharge the wait.
     const deliveryWaitUntil =
       unsettled && active === 0
         ? index
