@@ -346,6 +346,38 @@ describe("messageCommand", () => {
     });
   });
 
+  it("includes the auto-selected Gateway channel in JSON when delivery is queued", async () => {
+    const cause = new GatewayClientRequestError({
+      code: ErrorCodes.UNAVAILABLE,
+      message: "No active WhatsApp Web listener (account: default).",
+      details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+    });
+    const requestOwner = vi
+      .fn()
+      .mockResolvedValueOnce({
+        channelAccounts: { whatsapp: [{ configured: true, enabled: true }] },
+      })
+      .mockRejectedValueOnce(new Error("Gateway send failed", { cause }));
+    await messageCommand(
+      { action: "send", target: "chat-1", message: "hi", json: true },
+      makeDeps(),
+      runtime,
+      { config: {}, requestOwner },
+    );
+    expect(requestOwner).toHaveBeenCalledTimes(2);
+    expect(requestOwner).toHaveBeenNthCalledWith(1, "channels.status", {});
+    expect(requestOwner).toHaveBeenNthCalledWith(
+      2,
+      "message.action",
+      expect.objectContaining({ channel: "whatsapp" }),
+    );
+    expect(jsonOutput()).toMatchObject({
+      action: "send",
+      channel: "whatsapp",
+      payload: { status: "delivery_queued", delivered: false },
+    });
+  });
+
   it("infers the channel from the Gateway configuration and forwards the explicit account", async () => {
     const requestOwner = vi
       .fn()
