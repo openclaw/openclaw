@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Discover lookup addresses from one observed event
+    name: Join child selection to durable parent consumption
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 166052ede6f0a79a19b2f359c1b4055407ba525c && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == eb1949600d618d49a860f3922af9e08b815d4739 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,7 +897,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'c86f942d210acfabbfefc09d43d3369e36be06b95977f0bc98ae8def581adebb  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo '66001d00905626dcdff8594f206ac0dabc3ca425816ae0645482fa4723f7705a  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -967,179 +967,153 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "c86f942d210acfabbfefc09d43d3369e36be06b95977f0bc98ae8def581adebb  $box/fixture.patch" | sha256sum -c -
+          echo "66001d00905626dcdff8594f206ac0dabc3ca425816ae0645482fa4723f7705a  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == 67cb9fbfa6b4d913a7be70f9565e2ed76b50885c ]]
+          [[ "$(git write-tree)" == 5853d906d9d4f6bbae39b448b80b24400802eed1 ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","scripts/qa/chaos-claw/observed-lineage.ts":"1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730","src/config/sessions/session-accessor.address-discovery.test-support.ts":"9b7dfe1d3dc5672de88cd6f5efe35e0a46766bc55838f313249a7a1a1e55b7f6","src/config/sessions/session-accessor.pending-inputs-consumed.test.ts":"c898bba6ea8ba245a93f749f61750ee1eec40b5465eef06690d72fb44349c528"},"patch":"c86f942d210acfabbfefc09d43d3369e36be06b95977f0bc98ae8def581adebb","processes":["queue-first","queue-replay"],"reports":{"queue":{"keys":["addr","after","appends","arg","asked","before","bytes","controls","eid","empty","epoch","exposed","families","firings","first","goal","hits","home","image","inputs","ledger","logical","menus","mode","oracle","origin","output","passes","picks","pointer","pos","projections","reads","replay","roots","row","rule","run","seal","sibling","source","state","stopped","target","trace","variant","version","via"],"literals":["both","cache","consumed","cross","edge","expose","foreign","id","lookup-id","lookup-owner","missing","none","owner","project","read-at-sequence","verify-exact"],"roles":["at-0","at-1","at-2","at-3","at-4","at-5","at-6","at-7","at-8","at-9","exact","meta","metadata-row","offer-id","offer-owner","owner-id","owner-owner","primitive-id","primitive-owner","row-id","row-owner","sibling-meta","sibling-row","snapshot","stored"],"schemaSha256":"168f3e960aa53d6918ac0540ecfdb52b1c1a00775da307bbffc85cf858c25e42","validatorSha256":"3bf0be007e0e85329dce5a601d63d3c954d33e7be06920df8219f576f3a66ec4"}},"selectorSha256":"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c","suites":{"queue":{"ancestorTitles":[],"config":"test/vitest/vitest.runtime-config.config.ts","file":"src/config/sessions/session-accessor.pending-inputs-consumed.test.ts","metaKey":"addressDiscovery01","project":"runtime-config","title":"discovers a second lookup address for the same committed event","version":1}},"tree":"67cb9fbfa6b4d913a7be70f9565e2ed76b50885c","version":1}
+          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","files":{"scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","scripts/qa/chaos-claw/observed-lineage.ts":"1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730","src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts":"3613957df7063fe79d22c3cbdbdb280da92436fc3826ff56371a0f3604edb1b8"},"patch":"66001d00905626dcdff8594f206ac0dabc3ca425816ae0645482fa4723f7705a","processes":["child-first","child-replay"],"reports":{"child":{"keys":["binding","counts","epoch","family","firings","first","fresh","gen","goal","inputs","journal","op","output","replay","roots","rule","seal","source","trace","v","version"],"literals":["select","reserve","install","envelope","transition","start","claim","prepare","waiting","ack","entryCommit","entry","fact","append","publication","registryRead","parentRead","joined"],"roles":["registry","select","reserve","install","envelope","transition","start","claim","prepare","waiting","ack","entryCommit","entry","fact","append","publication","registryRead","parentRead","joined","at-0","at-1","at-2","at-3","at-4","at-5","at-6","at-7","at-8","at-9","at-10","at-11","at-12","at-13","at-14","at-15","at-16","at-17"],"schemaSha256":"5dfda80f045b1bbc60166bc3f0053bf9a473fb60bd1c1301340111c3b5e3cb58","validatorSha256":"459707cc5ca76d5685140c98e7f7d48a26e91b57f9ba90d2fe807227645a2bc3"}},"selectorSha256":"02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225","suites":{"child":{"ancestorTitles":[],"config":"test/vitest/vitest.agents-support.config.ts","file":"src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts","metaKey":"selectedConsumption03","project":"agents-support","title":"joins selected child wake to durable parent consumption","version":3}},"tree":"5853d906d9d4f6bbae39b448b80b24400802eed1","version":1}
           SPEC
-          sha256sum -c - <<< "46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4  $box/spec.json"
+          sha256sum -c - <<< "b01cb656cc95e605811c61f10349e47327bda58ae2db7d70c44dd9f1b58ecead  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
-      - name: Prepare independent address evidence checker
+      - name: Prepare independent selection and consumption checker
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/check.py" <<'CHECK'
-          """Independent, finite checker for the address-discovery fixture. No I/O.
-          No claim that transcripts are independently stored or that the planner learned a ranking.
-          The runner must still check the selected title, isolated exits and cleanup.
-          """
+          """Offline comparison of sanitized selected-consumption evidence. No product imports."""
           import copy, hashlib, json, re
 
-          def addr_require(ok, reason):
+          def sc_require(ok):
               if not ok:
-                  raise ValueError(reason)
+                  raise ValueError("unverified selection-to-consumption join")
 
-          def addr_bytes(x, canonical=True):
-              return json.dumps(x, sort_keys=canonical, separators=(",",":"), ensure_ascii=False, allow_nan=False).encode()
+          def sc_wire(value,sort=True):
+              return json.dumps(value,separators=(",",":"),sort_keys=sort,allow_nan=False)
 
-          def addr_hash(x, canonical=True):
-              return hashlib.sha256(addr_bytes(x,canonical)).hexdigest()
+          def sc_same(left,right):
+              sc_require(sc_wire(left)==sc_wire(right))
 
-          def addr_eq(x,y,reason):
-              addr_require(addr_bytes(x)==addr_bytes(y),reason)
+          def sc_one(cert):
+              sc_same(sorted(cert),sorted("trace journal family seal fresh binding".split()))
+              fresh=cert["fresh"]
+              sc_require(type(fresh) is list and len(fresh)==14)
+              def tag(s):
+                  sc_require(type(s) is str and re.fullmatch("[a-f0-9]{64}",s))
+                  return s
+              for h in fresh:tag(h)
+              sc_require(len(set(fresh))==14)
+              epoch,db,path,logical,physical,child,childKey,decoy,decoyKey,instance,controller,run,reserve,event=fresh
+              journal=cert["journal"]
+              sc_require(type(journal) is list and len(journal)==18)
+              answer=tag(journal[0]["v"][4])
+              body=tag(journal[3]["v"][8])
+              userKey=tag(journal[7]["v"][1])
+              turn=tag(journal[13]["v"][3])
+              anchor=tag(journal[13]["v"][4])
+              image=tag(journal[16]["v"][6])
+              fact=tag(journal[12]["v"][3])
+              # Contents may match other trials; they never serve as an identity.
+              n=lambda key:epoch+":"+key
+              root=n("registry")
+              goal=n("joined")
+              edges=[]
+              expected=[]
+              deps={"registry":{root}}
+              def add(name,parents,values,gen=None,counts=()):
+                  ps=parents.split()
+                  deps[name]=set.union(*(deps[x] for x in ps))
+                  expected.append(dict(op=name,v=values,gen=gen,counts=list(counts)))
+                  edges.append(dict(rule=name,output=n(name),inputs=list(map(n,ps)),source=n("at-"+str(len(edges)))))
+              who=[child,childKey,run]
+              handoff=[child,childKey,physical,logical,controller,instance,run,reserve,body]
+              add("select","registry",[child,childKey,decoy,decoyKey,answer,answer,physical,logical],1,[2,1,0,0,1])
+              add("reserve","select",[child,childKey,physical,logical,reserve,run,controller,instance,reserve,run,physical,logical],1,[1])
+              add("install","reserve",[controller,instance,run,reserve,physical])
+              add("envelope","install select",handoff)
+              add("transition","envelope select",who+[body],1,[1,1])
+              add("start","transition envelope",handoff,None,[1,0])
+              add("claim","start",[controller,instance,run,physical],None,[1])
+              add("prepare","claim",[run,userKey,body])
+              add("waiting","transition prepare",who+[physical,userKey,decoy],1,[1,0,0,0])
+              add("ack","waiting",[run])
+              add("entryCommit","prepare waiting",[run,event,event,userKey,physical,logical,turn,anchor,anchor,image,child,childKey,body],None,[1,1,0])
+              add("entry","prepare install waiting entryCommit",[controller,instance,run],None,[1])
+              add("fact","entry select",who+[fact],1,[1])
+              add("append","prepare",[event,userKey,physical,turn,anchor],None,[1])
+              add("publication","fact transition",who+[fact],1,[1,1,1])
+              add("registryRead","publication",who+[physical,logical,decoy,decoyKey,fact],1,[1,1,0])
+              add("parentRead","append",[event,userKey,physical,child,childKey,body,image],None,[1])
+              add("joined","registryRead parentRead",[child,run,event])
+              sc_same(journal,expected)
+              sc_same(cert["trace"],dict(epoch=epoch,roots=[root],goal=goal,firings=edges))
+              sc_same(cert["family"],[sorted(deps["joined"])])
+              # Recreate the extractor's ordered JS event image, not sorted artifact keys.
+              seal=hashlib.sha256(sc_wire([epoch,goal,[root],edges],False).encode()).hexdigest()
+              sc_same(cert["seal"],seal)
+              # The graph seal alone does not bind values at the observed sites.
+              values=[[x["op"],x["v"],x["gen"],x["counts"]] for x in journal]
+              material=["selected-binding-v3",epoch,child,1,run,event,fact,values]
+              if cert["binding"]!=hashlib.sha256(sc_wire(material,False).encode()).hexdigest():
+                  raise ValueError("journal binding mismatch")
+              return fresh+[turn,anchor,image,fact]
 
-          def addr_keys(x, names):
-              addr_require(type(x) is dict and set(x)==set(names.split()), "fields")
+          def sc_pair(doc):
+              sc_same(sorted(doc),["first","replay","version"])
+              sc_same(doc["version"],3)
+              ids=sc_one(doc["first"])+sc_one(doc["replay"])
+              sc_require(len(set(ids))==36)
+              return ids
 
-          def addr_hex(x):
-              addr_require(type(x) is str and re.fullmatch("[0-9a-f]{64}",x), "digest")
-              return x
+          def sc_check(pair):
+              sc_require(type(pair) is list and len(pair)==2)
+              ids=sc_pair(pair[0])+sc_pair(pair[1])
+              sc_require(len(set(ids))==72)
+              return dict(processes=2,trials=4,freshIdentities=56,distinctWithCommitAndFactSeals=len(ids),firingsPerTrial=18,scope="instrumented-local-consumption")
 
-          def addr_oracle(o):
-              addr_keys(o,"ledger home logical asked run pointer state appends target sibling")
-              target, sibling = o["target"],o["sibling"]
-              for row in target,sibling:
-                  addr_keys(row,"eid addr bytes image")
-                  for x in row.values(): addr_hex(x)
-              ids=[o[k] for k in ("ledger","home","logical","run")]+[r[k] for r in (target,sibling) for k in ("eid","addr")]
-              for x in ids: addr_hex(x)
-              addr_require(len(set(ids))==8, "reused identity")
-              addr_eq([o["asked"],o["state"],o["pointer"],o["appends"]],
-                      [o["run"],"consumed",target["eid"],[target["eid"],sibling["eid"]]], "receipt join")
-              addr_require(target["image"]!=sibling["image"] and target["bytes"]==sibling["bytes"]==
-                           hashlib.sha256(b"An ordinary queued input.").hexdigest(), "equal-text control")
-              return ids+[target["image"],sibling["image"]]
-
-          ADDR_MODES=("both","id","owner","none","cross")
-          def addr_pass(o,mode,p,positions):
-              addr_keys(p,"mode empty projections exposed menus picks hits reads trace seal families")
-              epoch=addr_hash(["address-pass-v1",o["ledger"],mode])
-              name=lambda role:epoch+":"+role
-              addr_keys(p["trace"],"epoch goal roots firings")
-              addr_eq([p["mode"],p["empty"],p["trace"]["epoch"],p["trace"]["goal"]],
-                      [mode,0,epoch,name("exact")],"pass binding")
-              target=o["target"]
-              alt=o["sibling"] if mode=="cross" else target
-              offered=[target,alt] if mode=="cross" else [target]
-              addr_eq(p["projections"],[{k:r[k] for k in ("eid","addr","image")} for r in offered],"projected rows")
-              menu={}
-              if mode in ("both","id","cross"):menu["id"]=target["eid"]
-              if mode in ("both","owner","cross"):menu["owner"]=alt["addr"]
-              addr_eq(p["exposed"],[dict(via=v,arg=x,origin=(alt if v=="owner" else target)["image"]) for v,x in menu.items()],"field origin")
-              for k in ("menus","picks","hits","reads"):
-                  addr_require(type(p[k]) is list and len(p[k])==len(menu),"call count")
-              roots=list(map(name,("snapshot","stored","metadata-row")))
-              graph=[]
-              def edge(rule,out,*ins):
-                  graph.append(dict(rule=rule,output=name(out),inputs=list(map(name,ins)),source=name("at-"+str(len(graph)))))
-              edge("project","meta","snapshot","metadata-row")
-              if mode=="cross":
-                  roots.append(name("sibling-row"))
-                  edge("project","sibling-meta","snapshot","sibling-row")
-              for via in menu:
-                  edge("expose","offer-"+via,"sibling-meta" if via=="owner" and mode=="cross" else "meta")
-              winners=[]
-              while menu:
-                  j=len(winners)
-                  # One cost-one action per unused group; no group can have a prior attempt.
-                  # rankForward has no witnesses/supports for this chooser; only its seed tie applies.
-                  winner=min(menu,key=lambda v:(addr_hash(["address-discovery-v1",j,"discover",v]),v))
-                  addr_eq(p["menus"][j],[dict(via=v,arg=x) for v,x in menu.items()],"untried addresses")
-                  addr_eq(p["picks"][j],winner,"ranking")
-                  winners.append(winner)
-                  expected=target if winner=="id" else alt
-                  h=p["hits"][j]
-                  addr_keys(h,"via ledger arg eid pos")
-                  pos=addr_hex(h["pos"])
-                  addr_eq(h,dict(via=winner,ledger=o["ledger"],arg=menu.pop(winner),eid=expected["eid"],pos=pos),"actual lookup")
-                  addr_eq(p["reads"][j],dict(ledger=o["ledger"],arg=pos,pos=pos,row=expected),"actual payload")
-                  addr_require(positions.setdefault(h["eid"],pos)==pos and len(set(positions.values()))==len(positions),"snapshot position")
-                  roots.append(name("primitive-"+winner))
-                  edge("lookup-"+winner,"owner-"+winner,"snapshot","offer-"+winner,"primitive-"+winner)
-                  edge("read-at-sequence","row-"+winner,"snapshot","owner-"+winner)
-                  if expected==target:edge("verify-exact","exact","row-"+winner,"stored")
-              addr_eq(p["trace"],dict(epoch=epoch,goal=name("exact"),roots=roots,firings=graph),"observed edges")
-              # Independent backward traversal of the observed OR goal; do not import the subject.
-              def leaves(key,limit):
-                  if key in roots:return {key}
-                  choices=[i for i in range(limit) if graph[i]["output"]==key]
-                  addr_require(len(choices)==1,"ambiguous intermediate")
-                  i=choices[0]
-                  return set().union(*(leaves(x,i) for x in graph[i]["inputs"]))
-              terms=sorted(sorted(set().union(*(leaves(x,i) for x in g["inputs"])))
-                           for i,g in enumerate(graph) if g["output"]==name("exact"))
-              expected_routes={"both":["id","owner"],"id":["id"],"owner":["owner"],"none":[],"cross":["id"]}[mode]
-              addr_eq(terms,sorted(sorted([*roots[:3],name("primitive-"+v)]) for v in expected_routes),"shared prerequisites")
-              addr_eq(p["families"],terms,"witness family")
-              # Firing property order is part of extractObserved's JSON.stringify receipt.
-              seal=addr_hash([epoch,name("exact"),roots,graph],False) if terms else None
-              addr_eq(p["seal"],seal,"extractor receipt")
-              return (mode,winners,len(terms))
-
-          def addr_controls(local,other):
-              both,_,_,_,cross=local["passes"]
-              controls=[]
-              def control(p,x,variant,reason):
-                  try:
-                      addr_pass(local["oracle"],p["mode"],x,{})
-                  except ValueError as e:
-                      addr_require(str(e)==reason,"control rejected for wrong reason")
-                  else:
-                      raise ValueError("alteration not rejected")
-                  controls.append(dict(variant=variant,mode=p["mode"],before=addr_hash(p),after=addr_hash(x),stopped=reason))
-              x=copy.deepcopy(cross)
-              i=x["picks"].index("id"); j=x["picks"].index("owner")
-              for k in ("eid","pos"):x["hits"][j][k]=x["hits"][i][k]
-              x["reads"][j]=copy.deepcopy(x["reads"][i])
-              control(cross,x,"cache","actual lookup")
-              x=copy.deepcopy(both);x["reads"].pop()
-              control(both,x,"missing","call count")
-              x=copy.deepcopy(both)
-              for g in x["trace"]["firings"]:
-                  if g["output"]==x["trace"]["goal"]:g["inputs"].remove(x["trace"]["epoch"]+":stored")
-              control(both,x,"edge","observed edges")
-              x=copy.deepcopy(both);x["trace"]=other["passes"][0]["trace"]
-              control(both,x,"foreign","pass binding")
-              addr_eq(local["controls"],controls,"copied controls")
-
-          def addr_check(document):
-              addr_keys(document,"version first replay")
-              addr_eq(document["version"],1,"schema version")
-              addr_require(len(addr_bytes({"addressDiscovery01":document}))<=256000,"oversized")
-              trials=[document["first"],document["replay"]]
-              unique=set()
-              results=[]
-              for trial in trials:
-                  addr_keys(trial,"oracle passes controls")
-                  o=trial["oracle"]
-                  ids=addr_oracle(o)
-                  positions={}
-                  addr_require(type(trial["passes"]) is list and len(trial["passes"])==5,"mode count")
-                  results.append([addr_pass(o,m,p,positions) for m,p in zip(ADDR_MODES,trial["passes"],strict=True)])
-                  ids.extend(positions.values())
-                  ids.extend(p["trace"]["epoch"] for p in trial["passes"])
-                  addr_require(len(set(ids))==len(ids)==17 and unique.isdisjoint(ids),"fresh ledger")
-                  unique.update(ids)
-              addr_eq(results[0],results[1],"decision replay")
-              addr_controls(*trials)
-              addr_controls(*reversed(trials))
-              return unique,results[0]
+          def sc_controls(pair):
+              actual=sc_check(pair)
+              for i in range(20):
+                  c=copy.deepcopy(pair)
+                  b=c[1]["replay"]
+                  j=b["journal"]
+                  if i==0:j[0]["v"][0]=j[0]["v"][2]
+                  if i==1:j[12]["gen"]=2
+                  if i==2:del j[10:]
+                  if i==3:j[11]["counts"]=[2]
+                  if i==4:j[6]["v"][0]=c[0]["first"]["fresh"][10]
+                  if i==5:j[16]["v"][0]=j[15]["v"][0]
+                  if i==6:j[15]["counts"]=[1,1,1]
+                  if i==7:b["trace"]["firings"][17]["inputs"]=[b["trace"]["firings"][9]["output"]]
+                  if i==8:c[1]["replay"]=c[0]["first"]
+                  if i==9:b["fresh"][1]=c[0]["replay"]["fresh"][2]
+                  if i==10:j[8]["counts"][0]=True
+                  if i==11:j[1]["v"][:2]=j[0]["v"][2:4]
+                  if i==12:j[10]["counts"]=[1,0,0]
+                  if i==13:j[10]["v"][1]=j[0]["v"][2]
+                  if i==14:j[14]["v"][3]=j[15]["v"][7]=c[0]["first"]["journal"][12]["v"][3]
+                  if i==15:j[10]["v"][8]=j[10]["v"][0]
+                  if i==16:j[10],j[11]=j[11],j[10]
+                  if i==17:j[10]["v"][9]=j[16]["v"][6]=c[0]["first"]["journal"][16]["v"][6]
+                  if i==18:j[1]["gen"]=2
+                  if i==19:
+                      # Both journals still agree locally; the set of fact values is unchanged.
+                      other=c[1]["first"]["journal"]
+                      for index,col in [(12,3),(14,3),(15,7)]:
+                          j[index]["v"][col],other[index]["v"][col]=other[index]["v"][col],j[index]["v"][col]
+                      try:sc_check(c)
+                      except ValueError as e:
+                          if str(e)=="journal binding mismatch":continue
+                          raise
+                      raise ValueError("two-way substitution accepted")
+                  try:sc_check(c)
+                  except (KeyError,ValueError,IndexError,TypeError):continue
+                  raise ValueError("selected-consumption negative accepted")
+              return dict(**actual,controls=20)
 
           import re
           from pathlib import Path
@@ -1179,7 +1153,7 @@ jobs:
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
           CHECK
-          sha256sum -c - <<< "84aa5d606d44dee45497928ad75c462f72aa817d4eb2d721b9b1e7bfa877241a  $box/check.py"
+          sha256sum -c - <<< "735adc330aeaf50657dfd065ac84ba74a3699ad9bfb7e9baff548a105832d2fc  $box/check.py"
       - name: Prepare pinned GATE for isolated ledger reads
         run: |
           set -euo pipefail
@@ -1277,8 +1251,8 @@ jobs:
           assert.equal(createHash("sha256").update(specBytes).digest("hex"),specPin);
           const spec=JSON.parse(specBytes);
           const selectorBytes=readFileSync("/opt/cc/selectors.json");
-          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
-          assert.equal(spec.selectorSha256,"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225");
+          assert.equal(spec.selectorSha256,"02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225");
           const selectors=JSON.parse(selectorBytes);
           checkSpec(spec,selectors);
           for (const [name, digest] of Object.entries(spec.files)) {
@@ -1376,7 +1350,7 @@ jobs:
               [...seals].map(([f,seal])=>[f.slice("/results/".length),seal])))+"\n",{flag:"wx",mode:0o600});
           }
           GATE
-          sha256sum -c - <<< "5707bb62f1ed9f90f5b2494c5995d70ea7ab3142a2e0f20ebe6d187eabb377d8  $box/isolation.mjs"
+          sha256sum -c - <<< "6aab967a738a6933cfbf4278642fe8c93b1887000488b78acaee72eb110bc0a7  $box/isolation.mjs"
       - name: Prepare pinned HOST for isolated ledger reads
         run: |
           set -euo pipefail
@@ -1451,10 +1425,10 @@ jobs:
             assert(process.argv.length===3 && /^[a-f0-9]{64}$/.test(specPin) && sha(raw)===specPin);
             spec=JSON.parse(raw);
             const rules=bounded(box+"/selectors.json");
-            assert.equal(sha(rules),"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
-            assert.equal(spec.selectorSha256,"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+            assert.equal(sha(rules),"02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225");
+            assert.equal(spec.selectorSha256,"02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225");
             selectors=JSON.parse(rules);
-            assert.equal(sha(bounded(box+"/report-interface.mjs")),"574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2");
+            assert.equal(sha(bounded(box+"/report-interface.mjs")),"2aee48b27f34ccda0e8c35725fae3f282773ab325ab8496bb69060be4911ba6f");
             ({slots,laneOf,admitReport,failureClass,checkSpec}=await import(pathToFileURL(box+"/report-interface.mjs")));
             checkSpec(spec,selectors);
             for(const f of [box+"/ledger-results.json",out+"/ledger-diagnostic.json",out+"/container.json"])
@@ -1497,9 +1471,9 @@ jobs:
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
             for(const file of ["spec.json","selectors.json","report-interface.mjs","isolation.mjs"])
               fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
-            assert.equal(sha(bounded(tools+"/isolation.mjs")),"5707bb62f1ed9f90f5b2494c5995d70ea7ab3142a2e0f20ebe6d187eabb377d8");
-            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2");
-            assert.equal(sha(bounded(tools+"/selectors.json")),"0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c");
+            assert.equal(sha(bounded(tools+"/isolation.mjs")),"6aab967a738a6933cfbf4278642fe8c93b1887000488b78acaee72eb110bc0a7");
+            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"2aee48b27f34ccda0e8c35725fae3f282773ab325ab8496bb69060be4911ba6f");
+            assert.equal(sha(bounded(tools+"/selectors.json")),"02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225");
             assert.equal(sha(bounded(tools+"/spec.json")),specPin);
             info.stage="snapshot";
             const helper="scripts/lib/vitest-isolated-source.mts";
@@ -1644,7 +1618,7 @@ jobs:
           }
           process.exitCode=(process.exitCode || code || (!info.scratchRemoved?1:0));
           HOST
-          sha256sum -c - <<< "558a41c93b0282a33d6ab9bfada9db651b0c3e5f14a390f9c36dc861a0a4a6a6  $box/container.mjs"
+          sha256sum -c - <<< "810e513df254632c084fb4da07ce4e5ad944b53867df21a1d375d24192faa729  $box/container.mjs"
       - name: Prepare pinned SELECTORS for isolated ledger reads
         run: |
           set -euo pipefail
@@ -1653,197 +1627,24 @@ jobs:
           cat > "$box/selectors.json" <<'SELECTORS'
           {
             "slots": [
-              "queue-first",
-              "queue-replay"
+              "child-first",
+              "child-replay"
             ],
             "lanes": {
-              "queue": {
-                "file": "src/config/sessions/session-accessor.pending-inputs-consumed.test.ts",
-                "title": "discovers a second lookup address for the same committed event",
+              "child": {
+                "file": "src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts",
+                "title": "joins selected child wake to durable parent consumption",
                 "ancestorTitles": [],
-                "metaKey": "addressDiscovery01",
-                "version": 1,
-                "project": "runtime-config",
-                "config": "test/vitest/vitest.runtime-config.config.ts",
-                "filteredSiblings": [
-                  {
-                    "title": "retries display-only input after its receipt is retired without accepting changed text",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "permits exact persistence after custody closes (collected: false)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "permits exact persistence after custody closes (collected: true)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "releases custody without a writer lock (false, false)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "releases custody without a writer lock (true, true)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "commits one collected message and retains exact source receipts across rewrite and restart",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "never replays a steer the worker committed when the Gateway restarts before settling it",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with empty-metadata",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with transport-metadata",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with changed-payload",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with changed-sender",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "retains collected source correlation when private completion commits",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (pending)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (completed)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (transcript)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (prepared transcript)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (public pending)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when content differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when sender differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when tool differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when run differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when outside cohort differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when session differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when authority differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when content differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when run differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when outside cohort differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when authority after prepare differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when malformed differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a committed missing source before lossy preparation",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a committed outside cohort source before lossy preparation",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a committed wrong tool source before lossy preparation",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "opens a same-version store without completion tracking and installs it only on private use",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves a message-hook veto when retrying already committed private input",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves private retry semantics after operator stop",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves private retry semantics after provider failure",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a private completion after owner changes",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a private completion after session changes",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a private completion after lifecycle changes",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "terminalizes rolled-back consumption (true, outer)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "terminalizes rolled-back consumption (false, savepoint)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "atomically retires legacy owed output without model context or duplicate display",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "publishes a legacy output retirement through ordinary transcript notifications",
-                    "ancestorTitles": []
-                  }
-                ]
+                "version": 3,
+                "metaKey": "selectedConsumption03",
+                "project": "agents-support",
+                "config": "test/vitest/vitest.agents-support.config.ts",
+                "filteredSiblings": []
               }
             }
           }
           SELECTORS
-          sha256sum -c - <<< "0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c  $box/selectors.json"
+          sha256sum -c - <<< "02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225  $box/selectors.json"
       - name: Prepare pinned INTERFACE for isolated ledger reads
         run: |
           set -euo pipefail
@@ -1852,27 +1653,27 @@ jobs:
           cat > "$box/report-interface.mjs" <<'INTERFACE'
           import assert from "node:assert/strict";
 
-          export const slots=["queue-first","queue-replay"];
+          export const slots=["child-first","child-replay"];
           export const laneOf=slot=>slot.split("-")[0];
           const hex=/^[a-f0-9]{64}$/;
           const object=x=>x!==null && typeof x==="object" && !Array.isArray(x);
           const keys=(o,names)=>{assert(object(o));assert.deepEqual(Object.keys(o).sort(),[...names].sort());};
-          const permittedFiles=new Set(["scripts/qa/chaos-claw/lineage-planner.ts", "scripts/qa/chaos-claw/observed-lineage.ts", "src/config/sessions/session-accessor.address-discovery.test-support.ts", "src/config/sessions/session-accessor.pending-inputs-consumed.test.ts"]);
+          const permittedFiles=new Set(["scripts/qa/chaos-claw/lineage-planner.ts", "scripts/qa/chaos-claw/observed-lineage.ts", "src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts"]);
           export function checkSpec(spec,selectors){
             keys(spec,["version","base","tree","patch","selectorSha256","suites","processes","files","reports"]);
             assert(spec.version===1 && spec.base==="652780671000868b20ed4fb29b73f62d42c5a38f" &&
               /^[0-9a-f]{40}$/.test(spec.tree) && hex.test(spec.patch) && /^[0-9a-f]{64}$/.test(spec.selectorSha256));
             assert.deepEqual(spec.processes,slots);
             assert.deepEqual(selectors.slots,slots);
-            keys(spec.suites,["queue"]);keys(spec.reports,["queue"]);
-            assert(object(spec.files) && Object.keys(spec.files).length===4);
+            keys(spec.suites,["child"]);keys(spec.reports,["child"]);
+            assert(object(spec.files) && Object.keys(spec.files).length===3);
             for(const [path,digest] of Object.entries(spec.files)){
               assert(permittedFiles.has(path) && !path.includes("..") && typeof digest==="string" && hex.test(digest));
             }
-            for(const lane of ["queue"]){
+            for(const lane of ["child"]){
               const {filteredSiblings,...s}=selectors.lanes[lane];
               assert.deepEqual(s,spec.suites[lane]);assert(Object.hasOwn(spec.files,s.file));
-              assert(filteredSiblings.length===43);
+              assert(filteredSiblings.length===0);
               const r=spec.reports[lane];keys(r,["schemaSha256","validatorSha256","keys","literals","roles"]);
               assert(hex.test(r.schemaSha256) && hex.test(r.validatorSha256));
               for(const field of ["keys","literals","roles"]){
@@ -1883,38 +1684,37 @@ jobs:
             }
           }
           function safeCertificate(m,s,policy){
-            assert(object(m) && m.version===s.version && object(m.first) && object(m.replay) && !Object.hasOwn(m,"status"));
-            assert(Buffer.byteLength(JSON.stringify(m))<=131072);
-            const fields=new Set(policy.keys), literals=new Set(policy.literals), roles=new Set(policy.roles);
-            const stop=new Set(["actual lookup","call count","observed edges","pass binding"]);
-            const seen=new Set();
-            let nodes=0;
-            function visit(x,epoch,depth,field){
-              assert(++nodes<=8192 && depth<=24);
-              if(x===null)return;
-              if(typeof x==="number"){assert(Number.isSafeInteger(x) && x>=0);return;}
-              if(typeof x==="string"){
-                if(field==="stopped"){assert(stop.has(x));return;}
-                if(hex.test(x)||literals.has(x))return;
-                assert(epoch && x.startsWith(epoch+":") && roles.has(x.slice(epoch.length+1)));
-                return;
-              }
-              if(Array.isArray(x)){assert(x.length<=128);for(const y of x)visit(y,epoch,depth+1,field);return;}
-              assert(object(x) && Object.keys(x).length<=128);
-              for(const [k,y] of Object.entries(x)){assert(fields.has(k));visit(y,epoch,depth+1,k);}
-            }
             keys(m,["version","first","replay"]);
+            assert(m.version===3 && s.version===3 && s.metaKey==="selectedConsumption03");
+            assert(Buffer.byteLength(JSON.stringify({[s.metaKey]:m}))<=100000);
+            const digest=x=>typeof x==="string" && hex.test(x);
+            const seen=new Set();
             for(const trial of [m.first,m.replay]){
-              keys(trial,["oracle","passes","controls"]);
-              assert(Array.isArray(trial.passes) && trial.passes.length===5);
-              assert(Array.isArray(trial.controls) && trial.controls.length===4);
-              visit(trial.oracle,null,0,"oracle");
-              visit(trial.controls,null,0,"controls");
-              for(const p of trial.passes){
-                const epoch=p.trace.epoch;
-                assert(typeof epoch==="string" && hex.test(epoch) && !seen.has(epoch));
-                seen.add(epoch);
-                visit(p,epoch,0,"pass");
+              keys(trial,["fresh","journal","trace","seal","family","binding"]);
+              const {fresh,journal,trace,seal,family,binding}=trial;
+              assert(Array.isArray(fresh) && fresh.length===14 && fresh.every(digest));
+              for(const tag of fresh){assert(!seen.has(tag));seen.add(tag);}
+              assert(digest(seal) && digest(binding));
+              keys(trace,["epoch","roots","goal","firings"]);
+              const n=name=>trace.epoch+":"+name;
+              assert(trace.epoch===fresh[0] && trace.goal===n("joined"));
+              assert.deepEqual(trace.roots,[n("registry")]);
+              assert.deepEqual(family,[[n("registry")]]);
+              assert(Array.isArray(journal) && journal.length===18 && Array.isArray(trace.firings) && trace.firings.length===18);
+              const prior=new Set(trace.roots);
+              for(const [i,entry] of journal.entries()){
+                const op=policy.literals[i];
+                keys(entry,["op","v","gen","counts"]);
+                assert(entry.op===op && (entry.gen===1 || entry.gen===null));
+                assert(Array.isArray(entry.v) && entry.v.length>0 && entry.v.length<=13 && entry.v.every(digest));
+                assert(Array.isArray(entry.counts) && entry.counts.length<=5 &&
+                  entry.counts.every(x=>Number.isSafeInteger(x) && x>=0 && x<=2));
+                const f=trace.firings[i];
+                keys(f,["rule","output","inputs","source"]);
+                assert(f.rule===op && f.output===n(op) && f.source===n("at-"+i));
+                assert(Array.isArray(f.inputs) && f.inputs.length>0 && f.inputs.length<=4 &&
+                  new Set(f.inputs).size===f.inputs.length && f.inputs.every(x=>prior.has(x)));
+                prior.add(f.output);
               }
             }
             return m;
@@ -1969,31 +1769,31 @@ jobs:
             return "target-failed";
           }
           INTERFACE
-          sha256sum -c - <<< "574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2  $box/report-interface.mjs"
-      - name: Check metadata discovery in two fresh processes
+          sha256sum -c - <<< "2aee48b27f34ccda0e8c35725fae3f282773ab325ab8496bb69060be4911ba6f  $box/report-interface.mjs"
+      - name: Check selected child consumption in two fresh processes
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c  $box/selectors.json"
-          sha256sum -c - <<< "574bcb1abf208a1113eab4fd80643b570b3c77648bb1caa190205caf31dfe2d2  $box/report-interface.mjs"
-          sha256sum -c - <<< "5707bb62f1ed9f90f5b2494c5995d70ea7ab3142a2e0f20ebe6d187eabb377d8  $box/isolation.mjs"
-          sha256sum -c - <<< "558a41c93b0282a33d6ab9bfada9db651b0c3e5f14a390f9c36dc861a0a4a6a6  $box/container.mjs"
-          sha256sum -c - <<< "46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4  $box/spec.json"
-          node "$box/container.mjs" 46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4 </dev/null >/dev/null 2>&1
-      - name: Check each resolved address and retain bounded evidence
+          sha256sum -c - <<< "02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225  $box/selectors.json"
+          sha256sum -c - <<< "2aee48b27f34ccda0e8c35725fae3f282773ab325ab8496bb69060be4911ba6f  $box/report-interface.mjs"
+          sha256sum -c - <<< "6aab967a738a6933cfbf4278642fe8c93b1887000488b78acaee72eb110bc0a7  $box/isolation.mjs"
+          sha256sum -c - <<< "810e513df254632c084fb4da07ce4e5ad944b53867df21a1d375d24192faa729  $box/container.mjs"
+          sha256sum -c - <<< "b01cb656cc95e605811c61f10349e47327bda58ae2db7d70c44dd9f1b58ecead  $box/spec.json"
+          node "$box/container.mjs" b01cb656cc95e605811c61f10349e47327bda58ae2db7d70c44dd9f1b58ecead </dev/null >/dev/null 2>&1
+      - name: Check each child journal and retain bounded evidence
         if: always()
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "84aa5d606d44dee45497928ad75c462f72aa817d4eb2d721b9b1e7bfa877241a  $box/check.py"
+          sha256sum -c - <<< "735adc330aeaf50657dfd065ac84ba74a3699ad9bfb7e9baff548a105832d2fc  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
-          slots=("queue-first","queue-replay")
-          protocol="46802e0dd0712e3974e510e9b9247fe0304d23e3312e53097a1bc66f271186f4"
-          selector_hash="0ec63407bc295453448714221ef727dae43039478047802141222a67ea12ac9c"
+          slots=("child-first","child-replay")
+          protocol="b01cb656cc95e605811c61f10349e47327bda58ae2db7d70c44dd9f1b58ecead"
+          selector_hash="02cd01acb84607b22c555a642f36ff90538da5bfdcd7d7ba5f4d2fff6ffa5225"
           def confirm_processes(p,plan):
               require_test(set(p)=={"tree","rows","hashes","protocol"} and p["tree"]==plan["tree"] and p["protocol"]==protocol)
               require_match(plan["processes"],list(slots))
@@ -2003,15 +1803,13 @@ jobs:
 
           def compare_lanes(projections,plan,sels):
               require_test(type(projections) is list and len(projections)==2)
-              observed=set()
-              decisions=[]
-              physical=set()
+              pair=[]
               for slot,row in zip(slots,projections,strict=True):
                   lane=slot.split("-")[0]
                   suite=plan["suites"][lane]
                   siblings=sels["lanes"][lane]["filteredSiblings"]
                   require_match(sels["lanes"][lane],dict(suite,filteredSiblings=siblings))
-                  require_test(len(siblings)==43)
+                  require_test(len(siblings)==0)
                   assertions=[dict(title=suite["title"],ancestorTitles=[],status="passed")]+[dict(x,status="skipped") for x in siblings]
                   require_test(type(row["assertions"]) is list)
                   order=lambda rows:sorted(rows,key=lambda x:json.dumps([x["title"],x["ancestorTitles"]]))
@@ -2020,25 +1818,18 @@ jobs:
                   expected.update(slot=slot,lane=lane,root="/workspace",pool="forks",ended=dict(reason="passed",unhandledErrors=0,failedModules=0,suiteErrors=0))
                   require_match({k:v for k,v in row.items() if k not in ("certificate","assertions")},expected)
                   doc=row["certificate"]
-                  require_test(len(addr_bytes(doc))<=131072)
-                  ids,order=addr_check(doc)
-                  require_test(observed.isdisjoint(ids) and len(ids)==34)
-                  observed.update(ids)
-                  decisions.append(order)
-                  for trial in (doc["first"],doc["replay"]):
-                      physical.update(addr_oracle(trial["oracle"])[:8])
-              require_test(len(physical)==32 and len(observed)==68)
-              require_match(*decisions)
-              return dict(processes=2,epochs=4,physicalIdentities=32,perEpoch=decisions[0],scope="returned-row-addresses")
+                  require_test(len(sc_wire({suite["metaKey"]:doc}).encode())<=100000)
+                  pair.append(doc)
+              return sc_controls(pair)
 
           def confirm_evidence(doc,plan):
               require_match(sorted(doc),["projections","selectors","titles","tree","version"])
               require_match(doc["version"],1)
               require_match(doc["tree"],plan["tree"])
-              require_match(doc["titles"],[plan["suites"][lane]["title"] for lane in ("queue",)])
+              require_match(doc["titles"],[plan["suites"][lane]["title"] for lane in ("child",)])
               require_match(plan["selectorSha256"],selector_hash)
               selectors=doc["selectors"]
-              require_match(hashlib.sha256(json.dumps(selectors,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode()).hexdigest(),"3f9c00d5cb6aa9f0aa1cf9de95d50468f48b2451c71660a0304f4b6a1530a765")
+              require_match(hashlib.sha256(json.dumps(selectors,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode()).hexdigest(),"ec7d3d7e751310dd3213f04fd50abd3a068ff73498af705dd2bdb778e7c23ef5")
               results=compare_lanes(doc["projections"],plan,selectors)
               for k in range(3):
                   bad=copy.deepcopy(doc["projections"])
@@ -2068,7 +1859,7 @@ jobs:
                   p={k:raw[k] for k in ("tree","rows","hashes","protocol")}
                   confirm_processes(p,plan)
                   status.update(phase="receipts",projects=p["rows"])
-                  doc=dict(tree=plan["tree"],version=1,selectors=selectors,titles=[plan["suites"][lane]["title"] for lane in ("queue",)],projections=raw["projections"])
+                  doc=dict(tree=plan["tree"],version=1,selectors=selectors,titles=[plan["suites"][lane]["title"] for lane in ("child",)],projections=raw["projections"])
                   confirm_evidence(doc,plan)
                   retain("observation.json",doc)
                   retain("processes.json",p)
@@ -2076,7 +1867,7 @@ jobs:
               finally:
                   retain("assertions.json",status)
           CONTRACT
-          sha256sum -c - <<< "95b0d4fa3c3abf2eb4b7f9eebff7f3ca606e9400da3015540a4bf58346f0d2e3  $box/contract.py"
+          sha256sum -c - <<< "aa598bc4ab93b47262e2db1e0ac8aa61d8888ea0d71a91bdcdca02c2594059ff  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 

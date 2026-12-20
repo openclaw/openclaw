@@ -261,377 +261,614 @@ index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351
 +    throw error;
 +  }
 +}
-diff --git a/src/config/sessions/session-accessor.address-discovery.test-support.ts b/src/config/sessions/session-accessor.address-discovery.test-support.ts
+diff --git a/src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts b/src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dead14bbf077b96a53951635077ce91fb955ba35
+index 0000000000000000000000000000000000000000..dd163f948da8d44b702c5e8f56a231ab54ba08b5
 --- /dev/null
-+++ b/src/config/sessions/session-accessor.address-discovery.test-support.ts
-@@ -0,0 +1,357 @@
++++ b/src/agents/subagents/announce/subagent-announce.selected-consumption.test.ts
+@@ -0,0 +1,605 @@
 +import { randomUUID } from "node:crypto";
 +import path from "node:path";
 +import { isDeepStrictEqual } from "node:util";
 +import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
 +import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
-+import { rankForward, type Passage } from "../../../scripts/qa/chaos-claw/lineage-planner.js";
-+import { extractObserved, verifyFreshTrace, type Firing, type ProofTrace } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { redactDiagnostic } from "../../../test/vitest/credential-redaction.js";
-+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-+import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
-+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-+import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
-+import { stageSessionPendingInput } from "./session-accessor.pending-inputs.js";
-+import { loadTranscriptEventsFromDatabase, readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
-+import { readIdempotencyKeyOwner, readTranscriptEventIdentity } from "./session-accessor.sqlite-transcript-identity.js";
-+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
-+import { readSessionPendingInputReceiptsInWorker } from "./session-pending-input-receipts.js";
-+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
++import { asRecord } from "@openclaw/normalization-core/record-coerce";
++import { it, vi } from "vitest";
++import { extractObserved, verifyFreshTrace, type Firing, type ProofTrace } from "../../../../scripts/qa/chaos-claw/observed-lineage.js";
++import { redactDiagnostic } from "../../../../test/vitest/credential-redaction.js";
++import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
++import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
++import { loadTranscriptEventsFromDatabase, readTranscriptEventAtSeqInTransaction } from "../../../config/sessions/session-accessor.sqlite-read.js";
++import { resolveSqliteTranscriptScope } from "../../../config/sessions/session-accessor.sqlite-scope.js";
++import { readActiveTranscriptEntryAnchorInTransaction } from "../../../config/sessions/session-accessor.sqlite-transcript-anchor.js";
++import { sameTranscriptEntryAnchor, type TranscriptEntryAnchor } from "../../../config/sessions/transcript-entry-anchor.js";
++import { readIdempotencyKeyOwner } from "../../../config/sessions/session-accessor.sqlite-transcript-identity.js";
++import { readMessageIdempotencyKey } from "../../../config/sessions/transcript-message-identity.js";
++import { prepareAgentRunUserTurn } from "../../../gateway/agent-turn/agent-run-user-turn.js";
++import * as service from "../../../gateway/agent-turn/agent-turn-service.js";
++import type { AgentTurnStartRequest } from "../../../gateway/agent-turn/agent-turn-start-request.types.js";
++import { createInternalAgentTurnFacade } from "../../../gateway/agent-turn/internal-facade.js";
++import { createRequestGatewayMethodRegistry } from "../../../gateway/server-methods.js";
++import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
++import { createGatewayRequestContext } from "../../../gateway/server-request-context.js";
++import { makeContextParams } from "../../../gateway/server-request-context.test-support.js";
++import { runSqliteReadSnapshotSync } from "../../../infra/sqlite-transaction.js";
++import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
++import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
++import { getCurrentSessionControllerClaim } from "../../../sessions/session-controller.context.js";
++import { retireSessionControllerInput, type SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
++import type { UserTurnTranscriptAdmissionReceipt, UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
++import { buildRunUserTurnIdempotencyKey } from "../../../sessions/user-turn-transcript.metadata.js";
++import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../state/openclaw-agent-db-readonly-open.js";
++import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
++import { withOpenClawStateReadOnlyLocation } from "../../../state/openclaw-state-db-read-connection.js";
++import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
++import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
++import { requesterWakeDriver } from "../completion/subagent-completion-admission.test-helpers.js";
++import { subagentRuns } from "../registry/subagent-registry-memory.js";
++import * as queries from "../registry/subagent-registry-queries.js";
++import { mutateRequesterSettleWakeBatch } from "../registry/subagent-registry-requester-wake-mutation.js";
++import { createSubagentStoreRunFixture, persistRegistryFixture } from "../registry/subagent-registry-state.fixture.test-support.js";
++import { rowToSubagentRunRecord } from "../registry/subagent-registry.store.codec.js";
++import { readSubagentRunRow } from "../registry/subagent-registry.store.sqlite.js";
++import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
++import * as observations from "../registry/subagent-requester-delivery.js";
++import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
++import * as reservationOwner from "./subagent-announce-controller-source.js";
++import * as delivery from "./subagent-announce-delivery.js";
++import { maybeWakeRequesterAfterAllChildrenSettled } from "./subagent-announce.requester-settle-wake.js";
 +
-+type Db = Pick<OpenClawAgentDatabase, "db">;
-+type Via = "id" | "owner";
-+type Mode = "both" | Via | "none" | "cross";
-+type Availability = Partial<Pick<NonNullable<ReturnType<typeof readTranscriptEventIdentity>>, "eventId" | "messageIdempotencyKey">>;
-+type Entry = Record<string, unknown>;
-+type Choice = { via: Via; arg: string };
-+type Owner = { eventId: string; seq: number };
-+type Fetch = { via: Via; ledger: string; arg: string; eid: string; pos: string };
-+type Payload = { ledger: string; arg: string; pos: string; row: View };
-+type View = { eid: string; addr: string; bytes: string; image: string };
-+type Pass = {
-+  mode: Mode; empty: number; projections: { eid: string; addr: string; image: string }[];
-+  exposed: (Choice & { origin: string })[];
-+  menus: Choice[][]; picks: Via[]; hits: Fetch[]; reads: Payload[];
-+  trace: ProofTrace; seal: string | null; families: string[][];
++function need(value: unknown, tag: string): asserts value { if (!value) { throw new Error(tag); } }
++const H = (s: string) => sha256Hex(JSON.stringify(["selected-consumption-v1", s]));
++const eq = isDeepStrictEqual;
++type Input = SessionControllerInput;
++type Batch = readonly SubagentRunRecord[];
++type Envelope = Parameters<typeof delivery.deliverSubagentAnnouncement>[0];
++type Wake = Parameters<typeof maybeWakeRequesterAfterAllChildrenSettled>[0];
++type DeliveryFact = Parameters<NonNullable<Wake["recordRequesterDelivery"]>>[1];
++function factMaterial(fact: DeliveryFact) {
++  need(fact.state === "consumed" && typeof fact.at === "number" && Number.isSafeInteger(fact.at), "incomplete consumed fact");
++  return stableStringify(["consumed-fact-v2", JSON.parse(JSON.stringify(fact))]);
++}
++function anchorMaterial(a: TranscriptEntryAnchor) {
++  return JSON.stringify(["parent-anchor-v2", a.agentId, a.sessionId, a.sessionKey, a.generation,
++    a.entryId, a.rawSeq, a.effectiveParentId, a.activeMessagePosition, a.idempotencyKey]);
++}
++type Step = { op: string; v: string[]; gen: number | null; counts: number[] };
++const edges: Record<string, string[]> = {
++  select: ["registry"], reserve: ["select"], install: ["reserve"], envelope: ["install","select"], transition: ["envelope","select"],
++  start: ["transition","envelope"], claim: ["start"], prepare: ["claim"], waiting: ["transition","prepare"],
++  ack: ["waiting"], entryCommit: ["prepare","waiting"], entry: ["prepare","install","waiting","entryCommit"], fact: ["entry","select"], append: ["prepare"],
++  publication: ["fact","transition"], registryRead: ["publication"], parentRead: ["append"],
++  joined: ["registryRead","parentRead"],
 +};
-+type Oracle = { ledger: string; home: string; logical: string; asked: string; run: string; pointer: string; state: "consumed"; appends: string[]; target: View; sibling: View };
-+const modes = ["both", "id", "owner", "none", "cross"] as const;
-+const seed = "address-discovery-v1";
-+function need(value: unknown, reason: string): asserts value {
-+  if (!value) {
-+    throw new Error(reason);
-+  }
++type Cert = { trace: ProofTrace; journal: Step[]; family: string[][]; seal: string; fresh: string[]; binding: string };
++function bindJournal(epoch: string, selected: string, generation: number, continuation: string, event: string,
++  factDigest: string, journal: readonly Step[]) {
++  return sha256Hex(JSON.stringify(["selected-binding-v3", epoch, selected, generation, continuation, event,
++    factDigest, journal.map(({ op, v, gen, counts }) => [op, v, gen, counts])]));
 +}
-+const hash = (value: unknown) => sha256Hex(JSON.stringify(value));
-+const physical = (value: string) => hash(["address-physical-v1", value]);
-+const position = (ledger: string, q: number) => hash(["address-position-v1", physical(ledger), q]);
-+const passId = (ledgerDigest: string, mode: Mode) => hash(["address-pass-v1", ledgerDigest, mode]);
-+function plain(event: Entry) {
-+  const m = asRecord(event.message);
-+  const block = Array.isArray(m.content) && m.content.length === 1 ? asRecord(m.content[0]) : undefined;
-+  const text = typeof m.content === "string" ? m.content : block?.type === "text" ? block.text : undefined;
-+  need(event.type === "message" && m.role === "user" && typeof text === "string" && text.length > 0, "ordinary row");
-+  return text;
-+}
-+function view(event: Entry): View {
-+  const k = readMessageIdempotencyKey(event.message);
-+  need(typeof event.id === "string" && k, "unkeyed row");
-+  return { eid: physical(event.id), addr: physical(k), bytes: sha256Hex(plain(event)), image: sha256Hex(stableStringify(event)) };
-+}
-+function tap<A extends unknown[], R>(fn: (...args: A) => R, after: (args: A, result: R) => void) {
-+  return (...args: A): R => {
-+    const result = fn(...args);
-+    after(args, result);
-+    return result;
++function audit(c: Cert) {
++  const s = (name: string) => {
++    const matching = c.journal.filter((r) => r.op === name);
++    const [one] = matching;
++    need(one && matching.length === 1, "missing witness");
++    return one;
 +  };
++  need(c.journal.every((j) => j.v.every((v) => /^[0-9a-f]{64}$/u.test(v)) && j.counts.every((v) => Number.isSafeInteger(v) && v >= 0)), "journal type");
++  const selected = s("select");
++  const [child, childKey, other, otherKey, answer, otherAnswer, physical, logical] = selected.v;
++  const g = selected.gen;
++  need(child && childKey && other && otherKey && answer && answer === otherAnswer && physical && logical &&
++    child !== other && childKey !== otherKey && g !== null && eq(selected.counts,[2,1,0,0,1]), "offered wave");
++  const env = s("envelope");
++  const [ec, ek, ee, el, controller, instance, run, reservation, body] = env.v;
++  need(ec === child && ek === childKey && ee === physical && el === logical, "selected owner");
++  need(controller && instance && run && reservation && body && eq(s("install").v,[controller,instance,run,reservation,physical]), "object identity");
++  const reserved = s("reserve");
++  need(reserved.gen === g && eq(reserved.counts,[1]) &&
++    eq(reserved.v,[child,childKey,physical,logical,reservation,run,controller,instance,reservation,run,physical,logical]),
++    "reservation owner");
++  for (const op of ["transition","fact","publication","registryRead"]) {
++    need(s(op).gen === g, "stale generation");
++    need(eq(s(op).v.slice(0,3), [child,childKey,run]), "selected owner");
++  }
++  need(eq(s("transition").v,[child,childKey,run,body]) && eq(s("transition").counts,[1,1]), "waiting publication");
++  need(eq(s("start").v,env.v) && eq(s("claim").v,[controller,instance,run,physical]) &&
++    eq(s("start").counts,[1,0]) && eq(s("claim").counts,[1]), "object identity");
++  const [turn, userKey, message] = s("prepare").v;
++  need(turn === run && userKey && message === body && eq(s("waiting").v,[child,childKey,run,physical,userKey,other]) &&
++    s("waiting").gen === g && eq(s("waiting").counts,[1,0,0,0]), "pre-persistence");
++  need(eq(s("ack").v,[run]), "ack identity");
++  need(eq(s("entry").v,[controller,instance,run]) && eq(s("entry").counts,[1]) &&
++    eq(s("fact").v.slice(0,3),[child,childKey,run]) && eq(s("fact").counts,[1]) &&
++    eq(s("publication").counts,[1,1,1]), "observer cardinality");
++  const [event, key, parent] = s("append").v;
++  need(event && key === userKey && parent === physical && eq(s("append").counts,[1]), "append identity");
++  const atEntry = s("entryCommit");
++  const [logicalTurn, appendAnchor] = s("append").v.slice(3);
++  const image = s("parentRead").v[6];
++  const order = (name: string) => c.journal.findIndex((j) => j.op === name);
++  need(eq(atEntry.counts,[1,1,0]) && order("prepare") < order("entryCommit") && order("waiting") < order("entryCommit") &&
++    order("entryCommit") < order("entry") && order("entry") < order("fact") && order("fact") < order("append"), "no pre-forward commit");
++  need(logicalTurn && appendAnchor && image && s("append").v.length === 5 && s("parentRead").v.length === 7 &&
++    eq(atEntry.v,[run,event,event,userKey,physical,logical,logicalTurn,appendAnchor,appendAnchor,image,child,childKey,body]),
++    "callback commit mismatch");
++  const fid = s("fact").v[3];
++  need(fid && s("fact").v.length === 4 && eq(s("publication").v,[child,childKey,run,fid]) &&
++    s("registryRead").v.length === 8 && s("registryRead").v[7] === fid, "consumed fact mismatch");
++  need(eq(s("registryRead").v.slice(0,7),[child,childKey,run,physical,logical,other,otherKey]) &&
++    eq(s("registryRead").counts,[1,1,0]) && eq(s("parentRead").v.slice(0,6),[event,userKey,physical,child,childKey,body]) &&
++    eq(s("parentRead").counts,[1]) && eq(s("joined").v,[child,run,event]), "reopened consumption");
++  const n = (x: string) => c.trace.epoch + ":" + x;
++  need(eq(c.trace.roots,[n("registry")]) && c.trace.goal === n("joined") &&
++    eq(c.journal.map((j) => j.op), Object.keys(edges)), "incomplete chain");
++  const wanted = c.journal.map(({op},i) => ({rule:op, output:n(op), inputs:edges[op]!.map(n), source:n("at-" + i)}));
++  need(eq(wanted,c.trace.firings), "wrong chain");
++  need(c.fresh.length === 14 && c.fresh[0] === c.trace.epoch &&
++    eq(c.fresh.slice(3),[logical,physical,child,childKey,other,otherKey,instance,controller,run,reservation,event]), "physical inventory");
++  const result = extractObserved(c.trace);
++  need(result.receipt === c.seal && eq(c.family,result.supports.map((p) => p.members)) &&
++    eq(c.family,[[n("registry")]]), "extraction");
++  need(c.binding === bindJournal(c.trace.epoch, child, g, run, event, fid, c.journal), "journal binding mismatch");
++}
++function rejects(fn: () => void, tag: string) {
++  try { fn(); } catch (e) { if (e instanceof Error && e.message === tag) { return; } throw e; }
++  throw new Error("accepted invalid evidence");
 +}
 +
-+function* choose(view: Availability, log: Pick<Pass, "empty" | "menus" | "picks">) {
-+  const open = new Map<Via, string>();
-+  log.empty = open.size;
-+  if (view.eventId) {
-+    open.set("id", view.eventId);
-+  }
-+  if (view.messageIdempotencyKey) {
-+    open.set("owner", view.messageIdempotencyKey);
-+  }
-+  const history: Passage[] = [];
-+  while (open.size) {
-+    const menu = [...open].map(([via, operand]) => ({ via, arg: physical(operand) }));
-+    log.menus.push(menu);
-+    const chosen = rankForward({
-+      seed, step: history.length, remaining: 2 - history.length, state: "discover", history, witnesses: [], supports: [],
-+      menu: menu.map(({ via }) => ({ id: via, group: via, cost: 1, safe: true })),
-+    }).chosen;
-+    const item = menu.find(({ via }) => via === chosen);
-+    need(item, "ineligible choice");
-+    const operand = open.get(item.via);
-+    need(operand && open.delete(item.via), "address reuse");
-+    log.picks.push(item.via);
-+    yield { via: item.via, operand };
-+    history.push({ id: item.via, group: item.via, state: "discover" });
-+  }
-+}
-+
-+function inspect(db: Db, ledger: string, mode: Mode, raw: Entry, returned: Entry, decoy: Entry): Pass {
-+  const epoch = passId(physical(ledger), mode);
-+  const n = (slug: string) => epoch + ":" + slug;
-+  const roots = [n("snapshot"), n("stored"), n("metadata-row")];
-+  const firings: Firing[] = [];
-+  const fire = (rule: string, output: string, inputs: string[]) => {
-+    firings.push({ rule, output: n(output), inputs: inputs.map(n), source: n("at-" + firings.length) });
-+  };
-+  const trace = { epoch, goal: n("exact"), roots, firings };
-+  const pass: Pass = { mode, empty: -1, projections: [], exposed: [], menus: [], picks: [], hits: [], reads: [],
-+    trace, seal: null, families: [] };
-+  const projection = (row: Entry, other: boolean) => {
-+    const meta = readTranscriptEventIdentity(row);
-+    need(meta?.eventId && meta.messageIdempotencyKey && meta.eventType === "message", "missing stock metadata");
-+    if (other) {
-+      roots.push(n("sibling-row"));
-+    }
-+    fire("project", other ? "sibling-meta" : "meta", ["snapshot", other ? "sibling-row" : "metadata-row"]);
-+    pass.projections.push({ eid: physical(meta.eventId), addr: physical(meta.messageIdempotencyKey), image: view(row).image });
-+    return meta;
-+  };
-+  const main = projection(returned, false);
-+  const other = mode === "cross" ? projection(decoy, true) : undefined;
-+  const available: Availability = {};
-+  if (mode === "both" || mode === "id" || mode === "cross") {
-+    available.eventId = main.eventId;
-+    pass.exposed.push({ via: "id", arg: physical(main.eventId), origin: view(returned).image });
-+    fire("expose", "offer-id", ["meta"]);
-+  }
-+  if (mode === "both" || mode === "owner" || mode === "cross") {
-+    const source = other ?? main;
-+    need(source.messageIdempotencyKey, "missing projected locator");
-+    available.messageIdempotencyKey = source.messageIdempotencyKey;
-+    pass.exposed.push({ via: "owner", arg: physical(source.messageIdempotencyKey), origin: view(other ? decoy : returned).image });
-+    fire("expose", "offer-owner", [other ? "sibling-meta" : "meta"]);
-+  }
-+
-+  const origins = new WeakMap<object, Via>();
-+  function capture(via: Via, [handle, space, arg]: [Db, string, string], owner: Owner | undefined) {
-+    need(handle === db && space === ledger && owner && !origins.has(owner) && Number.isSafeInteger(owner.seq) && owner.seq >= 0,
-+      "lookup receipt");
-+    origins.set(owner, via);
-+    pass.hits.push({ via, ledger: physical(space), arg: physical(arg), eid: physical(owner.eventId), pos: position(space, owner.seq) });
-+    roots.push(n("primitive-" + via));
-+    fire("lookup-" + via, "owner-" + via, ["snapshot", "offer-" + via, "primitive-" + via]);
-+  }
-+  const byId = tap(readTranscriptIdentityByEventId, (args, result) => capture("id", args, result));
-+  const byOwner = tap(readIdempotencyKeyOwner, (args, result) => capture("owner", args, result));
-+  const payload = tap(readTranscriptEventAtSeqInTransaction, ([handle, space, q], result) => {
-+    need(handle === db && space === ledger && result?.seq === q && Number.isSafeInteger(q), "payload receipt");
-+    pass.reads.push({ ledger: physical(space), arg: position(space, q), pos: position(space, result.seq), row: view(asRecord(result.event)) });
-+  });
-+  const decisions: Pick<Pass, "empty" | "menus" | "picks"> = { empty: -1, menus: [], picks: [] };
-+  for (const { via, operand } of choose(available, decisions)) {
-+    const owner = (via === "id" ? byId : byOwner)(db, ledger, operand);
-+    need(owner && origins.get(owner) === via, "unwitnessed lookup return");
-+    const read = payload(db, ledger, owner.seq);
-+    const actual = asRecord(read?.event);
-+    need(read?.seq === owner.seq && actual.id === owner.eventId, "unbound payload");
-+    fire("read-at-sequence", "row-" + via, ["snapshot", "owner-" + via]);
-+    if (actual.id === raw.id && Buffer.from(plain(actual)).equals(Buffer.from(plain(raw))) && isDeepStrictEqual(actual, raw)) {
-+      fire("verify-exact", "exact", ["row-" + via, "stored"]);
-+    }
-+  }
-+  Object.assign(pass, decisions);
-+  if (firings.some((f) => f.output === trace.goal)) {
-+    const proof = extractObserved(trace);
-+    pass.seal = proof.receipt;
-+    pass.families = proof.supports.map((support) => [...support.members]);
-+  } else {
-+    let absent = false;
-+    try { extractObserved(trace); } catch (e) { absent = e instanceof Error && e.message === "no witnessed derivation"; }
-+    need(absent, "not a well-formed proof-free trace");
-+  }
-+  return pass;
-+}
-+
-+const eq = (a: unknown, b: unknown) => isDeepStrictEqual(a, b);
-+function audit(o: Oracle, p: Pass) {
-+  const n = (slug: string) => p.trace.epoch + ":" + slug;
-+  need(o.state === "consumed" && o.run === o.asked && o.pointer === o.target.eid &&
-+    eq(o.appends, [o.target.eid, o.sibling.eid]) && o.target.eid !== o.sibling.eid &&
-+    o.target.addr !== o.sibling.addr && o.target.bytes === o.sibling.bytes && o.target.image !== o.sibling.image, "oracle");
-+  need(p.trace.epoch === passId(o.ledger, p.mode) && p.trace.goal === n("exact") && p.empty === 0, "pass binding");
-+  const viaList: Via[] = p.mode === "both" || p.mode === "cross" ? ["id", "owner"] : p.mode === "none" ? [] : [p.mode];
-+  const fields = (v: View) => ({ eid: v.eid, addr: v.addr, image: v.image });
-+  const sourceOf = (via: Via) => via === "owner" && p.mode === "cross" ? o.sibling : o.target;
-+  need(eq(p.projections, (p.mode === "cross" ? [o.target, o.sibling] : [o.target]).map(fields)), "projected rows");
-+  const allowed = viaList.map((via) => {
-+    const v = sourceOf(via);
-+    return { via, arg: via === "id" ? v.eid : v.addr, origin: v.image };
-+  });
-+  need(eq(p.exposed, allowed), "field origin");
-+  need([p.picks, p.menus, p.hits, p.reads].every((x) => x.length === allowed.length), "call count");
-+  const visited = new Set<Via>();
-+  const expectedRoots = [n("snapshot"), n("stored"), n("metadata-row")];
-+  const required: Firing[] = [];
-+  function requireEdge(rule: string, out: string, ins: string[]) {
-+    required.push({ rule, output: n(out), inputs: ins.map(n), source: n("at-" + required.length) });
-+  }
-+  requireEdge("project", "meta", ["snapshot", "metadata-row"]);
-+  if (p.mode === "cross") {
-+    expectedRoots.push(n("sibling-row"));
-+    requireEdge("project", "sibling-meta", ["snapshot", "sibling-row"]);
-+  }
-+  for (const { via } of allowed) {
-+    requireEdge("expose", "offer-" + via, [via === "owner" && p.mode === "cross" ? "sibling-meta" : "meta"]);
-+  }
-+  const history: Passage[] = [];
-+  const accepted: Via[] = [];
-+  for (let j = 0; j < allowed.length; j++) {
-+    const menu = allowed.filter(({ via }) => !visited.has(via)).map(({ via, arg }) => ({ via, arg }));
-+    const winner = rankForward({ seed, step: j, remaining: 2 - j, state: "discover", history, witnesses: [], supports: [],
-+      menu: menu.map(({ via }) => ({ id: via, group: via, safe: true, cost: 1 })) }).chosen;
-+    const chosen = menu.find((x) => x.via === winner);
-+    need(chosen && eq(p.menus[j], menu) && p.picks[j] === chosen.via, "decision replay");
-+    const { via, arg } = chosen;
-+    const expected = sourceOf(via);
-+    const hit = p.hits[j], row = p.reads[j];
-+    need(hit && row && hit.via === via && hit.ledger === o.ledger && hit.arg === arg && hit.eid === expected.eid, "actual lookup");
-+    need(row.ledger === o.ledger && row.arg === hit.pos && row.pos === hit.pos && row.row.eid === hit.eid &&
-+      eq(row.row, expected), "actual payload");
-+    expectedRoots.push(n("primitive-" + via));
-+    requireEdge("lookup-" + via, "owner-" + via, ["snapshot", "offer-" + via, "primitive-" + via]);
-+    requireEdge("read-at-sequence", "row-" + via, ["snapshot", "owner-" + via]);
-+    if (eq(row.row, o.target)) {
-+      accepted.push(via);
-+      requireEdge("verify-exact", "exact", ["row-" + via, "stored"]);
-+    }
-+    history.push({ id: via, group: via, state: "discover" });
-+    visited.add(via);
-+  }
-+  need(eq(p.trace.roots, expectedRoots) && eq(p.trace.firings, required), "observed edges");
-+  if (!accepted.length) {
-+    need(p.mode === "none" && p.seal === null && eq(p.families, []), "unexpected proof");
-+    return;
-+  }
-+  const proof = extractObserved(p.trace);
-+  need(p.seal === proof.receipt && eq(p.families, proof.supports.map((x) => x.members)) &&
-+    p.families.length === accepted.length, "extracted family");
-+  for (const via of accepted) {
-+    need(p.families.some((family) => eq(family, ["snapshot", "stored", "metadata-row", "primitive-" + via].map(n).toSorted())),
-+      "shared premises");
-+  }
-+}
-+
-+type Control = { variant: "cache" | "missing" | "edge" | "foreign"; mode: Mode; before: string; after: string; stopped: string };
-+function negative(o: Oracle, original: Pass, altered: Pass, variant: Control["variant"], stopped: string): Control {
-+  const before = sha256Hex(stableStringify(original)), after = sha256Hex(stableStringify(altered));
-+  need(before !== after, "unchanged control");
-+  try {
-+    audit(o, altered);
-+  } catch (error) {
-+    need(error instanceof Error && error.message === stopped, "unexpected rejection");
-+    return { variant, mode: original.mode, before, after, stopped };
-+  }
-+  throw new Error("invalid evidence accepted");
-+}
-+
-+async function epoch() {
-+  return withOpenClawTestState({ label: "address-discovery" }, async (state) => {
-+    const scope = { agentId: "main", sessionKey: "agent:main:address-" + randomUUID(), sessionId: randomUUID(),
++async function trial() {
++  return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
++    const parent = { agentId: "main", sessionKey: "agent:main:selected-" + randomUUID(), sessionId: randomUUID(),
 +      storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite") };
-+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-+    const run = randomUUID();
-+    const make = (id: string) => ({ role: "user" as const, content: "An ordinary queued input.", timestamp: 1,
-+      idempotencyKey: id + ":user" });
-+    const pending = await stageSessionPendingInput(scope, { runId: run, message: make(run), assertCurrent() {} });
-+    need(pending?.state === "queued" && pending.runAsync, "missing staged source");
-+    try {
-+      const append = await pending.runAsync(() => appendTranscriptMessage(scope, { message: pending.message }));
-+      const second = await appendTranscriptMessage(scope, { message: make(randomUUID()) });
-+      need(append.appended && second.appended && second.messageId !== append.messageId, "missing fresh commits");
-+      const receipts = await readSessionPendingInputReceiptsInWorker(scope, { runIds: [run] });
-+      const [receipt] = receipts;
-+      need(receipts.length === 1 && receipt?.state === "consumed" && receipt.runId === run &&
-+        receipt.consumedByEventId === append.messageId, "missing consumption");
-+      const snapshot = withFreshOpenClawAgentDatabaseReadOnly((db) => {
-+        const census = () => loadTranscriptEventsFromDatabase(db, scope.sessionId).map(asRecord).filter((e) => e.type === "message");
-+        const ledger = census();
-+        const target = ledger.find((e) => e.id === receipt.consumedByEventId);
-+        const sibling = ledger.find((e) => e.id === second.messageId);
-+        need(ledger.length === 2 && target && sibling && target !== sibling &&
-+          readMessageIdempotencyKey(target.message) === pending.message.idempotencyKey &&
-+          plain(target) === plain({ type: "message", message: pending.message }) && plain(target) === plain(sibling), "raw census");
-+        const o: Oracle = { ledger: physical(scope.sessionId), home: physical(db.path), logical: physical(scope.sessionKey),
-+          asked: physical(run), run: physical(receipt.runId), pointer: physical(receipt.consumedByEventId), state: receipt.state,
-+          appends: [physical(append.messageId), physical(second.messageId)], target: view(target), sibling: view(sibling) };
-+        const rows = census();
-+        const returned = rows.find((e) => e.id === receipt.consumedByEventId);
-+        const decoy = rows.find((e) => e.id !== receipt.consumedByEventId);
-+        need(rows.length === 2 && returned && decoy && returned !== target && eq(returned, target) && eq(decoy, sibling), "returned occurrence");
-+        const passes = modes.map((mode) => inspect(db, scope.sessionId, mode, target, returned, decoy));
-+        passes.forEach((p) => audit(o, p));
-+        const [both, , , none, cross] = passes;
-+        need(both && none && cross && both.hits.length === 2 && both.hits[0]?.pos === both.hits[1]?.pos &&
-+          cross.hits.length === 2 && cross.hits[0]?.pos !== cross.hits[1]?.pos, "positions");
-+        const positions = new Map<string, string>();
-+        for (const p of passes) {
-+          for (const hit of p.hits) {
-+            need(!positions.has(hit.eid) || positions.get(hit.eid) === hit.pos, "snapshot changed");
-+            positions.set(hit.eid, hit.pos);
-+          }
++    const cfg = { session: { store: parent.storePath } };
++    const entry = { sessionId: parent.sessionId, updatedAt: 1 };
++    const registryPath = openOpenClawStateDatabase().path;
++    const epoch = H(state.root), n = (x: string) => epoch + ":" + x;
++    const journal: Step[] = [], firings: Firing[] = [];
++    const trace = { epoch, roots:[n("registry")], goal:n("joined"), firings };
++    function mark(op: string, values: string[], gen: number | null = null, counts: number[] = []) {
++      const deps = edges[op];
++      need(deps && !journal.some((j) => j.op === op) && values.every((x) => typeof x === "string" && x.length > 0), "invalid observation");
++      journal.push({ op, v: values.map(H), gen, counts });
++      firings.push({ rule:op, output:n(op), inputs:deps.map(n), source:n("at-" + firings.length) });
++    }
++    const g = 1;
++    const success = "Identical child result.";
++    function child(t: number) {
++      return createSubagentStoreRunFixture({ runId: randomUUID(), childSessionKey:"agent:main:subagent:" + randomUUID(),
++        requesterSessionKey:parent.sessionKey, requesterStorePath:parent.storePath, requesterAgentId:"main",
++        completionRequesterSessionId:parent.sessionId, createdAt:t,
++        execution:{status:"terminal",startedAt:t+1,endedAt:t+2,outcome:{status:"ok",startedAt:t+1,endedAt:t+2}},
++        completion:{required:true,resultText:success,capturedAt:t+2,terminalReply:{disposition:"visible",text:success}},
++        delivery:{status:"pending"}, requesterSettleWake:{status:"pending",attemptCount:0,requesterYieldBatch:true,rearmGeneration:g} });
++    }
++    const t0 = Date.now() - 1000;
++    const mate = child(t0), trigger = child(t0 + 100);
++    const ids = [trigger.runId,mate.runId];
++    function owners() {
++      return withOpenClawStateReadOnlyLocation((reader) => runSqliteReadSnapshotSync(reader.db, () => ids.map((id) => {
++        const row = readSubagentRunRow(reader, id);
++        const record = row && rowToSubagentRunRecord(row);
++        need(record && record.runId === id && record.requesterSessionKey === parent.sessionKey &&
++          record.completionRequesterSessionId === parent.sessionId && record.requesterStorePath === parent.storePath, "registry scope");
++        return record;
++      })), registryPath, registryPath);
++    }
++    function parentRead(key: string, admission?: UserTurnTranscriptAdmissionReceipt) {
++      const res = withFreshOpenClawAgentDatabaseReadOnly((db) => {
++        const matches = loadTranscriptEventsFromDatabase(db,parent.sessionId).map(asRecord)
++          .filter((e) => e.type === "message" && readMessageIdempotencyKey(e.message) === key);
++        const indexed = readIdempotencyKeyOwner(db,parent.sessionId,key);
++        if (!indexed) { need(!matches.length,"unindexed row"); return undefined; }
++        const row = readTranscriptEventAtSeqInTransaction(db,parent.sessionId,indexed.seq);
++        const event = asRecord(row?.event);
++        need(matches.length === 1 && eq(event,matches[0]) && event.id === indexed.eventId &&
++          readMessageIdempotencyKey(event.message) === key,"ambiguous parent event");
++        const active = admission && readActiveTranscriptEntryAnchorInTransaction({
++          database: db, resolved: resolveSqliteTranscriptScope(parent), entryId: indexed.eventId,
++        });
++        if (admission) {
++          need(active && admission.role === "user" && admission.logicalTurnId && admission.agentId === parent.agentId &&
++            admission.sessionId === parent.sessionId && admission.sessionKey === parent.sessionKey &&
++            admission.entryId === indexed.eventId && indexed.seq === admission.rawSeq && row?.seq === indexed.seq &&
++            admission.idempotencyKey === key && active.idempotencyKey === key &&
++            sameTranscriptEntryAnchor(admission, active), "callback admission mismatch");
 +        }
-+        const copy = structuredClone(cross);
-+        const id = copy.hits.find((x) => x.via === "id");
-+        const k = copy.hits.findIndex((x) => x.via === "owner");
-+        const idRead = copy.reads[copy.hits.findIndex((x) => x.via === "id")];
-+        const owner = copy.hits[k];
-+        need(id && owner && idRead, "crossed control");
-+        copy.hits[k] = { ...owner, eid: id.eid, pos: id.pos };
-+        copy.reads[k] = structuredClone(idRead);
-+        const controls = [negative(o, cross, copy, "cache", "actual lookup")];
-+        const missing = structuredClone(both);
-+        missing.reads.pop();
-+        controls.push(negative(o, both, missing, "missing", "call count"));
-+        const edge = structuredClone(both);
-+        const broken = edge.trace.firings.map((f) => f.output === edge.trace.goal
-+          ? { ...f, inputs: f.inputs.filter((v) => v !== edge.trace.epoch + ":stored") } : f);
-+        controls.push(negative(o, both, { ...edge, trace: { ...edge.trace, firings: broken } }, "edge", "observed edges"));
-+        return { oracle: o, passes, controls };
-+      }, { agentId: scope.agentId, path: scope.storePath }, { snapshot: true });
-+      need(snapshot.found, "no frozen readback");
-+      return snapshot.value;
++        return { id:indexed.eventId, m:asRecord(event.message), count:matches.length, active, image:stableStringify(event) };
++      }, {agentId:parent.agentId,path:parent.storePath},{snapshot:true});
++      need(res.found,"parent snapshot");
++      return res.value;
++    }
++    const current = (row: SubagentRunRecord) => subagentRuns.get(row.runId);
++    const ctx = captureOpenClawStateWorkerContext();
++    const selected = new Set<SubagentRunRecord>();
++    let envelope: Envelope | undefined;
++    let saved: Input | undefined;
++    let reserved: Input | undefined;
++    const returnedInputs = new Set<Input>();
++    type Observe = NonNullable<Input["onTranscriptCommitted"]>;
++    let original: Observe | undefined;
++    const witnessed = new WeakMap<Input,string>();
++    const label = (input: Input | undefined) => {
++      const value = input && witnessed.get(input);
++      need(value && input === reserved && (!saved || input === saved),"copied controller");
++      return value;
++    };
++    let entries = 0, forwards = 0, facts = 0, writes = 0, published = 0, closed = 0;
++    let persisting = false, failed = false;
++    let publication: Promise<void> | undefined;
++    let committedAtEntry: { event: string; logicalTurn: string; anchor: string; image: string } | undefined;
++    let originalFactDigest: string | undefined;
++    let differentAtForCopy: (() => string) | undefined;
++    const publishedInput: { row: SubagentRunRecord; run: string; gen: number; material: string }[] = [];
++    let resultId: string | undefined;
++    let complete = false;
++    const tally = () => ({entries,forwards,facts,writes,published});
++    function single(batch: Batch, generation: number | undefined) {
++      const [row] = batch, [seen] = selected;
++      need(batch.length === 1 && row && seen && isSameSubagentRunOwner(row, seen) &&
++        isSameSubagentRunOwner(current(row),row) && row.requesterSettleWake?.rearmGeneration === g &&
++        generation === g && row.completionRequesterSessionId === parent.sessionId,"foreign batch");
++      return row;
++    }
++
++    setRuntimeConfigSnapshot(cfg);
++    try {
++      await upsertSessionEntryCore(parent,entry);
++      need(!ids.some((id) => subagentRuns.has(id)),"existing child");
++      const seeds = new Map([[mate.runId,mate],[trigger.runId,trigger]]);
++      for (const [id,row] of seeds) { subagentRuns.set(id,row); }
++      persistRegistryFixture(seeds,ids);
++      const initial = owners();
++      need(initial.length === 2 && initial.every((r) => r.execution.outcome?.status === "ok" &&
++        r.completion?.resultText === success && r.requesterSettleWake?.rearmGeneration === g &&
++        r.requesterSettleWake.batchRunIds === undefined && r.delivery?.requesterDelivery === undefined),"seed state");
++      const admitted = current(trigger);
++      need(admitted && current(mate),"missing published seed");
++      using driver = requesterWakeDriver([]);
++      const registry = createRequestGatewayMethodRegistry();
++      const context = createGatewayRequestContext(makeContextParams({getAttachedGatewayMethodRegistry:() => registry}));
++      context.createAgentTurnFacade = (principal) => createInternalAgentTurnFacade({
++        ...principal, getContext:() => context,getMethodRegistry:() => registry,
++      });
++      const wave = queries.selectConnectedSettledSubagentWave;
++      using selection = vi.spyOn(queries,"selectConnectedSettledSubagentWave").mockImplementation((offered, origin) => {
++        const batch = wave(offered,origin);
++        const [row] = batch, other = offered.find((r) => r.runId !== row?.runId);
++        need(offered.length === 2 && batch.length === 1 && row && other && row === origin && row === admitted &&
++          offered.includes(row) && other.runId === mate.runId && other.childSessionKey !== row.childSessionKey &&
++          offered.every((r) => isSameSubagentRunOwner(r,current(r)) && r.requesterSettleWake?.batchRunIds === undefined &&
++            r.requesterSettleWake?.rearmGeneration === g && r.execution.outcome?.status === "ok" &&
++            r.requesterSessionKey === parent.sessionKey && r.completionRequesterSessionId === parent.sessionId) &&
++          other.execution.endedAt !== undefined && other.execution.endedAt < row.createdAt &&
++          row.completion?.resultText && other.completion?.resultText === row.completion.resultText, "wave not observed");
++        selected.add(row);
++        mark("select",[row.runId,row.childSessionKey,other.runId,other.childSessionKey,row.completion.resultText,
++          other.completion.resultText,row.completionRequesterSessionId!,row.requesterSessionKey],row.requesterSettleWake!.rearmGeneration!,
++          [offered.length,batch.length,row.requesterSettleWake!.batchRunIds?.length ?? 0,other.requesterSettleWake!.batchRunIds?.length ?? 0,1]);
++        return batch;
++      });
++      const reserve = reservationOwner.reserveSubagentControllerSource;
++      using reservationProbe = vi.spyOn(reservationOwner,"reserveSubagentControllerSource").mockImplementation(async (...args) => {
++        const [owner,batch,continuation] = args;
++        const [chosen] = selected;
++        const atCall = { run:owner.runId, childKey:owner.childSessionKey, physical:owner.completionRequesterSessionId,
++          logical:owner.requesterSessionKey, generation:owner.requesterSettleWake?.rearmGeneration,
++          ownerMatched: chosen !== undefined && selected.size === 1 && isSameSubagentRunOwner(chosen,owner) &&
++            isSameSubagentRunOwner(current(owner),owner) && owner.runId === chosen.runId && owner.childSessionKey === chosen.childSessionKey };
++        const received = await reserve(...args);
++        if (received) { returnedInputs.add(received); }
++        need(!reserved && received && atCall.ownerMatched && atCall.generation === g &&
++          atCall.physical === parent.sessionId && atCall.logical === parent.sessionKey && batch && continuation &&
++          received.sourceTurnId === batch && received.protocolRunId === continuation && received.target?.incarnation === atCall.physical &&
++          received.target.sessionKey === atCall.logical && received.mailbox.entries.includes(received), "reservation owner");
++        reserved = received;
++        witnessed.set(received,randomUUID());
++        mark("reserve",[atCall.run,atCall.childKey,atCall.physical,atCall.logical,batch,continuation,label(received),
++          received.instance.id,received.sourceTurnId,received.protocolRunId,received.target.incarnation,received.target.sessionKey],
++          atCall.generation,[selected.size]);
++        return received;
++      });
++      const observe = observations.observeSubagentRequesterDelivery;
++      using install = vi.spyOn(observations,"observeSubagentRequesterDelivery").mockImplementation((input,record) => {
++        const drain = observe(input,record);
++        need(!saved && input === reserved && witnessed.has(input) && input.onTranscriptCommitted && input.protocolRunId && input.sourceTurnId &&
++          input.target?.incarnation === parent.sessionId && input.mailbox.entries.includes(input),"unbound installation");
++        saved=input; original=input.onTranscriptCommitted;
++        mark("install",[label(input),input.instance.id,input.protocolRunId,input.sourceTurnId,input.target.incarnation]);
++        return drain;
++      });
++      const send = delivery.deliverSubagentAnnouncement;
++      using envelopeProbe = vi.spyOn(delivery,"deliverSubagentAnnouncement").mockImplementation((p) => {
++        const i=p.controllerInput, [one]=p.subagentCompletions ?? [], [chosen]=selected;
++        need(!envelope && i && label(i) && i.onTranscriptCommitted === original && i.protocolRunId === p.directIdempotencyKey &&
++          i.protocolRunId && i.sourceTurnId && i.target?.incarnation === parent.sessionId && chosen && one &&
++          one.runId === chosen.runId && one.sessionKey === chosen.childSessionKey && !one.outcome &&
++          p.subagentCompletions?.length === 1 && p.sourceSessionKey === one.sessionKey &&
++          p.sourceTool === "subagent_settle" && p.targetRequesterSessionKey === parent.sessionKey &&
++          eq(p.settleWakeSourceSessionKeys,[one.sessionKey]) && !p.internalEvents?.length && p.onBeforeDispatch &&
++          p.triggerMessage.includes(success) && !p.directOrigin?.to && !p.requesterSessionOrigin?.to,"delivery envelope");
++        envelope=p;
++        mark("envelope",[one.runId,one.sessionKey,i.target.incarnation,p.targetRequesterSessionKey,label(i),i.instance.id,
++          i.protocolRunId,i.sourceTurnId,p.triggerMessage]);
++        return send(p);
++      });
++      const handle = async (turn: AgentTurnStartRequest) => {
++        const env = envelope, input=turn.controllerInput, req=turn.preflight.request, run=turn.preflight.runId;
++        const [c] = turn.subagentCompletions ?? [], provenance=turn.preflight.inputProvenance;
++        need(env && input && label(input) && original && input.onTranscriptCommitted === original && c &&
++          turn.subagentCompletions?.length === 1 && eq(turn.subagentCompletions,env.subagentCompletions) &&
++          !req.internalEvents?.length && req.deliver === false && !req.attachments?.length && input.sourceTurnId &&
++          req.idempotencyKey === run && run === input.protocolRunId && req.message === env.triggerMessage &&
++          req.sessionKey === parent.sessionKey && input.target?.incarnation === parent.sessionId &&
++          turn.preflight.expectedExistingSessionId === parent.sessionId && provenance?.sourceTool === "subagent_settle" &&
++          provenance.kind === "inter_session" && provenance.sourceSessionKey === c.sessionKey &&
++          eq(turn.settleWakeReplay?.sourceSessionKeys,env.settleWakeSourceSessionKeys) && turn.settleWakeReplay,"in-process boundary");
++        const guard = () => {
++          turn.admissionSignal?.throwIfAborted(); turn.assertAdmissionCurrent?.();
++          turn.assertInputCommitAllowed?.(); turn.executionSource?.(); turn.settleWakeReplay!.assertCurrent();
++        };
++        guard();
++        mark("start",[c.runId,c.sessionKey,input.target.incarnation,req.sessionKey,label(input),input.instance.id,
++          run,input.sourceTurnId,req.message],null,[turn.subagentCompletions.length,req.internalEvents?.length ?? 0]);
++        const old = original;
++        let notifyingRecorder: UserTurnTranscriptRecorder | undefined;
++        const wrapped: Observe = function(incoming) {
++          entries++;
++          try { need(persisting && incoming === run && entries === 1 && input === saved,"unbound observer entry");
++            const admission = notifyingRecorder?.getAdmissionReceipt();
++            const key = buildRunUserTurnIdempotencyKey(incoming);
++            need(!committedAtEntry && admission && forwards === 0, "no pre-forward commit");
++            const hit = parentRead(key,admission);
++            need(hit && hit.active && hit.m.role === "user", "no pre-forward commit");
++            const comps = asRecord(hit.m.__openclaw).subagentCompletions;
++            const completion = Array.isArray(comps) && comps.length === 1 ? asRecord(comps[0]) : undefined;
++            const provenance = asRecord(hit.m.provenance);
++            const part = Array.isArray(hit.m.content) && hit.m.content.length === 1 ? asRecord(hit.m.content[0]) : undefined;
++            const body = typeof hit.m.content === "string" ? hit.m.content : part?.type === "text" ? part.text : undefined;
++            need(completion && completion.runId === c.runId && completion.sessionKey === c.sessionKey && !completion.outcome &&
++              provenance.kind === "inter_session" && provenance.sourceTool === "subagent_settle" && provenance.sourceSessionKey === c.sessionKey &&
++              typeof body === "string" && Buffer.from(body).equals(Buffer.from(req.message)), "wrong callback parent row");
++            committedAtEntry = { event:hit.id, logicalTurn:admission.logicalTurnId, anchor:anchorMaterial(admission), image:H(hit.image) };
++            mark("entryCommit",[incoming,admission.entryId,hit.id,readMessageIdempotencyKey(hit.m)!,admission.sessionId,admission.sessionKey,
++              admission.logicalTurnId,committedAtEntry.anchor,anchorMaterial(hit.active),hit.image,completion.runId,completion.sessionKey,body],
++              null,[hit.count,entries,forwards]);
++            mark("entry",[label(input),input.instance.id,incoming],null,[entries]);
++          } catch { failed=true; }
++          forwards++;
++          try { const pending = old.call(input,incoming); if (pending) { void pending.catch(() => { failed=true; }); } return pending; }
++          catch (error) { failed=true; throw error; }
++        };
++        input.onTranscriptCommitted=wrapped;
++        await withSessionTurn({...parent,target:input.target,controllerInput:input,abortSignal:turn.admissionSignal},async (operation,signal) => {
++            const claim=getCurrentSessionControllerClaim(), [actual]=claim?.inputs ?? [];
++            need(operation && claim && claim.inputs.length === 1 && actual === input && actual.protocolRunId === run && actual.target?.incarnation,"requester claim");
++            mark("claim",[label(actual),actual.instance.id,actual.protocolRunId,actual.target.incarnation],null,[claim.inputs.length]);
++            const prepared=await prepareAgentRunUserTurn({
++              cfg:turn.preflight.cfg,client:turn.principal,senderIsOwner:turn.principal?.internal?.operatorRunAuthority?.grant.owner === true,
++              admittedOperatorAuthority:turn.principal?.internal?.operatorRunAuthority,sessionEntry:entry,request:req,runId:run,
++              message:req.message,effectiveTranscriptInputText:req.message,images:[],offloadedRefs:[],inputProvenance:provenance,
++              subagentCompletions:turn.subagentCompletions,resolvedSessionKey:req.sessionKey,admittedSessionId:parent.sessionId,
++              activeSessionAgentId:parent.agentId,privateCompletion:turn.privateCompletion,replyExpectation:turn.replyExpectation,
++              canUseInternalRuntimeHandoff:turn.preflight.canUseInternalRuntimeHandoff,suppressVisibleSessionEffects:turn.preflight.suppressVisibleSessionEffects,
++              requestedPromptPersistenceSuppression:turn.preflight.requestedPromptPersistenceSuppression,abortSignal:signal,
++              settleWakeReplay:turn.settleWakeReplay,assertCurrent:guard,onTranscriptCommitted:actual.onTranscriptCommitted,
++              onUserTurnMediaPersisted() {},context,
++            });
++            const recorder=prepared.recorder;
++            notifyingRecorder=recorder;
++            try {
++              const k=buildRunUserTurnIdempotencyKey(run), pending=recorder?.getPendingInputMessage?.();
++              need(recorder && !recorder.hasPersisted() && readMessageIdempotencyKey(pending) === k &&
++                prepared.message === req.message && pending && actual.onTranscriptCommitted === wrapped,"unbound recorder");
++              mark("prepare",[run,k,prepared.message]);
++              const [sel,other]=owners(), fact=sel?.delivery?.requesterDelivery, before=parentRead(k);
++              need(sel?.runId === c.runId && sel.childSessionKey === c.sessionKey && sel.requesterSettleWake?.rearmGeneration === g &&
++                other && other.delivery?.requesterDelivery === undefined && fact?.state === "waiting" && fact.runId === run && !before &&
++                tally().entries === 0 && tally().facts === 0,"no durable waiting baseline");
++              mark("waiting",[sel.runId,sel.childSessionKey,fact.runId,sel.completionRequesterSessionId!,k,other.runId],
++                sel.requesterSettleWake.rearmGeneration,[Number(fact.state === "waiting"),Number(Boolean(before)),entries,facts]);
++              turn.io.emitAcceptance([true,{runId:run,status:"accepted"},undefined],{runId:run});
++              mark("ack",[run]);
++              persisting=true;
++              const append=await recorder.persistApproved();
++              await recorder.waitForRuntimePersistence();
++              persisting=false;
++              need(append?.appended && append.messageId === append.admission.entryId && append.admission.idempotencyKey === k &&
++                append.admission.sessionId === parent.sessionId && entries === 1 && !failed,"missing persisted input");
++              resultId=append.messageId;
++              need(committedAtEntry && committedAtEntry.event === append.messageId &&
++                committedAtEntry.logicalTurn === append.admission.logicalTurnId &&
++                committedAtEntry.anchor === anchorMaterial(append.admission), "callback commit mismatch");
++              mark("append",[append.messageId,append.admission.idempotencyKey,append.admission.sessionId,
++                append.admission.logicalTurnId,anchorMaterial(append.admission)],null,[1]);
++              need(publication,"missing consumed write");
++              await publication;
++              need(!failed && facts === 1 && writes === 1 && published === 1 && forwards === 1,"consumption not published");
++              const [seen] = publishedInput;
++              need(seen && publishedInput.length === 1 && seen.row.runId === c.runId && seen.run === run,"missing published owner");
++              mark("publication",[seen.row.runId,seen.row.childSessionKey,seen.run,seen.material],seen.gen,[facts,writes,published]);
++            } finally { persisting=false; prepared.releaseProcessingAbortObserver?.();recorder?.releasePendingInput?.(); }
++          });
++          turn.io.emitFinal([true,{status:"ok",inputProcessingCompleted:true,result:{payloads:[{text:"Completion received."}]}},undefined]);
++      };
++      // Test seam: stop at startTurn, not at selection, persistence, or registry publication.
++      using bridge = vi.spyOn(service,"createAgentTurnService").mockImplementation(() => ({startTurn:handle}));
++      const transition: Wake["transitionBatch"] = async (batch,state,onPublished,waiting) => {
++        const row = single(batch,state.rearmGeneration);
++        need(state.status === "dispatching" && eq(state.batchRunIds,[row.runId]) && waiting?.state === "waiting" &&
++          waiting.runId && state.privateInput?.runId === waiting.runId && state.privateInput.message === envelope?.triggerMessage &&
++          waiting.runId === saved?.protocolRunId, "wrong waiting transition");
++        const ok = await mutateRequesterSettleWakeBatch(driver.controller,batch,state.rearmGeneration,
++          {kind:"transition",state,requesterDelivery:waiting},ctx,{},onPublished);
++        need(ok,"waiting unpublished");
++        mark("transition",[row.runId,row.childSessionKey,waiting.runId,state.privateInput.message],state.rearmGeneration!,
++          [batch.length,Number(ok)]);
++      };
++      const record: NonNullable<Wake["recordRequesterDelivery"]> = (batch,fact,onPublished) => {
++        facts++;
++        const write = (async () => {
++          const row = single(batch,batch[0]?.requesterSettleWake?.rearmGeneration);
++          need(persisting && entries === 1 && forwards === 1 && facts === 1 && !publication &&
++            fact.state === "consumed" && fact.runId === saved?.protocolRunId && typeof fact.at === "number","unbound consumed fact");
++          const gen=row.requesterSettleWake!.rearmGeneration!;
++          const material = factMaterial(fact);
++          originalFactDigest = H(material);
++          const originalForCopy = { ...fact, at:fact.at };
++          differentAtForCopy = () => H(factMaterial({ ...originalForCopy, at:originalForCopy.at === 0 ? 1 : 0 }));
++          mark("fact",[row.runId,row.childSessionKey,fact.runId,material],gen,[facts]);
++          writes++;
++          const ok = await mutateRequesterSettleWakeBatch(driver.controller,batch,gen,{kind:"requesterDelivery",fact},ctx,{},(rows) => {
++            onPublished(rows);
++            const fresh=single(rows,gen), stored=fresh.delivery?.requesterDelivery;
++            need(stored?.state === "consumed" && stored.runId === fact.runId && fresh.requesterSettleWake?.rearmGeneration === gen,
++              "wrong published member");
++            const materialAtPublication = factMaterial(stored);
++            need(H(materialAtPublication) === originalFactDigest, "consumed fact mismatch");
++            publishedInput.push({row:fresh,run:stored.runId,gen,material:materialAtPublication});
++          });
++          need(ok,"consumption unpublished");
++          published++;
++        })();
++        void write.catch(() => { failed=true; });
++        publication ??= write;
++        return write;
++      };
++      const finish: Wake["completeBatch"] = async (batch,gen,outcome,after) => {
++        const observed=single(batch,gen);
++        closed++;
++        need(closed === 1 && gen === g && outcome?.path === "direct" && resultId && saved?.protocolRunId && publication && !failed,"early cleanup");
++        await publication;
++        const [sel,other]=owners(), run=saved.protocolRunId;
++        const fact=sel?.delivery?.requesterDelivery, otherWake=other?.requesterSettleWake;
++        need(sel && sel.runId === observed.runId && sel.childSessionKey === observed.childSessionKey &&
++          sel.requesterSettleWake?.rearmGeneration === gen && eq(sel.requesterSettleWake?.batchRunIds,[observed.runId]) &&
++          fact?.state === "consumed" && fact.runId === run && sel.completionRequesterSessionId === parent.sessionId &&
++          other?.runId === mate.runId && other.childSessionKey === mate.childSessionKey &&
++          otherWake?.rearmGeneration === gen && otherWake?.batchRunIds === undefined &&
++          other.delivery?.requesterDelivery === undefined,"reopened child mismatch");
++        const materialAtReopen = factMaterial(fact);
++        need(H(materialAtReopen) === originalFactDigest && publishedInput[0]?.material === materialAtReopen,
++          "consumed fact mismatch");
++        mark("registryRead",[sel.runId,sel.childSessionKey,fact.runId,sel.completionRequesterSessionId,
++          sel.requesterSessionKey,other.runId,other.childSessionKey,materialAtReopen],gen!,[batch.length,Number(fact.state === "consumed"),Number(Boolean(other.delivery?.requesterDelivery))]);
++        const key=buildRunUserTurnIdempotencyKey(fact.runId), parentRow=parentRead(key);
++        need(parentRow && parentRow.id === resultId && parentRow.m.role === "user" && committedAtEntry &&
++          parentRow.id === committedAtEntry.event && H(parentRow.image) === committedAtEntry.image,"missing committed occurrence");
++        const m=parentRow.m, src=asRecord(m.provenance), comps=asRecord(m.__openclaw).subagentCompletions;
++        const first=Array.isArray(comps) ? asRecord(comps[0]) : {};
++        const part=Array.isArray(m.content) && m.content.length === 1 ? asRecord(m.content[0]) : undefined;
++        const body=typeof m.content === "string" ? m.content : part?.type === "text" ? part.text : undefined;
++        need(Array.isArray(comps) && comps.length === 1 && first.runId === sel.runId && first.sessionKey === sel.childSessionKey &&
++          !first.outcome && src.kind === "inter_session" && src.sourceTool === "subagent_settle" &&
++          src.sourceSessionKey === first.sessionKey && typeof body === "string" && envelope &&
++          Buffer.from(body).equals(Buffer.from(envelope.triggerMessage)),"parent projection");
++        mark("parentRead",[parentRow.id,readMessageIdempotencyKey(m)!,parent.sessionId,first.runId,src.sourceSessionKey,body,parentRow.image],null,[parentRow.count]);
++        mark("joined",[sel.runId,fact.runId,parentRow.id]);
++        complete = await mutateRequesterSettleWakeBatch(driver.controller,batch,gen,{kind:"settle",outcome},ctx,{});
++        need(complete,"cleanup unpublished");
++        await after?.();
++      };
++      const woke=await withPluginRuntimeGatewayRequestScope({
++        context,client:createSyntheticPluginRuntimeClient(),isWebchatConnect:() => false,
++      }, () => maybeWakeRequesterAfterAllChildrenSettled({
++        requesterSessionKey:parent.sessionKey,settledEntry:admitted,
++        isSourceCurrent:() => isSameSubagentRunOwner(current(admitted),admitted),
++        transitionBatch:transition,recordRequesterDelivery:record,completeBatch:finish,
++      }));
++      need(woke && complete && closed === 1 && !failed && entries === 1 && forwards === 1 &&
++        facts === 1 && writes === 1 && published === 1 && bridge.mock.calls.length === 1 &&
++        selection.mock.calls.length === 1 && reservationProbe.mock.calls.length === 1 && install.mock.calls.length === 1 && envelopeProbe.mock.calls.length === 1,"unqualified delivery");
++      const evidence=extractObserved(trace);
++      need(saved && saved.protocolRunId && saved.sourceTurnId && resultId,"missing final bindings");
++      need(originalFactDigest, "missing original fact digest");
++      const binding = bindJournal(epoch, H(admitted.runId), g, H(saved.protocolRunId), H(resultId), originalFactDigest, journal);
++      const cert: Cert = { trace, journal, binding, seal:evidence.receipt, family:evidence.supports.map((s) => [...s.members]),
++        fresh:[epoch,H(registryPath),H(parent.storePath),H(parent.sessionKey),H(parent.sessionId),H(admitted.runId),
++          H(admitted.childSessionKey),H(mate.runId),H(mate.childSessionKey),H(saved.instance.id),H(label(saved)),
++          H(saved.protocolRunId),H(saved.sourceTurnId),H(resultId)] };
++      need(!saved.mailbox.entries.includes(saved),"reservation not drained");
++      audit(cert);
++      const change = (op: string) => {
++        const c=structuredClone(cert), row=c.journal.find((j) => j.op === op);
++        need(row,"copy missing stage");
++        return { c,row };
++      };
++      const swap=change("envelope"); swap.row.v[0]=H(mate.runId); swap.row.v[1]=H(mate.childSessionKey);
++      rejects(() => audit(swap.c),"selected owner");
++      const wrongReservation=change("reserve");
++      wrongReservation.row.v[0]=H(mate.runId); wrongReservation.row.v[1]=H(mate.childSessionKey);
++      rejects(() => audit(wrongReservation.c),"reservation owner");
++      const early=change("entryCommit");
++      early.row.counts=[0,1,0]; early.row.v=[];
++      rejects(() => audit(early.c),"no pre-forward commit");
++      const late=structuredClone(cert);
++      const at=late.journal.findIndex((j) => j.op === "entryCommit"), [moved]=late.journal.splice(at,1);
++      need(moved,"missing commit observation");
++      late.journal.splice(late.journal.findIndex((j) => j.op === "append")+1,0,moved);
++      late.trace={...late.trace,firings:late.journal.map(({op},i) => ({
++        rule:op,output:n(op),inputs:edges[op]!.map(n),source:n("at-"+i),
++      }))};
++      rejects(() => audit(late),"no pre-forward commit");
++      rejects(() => { extractObserved(late.trace); },"missing, foreign or future premise");
++      const replacement=differentAtForCopy?.();
++      need(replacement && originalFactDigest && replacement !== originalFactDigest,"missing fact control");
++      for (const stages of [["registryRead"],["publication","registryRead"]]) {
++        const changed=structuredClone(cert);
++        for (const name of stages) {
++          const row=changed.journal.find((j) => j.op === name);
++          need(row,"missing receipt stage");
++          row.v[row.v.length-1]=replacement;
++        }
++        rejects(() => audit(changed),"consumed fact mismatch");
++      }
++      const stale=change("fact"); stale.row.gen=(stale.row.gen ?? 0)+1;
++      rejects(() => audit(stale.c),"stale generation");
++      const handleCopy={...saved};
++      rejects(() => label(handleCopy),"copied controller");
++      const cloned=change("claim"); cloned.row.v[0]=H(randomUUID());
++      rejects(() => audit(cloned.c),"object identity");
++      const ack=structuredClone(cert); ack.journal=ack.journal.slice(0,ack.journal.findIndex((s) => s.op === "ack")+1);
++      ack.trace={...ack.trace,firings:ack.trace.firings.slice(0,ack.journal.length)};
++      rejects(() => audit(ack),"missing witness");
++      rejects(() => { extractObserved(ack.trace); },"no witnessed derivation");
++      return cert;
 +    } finally {
-+      pending.release();
-+      await pending.settled?.();
++      try { await publication; } finally {
++        if (saved && original) { saved.onTranscriptCommitted=original; }
++        for (const input of returnedInputs) {
++          if (!input.custody.rpcAdopted && input.mailbox.entries.includes(input)) { retireSessionControllerInput(input); }
++        }
++        for (const id of ids) { subagentRuns.delete(id); }
++        clearRuntimeConfigSnapshot();
++      }
 +    }
 +  });
 +}
 +
-+function identities(o: Oracle) {
-+  return [o.home, o.ledger, o.logical, o.run, o.target.eid, o.target.addr, o.sibling.eid, o.sibling.addr];
-+}
-+export async function observeAddressDiscovery() {
-+  const first = await epoch();
-+  const replay = await epoch();
-+  const ids = [...identities(first.oracle), ...identities(replay.oracle)];
-+  need(new Set(ids).size === ids.length && ids.every((x) => /^[a-f0-9]{64}$/u.test(x)), "reused physical identity");
-+  for (const [i, a] of first.passes.entries()) {
-+    const b = replay.passes[i];
-+    need(b && b.mode === a.mode && a.trace.epoch !== b.trace.epoch && eq(a.picks, b.picks), "fresh decision");
-+    if (a.seal !== null) {
-+      need(b.seal !== null && a.seal !== b.seal && verifyFreshTrace(a.trace, b.trace), "fresh derivations");
-+    } else {
-+      const local = (t: ProofTrace) => JSON.stringify(t).replaceAll(t.epoch, "epoch");
-+      need(b.seal === null && local(a.trace) === local(b.trace), "fresh empty trace");
-+    }
++it("joins selected child wake to durable parent consumption", async ({ task }) => {
++  vi.useRealTimers();
++  const first=await trial(), replay=await trial();
++  const all=[...first.fresh,...replay.fresh];
++  need(all.length === 28 && all.every((v) => /^[0-9a-f]{64}$/u.test(v)) &&
++    new Set(all).size === all.length && first.seal !== replay.seal && verifyFreshTrace(first.trace,replay.trace),"nonfresh replay");
++  const spliced = structuredClone({ first, replay });
++  need(first.binding !== replay.binding, "nonfresh journal binding");
++  for (const [op, index] of [["fact", 3], ["publication", 3], ["registryRead", 7]] as const) {
++    const left = spliced.first.journal.find((row) => row.op === op);
++    const right = spliced.replay.journal.find((row) => row.op === op);
++    const a = left?.v[index], b = right?.v[index];
++    need(left && right && a && b && a !== b, "missing two-way control");
++    left.v[index] = b;
++    right.v[index] = a;
 +  }
-+  for (const [foreign, local] of [[first, replay], [replay, first]] as const) {
-+    const source = foreign.passes[0], dest = local.passes[0];
-+    need(source && dest, "missing replay");
-+    local.controls.push(negative(local.oracle, dest, { ...dest, trace: source.trace }, "foreign", "pass binding"));
-+  }
-+  const metadata = { addressDiscovery01: { version: 1, first, replay } };
-+  const encoded = JSON.stringify(metadata);
-+  need(Buffer.byteLength(encoded) <= 256_000 && eq(metadata, JSON.parse(encoded)), "nonportable metadata");
-+  const copy = structuredClone(metadata);
++  rejects(() => audit(spliced.first), "journal binding mismatch");
++  rejects(() => audit(spliced.replay), "journal binding mismatch");
++  const metadata={selectedConsumption03:{version:3,first,replay}};
++  const copy=structuredClone(metadata), encoded=JSON.stringify(metadata);
++  need(Buffer.byteLength(encoded) <= 100_000 && eq(metadata,JSON.parse(encoded)),"metadata transport");
 +  redactDiagnostic(copy);
-+  need(eq(copy, metadata) && JSON.stringify(copy) === encoded, "incompatible stock redaction");
-+  return metadata;
-+}
-diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..beee37571a43cbe6a896b1e0b1d779c2b124195e 100644
---- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-+++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-@@ -183,0 +184,6 @@ afterEach(async () => {
-+it("discovers a second lookup address for the same committed event", async ({ task }) => {
-+  const { observeAddressDiscovery } = await import("./session-accessor.address-discovery.test-support.js");
-+  const metadata = await observeAddressDiscovery();
-+  Object.assign(task.meta, metadata);
-+});
-+
++  need(eq(copy,metadata) && JSON.stringify(copy) === encoded,"incompatible redaction");
++  Object.assign(task.meta,metadata);
++}, 120_000);
