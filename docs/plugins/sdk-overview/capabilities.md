@@ -299,7 +299,8 @@ item. For `image`, `audio`, `video`, or `document`, pass a base64 `dataUri` and
 optional `text`. A PDF uses `type: "document"` and MIME type `application/pdf`.
 Declare text and image in `inference.decision.input`. For audio, video, or PDF,
 set the corresponding `inference.decision.mediaInput` flag (`audio`, `video`, or
-`document`) to true. `supportsDecisionStateType` checks these declarations.
+`document`) to true. Check these declarations with
+`validateDecisionBatchV2(batch, { capabilities })`.
 The host accepts up to 4 MiB of decoded media, subject to any stricter provider limit.
 Answers preserve explicit Boolean decisions separately from P(true), nullable
 choices, fractional scores, sort/tag results, per-question errors, and reported

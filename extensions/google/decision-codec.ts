@@ -35,8 +35,11 @@ function instructionsFor(question: GeminiDecisionBatch["questions"][string]): st
     : "";
 }
 
-export function supportsGeminiDecisionBatch(batch: DecisionBatchV2): batch is GeminiDecisionBatch {
-  if (!validateDecisionBatchV2(batch) || batch.state.type === "list") {
+export function supportsGeminiDecisionBatch(
+  batch: DecisionBatchV2,
+  options: Parameters<typeof validateDecisionBatchV2>[1],
+): batch is GeminiDecisionBatch {
+  if (!validateDecisionBatchV2(batch, options) || batch.state.type === "list") {
     return false;
   }
   if (batch.state.type === "text" && !batch.state.text) {

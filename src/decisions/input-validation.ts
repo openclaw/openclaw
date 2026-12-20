@@ -1,3 +1,4 @@
+import { supportsDecisionStateType } from "./capabilities.js";
 import { DecisionContractError } from "./contract-error.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 import {
@@ -41,7 +42,20 @@ function inlineMediaSize(type: keyof typeof inlineMediaPrefixes, dataUri: string
   return (encoded.length / 4) * 3 - padding;
 }
 
-export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV2 {
+type DecisionBatchValidationOptions = {
+  capabilities: Parameters<typeof supportsDecisionStateType>[0];
+};
+
+// Keep the unary predicate usable as a narrowing callback to Array.filter/every.
+export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV2;
+export function validateDecisionBatchV2(
+  batch: unknown,
+  options: DecisionBatchValidationOptions,
+): batch is DecisionBatchV2;
+export function validateDecisionBatchV2(
+  batch: unknown,
+  options?: DecisionBatchValidationOptions,
+): batch is DecisionBatchV2 {
   const shape = finiteJson(batch, {
     maxBytes: MAX_ENVELOPE_BYTES,
     maxDepth: decisionJsonLimits.maxDepth + 1,
@@ -146,6 +160,7 @@ export function validateDecisionBatchV2(batch: unknown): batch is DecisionBatchV
   return (
     !oversized &&
     questions.length <= 400 &&
+    (!options?.capabilities || supportsDecisionStateType(options.capabilities, state.type)) &&
     finiteJson(jsonEnvelope, { rejectProxies: true }) === "valid"
   );
 }
