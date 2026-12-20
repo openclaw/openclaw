@@ -202,9 +202,7 @@ describe("RealtimeTalkPcmOutputQueue", () => {
     expect(mark).toBeCloseTo(0.45);
     const buffer = context.sources[0]?.buffer as AudioBuffer;
     const played = buffer.getChannelData(0);
-    expect([...played.filter((value) => value !== 0)]).toEqual(
-      Array.from({ length: 400 }, () => 1 / 32768),
-    );
+    expect(played.filter((value) => value !== 0)).toEqual(new Float32Array(400).fill(1 / 32768));
     expect(queue.play(silentPcmBase64(2400), 250)).toBe("ignored");
     expect(queue.playbackBoundary).toBe(mark);
     context.currentTime = 0.35;
