@@ -496,6 +496,33 @@ class SecurePrefs(
     setupTlsFingerprint: String? = null,
   ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
+  internal fun loadBrowserSessionProfiles(): Map<String, String> =
+    plainPrefs.all.entries
+      .mapNotNull { (key, value) ->
+        if (key.startsWith("gateway.browserProfile.") && value is String) {
+          key.removePrefix("gateway.browserProfile.") to value
+        } else {
+          null
+        }
+      }.toMap()
+
+  @Suppress("UseKtx")
+  internal fun saveBrowserSessionProfile(
+    origin: String,
+    profileName: String?,
+    credentialEpoch: String? = null,
+  ): Boolean {
+    val editor = plainPrefs.edit()
+    val key = "gateway.browserProfile.$origin"
+    val previous = plainPrefs.getString(key, null)
+    if (!previous.isNullOrEmpty() && previous != profileName) editor.remove("gateway.browserCredentialEpoch.$previous")
+    if (profileName == null) editor.remove(key) else editor.putString(key, profileName)
+    if (!profileName.isNullOrEmpty()) editor.putString("gateway.browserCredentialEpoch.$profileName", credentialEpoch ?: profileName)
+    return editor.commit()
+  }
+
+  internal fun loadBrowserCredentialEpoch(profileName: String): String = plainPrefs.getString("gateway.browserCredentialEpoch.$profileName", null) ?: profileName
+
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
       val key = gatewayCredentialsKey(stableId)

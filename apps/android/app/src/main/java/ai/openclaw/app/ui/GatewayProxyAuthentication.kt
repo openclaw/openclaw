@@ -59,7 +59,11 @@ internal fun GatewayProxyConnectionReview(
     },
     actions = {
       TextButton(onClick = onCancel) { Text(nativeString("Cancel")) }
-      TextButton(onClick = { onConnect(plan.copy(proxyAuthAction = action)) }) { Text(nativeString("Connect")) }
+      if (action == GatewayProxyAuthAction.Browser) {
+        BrowserSignInButton(endpoint) { onConnect(plan) }
+      } else {
+        TextButton(onClick = { onConnect(plan.copy(proxyAuthAction = action)) }) { Text(nativeString("Connect")) }
+      }
     },
   )
 }
@@ -80,7 +84,8 @@ internal fun GatewayProxyAuthentication(
   val configured = action is GatewayProxyAuthAction.Save || (action == GatewayProxyAuthAction.Keep && savedConfigured)
   Text(nativeString("Proxy authentication"), style = ClawTheme.type.section)
   Text(nativeString("Separate from your Gateway token, password, and pairing."), style = ClawTheme.type.caption)
-  var basicSelected by remember(endpoint, configured) { mutableStateOf(configured) }
+  val browserSelected = action == GatewayProxyAuthAction.Browser
+  var basicSelected by remember(endpoint, configured, browserSelected) { mutableStateOf(configured) }
   val destinationSupported =
     remember(endpoint) {
       runCatching { canonicalGatewayProxyDestination(endpoint) }.isSuccess
@@ -89,7 +94,7 @@ internal fun GatewayProxyAuthentication(
     for (basic in listOf(false, true)) {
       Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-          selected = basicSelected == basic,
+          selected = !browserSelected && basicSelected == basic,
           enabled = enabled && (!basic || destinationSupported),
           role = Role.RadioButton,
           onClick = {
@@ -100,8 +105,23 @@ internal fun GatewayProxyAuthentication(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        RadioButton(selected = basicSelected == basic, onClick = null, enabled = enabled && (!basic || destinationSupported))
+        RadioButton(selected = !browserSelected && basicSelected == basic, onClick = null, enabled = enabled && (!basic || destinationSupported))
         Text(if (basic) nativeString("HTTP Basic") else nativeString("None"), style = ClawTheme.type.body)
+      }
+    }
+    if (destinationSupported && principal == null && !savedConfigured) {
+      Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+          selected = browserSelected,
+          enabled = enabled,
+          role = Role.RadioButton,
+          onClick = { onAction(GatewayProxyAuthAction.Browser) },
+        ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        RadioButton(selected = browserSelected, onClick = null, enabled = enabled)
+        Text(nativeString("Browser sign-in"), style = ClawTheme.type.body)
       }
     }
   }

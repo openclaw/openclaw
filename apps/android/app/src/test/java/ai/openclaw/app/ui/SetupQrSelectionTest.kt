@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
+import ai.openclaw.app.BrowserSignInActivity
 import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -15,6 +16,8 @@ import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
+import ai.openclaw.app.gateway.BrowserProfileAccess
+import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -53,6 +56,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -314,6 +318,51 @@ class SetupQrSelectionTest {
       assertEquals(true, saved.tls)
       assertEquals("/openclaw", saved.contextPath)
       assertFalse("A pending fixture TLS probe must not connect to a gateway", model.gatewayConnectionDisplay.value.isConnected)
+    }
+  }
+
+  @Test
+  fun browserSignInWaitsForConfirmationAndUsesTheReviewedHttpsTarget() {
+    runtime.prepareForGatewaySetup()
+    val owner = app.browserSessions
+    val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val profiles = BrowserSessionLifecycleTest.Profiles()
+    val url = "https://gateway.example.test:8443/team%20space"
+    try {
+      ReflectionHelpers.setField(owner, "profiles", profiles)
+      composeRule.setContent {
+        activity = requireNotNull(LocalActivity.current) as ComponentActivity
+        if (mounted.value) Box(Modifier.fillMaxSize().testTag("onboarding-qr-proof")) { OnboardingFlow(model) }
+      }
+      composeRule.onNodeWithText("Continue").performClick()
+      composeRule.onNodeWithText("Set up manually").performClick()
+      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performTextReplacement(url)
+      composeRule.onNodeWithText("Sign in with browser").assertDoesNotExist()
+      composeRule.onNodeWithText("Test connection").performClick()
+      composeRule.onNode(hasText(url) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+      composeRule.onNodeWithText("Browser sign-in").performClick()
+      composeRule.onNodeWithText("Cancel").performClick()
+      assertTrue(profiles.names().isEmpty())
+      assertEquals(null, shadowOf(activity).nextStartedActivity)
+      assertFalse(tlsAttempt.isCompleted)
+
+      composeRule.onNodeWithText("Test connection").performClick()
+      composeRule.onNodeWithText("Browser sign-in").performClick()
+      capture("browser-confirmation")
+      assertTrue(profiles.names().isEmpty())
+      composeRule.onNodeWithText("Sign in with browser").performClick()
+      drainWithMainLooper {
+        withTimeout(5_000) { assertEquals("gateway.example.test" to 8443, tlsAttempt.await()) }
+      }
+      val intent = checkNotNull(shadowOf(activity).nextStartedActivity)
+      assertEquals(BrowserSignInActivity::class.java.name, intent.component?.className)
+      val login = checkNotNull(owner.attempt(intent.getStringExtra(BrowserSignInActivity.ATTEMPT_ID)))
+      assertEquals(url, login.target.toString())
+      assertEquals("/team%20space", prefs.gatewayRegistry.activeEntry()?.contextPath)
+      assertFalse(login.admission.isCompleted)
+      owner.cancel(login)
+    } finally {
+      ReflectionHelpers.setField(owner, "profiles", platform)
     }
   }
 

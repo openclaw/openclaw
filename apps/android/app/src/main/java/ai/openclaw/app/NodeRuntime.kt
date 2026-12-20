@@ -32,6 +32,7 @@ import ai.openclaw.app.gateway.GatewayDiscovery
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayEvent
 import ai.openclaw.app.gateway.GatewayHelloSummary
+import ai.openclaw.app.gateway.GatewayIngressAuthorization
 import ai.openclaw.app.gateway.GatewayMethod
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
@@ -53,6 +54,7 @@ import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.gateway.NativeControlUiCredential
 import ai.openclaw.app.gateway.NetworkMonitor
 import ai.openclaw.app.gateway.NodeEventSendOutcome
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
 import ai.openclaw.app.gateway.buildNativeControlUiConnectAuth
 import ai.openclaw.app.gateway.decideGatewayTlsTrust
 import ai.openclaw.app.gateway.formatGatewayAuthority
@@ -609,6 +611,8 @@ data class GatewayConnectionDisplay(
   val isConnected: Boolean,
   val statusText: String,
   val problem: GatewayConnectionProblem?,
+  val targetStableId: String? = null,
+  val nodeConnected: Boolean = false,
 )
 
 private const val GATEWAY_STATUS_OFFLINE = "Offline"
@@ -761,6 +765,7 @@ class NodeRuntime internal constructor(
   internal val mode: NodeRuntimeMode = NodeRuntimeMode.Live,
   tlsFingerprintProbe: suspend (String, Int) -> GatewayTlsProbeResult = ::probeGatewayTlsFingerprint,
   initialForeground: Boolean = true,
+  private val browserSessions: ReverseProxyBrowserSessions? = null,
   initialReconnectSuppressed: Boolean = false,
   private val externalTranscriptCache: ChatTranscriptCache? = null,
   private val screenshotSessionList: () -> String? = { null },
@@ -915,7 +920,8 @@ class NodeRuntime internal constructor(
     internal fun forGatewayAuthReset(
       context: Context,
       prefs: SecurePrefs,
-    ): NodeRuntime = NodeRuntime(context, prefs, initialReconnectSuppressed = true)
+      browserSessions: ReverseProxyBrowserSessions? = null,
+    ): NodeRuntime = NodeRuntime(context, prefs, browserSessions = browserSessions, initialReconnectSuppressed = true)
   }
 
   /**
@@ -1489,7 +1495,7 @@ class NodeRuntime internal constructor(
       },
       onEvent = ::handleGatewayEvent,
       customHeadersProvider = prefs::loadGatewayCustomHeaders,
-      ingressAuthorizationProvider = prefs::gatewayProxyAuthorization,
+      ingressAuthorizationProvider = ::gatewayIngressAuthorization,
     )
 
   private fun publishOperatorConnection(
@@ -1928,7 +1934,7 @@ class NodeRuntime internal constructor(
         invokeDispatcher.handleInvoke(req.command, req.paramsJson)
       },
       customHeadersProvider = prefs::loadGatewayCustomHeaders,
-      ingressAuthorizationProvider = prefs::gatewayProxyAuthorization,
+      ingressAuthorizationProvider = ::gatewayIngressAuthorization,
     )
 
   /**
@@ -2441,7 +2447,11 @@ class NodeRuntime internal constructor(
           operatorProblem = operatorConnectionProblem,
           nodeProblem = nodeConnectionProblem,
         )
-      _gatewayConnectionDisplay.value = display
+      _gatewayConnectionDisplay.value =
+        display.copy(
+          targetStableId = (connectingEndpoint ?: connectedEndpoint)?.stableId,
+          nodeConnected = _nodeConnected.value,
+        )
       refreshGatewayDiscovery()
     }
   }
@@ -2908,9 +2918,7 @@ class NodeRuntime internal constructor(
         if (!isCurrent()) return false
         prefs.clearGatewayCredentials(stableId)
         clearAppearancePreferenceOwner(stableId)
-        val deviceId = identityStore.loadOrCreate().deviceId
-        deviceAuthStore.clearToken(stableId, deviceId, "node")
-        deviceAuthStore.clearToken(stableId, deviceId, "operator")
+        deviceAuthStore.clearGateway(stableId)
         true
       }
     }
@@ -3392,7 +3400,7 @@ class NodeRuntime internal constructor(
                       }
                     },
                     customHeadersProvider = prefs::loadGatewayCustomHeaders,
-                    ingressAuthorizationProvider = prefs::gatewayProxyAuthorization,
+                    ingressAuthorizationProvider = ::gatewayIngressAuthorization,
                   )
                 created
               }
@@ -4500,6 +4508,28 @@ class NodeRuntime internal constructor(
       }
     }
 
+  internal fun cancelBrowserCredentialEpoch(profileName: String) {
+    operatorSession.retireBrowserCredentialEpoch(profileName)
+    nodeSession.retireBrowserCredentialEpoch(profileName)
+    secondaryOperatorSessions.values.forEach { it.session.retireBrowserCredentialEpoch(profileName) }
+  }
+
+  internal fun resumeBrowserConnection(
+    target: okhttp3.HttpUrl,
+    currentAttempt: () -> Boolean,
+  ) {
+    if (!target.isHttps) return
+    val endpoint =
+      listOfNotNull(connectingEndpoint, connectedEndpoint, resolvePreferredGatewayEndpoint())
+        .firstOrNull {
+          it.host.equals(target.host, ignoreCase = true) && it.port == target.port &&
+            it.contextPath.trimEnd('/') == target.encodedPath.trimEnd('/') && connectionManager.resolveTlsParams(it) != null
+        } ?: GatewayEndpoint.manual(target.host, target.port, tlsEnabled = true, contextPath = target.encodedPath)
+    if (connectionManager.resolveTlsParams(endpoint) == null) return
+    val intent = beginGatewayReplacementOperation(currentAttempt) ?: return
+    launchConnect(endpoint, explicitAuth = null, intent = intent)
+  }
+
   fun refreshGatewayConnection(
     isCurrent: () -> Boolean = { true },
     manualTlsTrust: Boolean = false,
@@ -4764,6 +4794,17 @@ class NodeRuntime internal constructor(
         )
       }
       connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions())
+    }
+
+  private fun gatewayIngressAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? = browserAuthorization(endpoint) ?: prefs.gatewayProxyAuthorization(endpoint)
+
+  private fun browserAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? = browserSessions?.authorization(endpoint)?.takeIf { prefs.gatewayProxyPrincipal(endpoint.stableId) == null }
+
+  private fun browserDeviceCredentialScope(endpoint: GatewayEndpoint): String =
+    if (connectionManager.resolveTlsParams(endpoint) == null) {
+      endpoint.stableId
+    } else {
+      browserAuthorization(endpoint)?.deviceCredentialScope(endpoint.stableId) ?: endpoint.stableId
     }
 
   private fun operatorConnectOptions(
@@ -5221,7 +5262,7 @@ class NodeRuntime internal constructor(
     role: String,
   ): DeviceAuthEntry? {
     val deviceId = identityStore.loadOrCreate().deviceId
-    return deviceAuthStore.loadEntry(endpoint.stableId, deviceId, role)
+    return deviceAuthStore.loadEntry(browserDeviceCredentialScope(endpoint), deviceId, role)
   }
 
   private fun maybeStartOperatorSessionAfterNodeConnect(
@@ -5255,6 +5296,43 @@ class NodeRuntime internal constructor(
           )
         }
       }
+    }
+  }
+
+  internal suspend fun retireBrowserConnections(
+    host: String,
+    port: Int,
+  ) {
+    fun matches(endpoint: GatewayEndpoint?): Boolean =
+      endpoint != null && endpoint.host.equals(host, ignoreCase = true) && endpoint.port == port &&
+        connectionManager.resolveTlsParams(endpoint) != null && prefs.gatewayProxyPrincipal(endpoint.stableId) == null
+    val credentialTargets =
+      prefs.gatewayRegistry.entries.value
+        .filter {
+          it.tls && it.host.equals(host, ignoreCase = true) && it.port == port && prefs.gatewayProxyPrincipal(it.stableId) == null
+        }.map { it.stableId }
+    val retiring =
+      synchronized(gatewayLifecycleIntentLock) {
+        val secondary = secondaryOperatorSessions.values.filter { matches(it.endpoint) }.map { it.session }
+        val primary = matches(connectedEndpoint) || matches(connectingEndpoint)
+        if (primary) {
+          preferredGatewayReconnectSuppressed = true
+          advanceGatewayLifecycleIntent()
+          disconnect(retireRunState = true)
+        }
+        secondaryOperatorSessions.entries
+          .filter { matches(it.value.endpoint) }
+          .map { it.key }
+          .forEach(::disconnectSecondaryGatewayConnection)
+        secondary + if (primary) listOf(operatorSession, nodeSession) else emptyList()
+      }
+    retiring.forEach { it.disconnectAndJoin() }
+    for (stableId in credentialTargets) {
+      chat.clearGatewayCache(stableId) {
+        clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
+        externalTranscriptCache?.clearGateway(stableId)
+      }
+      deviceAuthStore.clearGateway(stableId)
     }
   }
 
@@ -5391,9 +5469,8 @@ class NodeRuntime internal constructor(
         runCatching {
           // The pending binding must be durable before the tokens that otherwise establish the lock go.
           check(prefs.retireGatewayProxyPassword(normalized)) { "Could not remove saved proxy login" }
-          val deviceId = identityStore.loadOrCreate().deviceId
-          deviceAuthStore.clearToken(normalized, deviceId, "node")
-          deviceAuthStore.clearToken(normalized, deviceId, "operator")
+          browserSessions?.forgetGateway(normalized, prefs.gatewayRegistry.entries.value)
+          deviceAuthStore.clearGateway(normalized)
           prefs.clearGatewayCredentials(normalized)
           clearAppearancePreferenceOwner(normalized)
           prefs.clearGatewayCustomHeaders(normalized)

@@ -35,6 +35,7 @@ import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
+import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gatewayExecApprovalTextForDisplay
 import ai.openclaw.app.gatewayTalkSetupDescription
 import ai.openclaw.app.gatewayTalkSetupStatusText
@@ -1623,6 +1624,7 @@ private fun GatewaySettingsScreen(
   val manualPort by viewModel.manualPort.collectAsState()
   val manualTls by viewModel.manualTls.collectAsState()
   val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val signedInBrowserOrigins by viewModel.signedInBrowserOrigins.collectAsState()
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val connectedGatewayStableIds by viewModel.connectedGatewayStableIds.collectAsState()
   val discoveredGateways by viewModel.gateways.collectAsState()
@@ -1630,7 +1632,9 @@ private fun GatewaySettingsScreen(
   val gatewayDefaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val instanceId by viewModel.instanceId.collectAsState()
   var setupCode by remember { mutableStateOf("") }
-  var hostInput by remember(manualHost) { mutableStateOf(manualHost.ifBlank { "127.0.0.1" }) }
+  var hostInput by remember(manualHost, manualPort, manualTls) {
+    mutableStateOf(gatewayManualAddressForEditing(manualHost.ifBlank { "127.0.0.1" }, manualPort.toString(), manualTls))
+  }
   var portInput by remember(manualPort) { mutableStateOf(manualPort.toString()) }
   var tlsInput by remember(manualTls) { mutableStateOf(manualTls) }
   var tokenInput by remember { mutableStateOf("") }
@@ -1939,18 +1943,30 @@ private fun GatewaySettingsScreen(
                 { viewModel.switchToGateway(entry.stableId) }
               },
           )
+          val browserAvailable = entry.tls && viewModel.gatewayProxyPrincipal(entry.stableId) == null
+          val browserSignedIn = browserAvailable && entry.browserOrigin() in signedInBrowserOrigins
           Text(
-            if (viewModel.hasGatewayProxyCredentials(entry.stableId)) nativeString("Proxy authentication: HTTP Basic") else nativeString("Proxy authentication: None"),
+            when {
+              browserSignedIn -> nativeString("Proxy authentication: Browser sign-in")
+              viewModel.hasGatewayProxyCredentials(entry.stableId) -> nativeString("Proxy authentication: HTTP Basic")
+              else -> nativeString("Proxy authentication: None")
+            },
             style = ClawTheme.type.caption,
             color = ClawTheme.colors.textMuted,
           )
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = {
-              proxySaveFailure = null
-              pendingProxyStableId = entry.stableId
-            }) { Text(nativeString("Edit")) }
+            if (!browserSignedIn) {
+              TextButton(onClick = {
+                proxySaveFailure = null
+                pendingProxyStableId = entry.stableId
+              }) { Text(nativeString("Edit")) }
+            }
             TextButton(onClick = { pendingRenameStableId = entry.stableId }) { Text(nativeString("Rename")) }
             TextButton(onClick = { pendingForgetStableId = entry.stableId }) { Text(nativeString("Forget")) }
+          }
+          if (browserAvailable && entry.host != null && entry.port != null) {
+            val endpoint = GatewayEndpoint(entry.stableId, entry.name, entry.host, entry.port, tlsEnabled = true, contextPath = entry.contextPath)
+            BrowserSignInButton(endpoint, signedIn = browserSignedIn) { viewModel.switchToGateway(entry.stableId) }
           }
         }
       }
@@ -2065,42 +2081,32 @@ private fun GatewaySettingsScreen(
         }
       }
       ClawPanel(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          ClawTextField(
-            value = hostInput,
-            onValueChange = {
-              hostInput = it
-              manualValidationText = null
-            },
-            placeholder = "",
-            label = nativeString("Host"),
-            modifier = Modifier.weight(1f),
-          )
-          ClawTextField(
-            value = portInput,
-            onValueChange = {
-              portInput = it
-              manualValidationText = null
-            },
-            placeholder = "",
-            label = nativeString("Port"),
-            modifier = Modifier.weight(0.62f),
-          )
-        }
-        Text(text = nativeString("Connection security"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        ClawSegmentedControl(
-          options = listOf(false, true),
-          selected = transport.effectiveTls,
-          onSelect = { tlsInput = it },
-          enabledOptions = if (transport.requiresTls) setOf(true) else setOf(false, true),
-          optionLabel = { if (it) nativeString("Secure (TLS)") else nativeString("Unencrypted") },
+        ClawTextField(
+          value = hostInput,
+          onValueChange = {
+            hostInput = it
+            manualValidationText = null
+          },
+          placeholder = "",
+          label = nativeString("Gateway URL"),
+          modifier = Modifier.fillMaxWidth(),
         )
-        transport.helperText?.let { helperText ->
-          Text(
-            text = helperText,
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.textMuted,
+        if (!hostInput.contains("://")) {
+          Text(text = nativeString("Connection security"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          ClawSegmentedControl(
+            options = listOf(false, true),
+            selected = transport.effectiveTls,
+            onSelect = { tlsInput = it },
+            enabledOptions = if (transport.requiresTls) setOf(true) else setOf(false, true),
+            optionLabel = { if (it) nativeString("Secure (TLS)") else nativeString("Unencrypted") },
           )
+          transport.helperText?.let { helperText ->
+            Text(
+              text = helperText,
+              style = ClawTheme.type.caption,
+              color = ClawTheme.colors.textMuted,
+            )
+          }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           ClawTextField(

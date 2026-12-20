@@ -303,12 +303,20 @@ internal fun GatewayAdditionDialog(
                 modifier = Modifier.testTag("gateway-add-proxy-error"),
               )
             }
-            ClawPrimaryButton(
-              text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),
-              enabled = !handoff.pending,
-              onClick = { if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, proxyAction), request) },
-              modifier = Modifier.fillMaxWidth().testTag("gateway-add-connect"),
-            )
+
+            fun connect(action: GatewayProxyAuthAction) {
+              if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, action), request)
+            }
+            if (proxyAction == GatewayProxyAuthAction.Browser) {
+              BrowserSignInButton(endpoint, enabled = !handoff.pending) { connect(GatewayProxyAuthAction.Keep) }
+            } else {
+              ClawPrimaryButton(
+                text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),
+                enabled = !handoff.pending,
+                onClick = { connect(proxyAction) },
+                modifier = Modifier.fillMaxWidth().testTag("gateway-add-connect"),
+              )
+            }
           }
         }
         TextButton(onClick = ::cancel, enabled = !savingProxy, modifier = Modifier.fillMaxWidth()) { Text(nativeString("Cancel")) }
