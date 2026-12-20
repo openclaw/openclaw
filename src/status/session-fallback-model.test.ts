@@ -95,6 +95,21 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
     ),
   ).toBeUndefined();
 
+  for (const tail of [
+    withHiddenRefresh.slice(-1),
+    [
+      { event: { message: { ...hiddenRefresh, provenance: undefined } } },
+      ...withHiddenRefresh.slice(-1),
+    ],
+  ]) {
+    expect(
+      selectSessionTerminalFallbackModel({ sessionId: "test", updatedAt: 0, lastRunId: "run-1" }, [
+        ...events,
+        ...tail,
+      ]),
+    ).toBeUndefined();
+  }
+
   const userMessage = {
     role: "user",
     content: [{ type: "text", text: "Next question" }],
