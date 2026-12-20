@@ -8,7 +8,7 @@ metadata:
       revision: "2026-12-19"
 extends: openclaw/base
 appliesTo:
-  providers: [google]
+  providers: [google, google-vertex, google-gemini-cli]
   runtimes: [embedded]
   tasks: [chat]
 spec:

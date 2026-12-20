@@ -185,7 +185,10 @@ export function resolveGoogleThinkingProfile({
   ];
 
   const defaultLevel =
-    provider === "google" && reasoning === true && effectiveThinkingLevelMap?.high !== null
+    provider !== undefined &&
+    GOOGLE_MODEL_ID_PROVIDERS.has(provider) &&
+    reasoning === true &&
+    effectiveThinkingLevelMap?.high !== null
       ? GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS.get(catalogId)
       : undefined;
   const requestedDefaultLevel =

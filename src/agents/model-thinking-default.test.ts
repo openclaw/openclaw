@@ -141,9 +141,22 @@ describe("resolveThinkingDefault", () => {
   });
 });
 
-describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s thinking default", (modelId) => {
-  const provider = "google";
+describe.each([
+  { provider: "google", modelId: "gemini-4-hydrogen" },
+  { provider: "google-vertex", modelId: "gemini-4-hydrogen" },
+  { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen" },
+  { provider: "google", modelId: "gemini-helium" },
+  { provider: "google-vertex", modelId: "gemini-helium" },
+  { provider: "google-gemini-cli", modelId: "gemini-helium" },
+])("$provider/$modelId thinking default", ({ provider, modelId }) => {
   const agentRuntime = "openclaw";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("google")?.resolveThinkingProfile;
+  assert(resolveThinkingProfile);
+  const providerPolicySource =
+    provider === "google"
+      ? undefined
+      : { providers: [{ provider: { id: provider, resolveThinkingProfile } }] };
   const model = { provider, id: modelId, name: modelId, reasoning: true };
   const preparedModelProfile = prepareCandidateModelProfile({
     provider,
@@ -151,7 +164,14 @@ describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s thinking default", (mo
     wireModelId: modelId,
     runtime: agentRuntime,
   });
-  const session = { provider, model: modelId, agentRuntime, catalog: [model], cfg: {} };
+  const session = {
+    provider,
+    model: modelId,
+    agentRuntime,
+    catalog: [model],
+    cfg: {},
+    ...(providerPolicySource ? { providerPolicySource } : {}),
+  };
   const run = { provider, modelId, agentRuntime, model };
 
   it("selects high in a new session and a standalone run", () => {
@@ -160,23 +180,75 @@ describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s thinking default", (mo
       level: "high",
       requestedProfileDefault: true,
     });
-    expect.soft(resolveInitialThinkLevel(run)).toBe("high");
-    expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("high");
+    if (provider === "google") {
+      expect.soft(resolveInitialThinkLevel(run)).toBe("high");
+      expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("high");
+    }
   });
 
   it("respects a per-model preference with no session override", () => {
-    const cfg = config({ models: modelThinking(`google/${modelId}`, "low") });
+    const cfg = config({ models: modelThinking(`${provider}/${modelId}`, "low") });
     expect(resolveThinkingSelection({ ...session, preparedModelProfile, cfg }).level).toBe("low");
     expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, config: cfg })).toBe("low");
   });
 
-  it.each(["low", "medium", "adaptive"] as const)("honors explicit %s", (level) => {
+  it.each(["low", "medium", "high"] as const)("honors explicit %s", (level) => {
     expect(resolveThinkingSelection({ ...session, preparedModelProfile, level }).level).toBe(level);
     expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, requested: level })).toBe(
       level,
     );
   });
+
+  it("maps legacy saved adaptive onto high", () => {
+    expect(
+      resolveThinkingSelection({ ...session, preparedModelProfile, level: "adaptive" }),
+    ).toMatchObject({
+      requestedLevel: "adaptive",
+      level: "high",
+      supported: false,
+    });
+  });
 });
+
+describe.each(["google", "google-vertex", "google-gemini-cli"])(
+  "%s/gemini-4-neon thinking default",
+  (provider) => {
+    const modelId = "gemini-4-neon";
+    const agentRuntime = "openclaw";
+    const resolveThinkingProfile =
+      resolveDirectBundledProviderPolicySurface("google")?.resolveThinkingProfile;
+    assert(resolveThinkingProfile);
+    const providerPolicySource =
+      provider === "google"
+        ? undefined
+        : { providers: [{ provider: { id: provider, resolveThinkingProfile } }] };
+    const model = { provider, id: modelId, name: modelId, reasoning: true };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider,
+      modelId,
+      wireModelId: modelId,
+      runtime: agentRuntime,
+    });
+    const session = {
+      provider,
+      model: modelId,
+      agentRuntime,
+      catalog: [model],
+      cfg: {},
+      ...(providerPolicySource ? { providerPolicySource } : {}),
+    };
+    const run = { provider, modelId, agentRuntime, model };
+
+    it("keeps medium in a new session and a standalone run", () => {
+      expect.soft(resolveThinkingSelection(session).level).toBe("medium");
+      expect
+        .soft(resolveThinkingSelection({ ...session, preparedModelProfile }).level)
+        .toBe("medium");
+      expect.soft(resolveInitialThinkLevel(run)).toBe("medium");
+      expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("medium");
+    });
+  },
+);
 
 describe("Gemini 3.5 Flash profile default", () => {
   const modelId = "gemini-3.5-flash";
@@ -226,7 +298,7 @@ describe("Gemini 3.5 Flash profile default", () => {
     {
       name: "Medium unavailable on the wire row",
       row: { thinkingLevelMap: { medium: null } },
-      reply: "adaptive",
+      reply: "low",
       standalone: "medium",
     },
     {

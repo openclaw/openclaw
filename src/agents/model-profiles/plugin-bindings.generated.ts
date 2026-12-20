@@ -30,7 +30,7 @@ const GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE = JSON.parse(
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE = JSON.parse(
-  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-4-high","sources":[{"uri":"https://ai.google.dev/gemini-api/docs/thinking#thinking-levels","revision":"2026-12-19"}]},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-4-high","sources":[{"uri":"https://ai.google.dev/gemini-api/docs/thinking#thinking-levels","revision":"2026-12-19"}]},"extends":"openclaw/base","appliesTo":{"providers":["google","google-vertex","google-gemini-cli"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const ANTHROPIC_OPUS_55_MODEL_PROFILE = JSON.parse(
@@ -301,8 +301,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.7-flash" }],
   [GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.8-flash" }],
   [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
-  [GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE, { canonicalModelId: "gemini-4-neon" }],
   [GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE, { canonicalModelId: "gemini-4-hydrogen" }],
+  [GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE, { canonicalModelId: "gemini-helium" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
   [XAI_GROK_43_MODEL_PROFILE, { canonicalModelId: "grok-4.3" }],
