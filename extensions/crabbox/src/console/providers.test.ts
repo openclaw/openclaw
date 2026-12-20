@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CallResult } from "./process.js";
 import {
   extractCandidateProviders,
-  mergeProviderLeases,
+  listAcrossProviders,
   parseFailedProvider,
 } from "./providers.js";
 import { makeConsole, type Execution } from "./runtime.js";
@@ -82,24 +82,22 @@ describe("Crabbox available provider discovery and fallback", () => {
     ).toEqual([]);
   });
 
-  it("merges and deduplicates leases across providers while backfilling missing provider names", () => {
-    const merged = mergeProviderLeases([
-      {
-        provider: "aws",
-        rows: [
-          { id: "cbx_1", slug: "one", state: "running" },
-          { id: "cbx_1", slug: "dup", state: "running", provider: "aws" },
-        ],
-      },
-      {
-        provider: "azure",
-        rows: [{ id: "cbx_1", slug: "other", state: "running" }],
-      },
-    ]);
-    expect(merged).toEqual([
-      { id: "cbx_1", slug: "one", state: "running", provider: "aws" },
-      { id: "cbx_1", slug: "other", state: "running", provider: "azure" },
-    ]);
+  it("merges and deduplicates leases across providers while backfilling missing provider names", async () => {
+    const merged = await listAcrossProviders(["aws", "azure"], async (provider) =>
+      provider === "aws"
+        ? [
+            { id: "cbx_1", slug: "one", state: "running" },
+            { id: "cbx_1", slug: "dup", state: "running", provider: "aws" },
+          ]
+        : [{ id: "cbx_1", slug: "other", state: "running" }],
+    );
+    expect(merged).toEqual({
+      leases: [
+        { id: "cbx_1", slug: "one", state: "running", provider: "aws" },
+        { id: "cbx_1", slug: "other", state: "running", provider: "azure" },
+      ],
+      providers: ["aws", "azure"],
+    });
   });
 
   it("falls back across available providers on overview and providerless list when default fails", async () => {
